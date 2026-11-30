@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Release assets use one naming scheme,
+  `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind
+  is `Headless`, `Setup` or `Portable` and the inference build is the
+  unsuffixed default. Release metadata follows the same prefix
+  (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
+  `artifact-plan.json` and `headless-inference-plan.json` remain the source of
+  truth; the metadata writer and artifact checker now read every name from
+  them, and new tests pin the Electron and headless-inference names to the plan.
+
 ### Fixed
 
 - A copied import no longer reaches the file watcher as an external change,

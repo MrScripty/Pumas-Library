@@ -356,16 +356,16 @@ the app or the RPC API, and each has its own setup requirements.
 
 | Use | Linux x86_64 | Windows x86_64 | macOS ARM64 |
 | --- | --- | --- | --- |
-| Desktop app | `Pumas.Library-0.8.0.AppImage`, `pumas-library-electron_0.8.0_amd64.deb` | `Pumas.Library.Setup.0.8.0.exe` (installer), `Pumas.Library.0.8.0.exe` (portable) | `Pumas.Library-0.8.0-arm64.dmg` |
-| Desktop app, no inference | `Pumas.Library-no-inference-0.8.0.AppImage`, `pumas-library-electron-no-inference_0.8.0_amd64.deb` | `Pumas.Library.Setup.no-inference.0.8.0.exe`, `Pumas.Library.no-inference.0.8.0.exe` | `Pumas.Library-no-inference-0.8.0-arm64.dmg` |
-| Headless server | `pumas-rpc-inference-0.8.0-linux-x86_64.tar.gz` | `pumas-rpc-inference-0.8.0-windows-x86_64.zip` | `pumas-rpc-inference-0.8.0-macos-arm64.tar.gz` |
-| Headless server, no inference | `pumas-rpc-no-inference-0.8.0-linux-x86_64.tar.gz` | `pumas-rpc-no-inference-0.8.0-windows-x86_64.zip` | `pumas-rpc-no-inference-0.8.0-macos-arm64.tar.gz` |
+| Desktop app | `PumasLibrary_0.8.0_Portable_Linux_x86_64.AppImage`, `PumasLibrary_0.8.0_Setup_Linux_x86_64.deb` | `PumasLibrary_0.8.0_Setup_Windows_x86_64.exe` (installer), `PumasLibrary_0.8.0_Portable_Windows_x86_64.exe` (portable) | `PumasLibrary_0.8.0_Setup_MacOS_arm64.dmg` |
+| Desktop app, no inference | `PumasLibrary_0.8.0_Portable_Linux_x86_64_NoInference.AppImage`, `PumasLibrary_0.8.0_Setup_Linux_x86_64_NoInference.deb` | `PumasLibrary_0.8.0_Setup_Windows_x86_64_NoInference.exe`, `PumasLibrary_0.8.0_Portable_Windows_x86_64_NoInference.exe` | `PumasLibrary_0.8.0_Setup_MacOS_arm64_NoInference.dmg` |
+| Headless server | `PumasLibrary_0.8.0_Headless_Linux_x86_64.tar.gz` | `PumasLibrary_0.8.0_Headless_Windows_x86_64.zip` | `PumasLibrary_0.8.0_Headless_MacOS_arm64.tar.gz` |
+| Headless server, no inference | `PumasLibrary_0.8.0_Headless_Linux_x86_64_NoInference.tar.gz` | `PumasLibrary_0.8.0_Headless_Windows_x86_64_NoInference.zip` | `PumasLibrary_0.8.0_Headless_MacOS_arm64_NoInference.tar.gz` |
 
 The full and no-inference installers (`.deb`, Windows setup, `.dmg`) share a
 product name, so install only one of them per machine; AppImage, portable and
 headless builds can sit side by side.
 Headless archives include the core, so no separate core binary is needed.
-`THIRD-PARTY-NOTICES-0.8.0.txt` and `pumas-library-0.8.0.provenance.jsonl`
+`PumasLibrary_0.8.0_ThirdPartyNotices.txt` and `PumasLibrary_0.8.0_Provenance.jsonl`
 accompany the release.
 
 ## Known limitations

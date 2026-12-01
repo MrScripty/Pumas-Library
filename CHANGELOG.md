@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `reidentify_imported_models` re-identifies existing imported records in
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
+- Diffusers packages, sharded safetensors sets and model directories import
+  through the download of their source too. Shards match by SHA-256; configs,
+  tokenizers and shard indexes match by size and Git blob id, and matching
+  local copies are reused instead of fetched. Only what the local copy lacks
+  is fetched, with consent. A partial match is reported and needs
+  confirmation.
+- Pumas looks up the source of every imported model without one once, in the
+  background, and applies it only when the bytes confirm it. Ambiguous or
+  name-only matches are recorded for the user to confirm; models with no
+  match are marked `lookup_not_found` with when and why and are not retried
+  automatically. Offline or rate-limited lookups are retried later.
+  `get_source_lookup_status` shows the progress, and
+  `reidentify_imported_models` can retry a model or confirm one of several
+  identical repositories (`claims`).
 
 ### Fixed
 

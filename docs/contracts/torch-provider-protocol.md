@@ -180,6 +180,39 @@ model repository is executed:
   `use_safetensors=True`, `trust_remote_code=False` and bfloat16, then enables
   model CPU offload on the slot's device and VAE tiling when the VAE has it.
   A CPU device is refused.
+- **Declared quantization.** A component whose `config.json` carries a
+  `quantization_config` names its `quant_method`. Before loading, the adapter
+  imports that method's backend module from one table: `sdnq` → `sdnq`,
+  `bitsandbytes` → `bitsandbytes`, `torchao` → `torchao`, `quanto` →
+  `optimum.quanto`, `modelopt` → `modelopt`, `auto-round` → `auto_round`,
+  `bfl` → `accelerate` (the methods diffusers implements). `gguf` (GGUF
+  components are not supported) and `nunchaku_lite` (diffusers downloads and
+  runs its kernels from the Hub) are not in the table. After the import, the
+  library that loads the component (`diffusers` or `transformers`) must
+  recognize the method in its quantizer registry (bitsandbytes by its
+  `_4bit`/`_8bit` key); transformers otherwise skips an unknown
+  `quantization_config` and loads the weights unquantized. Importing `sdnq`
+  is what registers SDNQ with transformers, so diffusers'
+  `DIFFUSERS_SDNQ_TRANSFORMERS` switch is not set. A method outside the table,
+  a backend that is not installed or fails to import, a library that does not
+  recognize the method, or a `quantization_config` without a `quant_method`
+  refuses the load naming the method and module, for example "This package
+  declares sdnq quantization; the Torch runtime lacks the sdnq package —
+  reinstall or repair it".
+- **Image-to-video sibling.** When the declared class's call takes no
+  `image`, the adapter looks through the classes the installed `diffusers`
+  exports for `DiffusionPipeline` subclasses whose `__init__` declares the
+  same components with the same types and whose call takes `image` and
+  `num_frames` (for `LTX2Pipeline`, `LTX2ImageToVideoPipeline`). Exactly one
+  match is constructed from the loaded pipeline's `components`, sharing every
+  module and reading nothing from disk, and arms model CPU offload once at
+  load; a match that cannot be constructed, does not share a module, cannot
+  be driven or cannot offload is dropped with a warning. `from_pipe` is not
+  used: it ends with a dtype cast (float32 by default) that diffusers refuses
+  for quantized models. No match, or several (ambiguous; logged, none
+  chosen), leaves the slot without image input. Requests with an image run
+  the sibling; text-only requests run the declared class. The pipeline about
+  to run re-arms its own offload hooks when the other one ran last.
 
 A refusal is `400 model_rejected` naming the failed declaration.
 
@@ -206,14 +239,16 @@ carries an additive `generation` object; other slots are unchanged:
 - `frame_multiple`: the VAE temporal compression factor
   (`vae_scale_factor_temporal` or `vae_temporal_compression_ratio`);
   `(frames - 1) % frame_multiple` must be `0`.
-- `accepts_image`: the pipeline's call takes `image`.
+- `accepts_image`: the declared pipeline's call takes `image`, or its
+  image-to-video sibling was built (see above).
 - `default_fps`: the default of a `frame_rate` or `fps` call parameter, else
   `null`. A model without one requires `fps` in every request.
 - `default_frames`, `default_width`, `default_height`: integer call defaults
   of `num_frames`, `width` and `height`, else `null`.
 
 A fact that cannot be derived refuses the load; none is guessed. Steps and
-guidance are the pipeline's own call defaults and are not request options.
+guidance default to the pipeline's own call defaults; a request may set them
+(below).
 
 ### Request
 
@@ -229,6 +264,8 @@ guidance are the pipeline's own call defaults and are not request options.
   "frames": 121,
   "fps": 24,
   "seed": 12345,
+  "steps": 8,
+  "guidance": 1.0,
   "output_dir": "<absolute staging directory>"
 }
 ```
@@ -241,7 +278,13 @@ bound) and only for a slot whose `accepts_image` is true. `fps` is an optional
 positive integer; when omitted the model's `default_fps` is used. The frame
 rate is passed to the pipeline's frame-rate parameter when it declares one.
 `seed` is optional, 0 through 4,294,967,295; when omitted a random 32-bit seed
-is chosen and reported. Unknown fields are rejected.
+is chosen and reported. `steps` (integer, 1 through 4,294,967,295) and
+`guidance` (finite number, at least 0) are optional and additive; omitted,
+the pipeline's own call defaults apply. They are passed as
+`num_inference_steps` and `guidance_scale`, and only to a pipeline whose call
+takes that parameter; otherwise the request is `invalid_request` naming the
+option. Progress `total_steps` is the pipeline's step count, which follows
+the requested `steps`. Unknown fields are rejected.
 
 `output_dir` must be an absolute path whose resolved location (symlinks
 followed) is a directory strictly inside the resolved `PUMAS_TORCH_OUTPUT_ROOT`
@@ -256,7 +299,7 @@ starts:
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid_request` | 400 | `output_dir`, `image`, dimensions not multiples of `dimension_multiple` (or odd), `frames` not `frame_multiple`k+1, an image for a model that takes none, or no `fps` for a model that declares none; the message names the rule and value |
+| `invalid_request` | 400 | `output_dir`, `image`, dimensions not multiples of `dimension_multiple` (or odd), `frames` not `frame_multiple`k+1, an image for a model that takes none, no `fps` for a model that declares none, or `steps`/`guidance` for a pipeline whose call lacks that parameter; the message names the rule and value |
 | `output_unavailable` | 503 | `PUMAS_TORCH_OUTPUT_ROOT` is unset or not a directory |
 | `encoder_unavailable` | 503 | The host `ffmpeg` is not on `PATH`, does not list its encoders, or has neither `libx264` nor `libvpx-vp9`; the message names what is missing |
 | `model_unavailable` | 503 | No ready slot for `model_id` |

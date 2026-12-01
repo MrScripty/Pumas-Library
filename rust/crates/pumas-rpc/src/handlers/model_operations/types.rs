@@ -347,6 +347,13 @@ pub enum OperationOptions {
         fps: Option<u32>,
         #[serde(default)]
         seed: Option<u32>,
+        /// Denoising steps; the pipeline's own default when omitted.
+        #[serde(default)]
+        steps: Option<u32>,
+        /// Classifier-free guidance scale, finite and non-negative; the
+        /// pipeline's own default when omitted.
+        #[serde(default)]
+        guidance: Option<f64>,
     },
     MeshGeneration {
         #[serde(default)]
@@ -841,6 +848,10 @@ pub enum OptionName {
     Frames,
     /// Playback frames per second of a generated clip.
     Fps,
+    /// Denoising steps of a generated clip.
+    Steps,
+    /// Guidance scale of a generated clip.
+    Guidance,
 }
 
 #[cfg(test)]

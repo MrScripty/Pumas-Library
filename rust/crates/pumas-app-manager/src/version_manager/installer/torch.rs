@@ -1271,7 +1271,10 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
             "protobuf",
         ],
     ),
-    ("image", &["torchvision", "diffusers", "accelerate", "peft"]),
+    (
+        "image",
+        &["torchvision", "diffusers", "accelerate", "peft", "sdnq"],
+    ),
     (
         "audio",
         &[

@@ -300,6 +300,13 @@ pub struct VideoGenerationRequest {
     pub fps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
+    /// Denoising steps; omitted, the pipeline's own default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Guidance scale, finite and non-negative; omitted, the pipeline's own
+    /// default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<f64>,
     /// A staging directory inside the sidecar's output root.
     pub output_dir: String,
 }
@@ -1823,8 +1830,24 @@ mod tests {
             frames: 49,
             fps: Some(16),
             seed: Some(7),
+            steps: None,
+            guidance: None,
             output_dir: "/staging/x".into(),
         }
+    }
+
+    #[test]
+    fn video_request_sends_sampling_options_only_when_requested() {
+        let omitted = serde_json::to_value(video_request()).unwrap();
+        assert!(omitted.get("steps").is_none() && omitted.get("guidance").is_none());
+        let requested = VideoGenerationRequest {
+            steps: Some(8),
+            guidance: Some(3.5),
+            ..video_request()
+        };
+        let value = serde_json::to_value(requested).unwrap();
+        assert_eq!(value["steps"], 8);
+        assert_eq!(value["guidance"], 3.5);
     }
 
     fn http_response(status: &str, content_type: &str, body: &str) -> &'static str {

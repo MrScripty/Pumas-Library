@@ -36,6 +36,8 @@ struct Prepared {
     frames: u32,
     fps: u32,
     seed: Option<u32>,
+    steps: Option<u32>,
+    guidance: Option<f64>,
 }
 
 /// Check a resolved request against the loaded pipeline's declarations.
@@ -49,6 +51,8 @@ fn prepare(
         frames,
         fps,
         seed,
+        steps,
+        guidance,
     } = request.options
     else {
         return Err(Rejection::invalid("video_generation options are required"));
@@ -116,6 +120,8 @@ fn prepare(
             frames,
             fps,
             seed,
+            steps,
+            guidance,
         },
         image,
     ))
@@ -301,6 +307,8 @@ pub(super) async fn dispatch_video(
         frames: prepared.frames,
         fps: Some(prepared.fps),
         seed: prepared.seed,
+        steps: prepared.steps,
+        guidance: prepared.guidance,
         output_dir: staging.to_string_lossy().into_owned(),
     };
     if request.stream {
@@ -489,6 +497,8 @@ mod tests {
                 frames,
                 fps,
                 seed: Some(1),
+                steps: Some(8),
+                guidance: Some(3.5),
             },
             stream: false,
         }
@@ -505,6 +515,9 @@ mod tests {
             (prepared.frames, prepared.fps, image.is_none()),
             (49, 24, true)
         );
+        // Sampling options pass through to the sidecar, which checks them
+        // against the pipeline's call.
+        assert_eq!((prepared.steps, prepared.guidance), (Some(8), Some(3.5)));
         // Frames must be 1 + k * 4; the model declares no rate here.
         let reason = |result: Result<_, Rejection>| result.map(|_| ()).unwrap_err().message;
         assert!(reason(prepare(

@@ -352,7 +352,7 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
 "vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
-"width","height","frames","fps"?,"seed"?}`, and `mesh_generation` options are
+"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and
 `offset` when accepted values are `offset + k * multiple_of`. See
@@ -362,10 +362,22 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 (`model_index.json` naming a diffusers pipeline that takes `num_frames`, with
 only diffusers and transformers components; no repository code runs). Its
 descriptor reports the loaded pipeline's declarations: `width` and `height`
-in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`
-and the 4,000-character prompt bound. A model with no declared frame rate
-needs `options.fps`. `input_modalities` includes `image` only when the
-pipeline takes a conditioning image. The sidecar encodes the clip with the
+in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`,
+`steps`, `guidance` and the 4,000-character prompt bound. A model with no
+declared frame rate needs `options.fps`. `steps` (at least 1) and `guidance`
+(finite, at least 0) are optional sampling settings the package does not
+declare; omitted, the pipeline's own call defaults apply, and their bounds
+state only that domain (maximum 4,294,967,295), not a model limit. A pipeline
+whose call takes no `num_inference_steps` or `guidance_scale` refuses the
+corresponding option with `invalid_request`. A component that declares a
+quantization method loads through that method's backend, which the Torch
+install provides (`sdnq` is part of the image package set); a package whose
+method or backend is unavailable is refused at load with the method named.
+`input_modalities` includes `image` only when the pipeline takes a
+conditioning image, either itself or through the one installed diffusers
+pipeline class with the same components whose call takes `image` and
+`num_frames` (for LTX-2, its image-to-video class); with no such class, or
+several, the model is text-only. The sidecar encodes the clip with the
 host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
 `media_type` says which); without it the request is refused with
 `capability_unavailable` and the reason. `stream: true` sends `started`,

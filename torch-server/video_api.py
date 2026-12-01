@@ -1,8 +1,8 @@
 """Private video generation operation for the Pumas gateway.
 
 Mounted under ``/api`` beside the image and audio operations. The request
-names the loaded ``model_id``, the clip's size, frame count and optional frame
-rate, and a staging directory Pumas created inside ``PUMAS_TORCH_OUTPUT_ROOT``.
+names the loaded ``model_id``, the clip's size, frame count, optional frame
+rate, steps and guidance, and a staging directory Pumas created inside ``PUMAS_TORCH_OUTPUT_ROOT``.
 The sidecar writes one encoded clip there and streams NDJSON: one ``progress``
 line per denoising step, then exactly one terminal ``result`` or ``error`` line.
 
@@ -81,6 +81,10 @@ class VideoRequest(BaseModel):
     frames: int = Field(gt=0)
     fps: int | None = Field(default=None, gt=0)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
+    # Sampling settings the package does not declare; omitted, the pipeline's
+    # own call defaults apply. No model-specific upper bound is invented.
+    steps: int | None = Field(default=None, ge=1, le=4294967295)
+    guidance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     output_dir: str = Field(min_length=1, max_length=OUTPUT_DIR_MAX_LENGTH)
 
     @field_validator("prompt", "model_id")
@@ -227,6 +231,8 @@ class VideoOperation:
                 progress,
                 self.encoder,
                 self.output_dir,
+                steps=payload.steps,
+                guidance=payload.guidance,
             )
         )
         self.task = asyncio.create_task(self._own(worker, lease, started, clock))
@@ -363,7 +369,13 @@ async def generate_video(payload: VideoRequest, request: Request):
 
     try:
         fps = adapter.check(
-            payload.width, payload.height, payload.frames, payload.fps, image is not None
+            payload.width,
+            payload.height,
+            payload.frames,
+            payload.fps,
+            image is not None,
+            payload.steps,
+            payload.guidance,
         )
         operation = VideoOperation(adapter, payload, image, fps, encoder, output_dir)
         operation.start(lease)

@@ -1241,7 +1241,9 @@ fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
 }
 /// Bounds a loaded video pipeline declares: sizes in its dimension multiple,
 /// frame counts of `1 + k * frame_multiple`, and the prompt bound the
-/// adapter enforces. Without a ready slot there are no bounds to report.
+/// adapter enforces. `steps` and `guidance` have no model limit Pumas could
+/// know, only their domain (at least one step; finite, non-negative
+/// guidance). Without a ready slot there are no bounds to report.
 fn video_generation_bounds(
     facts: Option<&pumas_app_manager::torch_client::VideoGenerationFacts>,
 ) -> Vec<OptionBound> {
@@ -1267,6 +1269,8 @@ fn video_generation_bounds(
         },
         bound(OptionName::Fps, 1., f64::from(u32::MAX)),
         bound(OptionName::Seed, 0., f64::from(u32::MAX)),
+        bound(OptionName::Steps, 1., f64::from(u32::MAX)),
+        bound(OptionName::Guidance, 0., f64::from(u32::MAX)),
         bound(OptionName::InputCharacters, 1., 4000.),
     ]
 }

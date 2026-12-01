@@ -79,6 +79,7 @@ FACTS = GenerationFacts(
     default_height=480,
     default_steps=3,
     fps_parameter=None,
+    sampling_parameters=frozenset({"num_inference_steps"}),
 )
 ENCODER = VideoEncoder("ffmpeg", (), "mp4", "video/mp4", "video.mp4")
 
@@ -90,11 +91,13 @@ class FakeAdapter:
     def __init__(self, generate):
         self.generate = generate
 
-    def check(self, width, height, frames, fps, has_image):
-        return check_request(self.facts, width, height, frames, fps, has_image)
+    def check(self, width, height, frames, fps, has_image, steps=None, guidance=None):
+        return check_request(self.facts, width, height, frames, fps, has_image, steps, guidance)
 
 
-def three_steps(prompt, image, width, height, frames, fps, seed, cancel, progress, encoder, out):
+def three_steps(
+    prompt, image, width, height, frames, fps, seed, cancel, progress, encoder, out, **_options
+):
     for step in range(1, 4):
         progress(step, 3)
     (out / encoder.file_name).write_bytes(b"clip")
@@ -159,10 +162,30 @@ class RequestClosureTests(unittest.TestCase):
         )
         self.assertEqual((payload.fps, payload.image.encoding), (16, "png"))
         self.assertIsNone(VideoRequest(**body(output_dir="/tmp/x", seed=None)).seed)
+        sampled = VideoRequest(**body(output_dir="/tmp/x", steps=8, guidance=3.5))
+        self.assertEqual((sampled.steps, sampled.guidance), (8, 3.5))
+        self.assertEqual(VideoRequest(**body(output_dir="/tmp/x", guidance=0)).guidance, 0.0)
+        omitted = VideoRequest(**body(output_dir="/tmp/x"))
+        self.assertEqual((omitted.steps, omitted.guidance), (None, None))
+
+    def test_steps_and_guidance_are_bounded_and_finite(self):
+        cases = {
+            "zero steps": body(output_dir="/x", steps=0),
+            "steps above 32 bits": body(output_dir="/x", steps=2**32),
+            "string steps": body(output_dir="/x", steps="8"),
+            "fractional steps": body(output_dir="/x", steps=8.5),
+            "negative guidance": body(output_dir="/x", guidance=-0.5),
+            "nan guidance": body(output_dir="/x", guidance=float("nan")),
+            "infinite guidance": body(output_dir="/x", guidance=float("inf")),
+            "string guidance": body(output_dir="/x", guidance="3"),
+        }
+        for name, values in cases.items():
+            with self.subTest(name), self.assertRaises(ValidationError):
+                VideoRequest(**values)
 
     def test_closed_strict_fields_are_refused(self):
         cases = {
-            "unknown field": body(output_dir="/x", steps=4),
+            "unknown field": body(output_dir="/x", cfg=4),
             "blank prompt": body(output_dir="/x", prompt="   "),
             "long prompt": body(output_dir="/x", prompt="x" * 4001),
             "seed above 32 bits": body(output_dir="/x", seed=2**32),
@@ -316,6 +339,8 @@ class PreStartRefusalTests(unittest.TestCase):
                 (text, body(**ok), ENCODER, (400, "unsupported_model")),
                 (video, body(**ok, width=60), ENCODER, (400, "invalid_request")),
                 (video, body(**ok, frames=6), ENCODER, (400, "invalid_request")),
+                # The fake pipeline takes num_inference_steps but no guidance_scale.
+                (video, body(**ok, guidance=3.0), ENCODER, (400, "invalid_request")),
                 (
                     video,
                     body(**ok),
@@ -354,7 +379,7 @@ class PreStartRefusalTests(unittest.TestCase):
 
 
 class StreamTests(unittest.TestCase):
-    def stream(self, generate, disconnected=lambda: False):
+    def stream(self, generate, disconnected=lambda: False, **options):
         manager = manager_with(FakeAdapter(generate))
 
         async def exercise(payload):
@@ -365,11 +390,22 @@ class StreamTests(unittest.TestCase):
             return response, events
 
         with Staging() as staging:
-            payload = VideoRequest(**body(output_dir=str(staging.staging)))
+            payload = VideoRequest(**body(output_dir=str(staging.staging), **options))
             response, events = _run_with_test_executor(exercise(payload))
             files = sorted(path.name for path in staging.staging.iterdir())
         self.assertFalse(manager._get_device_lock("cpu").locked())
         return response, events, files
+
+    def test_requested_steps_reach_the_adapter_and_omitted_options_stay_unset(self):
+        seen = []
+
+        def record(*args, **options):
+            seen.append(options)
+            return three_steps(*args)
+
+        self.stream(record, steps=8)
+        self.stream(record)
+        self.assertEqual(seen, [{"steps": 8, "guidance": None}, {"steps": None, "guidance": None}])
 
     def test_progress_then_exactly_one_result(self):
         response, events, files = self.stream(three_steps)
@@ -402,7 +438,7 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(files, ["video.mp4"])
 
     def test_failure_after_start_is_the_terminal_error_line(self):
-        def fails(*args):
+        def fails(*args, **_options):
             args[8](1, 3)
             raise RuntimeError("/private/path exploded")
 
@@ -422,7 +458,7 @@ class StreamTests(unittest.TestCase):
     def test_out_of_memory_after_start_is_typed(self):
         oom = type("OutOfMemoryError", (RuntimeError,), {})
 
-        def fails(*_args):
+        def fails(*_args, **_options):
             raise oom("CUDA out of memory")
 
         with (
@@ -439,7 +475,18 @@ class StreamTests(unittest.TestCase):
         manager = manager_with(FakeAdapter(None))
 
         def blocked(
-            prompt, image, width, height, frames, fps, seed, cancel, progress, encoder, out
+            prompt,
+            image,
+            width,
+            height,
+            frames,
+            fps,
+            seed,
+            cancel,
+            progress,
+            encoder,
+            out,
+            **_options,
         ):
             progress(1, 3)
             first_step.set()
@@ -480,7 +527,7 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(files, [])
 
     def test_worker_cancellation_is_reported_as_cancelled(self):
-        def cancelled(*_args):
+        def cancelled(*_args, **_options):
             raise GenerationCancelled("Generation cancelled")
 
         _response, events, _files = self.stream(cancelled)

@@ -13,6 +13,16 @@ installed ``diffusers`` or ``transformers`` package exports, and the pipeline
 must be a ``DiffusionPipeline`` that generates frames (its call takes
 ``num_frames``). Weights are read from safetensors only, from local files only.
 
+Declared quantization is honoured: a component ``config.json`` whose
+``quantization_config`` names a ``quant_method`` gets that method's backend
+imported before loading, and the library that loads the component must then
+recognize the method, so no component silently loads unquantized.
+
+Image conditioning uses the declared pipeline's own call when it takes
+``image``; otherwise the one diffusers pipeline class with the same components
+whose call takes ``image`` and ``num_frames`` (for example LTX-2's
+image-to-video class), built from the already loaded components.
+
 Frames are encoded by the host's ``ffmpeg`` executable, a host-owned tool that
 Pumas never installs: H.264 MP4 when it has ``libx264``, VP9 WebM otherwise.
 """
@@ -29,7 +39,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -58,6 +68,26 @@ REQUIRED_CALL_PARAMETERS = (
     "output_type",
     "callback_on_step_end",
 )
+# Request options the package does not declare, and the call parameter each
+# drives. Omitted, the pipeline's own call default applies.
+SAMPLING_OPTIONS = {"steps": "num_inference_steps", "guidance": "guidance_scale"}
+# A declared ``quant_method`` and the module its backend must import as before
+# the package loads, for the methods the installed diffusers implements.
+# Importing ``sdnq`` is also what registers SDNQ with transformers; diffusers'
+# ``DIFFUSERS_SDNQ_TRANSFORMERS`` switch only performs that import and is read
+# once when diffusers is first imported, so it is not set here.
+# Deliberately absent, so refused: ``gguf`` (GGUF components are not supported,
+# ADR 0010) and ``nunchaku_lite`` (diffusers downloads and runs its kernels
+# from the Hugging Face Hub).
+QUANTIZATION_BACKENDS = {
+    "sdnq": "sdnq",
+    "bitsandbytes": "bitsandbytes",
+    "torchao": "torchao",
+    "quanto": "optimum.quanto",
+    "modelopt": "modelopt",
+    "auto-round": "auto_round",
+    "bfl": "accelerate",
+}
 # Liveness bound on the host encoder listing, which answers immediately.
 ENCODER_PROBE_SECONDS = 60
 
@@ -180,6 +210,194 @@ def require_safetensors_components(model_dir: Path, index: dict) -> None:
             )
 
 
+# --- Declared quantization ------------------------------------------------
+
+
+def _registry_key(quantization: dict) -> str:
+    """The key diffusers and transformers look a quantization config up by."""
+    if quantization.get("load_in_4bit"):
+        return "bitsandbytes_4bit"
+    if quantization.get("load_in_8bit"):
+        return "bitsandbytes_8bit"
+    return quantization["quant_method"]
+
+
+def declared_quantization(model_dir: Path, index: dict) -> dict[str, dict]:
+    """``quantization_config`` of each component whose ``config.json`` declares one."""
+    declared = {}
+    for name in components(index):
+        path = model_dir / name / "config.json"
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            raise ModelLoadRefusal(f"Component {name}'s config.json is unreadable") from None
+        quantization = config.get("quantization_config") if isinstance(config, dict) else None
+        if quantization is None:
+            continue
+        method = quantization.get("quant_method") if isinstance(quantization, dict) else None
+        if not isinstance(method, str) or not method:
+            raise ModelLoadRefusal(
+                f"Component {name} declares a quantization_config without a quant_method"
+            )
+        declared[name] = quantization
+    return declared
+
+
+def prepare_declared_quantization(model_dir: Path, index: dict) -> list[str]:
+    """Import every declared quantization backend, or refuse naming what is missing.
+
+    After the import, the library that loads each quantized component must
+    recognize its method: transformers otherwise skips an unknown
+    ``quantization_config`` with a warning and loads the weights as if they
+    were not quantized. Returns the methods prepared.
+    """
+    declared = declared_quantization(model_dir, index)
+    for method in sorted({config["quant_method"] for config in declared.values()}):
+        module = QUANTIZATION_BACKENDS.get(method)
+        if module is None:
+            raise ModelLoadRefusal(
+                f"This package declares {method} quantization, which the Torch runtime does "
+                f"not load (supported: {', '.join(sorted(QUANTIZATION_BACKENDS))})"
+            )
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            raise ModelLoadRefusal(
+                f"This package declares {method} quantization; the Torch runtime lacks the "
+                f"{module} package — reinstall or repair it"
+            ) from None
+        except Exception:
+            logger.warning("Importing quantization backend %s failed", module, exc_info=True)
+            raise ModelLoadRefusal(
+                f"This package declares {method} quantization; the Torch runtime's {module} "
+                "package failed to import — reinstall or repair it"
+            ) from None
+    for name, config in sorted(declared.items()):
+        library = index[name][0]
+        try:
+            registry = importlib.import_module(f"{library}.quantizers.auto")
+            known = registry.AUTO_QUANTIZATION_CONFIG_MAPPING
+        except (ImportError, AttributeError):
+            known = {}
+        if _registry_key(config) not in known:
+            raise ModelLoadRefusal(
+                f"Component {name} declares {config['quant_method']} quantization, which the "
+                f"installed {library} does not recognize; it would load the weights unquantized"
+            )
+    return sorted({config["quant_method"] for config in declared.values()})
+
+
+# --- Image-to-video sibling -----------------------------------------------
+
+
+def _component_parameters(cls: type) -> dict[str, Any] | None:
+    """Each ``__init__`` component name and the type it is declared as.
+
+    Names alone do not identify a family: CogVideoX and LTX pipelines both take
+    ``scheduler, vae, text_encoder, tokenizer, transformer``. The declared
+    component types do.
+    """
+    try:
+        parameters = inspect.signature(cls.__init__).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    return {
+        parameter.name: parameter.annotation
+        for parameter in parameters
+        if parameter.name != "self"
+        and parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+    }
+
+
+def _call_parameter_names(cls: type) -> frozenset[str]:
+    try:
+        return frozenset(inspect.signature(cls.__call__).parameters)
+    except (TypeError, ValueError):
+        return frozenset()
+
+
+def find_image_sibling(pipeline_class: type) -> type | None:
+    """The one exported pipeline with the same components that takes ``image``.
+
+    A pipeline class whose own call takes ``image`` needs no sibling. Several
+    candidates are ambiguous and none is chosen; the slot then takes no image.
+    """
+    if "image" in _call_parameter_names(pipeline_class):
+        return None
+    diffusers = _import_library("diffusers")
+    base = diffusers.DiffusionPipeline
+    wanted = _component_parameters(pipeline_class)
+    if not wanted:
+        return None
+    matches: dict[int, type] = {}
+    for name in dir(diffusers):
+        if name.startswith("_"):
+            continue
+        try:
+            candidate = getattr(diffusers, name)
+        except Exception:
+            # An export whose optional dependency is absent cannot be a sibling.
+            continue
+        if (
+            not isinstance(candidate, type)
+            or candidate is pipeline_class
+            or not issubclass(candidate, base)
+            or _component_parameters(candidate) != wanted
+            or not {"image", "num_frames"} <= _call_parameter_names(candidate)
+        ):
+            continue
+        matches[id(candidate)] = candidate
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if matches:
+        logger.warning(
+            "%s has several image-to-video siblings (%s); image input stays unavailable",
+            pipeline_class.__name__,
+            ", ".join(sorted(cls.__name__ for cls in matches.values())),
+        )
+    return None
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (bool, int, float, str))
+
+
+def build_image_sibling(sibling_class: type, pipeline: Any) -> Any | None:
+    """Build the sibling from the loaded pipeline's components, sharing every module.
+
+    This is ``DiffusionPipeline.from_pipe`` without its final ``.to(dtype)``:
+    that cast defaults to float32, and diffusers refuses any dtype cast of a
+    quantized model, so ``from_pipe`` fails for exactly the quantized packages
+    this adapter serves. Constructing the class from ``pipeline.components``
+    shares the loaded modules and reads nothing from disk.
+    """
+    loaded = pipeline.components
+    try:
+        sibling = sibling_class(**loaded)
+    except Exception:
+        logger.warning(
+            "Building %s from the loaded components failed; image input stays unavailable",
+            sibling_class.__name__,
+            exc_info=True,
+        )
+        return None
+    unshared = [
+        name
+        for name, value in loaded.items()
+        if not _is_scalar(value) and getattr(sibling, name, None) is not value
+    ]
+    if unshared:
+        logger.warning(
+            "%s did not share components %s; image input stays unavailable",
+            sibling_class.__name__,
+            ", ".join(sorted(unshared)),
+        )
+        return None
+    return sibling
+
+
 # --- Generation facts -----------------------------------------------------
 
 
@@ -194,6 +412,8 @@ class GenerationFacts:
     default_height: int | None
     default_steps: int
     fps_parameter: str | None
+    # Call parameters of SAMPLING_OPTIONS this pipeline takes.
+    sampling_parameters: frozenset[str]
     memory_policy: str = MEMORY_POLICY
 
     def to_dict(self) -> dict:
@@ -290,6 +510,9 @@ def derive_generation_facts(pipeline: Any) -> GenerationFacts:
         default_height=_int_default(parameters["height"]),
         default_steps=steps,
         fps_parameter=fps_parameter,
+        sampling_parameters=frozenset(
+            param for param in SAMPLING_OPTIONS.values() if param in parameters
+        ),
     )
 
 
@@ -300,8 +523,17 @@ def check_request(
     frames: int,
     fps: int | None,
     has_image: bool,
+    steps: int | None = None,
+    guidance: float | None = None,
 ) -> int | float:
     """Return the frame rate to encode at, or refuse the request with its reason."""
+    for option, value in (("steps", steps), ("guidance", guidance)):
+        parameter = SAMPLING_OPTIONS[option]
+        if value is not None and parameter not in facts.sampling_parameters:
+            raise VideoRefusal(
+                "invalid_request",
+                f"This model's pipeline takes no {parameter}; omit options.{option}",
+            )
     multiple = facts.dimension_multiple
     if width % multiple or height % multiple:
         raise VideoRefusal(
@@ -528,17 +760,50 @@ class VideoOutput:
 
 
 class VideoPipelineAdapter:
-    """One loaded video pipeline with the generation facts it declares."""
+    """One loaded video package: its declared pipeline and, when it has one, the
+    image-to-video sibling sharing the same modules.
+
+    ``facts`` are the slot's reported facts: the declared pipeline's, with
+    ``accepts_image`` true when either pipeline takes an image. A request with
+    an image runs the image pipeline; a text-only request the declared one.
+    Model CPU offload hooks live on the shared modules, so the pipeline about
+    to run installs its own hooks first when the other one ran last; each
+    pipeline's ``maybe_free_model_hooks`` then re-arms its own after a call.
+    """
 
     memory_policy = MEMORY_POLICY
 
-    def __init__(self, pipeline: Any, facts: GenerationFacts, device: Any):
+    def __init__(
+        self,
+        pipeline: Any,
+        facts: GenerationFacts,
+        device: Any,
+        image_pipeline: Any = None,
+        image_facts: GenerationFacts | None = None,
+    ):
         self.pipeline = pipeline
-        self.facts = facts
         self.device = device
+        self._text = (pipeline, facts)
+        if image_pipeline is None and facts.accepts_image:
+            image_pipeline, image_facts = pipeline, facts
+        self._image = (image_pipeline, image_facts) if image_pipeline is not None else None
+        self.facts = replace(facts, accepts_image=self._image is not None)
+        # The pipeline whose offload hooks are installed on the shared modules.
+        self._offloaded = pipeline
 
-    def check(self, width, height, frames, fps, has_image):
-        return check_request(self.facts, width, height, frames, fps, has_image)
+    def _variant(self, has_image: bool) -> tuple[Any, GenerationFacts]:
+        if has_image and self._image is not None:
+            return self._image
+        return self._text
+
+    def check(self, width, height, frames, fps, has_image, steps=None, guidance=None):
+        facts = self._variant(has_image)[1]
+        return check_request(facts, width, height, frames, fps, has_image, steps, guidance)
+
+    def _arm_offload(self, pipeline: Any) -> None:
+        if self._offloaded is not pipeline:
+            pipeline.enable_model_cpu_offload(device=self.device)
+            self._offloaded = pipeline
 
     def generate(
         self,
@@ -553,17 +818,21 @@ class VideoPipelineAdapter:
         progress: Callable[[int, int], None],
         encoder: VideoEncoder,
         output_dir: Path,
+        *,
+        steps: int | None = None,
+        guidance: float | None = None,
     ) -> VideoOutput:
-        """Denoise with the pipeline's own step and guidance defaults, then encode."""
+        """Denoise with the requested, else the pipeline's own, steps and guidance; encode."""
         import torch
 
-        check_request(self.facts, width, height, frames, fps, image is not None)
-        default_steps = self.facts.default_steps
+        pipeline, facts = self._variant(image is not None)
+        check_request(facts, width, height, frames, fps, image is not None, steps, guidance)
+        planned_steps = steps if steps is not None else facts.default_steps
 
-        def on_step_end(pipeline, step, _timestep, callback_kwargs):
+        def on_step_end(running, step, _timestep, callback_kwargs):
             if cancel.is_set():
                 raise GenerationCancelled("Generation cancelled")
-            total = _positive_int(getattr(pipeline, "num_timesteps", None)) or default_steps
+            total = _positive_int(getattr(running, "num_timesteps", None)) or planned_steps
             progress(step + 1, total)
             return callback_kwargs
 
@@ -580,14 +849,21 @@ class VideoPipelineAdapter:
         }
         if image is not None:
             arguments["image"] = image
-        if self.facts.fps_parameter is not None:
-            arguments[self.facts.fps_parameter] = fps
+        if facts.fps_parameter is not None:
+            arguments[facts.fps_parameter] = fps
+        if steps is not None:
+            arguments[SAMPLING_OPTIONS["steps"]] = steps
+        if guidance is not None:
+            arguments[SAMPLING_OPTIONS["guidance"]] = guidance
+        self._arm_offload(pipeline)
         failure = None
         try:
             with torch.inference_mode():
-                output = self.pipeline(**arguments)
+                output = pipeline(**arguments)
             if cancel.is_set():
                 raise GenerationCancelled("Generation cancelled")
+            # Pipelines that also generate audio (LTX-2) return it beside
+            # ``frames``; only the frames are kept.
             video = to_uint8_frames(output.frames, frames, height, width)
         except BaseException as error:
             failure = error
@@ -597,9 +873,28 @@ class VideoPipelineAdapter:
             try:
                 finish_device_work(self.device, failure)
             finally:
-                self.pipeline.maybe_free_model_hooks()
+                pipeline.maybe_free_model_hooks()
         path = encode_frames(encoder, video, fps, output_dir, cancel)
         return VideoOutput(file=path.name, media_type=encoder.media_type)
+
+
+def _image_variant(pipeline_class: type, pipeline: Any) -> tuple[Any, GenerationFacts | None]:
+    """The image-to-video sibling and its facts, or ``(None, None)``."""
+    sibling_class = find_image_sibling(pipeline_class)
+    if sibling_class is None:
+        return None, None
+    sibling = build_image_sibling(sibling_class, pipeline)
+    if sibling is None:
+        return None, None
+    try:
+        return sibling, derive_generation_facts(sibling)
+    except ModelLoadRefusal as refusal:
+        logger.warning(
+            "%s cannot be driven (%s); image input stays unavailable",
+            sibling_class.__name__,
+            refusal,
+        )
+        return None, None
 
 
 def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
@@ -611,6 +906,7 @@ def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
     index = read_pipeline_index(model_dir)
     pipeline_class = validate_video_index(index)
     require_safetensors_components(model_dir, index)
+    prepare_declared_quantization(model_dir, index)
     import torch
 
     pipeline = pipeline_class.from_pretrained(
@@ -621,8 +917,22 @@ def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
         trust_remote_code=False,
     )
     facts = derive_generation_facts(pipeline)
+    # Built before offload, from modules that carry no hooks yet. The sibling
+    # arms offload once here, so a sibling that cannot offload is dropped at
+    # load; the declared pipeline then installs the hooks the slot starts with.
+    image_pipeline, image_facts = _image_variant(pipeline_class, pipeline)
+    if image_pipeline is not None:
+        try:
+            image_pipeline.enable_model_cpu_offload(device=device)
+        except Exception:
+            logger.warning(
+                "%s cannot use model CPU offload; image input stays unavailable",
+                type(image_pipeline).__name__,
+                exc_info=True,
+            )
+            image_pipeline, image_facts = None, None
     pipeline.enable_model_cpu_offload(device=device)
     vae = getattr(pipeline, "vae", None)
     if callable(getattr(vae, "enable_tiling", None)):
         vae.enable_tiling()
-    return VideoPipelineAdapter(pipeline, facts, device)
+    return VideoPipelineAdapter(pipeline, facts, device, image_pipeline, image_facts)

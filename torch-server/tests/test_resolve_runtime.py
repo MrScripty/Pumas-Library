@@ -2063,6 +2063,7 @@ class ResolverTests(unittest.TestCase):
             "torchvision",
             "accelerate",
             "peft",
+            "sdnq",
             "librosa",
             "soundfile",
             "soxr",

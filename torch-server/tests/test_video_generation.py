@@ -189,6 +189,252 @@ class SafetensorsComponentTests(unittest.TestCase):
                 require_safetensors_components(root, wan_index())
 
 
+def quantization_registries(diffusers=("sdnq", "bitsandbytes_4bit"), transformers=("sdnq",)):
+    """Fake ``<library>.quantizers.auto`` modules with the methods each recognizes."""
+    modules = {}
+    for library, methods in (("diffusers", diffusers), ("transformers", transformers)):
+        registry = types.ModuleType(f"{library}.quantizers.auto")
+        registry.AUTO_QUANTIZATION_CONFIG_MAPPING = dict.fromkeys(methods, object)
+        modules[registry.__name__] = registry
+    return modules
+
+
+class DeclaredQuantizationTests(unittest.TestCase):
+    """An LTX-2.3 SDNQ-like package: a quantized diffusers transformer and
+    transformers text encoder beside unquantized components."""
+
+    def package(self, root: Path, transformer=None, text_encoder=None):
+        for name in ("scheduler", "text_encoder", "tokenizer", "transformer", "vae"):
+            (root / name).mkdir()
+        for name, quantization in (("transformer", transformer), ("text_encoder", text_encoder)):
+            config = {"hidden_size": 8}
+            if quantization is not None:
+                config["quantization_config"] = quantization
+            (root / name / "config.json").write_text(json.dumps(config))
+        (root / "vae" / "config.json").write_text(json.dumps({"latent_channels": 4}))
+
+    def prepare(self, root, modules):
+        imported = []
+        real_import = video_generation.importlib.import_module
+
+        def recording_import(name):
+            imported.append(name)
+            return real_import(name)
+
+        with (
+            patch.dict(sys.modules, modules),
+            patch.object(video_generation.importlib, "import_module", recording_import),
+        ):
+            methods = video_generation.prepare_declared_quantization(root, wan_index())
+        return methods, imported
+
+    def refusal(self, root, modules):
+        with self.assertRaises(ModelLoadRefusal) as refused:
+            self.prepare(root, modules)
+        return str(refused.exception)
+
+    def test_declared_backend_is_imported_and_recognized_by_each_loading_library(self):
+        sdnq = {"quant_method": "sdnq", "weights_dtype": "int4"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.package(root, transformer=sdnq, text_encoder=sdnq)
+            modules = {"sdnq": types.ModuleType("sdnq"), **quantization_registries()}
+            environment = dict(video_generation.os.environ)
+            methods, imported = self.prepare(root, modules)
+        self.assertEqual(methods, ["sdnq"])
+        # The backend first (registering SDNQ with transformers), then the
+        # registry of each quantized component's library, by component name.
+        self.assertEqual(
+            imported, ["sdnq", "transformers.quantizers.auto", "diffusers.quantizers.auto"]
+        )
+        # The import does what DIFFUSERS_SDNQ_TRANSFORMERS would; no switch is set.
+        self.assertEqual(dict(video_generation.os.environ), environment)
+
+    def test_backend_the_runtime_lacks_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.package(root, transformer={"quant_method": "sdnq"})
+            reason = self.refusal(root, {"sdnq": None, **quantization_registries()})
+        self.assertIn("declares sdnq quantization", reason)
+        self.assertIn("lacks the sdnq package", reason)
+        self.assertIn("reinstall or repair", reason)
+
+    def test_methods_outside_the_table_are_refused(self):
+        for method in ("gguf", "nunchaku_lite", "repo-custom"):
+            with self.subTest(method), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.package(root, transformer={"quant_method": method})
+                reason = self.refusal(root, quantization_registries())
+                self.assertIn(f"declares {method} quantization", reason)
+                self.assertIn("sdnq", reason)
+
+    def test_library_that_would_skip_the_quantization_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.package(root, text_encoder={"quant_method": "sdnq"})
+            modules = {"sdnq": types.ModuleType("sdnq"), **quantization_registries(transformers=())}
+            reason = self.refusal(root, modules)
+        self.assertIn("text_encoder", reason)
+        self.assertIn("transformers does not recognize", reason)
+
+    def test_bitsandbytes_is_looked_up_by_its_bit_width(self):
+        bnb = {"quant_method": "bitsandbytes", "load_in_4bit": True}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.package(root, transformer=bnb)
+            modules = {"bitsandbytes": types.ModuleType("bitsandbytes")}
+            methods, _ = self.prepare(root, {**modules, **quantization_registries()})
+            self.assertEqual(methods, ["bitsandbytes"])
+            modules.update(quantization_registries(diffusers=("bitsandbytes_8bit",)))
+            self.assertIn("does not recognize", self.refusal(root, modules))
+
+    def test_unquantized_package_imports_nothing_and_malformed_configs_refuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.package(root)
+            self.assertEqual(self.prepare(root, {}), ([], []))
+            (root / "transformer" / "config.json").write_text(
+                json.dumps({"quantization_config": {"bits": 4}})
+            )
+            self.assertIn("without a quant_method", self.refusal(root, {}))
+            (root / "transformer" / "config.json").write_text("{")
+            self.assertIn("config.json is unreadable", self.refusal(root, {}))
+
+
+class FakeComponent:
+    pass
+
+
+def sibling_library(siblings=1, declared_takes_image=False):
+    """A diffusers stand-in exporting an LTX-2-like text-to-video pipeline, its
+    image-to-video siblings, and unrelated pipelines."""
+    diffusers = types.ModuleType("diffusers")
+
+    class DiffusionPipeline:
+        def __init__(self, **components):
+            for name, value in components.items():
+                setattr(self, name, value)
+
+        @property
+        def components(self):
+            return {name: getattr(self, name) for name in ("scheduler", "transformer", "vae")}
+
+    class Ltx(DiffusionPipeline):
+        def __init__(self, scheduler, transformer, vae):
+            super().__init__(scheduler=scheduler, transformer=transformer, vae=vae)
+
+        if declared_takes_image:
+
+            def __call__(self, prompt=None, image=None, num_frames=121):
+                raise AssertionError("not called")
+
+        else:
+
+            def __call__(self, prompt=None, num_frames=121):
+                raise AssertionError("not called")
+
+    exported = {"DiffusionPipeline": DiffusionPipeline, "LTX2Pipeline": Ltx}
+    for index in range(siblings):
+
+        class Sibling(Ltx):
+            def __call__(self, image=None, prompt=None, num_frames=121):
+                raise AssertionError("not called")
+
+            @classmethod
+            def from_pipe(cls, pipeline, **kwargs):
+                raise AssertionError("from_pipe casts dtype; quantized models refuse it")
+
+        Sibling.__name__ = f"LTX2ImageToVideoPipeline{index or ''}"
+        exported[Sibling.__name__] = Sibling
+
+    class ExtraComponent(DiffusionPipeline):
+        def __init__(self, scheduler, transformer, vae, image_encoder):
+            super().__init__()
+
+        def __call__(self, image=None, num_frames=81):
+            raise AssertionError("not called")
+
+    class ImageOnly(DiffusionPipeline):
+        def __init__(self, scheduler, transformer, vae):
+            super().__init__()
+
+        def __call__(self, image=None, prompt=None):
+            raise AssertionError("not called")
+
+    class OtherFamily(DiffusionPipeline):
+        # The same component names as Ltx, declared as another family's types.
+        def __init__(self, scheduler, transformer: FakeComponent, vae):
+            super().__init__()
+
+        def __call__(self, image=None, prompt=None, num_frames=49):
+            raise AssertionError("not called")
+
+    exported.update(
+        WanImageToVideoPipeline=ExtraComponent,
+        LTX2ImageEditPipeline=ImageOnly,
+        CogVideoXImageToVideoPipeline=OtherFamily,
+    )
+    for name, value in exported.items():
+        setattr(diffusers, name, value)
+    names = [*exported, "FlaxOnlyPipeline"]
+    diffusers.__dir__ = lambda: names
+
+    def missing(name):
+        # A lazily exported class whose optional dependency is absent.
+        raise ImportError(f"{name} needs jax")
+
+    diffusers.__getattr__ = missing
+    return diffusers
+
+
+class ImageSiblingTests(unittest.TestCase):
+    def find(self, diffusers):
+        with patch.dict(sys.modules, {"diffusers": diffusers}):
+            return video_generation.find_image_sibling(diffusers.LTX2Pipeline)
+
+    def test_the_one_sibling_with_the_same_components_is_found(self):
+        self.assertEqual(self.find(sibling_library()).__name__, "LTX2ImageToVideoPipeline")
+
+    def test_no_sibling_means_no_image(self):
+        self.assertIsNone(self.find(sibling_library(siblings=0)))
+
+    def test_several_siblings_are_ambiguous_and_none_is_chosen(self):
+        with self.assertLogs(video_generation.logger, "WARNING") as logged:
+            self.assertIsNone(self.find(sibling_library(siblings=2)))
+        self.assertIn("several image-to-video siblings", logged.output[0])
+
+    def test_a_declared_class_that_takes_an_image_needs_no_sibling(self):
+        self.assertIsNone(self.find(sibling_library(declared_takes_image=True)))
+
+    def test_sibling_is_built_from_the_loaded_modules_without_from_pipe(self):
+        diffusers = sibling_library()
+        loaded = diffusers.LTX2Pipeline(
+            scheduler=FakeComponent(), transformer=FakeComponent(), vae=FakeComponent()
+        )
+        sibling = video_generation.build_image_sibling(diffusers.LTX2ImageToVideoPipeline, loaded)
+        self.assertIsInstance(sibling, diffusers.LTX2ImageToVideoPipeline)
+        for name, module in loaded.components.items():
+            self.assertIs(getattr(sibling, name), module)
+
+    def test_a_sibling_that_copies_or_cannot_take_the_modules_is_not_used(self):
+        diffusers = sibling_library()
+        loaded = diffusers.LTX2Pipeline(
+            scheduler=FakeComponent(), transformer=FakeComponent(), vae=FakeComponent()
+        )
+
+        class Copying(diffusers.LTX2ImageToVideoPipeline):
+            def __init__(self, scheduler, transformer, vae):
+                super().__init__(scheduler=scheduler, transformer=FakeComponent(), vae=vae)
+
+        class Refusing(diffusers.LTX2ImageToVideoPipeline):
+            def __init__(self, scheduler, transformer, vae):
+                raise ValueError("wrong component type")
+
+        with self.assertLogs(video_generation.logger, "WARNING"):
+            self.assertIsNone(video_generation.build_image_sibling(Copying, loaded))
+            self.assertIsNone(video_generation.build_image_sibling(Refusing, loaded))
+
+
 class FakeWan:
     vae_scale_factor_spatial = 16
     vae_scale_factor_temporal = 4
@@ -228,6 +474,8 @@ class FactDerivationTests(unittest.TestCase):
         )
         self.assertEqual(facts.default_steps, 50)
         self.assertEqual(facts.fps_parameter, "frame_rate")
+        # FakeWan's call takes num_inference_steps but no guidance_scale.
+        self.assertEqual(facts.sampling_parameters, frozenset({"num_inference_steps"}))
 
     def test_compression_ratio_names_and_integer_patch_are_read(self):
         class FakeLtx:
@@ -286,6 +534,7 @@ def facts(**overrides):
         default_height=480,
         default_steps=3,
         fps_parameter=None,
+        sampling_parameters=frozenset({"num_inference_steps", "guidance_scale"}),
     )
     values.update(overrides)
     return GenerationFacts(**values)
@@ -315,6 +564,15 @@ class RequestRuleTests(unittest.TestCase):
     def test_frame_rate_resolves_from_request_then_declaration(self):
         self.assertEqual(check_request(facts(default_fps=24), 832, 480, 81, None, False), 24)
         self.assertEqual(check_request(facts(default_fps=24), 832, 480, 81, 16, False), 16)
+
+    def test_sampling_options_need_the_call_parameter_they_drive(self):
+        only_steps = dict(sampling_parameters=frozenset({"num_inference_steps"}))
+        message = self.refusal(832, 480, 81, 16, False, None, 4.0, **only_steps)
+        self.assertIn("guidance_scale", message)
+        self.assertIn("options.guidance", message)
+        message = self.refusal(832, 480, 81, 16, False, 8, None, sampling_parameters=frozenset())
+        self.assertIn("num_inference_steps", message)
+        self.assertEqual(check_request(facts(**only_steps), 832, 480, 81, 16, False, 8), 16)
 
 
 ENCODER_LISTING = """Encoders:
@@ -449,28 +707,37 @@ class AdapterGenerationTests(unittest.TestCase):
         stack.enter_context(patch.object(torch, "bfloat16", "bfloat16", create=True))
         self.addCleanup(stack.close)
 
-    def pipeline(self, steps=3, on_step=None):
+    def pipeline(self, steps=3, on_step=None, reports_timesteps=True, audio=False):
         test = self
 
         class Pipeline:
-            num_timesteps = steps
+            num_timesteps = steps if reports_timesteps else None
             freed = 0
+            armed = 0
 
             def __call__(self, **kwargs):
                 test.call = kwargs
-                for step in range(steps):
+                test.ran = self
+                for step in range(kwargs.get("num_inference_steps", steps)):
                     if on_step is not None:
                         on_step(step)
                     kwargs["callback_on_step_end"](self, step, 1000 - step, {})
                 count, height, width = kwargs["num_frames"], kwargs["height"], kwargs["width"]
-                return SimpleNamespace(frames=np.zeros((1, count, height, width, 3), np.float32))
+                frames = np.zeros((1, count, height, width, 3), np.float32)
+                if audio:
+                    # LTX-2 returns its generated audio beside the frames.
+                    return SimpleNamespace(frames=frames, audio=np.zeros((1, 2, 4800)))
+                return SimpleNamespace(frames=frames)
 
             def maybe_free_model_hooks(self):
                 type(self).freed += 1
 
+            def enable_model_cpu_offload(self, device=None):
+                type(self).armed += 1
+
         return Pipeline()
 
-    def generate(self, adapter, cancel, progress, fps=16):
+    def generate(self, adapter, cancel, progress, fps=16, image=None, **options):
         encoder = VideoEncoder("ffmpeg", (), "mp4", "video/mp4", "video.mp4")
 
         def encode(_encoder, frames, rate, output_dir, _cancel):
@@ -479,8 +746,80 @@ class AdapterGenerationTests(unittest.TestCase):
 
         with patch.object(video_generation, "encode_frames", encode):
             return adapter.generate(
-                "a fox", None, 64, 32, 5, fps, 7, cancel, progress, encoder, Path("/staging")
+                "a fox",
+                image,
+                64,
+                32,
+                5,
+                fps,
+                7,
+                cancel,
+                progress,
+                encoder,
+                Path("/staging"),
+                **options,
             )
+
+    def test_requested_steps_and_guidance_drive_the_call_and_progress(self):
+        pipeline = self.pipeline(steps=3, reports_timesteps=False)
+        adapter = video_generation.VideoPipelineAdapter(
+            pipeline, facts(), SimpleNamespace(type="cuda")
+        )
+        seen = []
+        self.generate(
+            adapter, threading.Event(), lambda *step: seen.append(step), steps=2, guidance=4.5
+        )
+        self.assertEqual((self.call["num_inference_steps"], self.call["guidance_scale"]), (2, 4.5))
+        # Without the pipeline's own count, progress totals the requested steps.
+        self.assertEqual(seen, [(1, 2), (2, 2)])
+
+    def test_guidance_for_a_pipeline_without_guidance_scale_is_refused(self):
+        pipeline = self.pipeline()
+        only_steps = facts(sampling_parameters=frozenset({"num_inference_steps"}))
+        adapter = video_generation.VideoPipelineAdapter(
+            pipeline, only_steps, SimpleNamespace(type="cuda")
+        )
+        with self.assertRaises(VideoRefusal) as refused:
+            self.generate(adapter, threading.Event(), lambda *_: None, guidance=3.0)
+        self.assertEqual(refused.exception.code, "invalid_request")
+        self.assertIn("guidance_scale", refused.exception.message)
+        self.assertFalse(hasattr(self, "call"))
+
+    def test_audio_beside_the_frames_is_ignored(self):
+        adapter = video_generation.VideoPipelineAdapter(
+            self.pipeline(audio=True), facts(), SimpleNamespace(type="cuda")
+        )
+        output = self.generate(adapter, threading.Event(), lambda *_: None)
+        self.assertEqual(self.encoded, ((5, 32, 64, 3), 16))
+        self.assertEqual(output.file, "video.mp4")
+
+    def test_image_requests_run_the_sibling_and_text_requests_the_declared_pipeline(self):
+        text, image = self.pipeline(), self.pipeline()
+        adapter = video_generation.VideoPipelineAdapter(
+            text, facts(), SimpleNamespace(type="cuda"), image, facts(accepts_image=True)
+        )
+        self.assertTrue(adapter.facts.accepts_image)
+        self.assertFalse(facts().accepts_image)
+        self.generate(adapter, threading.Event(), lambda *_: None, image="first frame")
+        self.assertIs(self.ran, image)
+        self.assertEqual(self.call["image"], "first frame")
+        # The sibling installed its own offload hooks before running.
+        self.assertEqual((type(image).armed, type(image).freed), (1, 1))
+        self.generate(adapter, threading.Event(), lambda *_: None)
+        self.assertIs(self.ran, text)
+        self.assertNotIn("image", self.call)
+        self.assertEqual((type(text).armed, type(text).freed), (1, 1))
+        # Consecutive requests on the same pipeline keep its hooks.
+        self.generate(adapter, threading.Event(), lambda *_: None)
+        self.assertEqual(type(text).armed, 1)
+
+    def test_without_a_sibling_an_image_is_refused(self):
+        adapter = video_generation.VideoPipelineAdapter(
+            self.pipeline(), facts(), SimpleNamespace(type="cuda")
+        )
+        self.assertFalse(adapter.facts.accepts_image)
+        with self.assertRaises(VideoRefusal):
+            self.generate(adapter, threading.Event(), lambda *_: None, image="first frame")
 
     def test_steps_report_progress_and_pipeline_defaults_are_kept(self):
         pipeline = self.pipeline()
@@ -533,6 +872,7 @@ class AdapterGenerationTests(unittest.TestCase):
             with (
                 patch.object(video_generation, "validate_video_index", return_value=WanPipeline),
                 patch.object(video_generation, "require_safetensors_components"),
+                patch.object(video_generation, "find_image_sibling", return_value=None),
             ):
                 adapter = load_video_pipeline(root, device)
         path, kwargs = calls["from_pretrained"]
@@ -549,6 +889,91 @@ class AdapterGenerationTests(unittest.TestCase):
         self.assertIs(calls["offload"], device)
         self.assertTrue(calls["tiling"])
         self.assertEqual(adapter.facts.dimension_multiple, 32)
+
+    def test_load_prepares_quantization_then_builds_the_sibling_from_loaded_modules(self):
+        order = []
+
+        class Ltx:
+            vae_spatial_compression_ratio = 32
+            vae_temporal_compression_ratio = 8
+
+            def __init__(self, transformer=None, vae=None):
+                self.transformer = transformer
+                self.vae = vae
+
+            @property
+            def components(self):
+                return {"transformer": self.transformer, "vae": self.vae}
+
+            @classmethod
+            def from_pretrained(cls, path, **kwargs):
+                order.append("from_pretrained")
+                transformer = SimpleNamespace(config={"patch_size": 1})
+                return cls(transformer, SimpleNamespace(enable_tiling=lambda: None))
+
+            def enable_model_cpu_offload(self, device=None):
+                order.append(f"{type(self).__name__} offload")
+
+            def __call__(
+                self,
+                prompt=None,
+                height=512,
+                width=768,
+                num_frames=None,
+                frame_rate=24.0,
+                num_inference_steps=30,
+                guidance_scale=3.0,
+                generator=None,
+                output_type="pil",
+                callback_on_step_end=None,
+            ):
+                raise AssertionError("not called")
+
+        class LtxImage(Ltx):
+            def __call__(
+                self,
+                image=None,
+                prompt=None,
+                height=512,
+                width=768,
+                num_frames=None,
+                frame_rate=24.0,
+                num_inference_steps=30,
+                guidance_scale=3.0,
+                generator=None,
+                output_type="pil",
+                callback_on_step_end=None,
+            ):
+                raise AssertionError("not called")
+
+        device = SimpleNamespace(type="cuda")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model_index.json").write_text(json.dumps(wan_index()))
+            with (
+                patch.object(video_generation, "validate_video_index", return_value=Ltx),
+                patch.object(video_generation, "require_safetensors_components"),
+                patch.object(
+                    video_generation,
+                    "prepare_declared_quantization",
+                    side_effect=lambda *_: order.append("quantization"),
+                ),
+                patch.object(video_generation, "find_image_sibling", return_value=LtxImage),
+            ):
+                adapter = load_video_pipeline(root, device)
+        # The sibling arms offload once at load; the declared pipeline's hooks stay.
+        self.assertEqual(
+            order, ["quantization", "from_pretrained", "LtxImage offload", "Ltx offload"]
+        )
+        self.assertTrue(adapter.facts.accepts_image)
+        self.assertEqual(
+            adapter.facts.sampling_parameters, frozenset(video_generation.SAMPLING_OPTIONS.values())
+        )
+        sibling, image_facts = adapter._image
+        self.assertIsInstance(sibling, LtxImage)
+        self.assertIs(sibling.transformer, adapter.pipeline.transformer)
+        self.assertIs(sibling.vae, adapter.pipeline.vae)
+        self.assertTrue(image_facts.accepts_image)
 
     def test_cpu_device_and_non_directory_are_refused(self):
         with self.assertRaisesRegex(ModelLoadRefusal, "needs a GPU"):

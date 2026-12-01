@@ -69,6 +69,11 @@
           "const": "rerank",
           "description": "Relevance of each document to a query, scored by a reranker\n(llama.cpp `/v1/rerank`).",
           "type": "string"
+        },
+        {
+          "const": "speech_generation",
+          "description": "Spoken audio for a text, from a model that declares speech output\n(llama.cpp `/tts`, or a Torch text-to-waveform model).",
+          "type": "string"
         }
       ]
     },
@@ -210,15 +215,29 @@
       ]
     },
     "OutputFormat": {
-      "enum": [
-        "text",
-        "embeddings_float32",
-        "png_base64",
-        "labels",
-        "decisions",
-        "relevance_scores"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "text",
+            "embeddings_float32",
+            "png_base64",
+            "labels",
+            "decisions",
+            "relevance_scores"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pcm_s16le",
+          "description": "The audio primitive with 16-bit signed little-endian samples.",
+          "type": "string"
+        },
+        {
+          "const": "pcm_f32le",
+          "description": "The audio primitive with 32-bit float little-endian samples.",
+          "type": "string"
+        }
+      ]
     },
     "SemanticTask": {
       "enum": [
@@ -231,7 +250,8 @@
         "image_to_text",
         "multimodal_embedding",
         "decision",
-        "rerank"
+        "rerank",
+        "text_to_speech"
       ],
       "type": "string"
     }
@@ -281,6 +301,13 @@
     },
     "streaming": {
       "type": "boolean"
+    },
+    "voices": {
+      "description": "Named voices the runtime offers for `speech_generation`, when it\nreports any; `options.voice` must be one of them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -98,6 +98,16 @@ class DescriptorFixtures(unittest.TestCase):
         self.assertEqual(self.decode(unavailable)["availability"]["reason"], "runtime_unavailable")
         self.assertEqual(self.decode(self.descriptor(capability="decision", semantic_task="decision"))["capability"],
                          "decision")
+        speech = self.decode(self.descriptor(
+            capability="speech_generation", semantic_task="text_to_speech",
+            input_formats=["text"], output_formats=["pcm_s16le", "pcm_f32le"],
+            input_modalities=["text"], output_modalities=["audio"], option_bounds=[],
+            voices=["female", "male"]))
+        self.assertEqual(speech["voices"], ["female", "male"])
+        selected = consumer.select_capability(
+            [json.loads(self.descriptor()), speech], build_info=self.BUILD_INFO,
+            contract_version=1, input_modality="text", output_modality="audio")
+        self.assertEqual(selected["capability"], "speech_generation")
 
     def test_closed_values_and_shapes_are_refused_with_a_reason(self):
         cases = {

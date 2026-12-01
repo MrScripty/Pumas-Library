@@ -89,7 +89,9 @@ class DescriptorFixtures(unittest.TestCase):
         self.assertIn("rerank", consumer._enum_values(schema, "Capability"))
         self.assertIn("messages_multimodal", consumer._enum_values(schema, "InputFormat"))
         self.assertEqual(consumer._enum_values(schema, "Modality"),
-                         ["text", "image", "audio", "video", "json", "vector"])
+                         ["text", "image", "audio", "video", "json", "vector", "mesh"])
+        self.assertIn("video_generation", consumer._enum_values(schema, "Capability"))
+        self.assertIn("image_to_3d", consumer._enum_values(schema, "SemanticTask"))
         self.assertIn("image_to_text", consumer._enum_values(schema, "SemanticTask"))
 
     def test_valid_descriptor_keeps_additional_fields(self):

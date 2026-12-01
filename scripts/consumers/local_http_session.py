@@ -21,7 +21,7 @@ import urllib.parse
 MAX_DESCRIPTION = 64 * 1024
 MAX_RPC = 1024 * 1024
 MAX_OPERATION = 32 * 1024 * 1024
-DESCRIPTOR_SCHEMA_SHA256 = "070f85949bff2451a0ca3f3a489548afff82f7d1e3a25ddc6036370aab6f3365"
+DESCRIPTOR_SCHEMA_SHA256 = "e9d5f313e02274acb660b5ed8a82dba55cbe21ac6acb9588b19aa1f8efa79525"
 
 # Concrete representations from the pinned producer contract, not model or
 # capability names. A pair describes formats to choose, never payload admission.

@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   whose runtime declares video input. Pumas checks the clip's container
   signature and leaves decoding and frame sampling to the runtime. A video
   part sent to a model without video input is refused, naming what the model
-  accepts. Discovery also lists the new `video_generation` and
+  accepts. llama.cpp serves video for GGUF vision models such as Qwen3-VL,
+  using the host's FFmpeg; when `ffmpeg` or `ffprobe` is missing, video is
+  reported unavailable with that reason. Discovery also lists the new `video_generation` and
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).

@@ -1112,6 +1112,16 @@ fn valid_video(field: &str, encoding: VideoEncoding, data: &str) -> Result<(), R
             "{field}.data_base64 must be nonempty standard padded base64"
         )));
     }
+    // The final quantum must decode canonically (no stray padding bits); the
+    // rest is the alphabet checked above. The clip is forwarded unchanged.
+    if base64::engine::general_purpose::STANDARD
+        .decode(&data[data.len() - 4..])
+        .is_err()
+    {
+        return Err(Rejection::invalid(format!(
+            "{field}.data_base64 must be canonical standard padded base64"
+        )));
+    }
     // The first 16 encoded bytes decode to the 12 bytes either signature needs.
     let head = base64::engine::general_purpose::STANDARD
         .decode(&data[..data.len().min(16)])

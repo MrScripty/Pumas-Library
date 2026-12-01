@@ -154,6 +154,14 @@ def _descriptor_value(value, schema):
             except OverflowError:
                 finite = False
             _require(finite, "descriptor bound cannot be represented as finite f64")
+        if bound.get("multiple_of") is not None:
+            step = bound["multiple_of"]
+            _require(type(step) in (int, float), "descriptor bound step must be a number")
+            try:
+                positive = math.isfinite(step) and step > 0
+            except OverflowError:
+                positive = False
+            _require(positive, "descriptor bound step must be a positive finite number")
     return value
 
 

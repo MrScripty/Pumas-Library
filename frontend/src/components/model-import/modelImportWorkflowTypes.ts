@@ -3,6 +3,7 @@ import type {
   BundleFormat,
   HFMetadataLookupResult,
   ImportPathCandidate,
+  ModelImportPlan,
   SecurityTier,
 } from '../../types/api';
 
@@ -20,6 +21,8 @@ export interface ImportEntryStatus {
   securityTier?: SecurityTier;
   securityAcknowledged?: boolean;
   hfMetadata?: HFMetadataLookupResult;
+  /** Backend import plan: identification, package, missing files. */
+  importPlan?: ModelImportPlan | null;
   metadataStatus?: MetadataStatus;
   shardedSetKey?: string;
   validFileType?: boolean;

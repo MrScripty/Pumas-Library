@@ -1,10 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { importAPI } from '../../api/import';
 import { getLogger } from '../../utils/logger';
-import {
-  buildEmbeddedMetadataMatch,
-  extractEmbeddedRepoId,
-} from './modelImportWorkflowHelpers';
 import type { ImportEntryKind, ImportEntryStatus } from './modelImportWorkflowTypes';
 
 const logger = getLogger('ModelImportDialog');
@@ -68,45 +64,27 @@ export async function runMetadataLookup({
         continue;
       }
 
-      let skipHfSearch = false;
-      let embeddedRepoId: string | null = null;
-
       if (typeResult.detected_type === 'gguf' || typeResult.detected_type === 'safetensors') {
+        // Embedded metadata is shown to the user; identification is the backend's.
         try {
           const embeddedResult = await importAPI.getEmbeddedMetadata(entry.path);
-
           if (embeddedResult.success && embeddedResult.metadata) {
             const metadata = embeddedResult.metadata;
-            setEntries((prev) => prev.map((candidate) => {
-              if (candidate.path !== entry.path) return candidate;
-              return {
-                ...candidate,
-                embeddedMetadata: metadata,
-                embeddedMetadataStatus: 'loaded',
-              };
-            }));
-            embeddedRepoId = extractEmbeddedRepoId(metadata);
-            if (embeddedRepoId) {
-              skipHfSearch = true;
-            }
+            setEntries((prev) => prev.map((candidate) => (
+              candidate.path === entry.path
+                ? { ...candidate, embeddedMetadata: metadata, embeddedMetadataStatus: 'loaded' }
+                : candidate
+            )));
           }
         } catch (error) {
-          logger.debug('Failed to extract embedded metadata early', { error });
+          logger.debug('Failed to read embedded metadata', { error });
         }
       }
 
-      if (skipHfSearch && embeddedRepoId) {
-        setEntries((prev) => prev.map((candidate) => {
-          if (candidate.path !== entry.path) return candidate;
-          return {
-            ...candidate,
-            hfMetadata: buildEmbeddedMetadataMatch(candidate, embeddedRepoId),
-            metadataStatus: 'found',
-          };
-        }));
-        setLookupProgress({ current: index + 1, total: entriesToProcess.length });
-        continue;
-      }
+      const plan = await importAPI.planModelImport(entry.path);
+      setEntries((prev) => prev.map((candidate) => (
+        candidate.path === entry.path ? { ...candidate, importPlan: plan } : candidate
+      )));
 
       const result = await importAPI.lookupHFMetadata(entry.filename, entry.path);
       setEntries((prev) => prev.map((candidate) => {

@@ -5,6 +5,7 @@ import {
   buildEntries,
   buildImportBatchSpecs,
   buildReviewFindings,
+  isSourceImport,
 } from './modelImportWorkflowHelpers';
 import { runMetadataLookup } from './modelImportMetadataLookup';
 import type {
@@ -43,6 +44,7 @@ export function useModelImportWorkflow({
   const [failedCount, setFailedCount] = useState(0);
   const [lookupProgress, setLookupProgress] = useState({ current: 0, total: 0 });
   const [expandedMetadata, setExpandedMetadata] = useState<Set<string>>(new Set());
+  const [fetchMissingConsent, setFetchMissingConsent] = useState(false);
   const {
     showEmbeddedMetadata,
     showAllEmbeddedMetadata,
@@ -169,9 +171,13 @@ export function useModelImportWorkflow({
 
     setStep('importing');
     const invalidFileEntries = fileEntries.filter((entry) => entry.validFileType === false);
-    const batchEntries = entries.filter(
+    const importable = entries.filter(
       (entry) => !(entry.kind === 'single_file' && entry.validFileType === false)
     );
+    // Entries with a byte-confirmed source are ingested as a download of it;
+    // everything else is a copied import that the backend identifies later.
+    const sourceEntries = importable.filter((entry) => isSourceImport(entry, fetchMissingConsent));
+    const batchEntries = importable.filter((entry) => !sourceEntries.includes(entry));
 
     const batchSpecs = buildImportBatchSpecs(batchEntries);
 
@@ -190,6 +196,42 @@ export function useModelImportWorkflow({
 
       let imported = 0;
       let failed = invalidFileEntries.length;
+
+      for (const entry of sourceEntries) {
+        const plan = entry.importPlan;
+        const pkg = plan?.package;
+        if (!plan || !pkg) continue;
+        try {
+          const response = await importAPI.startSourceImport({
+            path: entry.path,
+            repo_id: pkg.repo_id,
+            revision: pkg.revision,
+            fetch_missing: plan.requires_fetch_consent && fetchMissingConsent,
+          });
+          imported += response.success ? 1 : 0;
+          failed += response.success ? 0 : 1;
+          setEntries((prev) => prev.map((candidate) => (
+            candidate.path === entry.path
+              ? {
+                ...candidate,
+                status: response.success ? 'success' : 'error',
+                error: response.success ? undefined : response.error,
+              }
+              : candidate
+          )));
+        } catch (error) {
+          failed += 1;
+          setEntries((prev) => prev.map((candidate) => (
+            candidate.path === entry.path
+              ? {
+                ...candidate,
+                status: 'error',
+                error: error instanceof Error ? error.message : 'Import failed',
+              }
+              : candidate
+          )));
+        }
+      }
 
       if (batchSpecs.length > 0) {
         const result = await importAPI.importBatch(batchSpecs);
@@ -228,7 +270,11 @@ export function useModelImportWorkflow({
       setFailedCount(entries.length);
       setStep('complete');
     }
-  }, [allPickleAcknowledged, entries, fileEntries, onImportComplete]);
+  }, [allPickleAcknowledged, entries, fetchMissingConsent, fileEntries, onImportComplete]);
+
+  const toggleFetchMissingConsent = useCallback(() => {
+    setFetchMissingConsent((value) => !value);
+  }, []);
 
   const proceedToLookup = useCallback(() => {
     if (lookupEntries.length === 0) {
@@ -243,6 +289,9 @@ export function useModelImportWorkflow({
     (entry) => entry.securityTier === 'pickle' && entry.securityAcknowledged
   ).length;
   const invalidFileCount = fileEntries.filter((entry) => entry.validFileType === false).length;
+  const fetchConsentCount = fileEntries.filter(
+    (entry) => entry.importPlan?.ingest === 'download' && entry.importPlan.requires_fetch_consent
+  ).length;
   const verifiedCount = fileEntries.filter(
     (entry) => entry.hfMetadata?.match_method === 'hash'
       && entry.hfMetadata.match_confidence === 1.0
@@ -277,6 +326,9 @@ export function useModelImportWorkflow({
     showEmbeddedMetadata,
     showAllEmbeddedMetadata,
     allPickleAcknowledged,
+    fetchMissingConsent,
+    fetchConsentCount,
+    toggleFetchMissingConsent,
     toggleMetadataExpand,
     toggleMetadataSource,
     toggleShowAllEmbeddedMetadata,

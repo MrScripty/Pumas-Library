@@ -16,8 +16,10 @@ const {
   importBatchMock,
   lookupHFMetadataForBundleDirectoryMock,
   lookupHFMetadataMock,
+  planModelImportMock,
   validateFileTypeMock,
 } = vi.hoisted(() => ({
+  planModelImportMock: vi.fn<(_path: string) => Promise<null>>(),
   classifyImportPathsMock: vi.fn<(_paths: string[]) => Promise<ImportPathClassification[]>>(),
   detectShardedSetsMock: vi.fn<(_paths: string[]) => Promise<DetectShardedSetsResponse>>(),
   getEmbeddedMetadataMock: vi.fn<(_path: string) => Promise<EmbeddedMetadataResponse>>(),
@@ -35,6 +37,7 @@ vi.mock('../../api/import', () => ({
     importBatch: importBatchMock,
     lookupHFMetadata: lookupHFMetadataMock,
     lookupHFMetadataForBundleDirectory: lookupHFMetadataForBundleDirectoryMock,
+    planModelImport: planModelImportMock,
     validateFileType: validateFileTypeMock,
   },
 }));
@@ -163,7 +166,7 @@ describe('useModelImportWorkflow', () => {
     expect(onImportComplete).not.toHaveBeenCalled();
   });
 
-  it('uses embedded metadata matches for gguf files and still advances lookup progress', async () => {
+  it('identifies gguf files through the backend and still advances lookup progress', async () => {
     classifyImportPathsMock.mockResolvedValue([getClassifyResult(0)]);
     detectShardedSetsMock.mockResolvedValue({ success: true, groups: {} });
     validateFileTypeMock.mockResolvedValue({
@@ -176,6 +179,19 @@ describe('useModelImportWorkflow', () => {
       file_type: 'gguf',
       metadata: {
         'general.repo_url': 'https://huggingface.co/Qwen/Qwen3-8B-GGUF',
+      },
+    });
+    planModelImportMock.mockResolvedValue(null);
+    lookupHFMetadataMock.mockResolvedValue({
+      success: true,
+      found: true,
+      metadata: {
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        official_name: 'Qwen3-8B-GGUF',
+        family: 'qwen3',
+        match_method: 'hash',
+        match_confidence: 1.0,
+        requires_confirmation: false,
       },
     });
     const onImportComplete = vi.fn();
@@ -201,8 +217,10 @@ describe('useModelImportWorkflow', () => {
     expect(result.current.lookupProgress).toEqual({ current: 1, total: 1 });
     expect(result.current.entries[0]?.metadataStatus).toBe('found');
     expect(result.current.entries[0]?.hfMetadata?.repo_id).toBe('Qwen/Qwen3-8B-GGUF');
+    expect(result.current.verifiedCount).toBe(1);
 
-    expect(lookupHFMetadataMock).not.toHaveBeenCalled();
+    expect(planModelImportMock).toHaveBeenCalledTimes(1);
+    expect(lookupHFMetadataMock).toHaveBeenCalledTimes(1);
     expect(lookupHFMetadataForBundleDirectoryMock).not.toHaveBeenCalled();
     expect(onImportComplete).not.toHaveBeenCalled();
   });

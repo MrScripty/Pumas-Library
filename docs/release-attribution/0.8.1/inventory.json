@@ -7539,9 +7539,9 @@
     },
     {
       "name": "framer-motion",
-      "version": "14.10.1",
+      "version": "14.14.0",
       "license_declared": "MIT",
-      "source": "https://www.npmjs.com/package/framer-motion/v/14.10.1",
+      "source": "https://www.npmjs.com/package/framer-motion/v/14.14.0",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -7565,9 +7565,9 @@
     },
     {
       "name": "lucide-react",
-      "version": "1.70.0",
+      "version": "1.77.0",
       "license_declared": "ISC",
-      "source": "https://www.npmjs.com/package/lucide-react/v/1.70.0",
+      "source": "https://www.npmjs.com/package/lucide-react/v/1.77.0",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -7576,7 +7576,7 @@
         },
         {
           "path": "dist/esm/icons/copyright.mjs",
-          "sha256": "7bf025ccbcc913a8bf8d2c76766ec9b55132e17060c1d714a234f45848167294"
+          "sha256": "ba70e2ac8836b740b505c1a88115cb12f90751b8a4964e6ea2ea33402cae95d6"
         },
         {
           "path": "dist/esm/icons/copyright.mjs.map",
@@ -7586,9 +7586,9 @@
     },
     {
       "name": "motion-dom",
-      "version": "14.10.1",
+      "version": "14.14.0",
       "license_declared": "MIT",
-      "source": "https://www.npmjs.com/package/motion-dom/v/14.10.1",
+      "source": "https://www.npmjs.com/package/motion-dom/v/14.14.0",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -8518,9 +8518,9 @@
     "docs/plans/torch-cross-platform-runtime-management/reports/v2.14.0-linux-cpu-rpc-restart-acceptance/runtime.json": "d8b9826efc0aa5fedd0353f5227b1001cfe6bda96287ff3136b81b513c71e104",
     "docs/plans/torch-cross-platform-runtime-management/reports/v2.14.0-macos-cpu-rpc-restart-acceptance/runtime.json": "a280a955f040983398474af0c34f92e9172fc3c69ef22f7422ac990ed0554e26",
     "docs/plans/torch-cross-platform-runtime-management/reports/v2.14.0-windows-cpu-rpc-restart-acceptance/runtime.json": "3e2f6e67e3a4492c01232778191871e9f39543f02996349f055272f2d19fbb89",
-    "electron/package.json": "d9527046074ab60a4d6c8617a066e48dca6b6daebdc02b98bd3e0cb34a1deb08",
-    "frontend/package.json": "0c5eff7c03b9c81936ab9e627b8e65dd7515a6c1128f0d165f0697b5cfbd54d7",
-    "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
+    "electron/package.json": "78c5f19b07e439d41c256ab7d9a9bcdae4ee14856b7ac927dd3ea20488588a1b",
+    "frontend/package.json": "53d961b572408d21f0f13273dfb9eea76d8de3f3fe92a21f93eaf5195d49ed91",
+    "pnpm-lock.yaml": "4c5f80a454eaed2fee2a845c10162136a4f8cf737c576886804994e326adbcce",
     "rust/Cargo.lock": "be38b33ef0c3fee2932943f1a123473293e985664c248ecfb52636d56112b6df",
     "rust/Cargo.toml": "52fc2e7be71cf9391dcfac109615612733926a288224525d345c2e01c48fd2aa",
     "rust/crates/pumas-app-manager/Cargo.toml": "6e6116d6f5396204cbb6abfed86f804ec4590e0a4935ea8ee9fe842a403a197a",
@@ -8535,5 +8535,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
   },
-  "notices_sha256": "f04d9a9a02c7e3696f5aeb0694667af328873c63a485981837f5e1dd7c518a2d"
+  "notices_sha256": "941a6ad4025feb86ddf6c8497c1a7510effccca4dc04e2c9ac1618f19957eddf"
 }

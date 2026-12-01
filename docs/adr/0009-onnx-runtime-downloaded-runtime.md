@@ -31,8 +31,10 @@ once. In-process execution with "restart Pumas to switch" is rejected.
 ## Decision
 
 **Version management.** ONNX Runtime (app id `onnx-runtime`) is a
-version-managed app. Its releases are the official `microsoft/onnxruntime`
-GitHub releases.
+version-managed app. Its releases are Microsoft's official ONNX Runtime
+packages: the Python wheels on PyPI and Microsoft's CUDA feeds first, the
+`microsoft/onnxruntime` GitHub releases second (amended 2026-12-01; see
+[Amendment](#amendment-2026-12-01-release-sources)).
 
 - No release is pinned. The listing keeps stable releases whose version
   exports the C API the `ort` binding requests: 1.x with x at least the
@@ -151,7 +153,10 @@ archive verification installs ONNX Runtime through the extracted `pumas-rpc`.
   requirements of a build no longer name;
 - Microsoft publishes DirectML builds outside NuGet or past 1.24.4, or ROCm or
   another execution provider is required; or
-- ONNX Runtime changes its archive layout or its C API compatibility policy.
+- ONNX Runtime changes its archive layout or its C API compatibility policy;
+- Microsoft restores `microsoft/onnxruntime` or names another official home
+  for its releases, or stops shipping the native library in its wheels (see
+  [Amendment 2026-12-01](#amendment-2026-12-01-release-sources)).
 
 ## Amendment 2026-11-12: CUDA libraries
 
@@ -174,7 +179,9 @@ simple index API (PEP 691) and the core metadata served beside each wheel
 (PEP 658), checked against its published digest. Metadata counts only when
 its CUDA runtime requirement names the build's CUDA major version
 (`nvidia-cuda-runtime-cu12`, or `nvidia-cuda-runtime` with a range starting
-at 13). Pumas downloads no `onnxruntime-gpu` wheel.
+at 13). (Superseded 2026-12-01: the `onnxruntime-gpu` wheel whose metadata
+counts is now also the CUDA build Pumas installs; see
+[Amendment](#amendment-2026-12-01-release-sources).)
 
 As published on 2026-11-12, that metadata covers:
 
@@ -276,3 +283,94 @@ provider then find the libraries by name.
 
 Not verified by this change: a CUDA session on real NVIDIA hardware with the
 installed libraries, on Linux or Windows.
+
+## Amendment 2026-12-01: release sources
+
+**Context.** From 2026-11-17, `github.com/microsoft/onnxruntime`, its API
+(`api.github.com/repos/microsoft/onnxruntime`) and its release downloads
+answer 404, as do `microsoft/onnxruntime-genai` and other ONNX Runtime
+repositories, while other Microsoft repositories answer normally. Microsoft has
+published no explanation or new location as of 2026-12-01, and the ONNX
+organization has no official copy (`onnx/onnxruntime` answers 404); copies
+exist only as third-party forks, which are not Microsoft's builds. Every ONNX
+Runtime listing failed with "GitHub API returned 404", so no version could be
+installed and ONNX profiles could not launch. The same releases are still
+published on PyPI, on Microsoft's Azure Artifacts feeds, on NuGet and on npm.
+
+**Decision.** Pumas lists ONNX Runtime from more than one source, in order,
+and no longer depends on one host.
+
+1. The Python package indexes, through the JSON simple index API (PEP 691):
+   `onnxruntime` on PyPI for the CPU build, and `onnxruntime-gpu` on PyPI and
+   on the `onnxruntime-cuda-12` / `onnxruntime-cuda-13` feeds for the CUDA
+   builds. Microsoft's wheels carry the release's native library and execution
+   provider libraries under `onnxruntime/capi/`; for 1.32.0 the CPU wheel's
+   `libonnxruntime.so.1.32.0` is byte-for-byte the size of the NuGet package's
+   `runtimes/linux-x64/native/libonnxruntime.so`.
+2. The `microsoft/onnxruntime` GitHub releases, when the indexes cannot be read
+   or list no build for the host. If the repository comes back, it serves
+   again without a change.
+
+The indexes come first because they stayed available, because CUDA installs
+already depended on them for their CUDA library metadata, and because a
+GitHub listing cached before the repository disappeared still names archives
+that can no longer be downloaded. When no source can list releases, the
+listing fails with each source and its reason.
+
+- **Listing.** A `+cpu` build is listed for every final release that exports
+  the C API Pumas requests (unchanged rule, no pin) and has an `onnxruntime`
+  wheel for the host: Linux x86_64 and aarch64 (manylinux, with a glibc the
+  host has), macOS arm64, and Windows x64 and arm64. Microsoft publishes no
+  macOS x86_64 wheel, so such a host lists from GitHub or not at all. On Linux
+  x64 and Windows x64, `+cuda12` and `+cuda13` are listed for every release
+  that PyPI or the feed of that CUDA major has an `onnxruntime-gpu` wheel of;
+  which CUDA major a wheel was built for is in its metadata, so the listed
+  build's install state (amendment 2026-11-12) says whether it installs and
+  why not. Tags keep their form (`v1.32.0+cpu`), so installed versions,
+  profile pins and active and default versions keep their meaning.
+- **Integrity.** A wheel is downloaded through the shared acquisition owner
+  like an archive (resumable, custody, receipts, restart reconciliation) and
+  verified against the SHA-256 its index publishes before anything is
+  extracted. A wheel without one is refused with that reason.
+- **CUDA builds.** The CUDA build installed is the `onnxruntime-gpu` wheel
+  whose metadata named the CUDA libraries, so the build and its library
+  requirements come from the same file. It joins the NVIDIA wheels in the one
+  acquisition set, and the selection kept with an install attempt records it
+  (`requirements.runtime`). A selection kept by an earlier Pumas lacks it and
+  is resolved again.
+- **Extraction.** Pumas reads the wheel as a zip file and runs nothing from
+  it. It keeps only the native libraries in `onnxruntime/capi/` (the runtime
+  library and the execution provider libraries, not the Python extension
+  module) in `lib/`, the runtime library under the name the ONNX host loads
+  (`lib/libonnxruntime.so`, `lib/libonnxruntime.dylib`, `lib/onnxruntime.dll`),
+  and the license, third-party notices and privacy statement at the top.
+  `onnxruntime-source.json` records the wheel, its SHA-256 and each library's
+  SHA-256, and the installation receipt's output tree digest covers all of it.
+  A wheel without the runtime library, or one that ships a file as a link, is
+  refused with the reason.
+- **Installed versions.** Versions installed from GitHub archives keep their
+  layout and keep loading as before; nothing is migrated or downloaded again.
+  An install attempt interrupted before this change, from a GitHub archive,
+  is replaced on retry through the existing replacement of a live attempt
+  whose download set differs.
+
+**Alternatives.** NuGet (`Microsoft.ML.OnnxRuntime`,
+`Microsoft.ML.OnnxRuntime.Gpu.Linux` and `.Gpu.Windows`, with a version index
+at `api.nuget.org/v3-flatcontainer/<id>/index.json`) also publishes every
+release. It is not used now: its CPU package bundles every platform (184 MB for
+1.32.0, against 17 to 28 MB for one platform's wheel), its package hash is
+SHA-512 only, while the acquisition owner verifies SHA-256, and its GPU
+packages do not declare their CUDA major version: nuget.org switched from
+CUDA 12 to CUDA 13 at 1.27, and a CUDA 12 build of 1.27 or later is on no NuGet
+feed, so Pumas would have to infer what each package links. It stays a
+candidate third source. A third-party fork of the repository is not a source
+of Microsoft's builds.
+
+**Consequences.**
+
+- A CUDA 12 build of 1.30 or later is listed when PyPI has an
+  `onnxruntime-gpu` wheel of the release, and marked unavailable because that
+  wheel is the CUDA 13 build and no CUDA 12 metadata exists, as before.
+- A wheel names the oldest macOS it supports (`macosx_14_0_arm64`). Pumas does
+  not compare it with the host; on an older macOS the loader refuses the
+  library and the host's refusal carries that reason.

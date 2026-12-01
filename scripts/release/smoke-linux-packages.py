@@ -19,11 +19,11 @@ packages = args.directory.resolve()
 inference_disabled = args.variant == "no-inference"
 check_token = "linux-no-inference" if inference_disabled else "linux"
 if inference_disabled:
-    appimage_name = f"Pumas.Library-no-inference-{version}.AppImage"
-    deb_name = f"pumas-library-electron-no-inference_{version}_amd64.deb"
+    appimage_name = f"PumasLibrary_{version}_Portable_Linux_x86_64_NoInference.AppImage"
+    deb_name = f"PumasLibrary_{version}_Setup_Linux_x86_64_NoInference.deb"
 else:
-    appimage_name = f"Pumas.Library-{version}.AppImage"
-    deb_name = f"pumas-library-electron_{version}_amd64.deb"
+    appimage_name = f"PumasLibrary_{version}_Portable_Linux_x86_64.AppImage"
+    deb_name = f"PumasLibrary_{version}_Setup_Linux_x86_64.deb"
 subprocess.run(
     ["node", str(root / "scripts/release/check-artifacts.mjs"), str(packages), check_token],
     check=True,

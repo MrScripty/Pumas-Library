@@ -773,8 +773,12 @@ const electronAPI = {
     fetch_missing: boolean;
     paths?: string[];
   }) => apiCall('start_source_import', request),
-  reidentify_imported_models: (modelIds: string[] | null, dryRun: boolean) =>
-    apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun }),
+  reidentify_imported_models: (
+    modelIds: string[] | null,
+    dryRun: boolean,
+    claims?: Record<string, string>
+  ) => apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun, claims }),
+  get_source_lookup_status: () => apiCall('get_source_lookup_status', {}),
   get_network_status: () => validatedApiCall('get_network_status', decodeNetworkStatusResponse),
 
   // ========================================

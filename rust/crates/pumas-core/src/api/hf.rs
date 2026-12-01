@@ -4509,6 +4509,7 @@ pub(super) mod tests {
                 Duration::ZERO,
             )),
             watcher_write_suppressor: Arc::new(WatcherWriteSuppressor::new(Duration::from_secs(1))),
+            source_lookup: crate::api::source_lookup::SourceLookupService::new(),
             server_handle: Mutex::new(None),
             registry: None,
             instance_claim: Mutex::new(None),

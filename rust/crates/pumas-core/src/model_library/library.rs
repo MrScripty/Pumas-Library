@@ -1094,6 +1094,14 @@ impl ModelLibrary {
     ///
     /// * `model_dir` - Path to the model directory
     /// * `metadata` - Metadata to save
+    /// Hold the metadata write lock, as a concurrent writer would.
+    #[cfg(test)]
+    pub(crate) async fn hold_metadata_write_lock_for_test(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
+    }
+
     pub async fn save_metadata(&self, model_dir: &Path, metadata: &ModelMetadata) -> Result<()> {
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {

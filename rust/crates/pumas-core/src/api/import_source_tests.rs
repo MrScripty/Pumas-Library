@@ -462,7 +462,10 @@ async fn refetch_without_repo_id_identifies_by_bytes_not_by_model_id() {
     library.index_model_dir(&dir).await.unwrap();
 
     // Dry run reports the repair and changes nothing.
-    let report = api.reidentify_imported_models(None, true).await.unwrap();
+    let report = api
+        .reidentify_imported_models(None, true, Default::default())
+        .await
+        .unwrap();
     let item = report
         .items
         .iter()
@@ -496,7 +499,7 @@ async fn refetch_without_repo_id_identifies_by_bytes_not_by_model_id() {
 
     // Applying re-identification repairs the record in place.
     let applied = api
-        .reidentify_imported_models(Some(vec![model_id.into()]), false)
+        .reidentify_imported_models(Some(vec![model_id.into()]), false, Default::default())
         .await
         .unwrap();
     assert!(applied.items[0].applied, "{applied:#?}");
@@ -859,6 +862,249 @@ async fn diffusers_directory_import_equals_a_download() {
     assert_eq!(hub.transfers("unet/config.json"), 1);
     assert_eq!(imported["model_type"], serde_json::json!("diffusion"));
     assert_eq!(imported, downloaded);
+}
+
+/// Write an imported record whose source is not established.
+async fn imported_record(
+    library: &ModelLibrary,
+    model_id: &str,
+    file_name: &str,
+    original_name: &str,
+    bytes: &[u8],
+) -> std::path::PathBuf {
+    let dir = library.library_root().join(model_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file_name), bytes).unwrap();
+    let metadata = ModelMetadata {
+        model_id: Some(model_id.into()),
+        family: Some("imported".into()),
+        model_type: Some("llm".into()),
+        official_name: Some(model_id.rsplit('/').next().unwrap().into()),
+        cleaned_name: Some(model_id.rsplit('/').next().unwrap().into()),
+        match_source: Some("import".into()),
+        pending_online_lookup: Some(true),
+        files: Some(vec![crate::models::ModelFileInfo {
+            name: file_name.into(),
+            original_name: Some(original_name.into()),
+            size: Some(bytes.len() as u64),
+            sha256: Some(hex::encode(Sha256::digest(bytes))),
+            blake3: None,
+        }]),
+        ..Default::default()
+    };
+    library.save_metadata(&dir, &metadata).await.unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+    dir
+}
+
+fn lookup_timing() -> crate::api::source_lookup::LookupTiming {
+    crate::api::source_lookup::LookupTiming {
+        startup_delay: Duration::ZERO,
+        first_retry: Duration::from_secs(600),
+        max_retry: Duration::from_secs(3600),
+    }
+}
+
+/// The background lookup applies confirmed sources, records not-found and
+/// ambiguous outcomes, and never looks a record up twice automatically.
+#[tokio::test]
+async fn background_lookup_answers_each_record_once() {
+    use crate::api::source_lookup::{run_pass, SourceLookupService};
+    use crate::models::{BackgroundLookupState, SourceLookupState};
+
+    let hub = fixture_hub().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let primary = api.try_primary().unwrap();
+    let library = primary.model_library.clone();
+    let client = primary.hf_client.clone().unwrap();
+    let bytes = weights();
+    let confirmed = imported_record(
+        &library,
+        "llm/imported/confirmed",
+        "renamed.gguf",
+        WEIGHTS,
+        &bytes,
+    )
+    .await;
+    let unknown = imported_record(
+        &library,
+        "llm/imported/unknown",
+        "unknown.gguf",
+        "unknown.gguf",
+        b"bytes nobody publishes",
+    )
+    .await;
+    // Same name and size as the published file, other bytes: only a name match.
+    let mut lookalike = bytes.clone();
+    *lookalike.last_mut().unwrap() ^= 1;
+    let weak = imported_record(&library, "llm/imported/weak", WEIGHTS, WEIGHTS, &lookalike).await;
+
+    let service = SourceLookupService::new();
+    run_pass(&service, &library, &client, &lookup_timing()).await;
+
+    let record = |dir: &std::path::Path| library.load_metadata(dir).unwrap().unwrap();
+    let applied = record(&confirmed);
+    assert_eq!(applied.repo_id.as_deref(), Some(REPO));
+    assert_eq!(applied.upstream_revision.as_deref(), Some(COMMIT));
+    assert_eq!(
+        applied.task_type_primary.as_deref(),
+        Some("text-generation")
+    );
+    let lookup = applied.source_lookup.unwrap();
+    assert_eq!(lookup.state, SourceLookupState::Applied);
+    assert!(lookup.automatic);
+
+    let not_found = record(&unknown);
+    let lookup = not_found.source_lookup.unwrap();
+    assert_eq!(lookup.state, SourceLookupState::LookupNotFound);
+    assert!(!lookup.reason.is_empty());
+    assert!(chrono::DateTime::parse_from_rfc3339(&lookup.at).is_ok());
+    assert_eq!(not_found.repo_id, None);
+    assert_eq!(not_found.lookup_attempts, Some(1));
+
+    let needs = record(&weak);
+    let lookup = needs.source_lookup.unwrap();
+    assert_eq!(lookup.state, SourceLookupState::NeedsConfirmation);
+    assert_eq!(lookup.candidates, vec![REPO.to_string()]);
+    assert_eq!(needs.repo_id, None, "a weak match is never applied");
+
+    let status = service.status();
+    assert_eq!(status.counts.applied, 1);
+    assert_eq!(status.counts.lookup_not_found, 1);
+    assert_eq!(status.counts.needs_confirmation, 1);
+
+    // A second pass does not look any of them up again.
+    run_pass(&service, &library, &client, &lookup_timing()).await;
+    assert_eq!(record(&unknown).lookup_attempts, Some(1));
+    assert_eq!(record(&weak).lookup_attempts, Some(1));
+    assert_eq!(
+        service
+            .status()
+            .models
+            .iter()
+            .filter(|model| model.state == BackgroundLookupState::Running)
+            .count(),
+        0
+    );
+
+    // A manual re-identification still retries a not-found record.
+    let retried = api
+        .reidentify_imported_models(
+            Some(vec!["llm/imported/unknown".into()]),
+            false,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried.items.len(), 1);
+    assert_eq!(record(&unknown).lookup_attempts, Some(2));
+    assert!(!record(&unknown).source_lookup.unwrap().automatic);
+    api.shutdown_downloads().await.unwrap();
+}
+
+/// Offline is deferred with a retry time, never recorded as not found.
+#[tokio::test]
+async fn background_lookup_defers_when_the_hub_is_unreachable() {
+    use crate::api::source_lookup::{run_pass, SourceLookupService};
+    use crate::models::BackgroundLookupState;
+
+    // A port with nothing listening.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(url)).await;
+    let primary = api.try_primary().unwrap();
+    let library = primary.model_library.clone();
+    let client = primary.hf_client.clone().unwrap();
+    let dir = imported_record(
+        &library,
+        "llm/imported/offline",
+        "model.gguf",
+        WEIGHTS,
+        &weights(),
+    )
+    .await;
+
+    let service = SourceLookupService::new();
+    run_pass(&service, &library, &client, &lookup_timing()).await;
+
+    let metadata = library.load_metadata(&dir).unwrap().unwrap();
+    assert!(metadata.source_lookup.is_none(), "offline is not an answer");
+    assert_eq!(metadata.pending_online_lookup, Some(true));
+    let status = service.status();
+    let model = status
+        .models
+        .iter()
+        .find(|model| model.model_id == "llm/imported/offline")
+        .unwrap();
+    assert_eq!(model.state, BackgroundLookupState::Deferred);
+    assert!(model.retry_at.is_some());
+    assert_eq!(status.counts.deferred, 1);
+
+    // Not retried before its retry time.
+    run_pass(&service, &library, &client, &lookup_timing()).await;
+    let attempts = library
+        .load_metadata(&dir)
+        .unwrap()
+        .unwrap()
+        .lookup_attempts;
+    assert_eq!(attempts, metadata.lookup_attempts);
+    api.shutdown_downloads().await.unwrap();
+}
+
+/// A held library write lock makes the lookup wait, not skip the record.
+#[tokio::test]
+async fn background_lookup_waits_for_the_metadata_write_lock() {
+    use crate::api::source_lookup::{run_pass, SourceLookupService};
+    use crate::models::SourceLookupState;
+
+    let hub = fixture_hub().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let primary = api.try_primary().unwrap();
+    let library = primary.model_library.clone();
+    let client = primary.hf_client.clone().unwrap();
+    let dir = imported_record(
+        &library,
+        "llm/imported/locked",
+        "model.gguf",
+        WEIGHTS,
+        &weights(),
+    )
+    .await;
+
+    let guard = library.hold_metadata_write_lock_for_test().await;
+    let service = SourceLookupService::new();
+    let pass = {
+        let (service, library, client) = (service.clone(), library.clone(), client.clone());
+        tokio::spawn(async move { run_pass(&service, &library, &client, &lookup_timing()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!pass.is_finished(), "the lookup waits for the lock");
+    assert!(library
+        .load_metadata(&dir)
+        .unwrap()
+        .unwrap()
+        .source_lookup
+        .is_none());
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(10), pass)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        library
+            .load_metadata(&dir)
+            .unwrap()
+            .unwrap()
+            .source_lookup
+            .unwrap()
+            .state,
+        SourceLookupState::Applied
+    );
+    api.shutdown_downloads().await.unwrap();
 }
 
 // ---------------------------------------------------------------------------

@@ -278,11 +278,45 @@ pub struct SourceImportStarted {
     pub fetched_files: Vec<String>,
 }
 
+/// The answer a reverse lookup reached for one library record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceLookupState {
+    /// A byte-confirmed source was applied to the record.
+    Applied,
+    /// No candidate publishes these bytes. Not retried automatically; a
+    /// manual re-identification can retry it.
+    LookupNotFound,
+    /// Only ambiguous or weaker matches exist; the user must choose. Never
+    /// applied automatically.
+    NeedsConfirmation,
+}
+
+/// Persisted outcome of a reverse lookup (`ModelMetadata::source_lookup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLookupRecord {
+    pub state: SourceLookupState,
+    /// When the lookup reached this answer (RFC 3339).
+    pub at: String,
+    /// Why, in words.
+    pub reason: String,
+    /// Repositories the user can choose from (`needs_confirmation`), or the
+    /// applied source (`applied`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
+    /// Whether the background lookup (rather than a user request) recorded it.
+    pub automatic: bool,
+}
+
 /// One existing record considered for re-identification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationItem {
     pub model_id: String,
     pub identification: SourceIdentification,
+    /// The lookup outcome recorded (or, in a dry run, that would be).
+    /// Absent when the lookup could not run (offline): nothing is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<SourceLookupRecord>,
     /// Field-level changes the confirmed source implies (`field`: [old, new]).
     #[serde(default)]
     pub changes: BTreeMap<String, [Option<String>; 2]>,
@@ -297,4 +331,58 @@ pub struct ReidentificationItem {
 pub struct ReidentificationReport {
     pub dry_run: bool,
     pub items: Vec<ReidentificationItem>,
+}
+
+/// Where one record stands in the automatic background lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundLookupState {
+    Queued,
+    Running,
+    Applied,
+    LookupNotFound,
+    NeedsConfirmation,
+    /// Offline, rate-limited or the record was busy; retried later.
+    Deferred,
+    /// Failed for a reason that is not transient; retried on the next pass.
+    Failed,
+}
+
+/// One record's progress in the background lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupModel {
+    pub model_id: String,
+    pub state: BackgroundLookupState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When a deferred record is retried (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// Counts per state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupCounts {
+    pub queued: usize,
+    pub running: usize,
+    pub applied: usize,
+    pub lookup_not_found: usize,
+    pub needs_confirmation: usize,
+    pub deferred: usize,
+    pub failed: usize,
+}
+
+/// Snapshot of the automatic background source lookup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupStatus {
+    /// The background lookup runs in this instance.
+    pub enabled: bool,
+    /// Records looked up at once.
+    pub concurrency: usize,
+    pub counts: BackgroundLookupCounts,
+    /// Records this instance has queued or looked up since it started.
+    pub models: Vec<BackgroundLookupModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pass_at: Option<String>,
 }

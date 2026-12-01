@@ -580,6 +580,12 @@ fn record_changes(
 }
 
 impl PumasApi {
+    /// Progress of the automatic background source lookup: counts per state
+    /// and each record this instance has queued or looked up.
+    pub fn source_lookup_status(&self) -> Result<crate::models::BackgroundLookupStatus> {
+        Ok(self.try_primary()?.source_lookup.status())
+    }
+
     /// Identify the repository, revision and files a local path came from.
     /// Exact evidence (SHA-256 against published LFS files) confirms a source;
     /// names only nominate candidates, which always require confirmation.
@@ -713,11 +719,15 @@ impl PumasApi {
 
     /// Re-identify existing records whose source is not established, without
     /// moving or copying their files. A dry run reports what would change.
-    /// Only a byte-confirmed source is applied; everything else is reported.
+    /// Only a byte-confirmed source is applied; otherwise the outcome
+    /// (`lookup_not_found`, `needs_confirmation`) is recorded on the record.
+    /// `claims` names the repository the user chose for a record, which
+    /// resolves an ambiguous match when its bytes match.
     pub async fn reidentify_imported_models(
         &self,
         model_ids: Option<Vec<String>>,
         dry_run: bool,
+        claims: BTreeMap<String, String>,
     ) -> Result<ReidentificationReport> {
         let client = hf_client(self)?;
         let library = self.try_primary()?.model_library.clone();
@@ -736,47 +746,155 @@ impl PumasApi {
             items: Vec::new(),
         };
         for model_id in ids {
-            let model_dir = library.library_root().join(&model_id);
-            let load_library = library.clone();
-            let load_dir = model_dir.clone();
-            let Some(metadata) =
-                tokio::task::spawn_blocking(move || load_library.load_metadata(&load_dir))
-                    .await
-                    .map_err(|error| {
-                        PumasError::Other(format!("Metadata load failed: {error}"))
-                    })??
-            else {
-                continue;
+            let selection = if explicit {
+                RecordSelection::Any
+            } else {
+                RecordSelection::Unidentified
             };
-            if !explicit && !needs_reidentification(&metadata) {
-                continue;
+            let options = ReidentifyOptions {
+                dry_run,
+                automatic: false,
+                claim: claims.get(&model_id).cloned(),
+                selection,
+            };
+            if let Some(item) = reidentify_record(&client, &library, &model_id, options).await? {
+                report.items.push(item);
             }
-            let files_dir = model_dir.clone();
-            let files_metadata = metadata.clone();
-            let files = tokio::task::spawn_blocking(move || {
-                recorded_local_files(&files_dir, &files_metadata)
-            })
+        }
+        Ok(report)
+    }
+}
+
+/// Which records a re-identification considers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordSelection {
+    /// Any record (an explicit request).
+    Any,
+    /// Records whose source is not established.
+    Unidentified,
+    /// Records whose source is not established and that no lookup has
+    /// answered yet (the automatic background lookup).
+    NeverLookedUp,
+}
+
+pub(super) struct ReidentifyOptions {
+    pub dry_run: bool,
+    pub automatic: bool,
+    pub claim: Option<String>,
+    pub selection: RecordSelection,
+}
+
+pub(super) fn is_selected(metadata: &ModelMetadata, selection: RecordSelection) -> bool {
+    match selection {
+        RecordSelection::Any => true,
+        RecordSelection::Unidentified => needs_reidentification(metadata),
+        RecordSelection::NeverLookedUp => {
+            needs_reidentification(metadata) && metadata.source_lookup.is_none()
+        }
+    }
+}
+
+/// Copy what re-identification establishes from `from` onto the current
+/// record, leaving every other field as concurrently written.
+fn copy_identified_fields(from: &ModelMetadata, to: &mut ModelMetadata) {
+    to.repo_id = from.repo_id.clone();
+    to.upstream_revision = from.upstream_revision.clone();
+    to.pipeline_tag = from.pipeline_tag.clone();
+    to.huggingface_evidence = from.huggingface_evidence.clone();
+    to.release_date = from.release_date.clone();
+    to.download_url = from.download_url.clone();
+    to.model_card = from.model_card.clone();
+    to.license_status = from.license_status.clone();
+    to.match_source = from.match_source.clone();
+    to.match_method = from.match_method.clone();
+    to.match_confidence = from.match_confidence;
+    to.pending_online_lookup = from.pending_online_lookup;
+    to.metadata_needs_review = from.metadata_needs_review;
+    to.review_reasons = from.review_reasons.clone();
+    to.review_status = from.review_status.clone();
+    to.task_type_primary = from.task_type_primary.clone();
+    to.task_classification_source = from.task_classification_source.clone();
+    to.task_classification_confidence = from.task_classification_confidence;
+    to.input_modalities = from.input_modalities.clone();
+    to.output_modalities = from.output_modalities.clone();
+    to.source_lookup = from.source_lookup.clone();
+    to.lookup_attempts = from.lookup_attempts;
+    to.last_lookup_attempt = from.last_lookup_attempt.clone();
+    to.updated_date = from.updated_date.clone();
+}
+
+fn lookup_record(
+    state: crate::models::SourceLookupState,
+    reason: String,
+    candidates: Vec<String>,
+    automatic: bool,
+) -> crate::models::SourceLookupRecord {
+    crate::models::SourceLookupRecord {
+        state,
+        at: chrono::Utc::now().to_rfc3339(),
+        reason,
+        candidates,
+        automatic,
+    }
+}
+
+/// Re-identify one record. `Ok(None)` when the record has no metadata or is
+/// not selected. An identification that could not run (offline) records
+/// nothing and is reported with status `unavailable`; network failures of
+/// the source snapshot are returned as errors for the caller to defer.
+pub(super) async fn reidentify_record(
+    client: &HuggingFaceClient,
+    library: &Arc<ModelLibrary>,
+    model_id: &str,
+    options: ReidentifyOptions,
+) -> Result<Option<ReidentificationItem>> {
+    use crate::models::SourceLookupState;
+
+    let model_dir = library.library_root().join(model_id);
+    let load_library = library.clone();
+    let load_dir = model_dir.clone();
+    let Some(metadata) = tokio::task::spawn_blocking(move || load_library.load_metadata(&load_dir))
+        .await
+        .map_err(|error| PumasError::Other(format!("Metadata load failed: {error}")))??
+    else {
+        return Ok(None);
+    };
+    if !is_selected(&metadata, options.selection) {
+        return Ok(None);
+    }
+    let claimed = options.claim.clone().or_else(|| metadata.repo_id.clone());
+    let files_dir = model_dir.clone();
+    let files_metadata = metadata.clone();
+    let files =
+        tokio::task::spawn_blocking(move || recorded_local_files(&files_dir, &files_metadata))
             .await
             .map_err(|error| PumasError::Other(format!("Model file listing failed: {error}")))??;
-            let identification = identify_files(&client, files, metadata.repo_id.clone()).await?;
-            let mut item = ReidentificationItem {
-                model_id: model_id.clone(),
-                changes: BTreeMap::new(),
-                applied: false,
-                reasons: Vec::new(),
-                identification,
-            };
-            let Some(source) = item.identification.source.clone() else {
-                item.reasons
-                    .push("No byte-confirmed source; the record is left unchanged".into());
-                if !dry_run
-                    && item.identification.status == SourceIdentificationStatus::Unidentified
-                {
-                    library.mark_lookup_failed(&model_id).await?;
-                }
-                report.items.push(item);
-                continue;
-            };
+    let identification = identify_files(client, files, claimed).await?;
+    let mut item = ReidentificationItem {
+        model_id: model_id.to_string(),
+        changes: BTreeMap::new(),
+        applied: false,
+        reasons: Vec::new(),
+        lookup: None,
+        identification,
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut updated = metadata.clone();
+    updated.lookup_attempts = Some(metadata.lookup_attempts.unwrap_or(0) + 1);
+    updated.last_lookup_attempt = Some(now.clone());
+
+    match (
+        &item.identification.status,
+        item.identification.source.clone(),
+    ) {
+        (SourceIdentificationStatus::Unavailable, _) => {
+            item.reasons.push(
+                "The source could not be searched now; nothing is recorded and the lookup is retried later"
+                    .into(),
+            );
+            return Ok(Some(item));
+        }
+        (_, Some(source)) => {
             let revision = DownloadRevision::from_commit(source.revision.as_deref().unwrap_or(""))
                 .map_err(|_| PumasError::Validation {
                     field: "revision".into(),
@@ -785,7 +903,6 @@ impl PumasApi {
             let (remote, evidence) = client
                 .get_model_snapshot_at_revision(&source.repo_id, &revision)
                 .await?;
-            let mut updated = metadata.clone();
             updated.repo_id = Some(source.repo_id.clone());
             updated.upstream_revision = revision.as_persisted().map(ToOwned::to_owned);
             updated.pipeline_tag = evidence
@@ -809,19 +926,74 @@ impl PumasApi {
             updated.metadata_needs_review = Some(false);
             updated.review_reasons = Some(Vec::new());
             updated.review_status = Some("not_required".into());
-            model_library::apply_pipeline_task_semantics(library.index(), &mut updated, !dry_run)?;
-
-            item.changes = record_changes(&metadata, &updated)?;
-            if !dry_run && !item.changes.is_empty() {
-                updated.updated_date = Some(chrono::Utc::now().to_rfc3339());
-                library.save_metadata(&model_dir, &updated).await?;
-                library.index_model_dir(&model_dir).await?;
-                item.applied = true;
-            }
-            report.items.push(item);
+            model_library::apply_pipeline_task_semantics(
+                library.index(),
+                &mut updated,
+                !options.dry_run,
+            )?;
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::Applied,
+                source.reasons.first().cloned().unwrap_or_else(|| {
+                    format!(
+                        "Every weight file equals a file {} publishes",
+                        source.repo_id
+                    )
+                }),
+                vec![source.repo_id.clone()],
+                options.automatic,
+            ));
         }
-        Ok(report)
+        (SourceIdentificationStatus::Unidentified, None) => {
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::LookupNotFound,
+                item.identification.reasons.join("; "),
+                Vec::new(),
+                options.automatic,
+            ));
+            item.reasons
+                .push("No candidate publishes these bytes; the record keeps its metadata".into());
+        }
+        (_, None) => {
+            let candidates = item
+                .identification
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    !matches!(
+                        candidate.match_kind,
+                        crate::models::SourceMatchKind::NoMatch
+                            | crate::models::SourceMatchKind::Unchecked
+                    )
+                })
+                .map(|candidate| candidate.repo_id.clone())
+                .collect::<Vec<_>>();
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::NeedsConfirmation,
+                item.identification.reasons.join("; "),
+                candidates,
+                options.automatic,
+            ));
+            item.reasons.push(
+                "Only ambiguous or weaker matches exist; nothing is applied until a user confirms one"
+                    .into(),
+            );
+        }
     }
+    item.lookup = updated.source_lookup.clone();
+    item.changes = record_changes(&metadata, &updated)?;
+    if !options.dry_run && !item.changes.is_empty() {
+        updated.updated_date = Some(now);
+        let applied =
+            item.lookup.as_ref().map(|lookup| lookup.state) == Some(SourceLookupState::Applied);
+        library
+            .update_metadata(&model_dir, move |current| {
+                copy_identified_fields(&updated, current)
+            })
+            .await?;
+        library.index_model_dir(&model_dir).await?;
+        item.applied = applied;
+    }
+    Ok(Some(item))
 }
 
 #[cfg(test)]

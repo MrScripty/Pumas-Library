@@ -2,9 +2,9 @@
 
 **Plan status:** `Active`
 
-**Current phase:** S3, generated-artifact store (2026-12-01)
+**Current phase:** S4, Torch video generation, live qualification (2026-12-01)
 
-**Next slice:** S3: the artifact store and its `/v1/artifacts` routes.
+**Next slice:** S4 live: serve Wan2.2-TI2V-5B and run A4, A6 and A8 on the GPU.
 
 **Acceptance status:** `partial` (A1–A3 satisfied)
 
@@ -81,9 +81,9 @@ tracks in generated video.
 
 - Contract v1 changes are additive. Refusals name the declared modalities or
   the specific missing fact.
-- No runtime pins. New Torch packages (`av` for video encoding, `trimesh` for
-  GLB) join the general modality sets in `resolve_runtime.py` without
-  versions. The 3D family package is an extra, like Nunchaku.
+- No runtime pins. Video needs no new Torch package (diffusers is already in
+  the image set; encoding uses the host's ffmpeg). The 3D family package is an
+  extra, like Nunchaku.
 - No per-model code. Adapters read the package's declarations
   (`model_index.json`, component configs).
 - `ffmpeg` and `ffprobe` are host tools. Pumas detects them and does not
@@ -99,8 +99,8 @@ tracks in generated video.
 | S0 | ADR 0010 and this plan | `docs/adr/0010-*`, `docs/plans/video-and-3d/` | Review | Done (#180) |
 | S1 | Primitives and grammar: `video` part with container check and budget; `mesh` modality; `video_generation` and `mesh_generation` capabilities, semantic tasks, options and descriptors; `prompt` input; `video_artifact`/`mesh_artifact` outputs and result shapes; `multiple_of` bounds; served-model unavailable-modality reasons; refusals. Generation capabilities report `unsupported_adapter` until S3/S4 | `pumas-rpc` `model_operations*`, `docs/contracts/model-operations-v1.md`, contract schema export | `cargo test -p pumas-rpc model_operations`, schema export | Done (#181) |
 | S2 | llama.cpp video: chat encoder packs `input_video`; readiness from the loaded session plus `ffmpeg`/`ffprobe` detection; Live A1–A2 | `model_operations/parts.rs`, `runtime_modalities.rs`, `scripts/acceptance/video_llama_cpp_acceptance.py` | Unit tests, live GPU session | Done (#182) |
-| S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Planned |
-| S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `video` modality packages, `TorchClient` method, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Planned |
+| S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Implemented (#184) |
+| S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `TorchClient` methods, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Implemented (#184); live pending |
 | S5 | Image-to-3D: one family adapter as a Torch extra, `POST /api/meshes/generate`, GLB validation. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
 | S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
 
@@ -120,9 +120,11 @@ tracks in generated video.
   deferred.
 - **D4, text-to-3D.** It is a two-operation composition by the caller
   (`image_generation` then `mesh_generation`), not a Pumas pipeline.
-- **D5, output container.** Video artifacts are WebM (VP9) when the installed
-  PyAV encoder lacks H.264, MP4 (H.264) otherwise; the result's `media_type`
-  says which. This avoids requiring a GPL or patent-encumbered encoder.
+- **D5, output encoding.** The sidecar encodes clips with the host's
+  `ffmpeg` (the same host tool llama.cpp needs for video input): H.264 MP4
+  when the host build has libx264, VP9 WebM otherwise; the result's
+  `media_type` says which. Pumas bundles no encoder, so it ships no GPL or
+  patent-encumbered codec, and the Torch install gains no package.
 - **D6, primitive name.** The 3D primitive is `mesh` (glTF binary), not `3d`.
 
 ## Re-plan triggers

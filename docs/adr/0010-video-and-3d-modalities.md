@@ -154,7 +154,11 @@ All changes are additive under contract v1: new content-part kinds, input
 kind, outputs, capabilities, semantic tasks, modality, option names, option
 `multiple_of`, availability reasons, stream events and fields, routes, and the
 Torch `video_generation`/`mesh_generation` handshake capabilities. Torch
-protocol stays `3`. Existing requests, results and stream events keep their
+protocol stays `3`.
+
+Clips are encoded by the host's `ffmpeg`, the same host tool llama.cpp needs
+for video input: H.264 MP4 when the host build has libx264, VP9 WebM
+otherwise. Pumas bundles no encoder. Existing requests, results and stream events keep their
 meaning.
 
 ## Alternatives considered

@@ -26,3 +26,19 @@
   - Deviation from the ADR: llama.cpp does not report its sampling rate, so no
     `video_fps` bound is advertised.
   - Report: [s2-video-llama-cpp.md](reports/s2-video-llama-cpp.md).
+- **S3 and S4 (artifact store, Torch video generation), #184:**
+  - Rust: the artifact store and its routes, `TorchClient::{load_video_model,
+    generate_video}` with NDJSON progress, the video serving path, the
+    `video_generation` descriptor built from slot facts, and dispatch with SSE
+    progress.
+  - Python (sidecar): the generic diffusers video adapter and
+    `/api/videos/generate`.
+  - Evidence: `cargo test` (pumas-rpc 125 model-operations, artifact and
+    generation tests; Torch client video tests), clippy `-D warnings`, Torch
+    unit suite (278 OK, repo `.venv`), ruff.
+  - Deviation: encoding uses the host's ffmpeg instead of PyAV (D5 revised),
+    so the Torch install needs no new package.
+  - Finding: Wan2.2-TI2V-5B's `model_index.json` names `WanPipeline`, which
+    takes no image, so the generic adapter reports `accepts_image: false`.
+    A5 (image-conditioned video) needs a package that declares an
+    image-to-video pipeline.

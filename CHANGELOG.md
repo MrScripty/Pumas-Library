@@ -82,6 +82,10 @@ written; they are listed here for the first time.
   refuses a process that has already exited. Windows can still list an
   exited process while something holds a handle to it; Pumas now checks the
   process object's exit state before treating it as running.
+- A copied model whose folder was moved or edited by hand no longer makes
+  Pumas report an incomplete shutdown. The background check the file watcher
+  starts still refuses to adopt a publication it cannot verify and logs it;
+  that refusal is no longer counted as a failed task.
 
 ### Security
 

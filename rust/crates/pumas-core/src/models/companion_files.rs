@@ -116,6 +116,12 @@ pub struct CompanionBackfillModelReport {
     /// the model nor its metadata changes in between.
     #[serde(default)]
     pub metadata_changes: Vec<CompanionMetadataChange>,
+    /// How long placement waited for another library change (a reconcile,
+    /// an import) to release the library before it could place the files.
+    /// Absent when it did not wait. A `model_busy` skip reports the wait it
+    /// gave up after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_wait_ms: Option<u64>,
 }
 
 /// How one top-level `metadata.json` field changes.
@@ -157,6 +163,15 @@ pub struct CompanionBackfillReport {
     pub total_bytes: u64,
     pub skipped_models: usize,
     pub failed_models: usize,
+    /// Library backfill only: staged transfers removed because no current
+    /// plan can resume or reuse them (the model's revision or missing files
+    /// changed, or the model is gone).
+    #[serde(default)]
+    pub stale_stages_removed: usize,
+    /// Stale stages that could not be removed, with the reason. They are
+    /// tried again on the next library backfill.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_stage_errors: Vec<String>,
 }
 
 impl CompanionBackfillReport {
@@ -190,6 +205,8 @@ impl CompanionBackfillReport {
                 .filter(|model| model.outcome == CompanionBackfillOutcome::Failed)
                 .count(),
             models,
+            stale_stages_removed: 0,
+            stale_stage_errors: Vec::new(),
         }
     }
 }

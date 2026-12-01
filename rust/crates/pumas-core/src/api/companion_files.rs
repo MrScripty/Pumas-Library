@@ -11,8 +11,9 @@ use crate::model_library::companion_files::{
     CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
 };
 use crate::model_library::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    HuggingFaceClient, LocalWeight, MetadataRewrite, ModelLibrary,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, DownloadDestinationRoot, HuggingFaceClient, LocalWeight, MetadataRewrite,
+    ModelLibrary, RootExecutionGrant, COMPANION_STAGE_PREFIX, TEMP_IMPORT_PREFIX,
 };
 use crate::models::{
     CompanionBackfillFile, CompanionBackfillModelReport, CompanionBackfillOutcome,
@@ -66,12 +67,26 @@ impl PumasApi {
     /// Backfill every library model. Planning (revision and tree reads) runs
     /// with bounded concurrency; fetching and placement stay one model at a
     /// time. Models that cannot be backfilled are reported as skipped with a
-    /// reason; one failure does not stop the rest.
+    /// reason; one failure does not stop the rest. A real run then removes
+    /// the staged transfers that existed before it and that no current plan
+    /// can resume or reuse.
     pub async fn backfill_library_companion_files(
         &self,
         dry_run: bool,
     ) -> Result<CompanionBackfillReport> {
         let primary = self.try_primary()?;
+        // Only stages present before planning are candidates: a stage this
+        // run, or a concurrent single-model backfill, creates is never stale.
+        let stages_before = if dry_run {
+            BTreeSet::new()
+        } else {
+            let root = primary.model_library.library_root().to_path_buf();
+            tokio::task::spawn_blocking(move || companion_stage_names(&root))
+                .await
+                .map_err(|error| {
+                    PumasError::Other(format!("Companion stage listing failed: {error}"))
+                })??
+        };
         let mut model_ids = primary
             .model_library
             .list_models()
@@ -87,11 +102,73 @@ impl PumasApi {
             .buffered(crate::config::NetworkConfig::HF_METADATA_REQUEST_CONCURRENCY)
             .collect::<Vec<_>>()
             .await;
+        let claimed = plans
+            .iter()
+            .filter_map(|planned| {
+                let (_, plan) = planned.fetch.as_ref()?;
+                (!plan.files.is_empty()).then(|| companion_plan_key(&planned.report.model_id, plan))
+            })
+            .collect::<BTreeSet<_>>();
         let mut reports = Vec::with_capacity(plans.len());
         for planned in plans {
             reports.push(execute(&primary.model_library, planned, dry_run).await);
         }
-        Ok(CompanionBackfillReport::from_models(dry_run, reports))
+        let mut report = CompanionBackfillReport::from_models(dry_run, reports);
+        if let (false, Some(client)) = (stages_before.is_empty(), &primary.hf_client) {
+            remove_stale_stages(client, stages_before, &claimed, &mut report).await;
+        }
+        Ok(report)
+    }
+}
+
+/// Names (without the import prefix) of the companion stages in the library
+/// root. Blocking.
+fn companion_stage_names(library_root: &Path) -> Result<BTreeSet<String>> {
+    let prefix = format!("{TEMP_IMPORT_PREFIX}{COMPANION_STAGE_PREFIX}");
+    let entries = match std::fs::read_dir(library_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(PumasError::io_with_path(error, library_root)),
+    };
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let name = entry
+            .map_err(|error| PumasError::io_with_path(error, library_root))?
+            .file_name();
+        if let Some(name) = name.to_str().filter(|name| name.starts_with(&prefix)) {
+            names.insert(name[TEMP_IMPORT_PREFIX.len()..].to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// Remove the stages in `candidates` that no current plan (`claimed`
+/// operation keys) can resume or reuse, and report the count and failures.
+async fn remove_stale_stages(
+    client: &HuggingFaceClient,
+    candidates: BTreeSet<String>,
+    claimed: &BTreeSet<String>,
+    report: &mut CompanionBackfillReport,
+) {
+    let kept = match client.claimed_companion_stages(claimed) {
+        Ok(kept) => kept,
+        Err(error) => {
+            // Without the attempt records nothing can be shown to be stale.
+            report
+                .stale_stage_errors
+                .push(format!("Companion stages were not checked: {error}"));
+            return;
+        }
+    };
+    for name in candidates.difference(&kept) {
+        match client.remove_companion_stage(name).await {
+            Ok(true) => report.stale_stages_removed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!("Failed to remove stale companion stage {name}: {error}");
+                report.stale_stage_errors.push(format!("{name}: {error}"));
+            }
+        }
     }
 }
 
@@ -186,6 +263,7 @@ fn report(model_id: &str, outcome: CompanionBackfillOutcome) -> CompanionBackfil
         files: Vec::new(),
         moved_to: None,
         metadata_changes: Vec::new(),
+        root_wait_ms: None,
     }
 }
 
@@ -511,9 +589,21 @@ async fn execute(
             .map(|recorded| (None, recorded))
     } else {
         let model_id = report.model_id.clone();
-        fetch_and_record(library, &client, &model_id, &model_dir, &plan, source)
-            .await
-            .map(|(placed, recorded)| (Some(placed), recorded))
+        let mut root_wait = None;
+        let result = fetch_and_record(
+            library,
+            &client,
+            &model_id,
+            &model_dir,
+            &plan,
+            source,
+            &mut root_wait,
+        )
+        .await
+        .map(|(placed, recorded)| (Some(placed), recorded));
+        report.root_wait_ms =
+            root_wait.map(|waited| u64::try_from(waited.as_millis()).unwrap_or(u64::MAX));
+        result
     };
     match result {
         Ok((placed, recorded)) => {
@@ -671,9 +761,71 @@ async fn preview_record(
     }
 }
 
+/// How placement waits for the library root while another change (a
+/// reconcile, an import, a download's publication) holds it. A busy root is a
+/// transient failure of the transfer attempt it ends, so the wait follows the
+/// backfill's configured transfer retry policy: the same attempt and elapsed
+/// bounds and the same backoff, waking early when a holder in this process
+/// releases the root.
+#[derive(Debug, Clone)]
+struct RootWait {
+    /// `0` means unbounded attempts (then `max_elapsed` bounds the wait).
+    max_attempts: u32,
+    /// Zero disables the elapsed bound (then `max_attempts` bounds it).
+    max_elapsed: std::time::Duration,
+    backoff: crate::network::RetryConfig,
+}
+
+impl RootWait {
+    fn from_config() -> Result<Self> {
+        let (max_attempts, max_elapsed) = crate::config::NetworkConfig::hf_download_retry_bounds()?;
+        Ok(Self {
+            max_attempts,
+            max_elapsed,
+            backoff: crate::network::RetryConfig::new()
+                .with_max_attempts(max_attempts.max(1))
+                .with_base_delay(crate::config::NetworkConfig::HF_DOWNLOAD_RETRY_BASE_DELAY),
+        })
+    }
+}
+
+/// Take the library-root grant, waiting within `wait` while it is busy.
+/// Returns how long it waited, `None` when the root was free at once.
+async fn acquire_root_grant(
+    root: &DownloadDestinationRoot,
+    wait: &RootWait,
+) -> (Result<RootExecutionGrant>, Option<std::time::Duration>) {
+    let started = std::time::Instant::now();
+    // Subscribed before the first try, so a release in between is not missed.
+    let mut released = root.release_signal();
+    let mut attempts = 0_u32;
+    loop {
+        match root.try_acquire_execution_grant() {
+            Err(PumasError::DownloadRootBusy) => {}
+            other => return (other, (attempts > 0).then(|| started.elapsed())),
+        }
+        attempts += 1;
+        let remaining = (!wait.max_elapsed.is_zero())
+            .then(|| wait.max_elapsed.saturating_sub(started.elapsed()));
+        if (wait.max_attempts != 0 && attempts >= wait.max_attempts)
+            || remaining.is_some_and(|remaining| remaining.is_zero())
+        {
+            return (Err(PumasError::DownloadRootBusy), Some(started.elapsed()));
+        }
+        let delay = wait.backoff.calculate_delay(attempts - 1);
+        let delay = remaining.map_or(delay, |remaining| delay.min(remaining));
+        tokio::select! {
+            _ = released.changed() => {}
+            () = tokio::time::sleep(delay) => {}
+        }
+    }
+}
+
 /// Stage the planned files without holding the library-root grant, then take
-/// the model's guard only to place them and record them in metadata. A busy
-/// model leaves the verified stage for the next run to place.
+/// the model's guard only to place them and record them in metadata. While
+/// another change holds the library, placement waits within [`RootWait`]; a
+/// model still busy after that leaves the verified stage for the next run.
+/// `root_wait` receives how long placement waited for the library.
 async fn fetch_and_record(
     library: &Arc<ModelLibrary>,
     client: &HuggingFaceClient,
@@ -681,21 +833,39 @@ async fn fetch_and_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
+    root_wait: &mut Option<std::time::Duration>,
 ) -> std::result::Result<(BTreeSet<String>, Recorded), Failure> {
     let staged = client
         .stage_companions(plan, model_id)
         .await
         .map_err(failed)?;
 
+    let wait = RootWait::from_config().map_err(failed)?;
     let authority = library.mutation_authority().map_err(failed)?;
+    let (grant, waited) = acquire_root_grant(authority.root(), &wait).await;
+    *root_wait = waited;
+    let grant = grant.map_err(|error| match error {
+        PumasError::DownloadRootBusy => (
+            CompanionBackfillReason::ModelBusy,
+            format!(
+                "Another library change still held the library after waiting {:.1} s; the verified files stay staged and the next run places them",
+                waited.unwrap_or_default().as_secs_f64()
+            ),
+        ),
+        other => failed(other),
+    })?;
     let target = [(model_id.to_string(), model_dir.to_path_buf())];
     let place_dir = model_dir.to_path_buf();
     let files = plan.files.clone();
     let record_library = library.clone();
     let (placed, record, guard) = tokio::task::spawn_blocking(move || {
-        let mut guard = authority.protect_metadata(&target)?;
+        let mut guard = authority.protect_metadata_under_grant(&target, Arc::new(grant))?;
         guard.mark_started();
+        // The backfill indexes the model itself: its placement is not an
+        // external change for the watcher to reconcile.
+        record_library.notify_owned_model_write(&place_dir);
         let placed = place_companions(&place_dir, staged.dir(), &files)?;
+        record_library.notify_owned_model_write(&place_dir);
         // Hash the card and license now; the fields are applied below to a
         // record read under the library write lock.
         let record = scan_companions(&place_dir).and_then(|inventory| {

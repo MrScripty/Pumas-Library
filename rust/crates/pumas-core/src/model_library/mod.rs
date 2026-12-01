@@ -94,8 +94,8 @@ pub(crate) use hf::gguf_header::GgufHeaderEvidence;
 pub(crate) use hf::gguf_header::{HttpGgufHeaderReader, ScriptedGgufHeaderReader};
 pub(crate) use hf::IntentDownloadObservation;
 pub(crate) use hf::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    LocalWeight,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
 };
 pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,

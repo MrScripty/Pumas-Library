@@ -1069,6 +1069,188 @@ async fn a_gated_repository_refusing_its_files_is_unauthorized() {
     }
 }
 
+#[tokio::test]
+async fn placement_waits_for_a_short_library_change_instead_of_skipping() {
+    let hub = Hub::start().await;
+    standard_repo(&hub, "acme/model", COMMIT);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = Arc::new(recovery_api_fixture(root.path(), Some(hub.base.clone())).await);
+    let model_dir = install_model(
+        &api,
+        "llm/acme/model",
+        Some("acme/model"),
+        Some(COMMIT),
+        None,
+    )
+    .await;
+    // Another change (here: a held grant, as a reconcile holds it) has the
+    // library while the backfill's files arrive.
+    let authority = api.primary().model_library.mutation_authority().unwrap();
+    let held = authority.root().try_acquire_execution_grant().unwrap();
+    let backfill = {
+        let api = api.clone();
+        tokio::spawn(async move {
+            api.backfill_model_companion_files("llm/acme/model", false)
+                .await
+                .unwrap()
+        })
+    };
+    while file_requests(&hub).len() < 3 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // The grant is held throughout, so the files cannot be placed yet.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!backfill.is_finished(), "placement waits for the library");
+    assert!(!model_dir.join("README.md").exists());
+    drop(held);
+    let report = backfill.await.unwrap();
+    let model = &report.models[0];
+    assert_eq!(
+        model.outcome,
+        CompanionBackfillOutcome::Fetched,
+        "a short change is waited out, not skipped as busy: {model:?}"
+    );
+    assert!(model_dir.join("README.md").exists());
+}
+
+#[tokio::test]
+async fn the_root_wait_takes_the_grant_once_released_and_reports_the_wait() {
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), None).await;
+    let authority = api.primary().model_library.mutation_authority().unwrap();
+    // Held before the wait starts, so its first try is always refused.
+    let held = authority.root().try_acquire_execution_grant().unwrap();
+    let waiter = {
+        let authority = authority.clone();
+        tokio::spawn(async move {
+            let wait = RootWait::from_config().unwrap();
+            let (grant, waited) = acquire_root_grant(authority.root(), &wait).await;
+            (grant.is_ok(), waited)
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    drop(held);
+    let (granted, waited) = waiter.await.unwrap();
+    assert!(granted, "an in-process release wakes the wait");
+    assert!(waited.is_some(), "the wait is reported");
+}
+
+#[tokio::test]
+async fn the_root_wait_gives_up_within_its_bound() {
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), None).await;
+    let authority = api.primary().model_library.mutation_authority().unwrap();
+    let _held = authority.root().try_acquire_execution_grant().unwrap();
+    let wait = RootWait {
+        max_attempts: 3,
+        max_elapsed: std::time::Duration::ZERO,
+        backoff: crate::network::RetryConfig::new()
+            .with_base_delay(std::time::Duration::from_millis(1))
+            .with_jitter(false),
+    };
+    let (grant, waited) = acquire_root_grant(authority.root(), &wait).await;
+    assert!(matches!(grant, Err(PumasError::DownloadRootBusy)));
+    assert!(waited.is_some());
+}
+
+#[tokio::test]
+async fn placement_is_announced_to_the_watcher_before_files_land() {
+    let hub = Hub::start().await;
+    standard_repo(&hub, "acme/model", COMMIT);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.base.clone())).await;
+    let model_dir = install_model(
+        &api,
+        "llm/acme/model",
+        Some("acme/model"),
+        Some(COMMIT),
+        None,
+    )
+    .await;
+    let announced = Arc::new(Mutex::new(Vec::new()));
+    {
+        let announced = announced.clone();
+        let card = model_dir.join("README.md");
+        api.primary()
+            .model_library
+            .set_metadata_write_notifier(Some(Arc::new(move |path: PathBuf| {
+                announced.lock().unwrap().push((path, card.exists()));
+            })));
+    }
+    let report = api
+        .backfill_model_companion_files("llm/acme/model", false)
+        .await
+        .unwrap();
+    assert_eq!(report.models[0].outcome, CompanionBackfillOutcome::Fetched);
+    let metadata_path = model_dir.join("metadata.json");
+    assert!(
+        announced
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, card_stored)| *path == metadata_path && !card_stored),
+        "the model directory is announced as an owned write before placement"
+    );
+}
+
+#[tokio::test]
+async fn a_library_run_removes_stages_no_current_plan_can_use() {
+    let hub = Hub::start().await;
+    standard_repo(&hub, "acme/model", COMMIT);
+    // The code file is unavailable: the first run fails and keeps its
+    // resumable stage.
+    let code_path = format!("/acme/model/resolve/{COMMIT}/modeling_acme.py");
+    hub.routes.lock().unwrap().remove(&code_path).unwrap();
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.base.clone())).await;
+    let model_dir = install_model(
+        &api,
+        "llm/acme/model",
+        Some("acme/model"),
+        Some(COMMIT),
+        None,
+    )
+    .await;
+    let first = api
+        .backfill_model_companion_files("llm/acme/model", false)
+        .await
+        .unwrap();
+    assert_eq!(first.models[0].outcome, CompanionBackfillOutcome::Failed);
+    assert_eq!(staging_dirs(&api), 1);
+    // A stage no attempt record names, as an older run could leave.
+    let library_root = api.primary().model_library.library_root().to_path_buf();
+    let orphan = library_root.join(".tmp_import_companions-0123456789abcdef");
+    std::fs::create_dir(&orphan).unwrap();
+    std::fs::write(orphan.join("README.md"), b"left over").unwrap();
+
+    // The plan is unchanged: its stage is kept for resumption.
+    let kept = api.backfill_library_companion_files(false).await.unwrap();
+    assert_eq!(kept.stale_stages_removed, 1, "{kept:?}");
+    assert!(!orphan.exists());
+    assert_eq!(staging_dirs(&api), 1);
+
+    // The model now records a different commit: the old stage is stale.
+    standard_repo(&hub, "acme/model", LATEST);
+    edit_document(&model_dir, |document| {
+        document.insert("upstream_revision".into(), LATEST.into());
+    });
+    let moved_on = api.backfill_library_companion_files(false).await.unwrap();
+    assert_eq!(
+        moved_on.models[0].outcome,
+        CompanionBackfillOutcome::Fetched,
+        "{moved_on:?}"
+    );
+    assert_eq!(moved_on.stale_stages_removed, 1);
+    assert!(moved_on.stale_stage_errors.is_empty());
+    assert_eq!(staging_dirs(&api), 0);
+
+    // A dry run never removes anything.
+    std::fs::create_dir(&orphan).unwrap();
+    let dry = api.backfill_library_companion_files(true).await.unwrap();
+    assert_eq!(dry.stale_stages_removed, 0);
+    assert!(orphan.exists());
+}
+
 fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     use sha2::Digest as _;
     hex::encode(sha2::Sha256::digest(bytes))

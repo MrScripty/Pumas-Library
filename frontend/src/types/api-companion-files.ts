@@ -66,6 +66,8 @@ export interface CompanionBackfillModelReport {
   moved_to?: string;
   /** Absent from responses of an older backend. */
   metadata_changes?: CompanionMetadataChange[];
+  /** How long placement waited for another library change; absent when it did not wait. */
+  root_wait_ms?: number;
 }
 
 export interface CompanionBackfillReport {
@@ -76,4 +78,7 @@ export interface CompanionBackfillReport {
   total_bytes: number;
   skipped_models: number;
   failed_models: number;
+  /** Library backfill: stale staged transfers removed. Absent from an older backend. */
+  stale_stages_removed?: number;
+  stale_stage_errors?: string[];
 }

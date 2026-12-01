@@ -5784,6 +5784,14 @@ impl ModelLibrary {
         self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
     }
 
+    /// Files this library places in a model directory and indexes itself
+    /// (companion backfill) must not reach the watcher as an external
+    /// change, or its reconcile of the model would contend for the library
+    /// with the placement that follows.
+    pub(crate) fn notify_owned_model_write(&self, model_dir: &Path) {
+        self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
+    }
+
     /// Tell the watcher that this library wrote `path` (a model's metadata
     /// file), so the write and its directory are not treated as external.
     fn notify_metadata_projection_write(&self, path: &Path) {

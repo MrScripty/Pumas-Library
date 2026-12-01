@@ -64,6 +64,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   follows it only when the model's pinned commit, or its weight digests,
   are confirmed in the new repository, and it never changes the recorded
   `repo_id`.
+- A companion backfill no longer skips models as `model_busy` because a
+  short library change, such as a reconcile, held the library at the
+  moment of placement. Placement now waits for the library within the
+  backfill's configured transfer retry policy
+  (`PUMAS_HF_DOWNLOAD_MAX_RETRIES`, `PUMAS_HF_DOWNLOAD_MAX_RETRY_ELAPSED_SECS`)
+  and wakes as soon as a holder in this process releases it. The wait is
+  reported per model in `root_wait_ms`. The backfill also announces its own
+  placement to the file watcher, as it indexes the model itself; before,
+  that placement triggered a reconcile that held the library while the next
+  model, whose verified files were already staged, tried to place them.
+- A library backfill now removes the staged transfers left by earlier runs
+  that no current plan can resume or reuse, for example after a model's
+  revision or missing files changed. Stages a current plan can still use
+  are kept. The report counts them in `stale_stages_removed` and lists
+  any that could not be removed in `stale_stage_errors`.
 - A copied import, and the metadata written while a download's auxiliary
   files are stored, now set `requires_custom_code` and `custom_code_sources`
   from the stored `config.json` `auto_map` instead of recording `false`.

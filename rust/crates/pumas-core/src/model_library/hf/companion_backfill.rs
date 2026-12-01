@@ -776,11 +776,73 @@ impl StagedCompanions {
     }
 }
 
+/// Name prefix of companion stages, after the import-stage prefix.
+pub(crate) const COMPANION_STAGE_PREFIX: &str = "companions-";
+
 fn stage_name(operation: &str) -> String {
     format!(
-        "companions-{}",
+        "{COMPANION_STAGE_PREFIX}{}",
         &hex::encode(Sha256::digest(operation.as_bytes()))[..16]
     )
+}
+
+impl HuggingFaceClient {
+    /// The companion stages a current plan can still resume or reuse: those
+    /// of attempts whose operation key is in `claimed` and whose transfer is
+    /// unfinished, finished, or adopted. Names exclude the import prefix.
+    pub(crate) fn claimed_companion_stages(
+        &self,
+        claimed: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>> {
+        Ok(self
+            .acquisition
+            .store()
+            .acquisitions()?
+            .into_values()
+            .filter(|record| record.demand.consumer == COMPANION_BACKFILL_CONSUMER)
+            .filter(|record| {
+                matches!(
+                    record.phase,
+                    AcquisitionPhase::Transferring
+                        | AcquisitionPhase::FilesReady
+                        | AcquisitionPhase::Using { .. }
+                        | AcquisitionPhase::Adopted { .. }
+                )
+            })
+            .filter(|record| {
+                record
+                    .demand
+                    .operation
+                    .split_once(':')
+                    .is_some_and(|(key, _)| claimed.contains(key))
+            })
+            .map(|record| stage_name(&record.demand.operation))
+            .collect())
+    }
+
+    /// Remove one companion stage by name (without the import prefix).
+    /// `false` when it no longer exists.
+    pub(crate) async fn remove_companion_stage(&self, name: &str) -> Result<bool> {
+        let root = self
+            .destination_root
+            .clone()
+            .ok_or_else(|| PumasError::Config {
+                message: "Companion backfill requires a configured library root".into(),
+            })?;
+        let name = name.to_string();
+        tokio::task::spawn_blocking(move || match root.open_named_import_stage(&name, false)? {
+            Some(stage) => stage.remove_model_directory_all().map(|()| true),
+            None => Ok(false),
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("Companion stage removal failed: {error}")))?
+    }
+}
+
+/// The operation key that names a model's attempts at one plan. A stage
+/// belongs to a plan when its attempt's operation starts with this key.
+pub(crate) fn companion_plan_key(model_key: &str, plan: &CompanionFetchPlan) -> String {
+    companion_operation_key(model_key, plan)
 }
 
 async fn open_stage(

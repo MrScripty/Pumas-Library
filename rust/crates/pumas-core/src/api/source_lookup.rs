@@ -310,7 +310,7 @@ pub(crate) async fn run(
                 }
                 // Collect the rest of a burst (an import writes several times).
                 tokio::time::sleep(UPDATE_DEBOUNCE).await;
-                while !matches!(updates.try_recv(), Err(_)) {}
+                while updates.try_recv().is_ok() {}
             }
             _ = tokio::time::sleep(wait) => {}
         }

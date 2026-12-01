@@ -28,7 +28,9 @@ pub enum CompanionBackfillReason {
     NoRepoId,
     /// The model's files live outside the library.
     NotLibraryOwned,
-    /// The recorded repository or revision no longer exists upstream.
+    /// The recorded revision does not exist in the repository upstream, or
+    /// the Hub reported a missing resource without saying whether the
+    /// repository or the revision is gone.
     RevisionUnavailable,
     /// The model records no immutable revision, and its local weights could
     /// not be matched to the current upstream commit by digest.
@@ -37,12 +39,30 @@ pub enum CompanionBackfillReason {
     NoSelectedWeights,
     /// A download or another mutation currently holds the model directory.
     ModelBusy,
-    /// The Hub could not be reached or returned an error.
+    /// The Hub could not be reached, timed out, rate-limited the request or
+    /// answered with a server error. Retrying later may succeed.
     HubUnavailable,
     /// A fetched file did not match the Hub's published hash.
     IntegrityMismatch,
     /// The model metadata could not be read or written.
     MetadataUnavailable,
+    /// The recorded repository was renamed or moved, and the model's identity
+    /// (its pinned commit, or its weight digests) cannot be confirmed in the
+    /// repository it moved to. `moved_to` names that repository. When the
+    /// identity is confirmed, the backfill proceeds and only `moved_to` is
+    /// set. The backfill never changes the recorded `repo_id`.
+    RepositoryMoved,
+    /// The recorded repository does not exist on the Hub, or it is private
+    /// and not visible with the configured token.
+    RepositoryNotFound,
+    /// The Hub refused access: the repository is gated (its terms must be
+    /// accepted first) or private, or the configured token is invalid or
+    /// lacks access.
+    Unauthorized,
+    /// Pumas failed locally while planning or placing the files, for example
+    /// because its Hub cache or the model directory could not be read or
+    /// written.
+    LocalFailure,
 }
 
 /// How the backfill chose the revision it fetched from.
@@ -85,6 +105,44 @@ pub struct CompanionBackfillModelReport {
     pub revision_binding: Option<CompanionRevisionBinding>,
     #[serde(default)]
     pub files: Vec<CompanionBackfillFile>,
+    /// The repository's current id when the recorded one was renamed or
+    /// moved upstream. Files are fetched from it only after the model's
+    /// identity is confirmed there; the recorded `repo_id` is not changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+    /// The changes to the model's `metadata.json` that recording its
+    /// companion files makes (`fetched`) or would make (`planned`, dry run).
+    /// A dry run reports exactly what the real run applies, provided neither
+    /// the model nor its metadata changes in between.
+    #[serde(default)]
+    pub metadata_changes: Vec<CompanionMetadataChange>,
+}
+
+/// How one top-level `metadata.json` field changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionMetadataChangeKind {
+    /// The field is absent (or null) and gets a value.
+    Fill,
+    /// The field's value is replaced.
+    Change,
+    /// The field is removed. A field that model metadata no longer defines
+    /// is dropped whenever `metadata.json` is rewritten.
+    Remove,
+}
+
+/// One top-level `metadata.json` field that a companion backfill changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionMetadataChange {
+    /// The top-level key in `metadata.json`.
+    pub field: String,
+    pub kind: CompanionMetadataChangeKind,
+    /// The stored value; absent for `fill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<serde_json::Value>,
+    /// The value written; absent for `remove`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<serde_json::Value>,
 }
 
 /// Result of backfilling one model or the whole library.

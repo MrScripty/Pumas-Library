@@ -43,6 +43,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   writes paths with the native `\` separator, as torchvision's Windows wheel
   does, and the second row pip appends for such a file with `/`. Parent and
   absolute paths, and any other duplicate, are still refused.
+- A companion backfill dry run now reports the metadata changes the real run
+  makes, per model, in a new `metadata_changes` list (field, `before`,
+  `after`, and kind `fill`, `change` or `remove`). Before, it listed only the
+  files to fetch, so a `requires_custom_code` flip from a stored
+  `config.json` `auto_map`, the card and license records, and keys dropped
+  when `metadata.json` is rewritten were invisible until the real run. The
+  dry run and the real run compute the record with the same code, and the
+  real run reports the changes it applied in the same list. To know the
+  card and license digests and a planned `config.json`'s `auto_map`, the dry
+  run now reads those few planned files into memory, verified against the
+  Hub's published hashes; it still stores and writes nothing.
+- Companion backfill errors now carry their real reason instead of always
+  `hub_unavailable`. New reasons: `repository_moved`, `repository_not_found`,
+  `unauthorized` (gated, private or a rejected token) and `local_failure`;
+  `revision_unavailable` now means the revision itself is missing, and
+  `hub_unavailable` is kept for network failures, rate limits and server
+  errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
+  `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
+  follows it only when the model's pinned commit, or its weight digests,
+  are confirmed in the new repository, and it never changes the recorded
+  `repo_id`.
 
 ## [0.8.0] - 2026-11-13
 

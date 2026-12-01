@@ -7,17 +7,18 @@
 //! `upstream_revision`) or the model directory name.
 
 use crate::model_library::companion_files::{
-    custom_code_sources, model_files, names_custom_code, scan_companions, CompanionKind,
-    CompanionRecord, CompanionSource,
+    custom_code_sources, model_files, names_custom_code, scan_companions, sha256_of_bytes,
+    sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
 };
 use crate::model_library::{
     place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    HuggingFaceClient, LocalWeight, ModelLibrary,
+    HuggingFaceClient, LocalWeight, MetadataRewrite, ModelLibrary,
 };
 use crate::models::{
     CompanionBackfillFile, CompanionBackfillModelReport, CompanionBackfillOutcome,
-    CompanionBackfillReason, CompanionBackfillReport, MetadataArtifactRef, ModelCodeFile,
-    ModelDocument, ModelDocumentsResponse, ModelMetadata, StorageKind,
+    CompanionBackfillReason, CompanionBackfillReport, CompanionMetadataChange,
+    CompanionMetadataChangeKind, MetadataArtifactRef, ModelCodeFile, ModelDocument,
+    ModelDocumentsResponse, ModelMetadata, StorageKind,
 };
 use crate::{PumasApi, PumasError, Result};
 use futures::StreamExt;
@@ -39,8 +40,12 @@ impl PumasApi {
     }
 
     /// Fetch the model card, license, code and metadata files one library
-    /// model is missing, at the model's recorded revision. With `dry_run`,
-    /// report what would be fetched without fetching or writing anything.
+    /// model is missing, at the model's recorded revision, and record them in
+    /// its metadata. With `dry_run`, report the files that would be fetched
+    /// and the metadata changes that recording them would make, without
+    /// storing or writing anything; only the planned card, license and root
+    /// `config.json`, whose content determines those changes, are read into
+    /// memory.
     pub async fn backfill_model_companion_files(
         &self,
         model_id: &str,
@@ -179,7 +184,85 @@ fn report(model_id: &str, outcome: CompanionBackfillOutcome) -> CompanionBackfil
         revision: None,
         revision_binding: None,
         files: Vec::new(),
+        moved_to: None,
+        metadata_changes: Vec::new(),
     }
+}
+
+/// The reason for a backfill error that is not a Hub refusal. A gated
+/// repository serves its metadata to anyone and refuses only its files, so a
+/// file request answered 401 or 403 (reported by acquisition as
+/// `DownloadFailed` with message `HTTP {status}`) is an access refusal.
+fn failure_reason(error: &PumasError) -> CompanionBackfillReason {
+    match error {
+        PumasError::DownloadFailed { message, .. }
+            if ["HTTP 401", "HTTP 403"]
+                .iter()
+                .any(|status| message.starts_with(status)) =>
+        {
+            CompanionBackfillReason::Unauthorized
+        }
+        PumasError::Network { .. }
+        | PumasError::Timeout(_)
+        | PumasError::RateLimited { .. }
+        | PumasError::CircuitBreakerOpen { .. }
+        | PumasError::DownloadFailed { .. } => CompanionBackfillReason::HubUnavailable,
+        PumasError::DownloadRootBusy => CompanionBackfillReason::ModelBusy,
+        PumasError::Validation { field, .. } if field == "model_library.mutation" => {
+            CompanionBackfillReason::ModelBusy
+        }
+        PumasError::Validation { field, .. } if field == "companion_files.integrity" => {
+            CompanionBackfillReason::IntegrityMismatch
+        }
+        _ => CompanionBackfillReason::LocalFailure,
+    }
+}
+
+fn failure_outcome(reason: CompanionBackfillReason) -> CompanionBackfillOutcome {
+    if reason == CompanionBackfillReason::ModelBusy {
+        CompanionBackfillOutcome::Skipped
+    } else {
+        CompanionBackfillOutcome::Failed
+    }
+}
+
+/// The top-level `metadata.json` fields a rewrite fills, changes or
+/// removes. A null value counts as absent.
+fn metadata_changes(rewrite: Option<&MetadataRewrite>) -> Vec<CompanionMetadataChange> {
+    let Some(rewrite) = rewrite else {
+        return Vec::new();
+    };
+    let empty = serde_json::Map::new();
+    let before = rewrite
+        .before
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(&empty);
+    let after = rewrite.after.as_object().unwrap_or(&empty);
+    let value = |map: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        map.get(key).filter(|value| !value.is_null()).cloned()
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|field| {
+            let (before, after) = (value(before, field), value(after, field));
+            let kind = match (&before, &after) {
+                (None, Some(_)) => CompanionMetadataChangeKind::Fill,
+                (Some(_), None) => CompanionMetadataChangeKind::Remove,
+                (Some(old), Some(new)) if old != new => CompanionMetadataChangeKind::Change,
+                _ => return None,
+            };
+            Some(CompanionMetadataChange {
+                field: field.clone(),
+                kind,
+                before,
+                after,
+            })
+        })
+        .collect()
 }
 
 fn refused(
@@ -353,23 +436,30 @@ async fn plan_one(
     };
     let plan = match client.plan_companion_backfill(&target).await {
         Ok(CompanionPlanOutcome::Ready(plan)) => plan,
-        Ok(CompanionPlanOutcome::Skipped { reason, message }) => {
+        Ok(CompanionPlanOutcome::Skipped {
+            reason,
+            message,
+            moved_to,
+        }) => {
+            base.moved_to = moved_to;
             return finished(refused(
                 base,
                 CompanionBackfillOutcome::Skipped,
                 reason,
                 message,
-            ))
+            ));
         }
         Err(error) => {
+            let reason = failure_reason(&error);
             return finished(refused(
                 base,
-                CompanionBackfillOutcome::Failed,
-                CompanionBackfillReason::HubUnavailable,
+                failure_outcome(reason),
+                reason,
                 error.to_string(),
-            ))
+            ));
         }
     };
+    base.moved_to = plan.moved_to.clone();
     base.revision = Some(plan.revision.as_str().to_string());
     base.revision_binding = Some(plan.binding);
     base.files = plan
@@ -407,46 +497,167 @@ async fn execute(
     let Some((client, plan)) = fetch else {
         return report;
     };
-    if dry_run {
+    // Nothing to fetch: the model is up to date and nothing is recorded.
+    if plan.files.is_empty() {
         return report;
     }
-    let model_id = report.model_id.clone();
     let source = CompanionSource {
         repo_id: plan.repo_id.clone(),
         revision: plan.revision.as_str().to_string(),
     };
-    match fetch_and_record(library, &client, &model_id, &model_dir, &plan, source).await {
-        Ok(placed) => {
-            report.outcome = if placed.is_empty() {
-                CompanionBackfillOutcome::UpToDate
-            } else {
-                CompanionBackfillOutcome::Fetched
-            };
-            report.files.retain(|file| placed.contains(&file.path));
+    let result = if dry_run {
+        preview_record(library, &client, &model_dir, &plan, source)
+            .await
+            .map(|recorded| (None, recorded))
+    } else {
+        let model_id = report.model_id.clone();
+        fetch_and_record(library, &client, &model_id, &model_dir, &plan, source)
+            .await
+            .map(|(placed, recorded)| (Some(placed), recorded))
+    };
+    match result {
+        Ok((placed, recorded)) => {
+            if let Some(placed) = placed {
+                report.outcome = if placed.is_empty() {
+                    CompanionBackfillOutcome::UpToDate
+                } else {
+                    CompanionBackfillOutcome::Fetched
+                };
+                report.files.retain(|file| placed.contains(&file.path));
+            }
+            match recorded {
+                Ok(changes) => report.metadata_changes = changes,
+                Err(message) => report.message = Some(message),
+            }
             report
         }
-        Err(error) => {
-            let (outcome, reason) = match &error {
-                PumasError::DownloadRootBusy => (
-                    CompanionBackfillOutcome::Skipped,
-                    CompanionBackfillReason::ModelBusy,
-                ),
-                PumasError::Validation { field, .. } if field == "model_library.mutation" => (
-                    CompanionBackfillOutcome::Skipped,
-                    CompanionBackfillReason::ModelBusy,
-                ),
-                PumasError::Validation { field, .. } if field == "companion_files.integrity" => (
-                    CompanionBackfillOutcome::Failed,
-                    CompanionBackfillReason::IntegrityMismatch,
-                ),
-                _ => (
-                    CompanionBackfillOutcome::Failed,
-                    CompanionBackfillReason::HubUnavailable,
-                ),
-            };
+        Err((reason, message)) => {
             report.files.clear();
-            refused(report, outcome, reason, error.to_string())
+            refused(report, failure_outcome(reason), reason, message)
         }
+    }
+}
+
+/// Why a model's backfill stopped.
+type Failure = (CompanionBackfillReason, String);
+
+/// The metadata changes recorded, or why the stored files could not be
+/// recorded. Recording is best effort: the files stay stored either way.
+type Recorded = std::result::Result<Vec<CompanionMetadataChange>, String>;
+
+fn failed(error: PumasError) -> Failure {
+    (failure_reason(&error), error.to_string())
+}
+
+fn metadata_failed(error: PumasError) -> Failure {
+    (
+        CompanionBackfillReason::MetadataUnavailable,
+        error.to_string(),
+    )
+}
+
+fn join_failed(error: tokio::task::JoinError) -> Failure {
+    (
+        CompanionBackfillReason::LocalFailure,
+        format!("Companion backfill task failed: {error}"),
+    )
+}
+
+fn unrecorded(dry_run: bool, error: &PumasError) -> String {
+    let verb = if dry_run { "would fail" } else { "failed" };
+    format!("The companion files are stored, but recording them in the model's metadata {verb}: {error}")
+}
+
+/// The companion record for `model_dir` holding `inventory`, with card and
+/// license digests from `sha256_of`. `None` when the model has no metadata.
+/// The dry run and the real run both record through this. Blocking.
+fn prepare_record(
+    library: &ModelLibrary,
+    model_dir: &Path,
+    inventory: CompanionInventory,
+    source: &CompanionSource,
+    sha256_of: &dyn Fn(&str) -> Result<String>,
+) -> Result<Option<CompanionRecord>> {
+    let Some(metadata) = library.load_metadata(model_dir)? else {
+        return Ok(None);
+    };
+    CompanionRecord::prepare_with(&metadata, inventory, Some(source), sha256_of).map(Some)
+}
+
+/// Dry run: compute the metadata the real run would record, over the stored
+/// files plus the planned ones, without storing or writing anything. The
+/// planned card, license and root `config.json` are read into memory and
+/// verified, because their content determines the record; the commit is
+/// immutable, so the real run stores the same bytes.
+async fn preview_record(
+    library: &Arc<ModelLibrary>,
+    client: &HuggingFaceClient,
+    model_dir: &Path,
+    plan: &CompanionFetchPlan,
+    source: CompanionSource,
+) -> std::result::Result<Recorded, Failure> {
+    let scan_dir = model_dir.to_path_buf();
+    let present = match tokio::task::spawn_blocking(move || scan_companions(&scan_dir))
+        .await
+        .map_err(join_failed)?
+    {
+        Ok(present) => present,
+        Err(error) => return Ok(Err(unrecorded(true, &error))),
+    };
+    let added = plan
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.size))
+        .collect::<Vec<_>>();
+    let layout = present.clone().with_added(added.clone(), None);
+    let planned = plan
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<BTreeSet<_>>();
+    let content_paths = [
+        layout.model_card().map(|card| card.path.as_str()),
+        layout.license().map(|license| license.path.as_str()),
+        Some("config.json"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|path| planned.contains(path))
+    .map(str::to_string)
+    .collect::<BTreeSet<_>>();
+    let contents = client
+        .read_planned_companions(plan, &content_paths)
+        .await
+        .map_err(failed)?;
+    let inventory = present.with_added(added, contents.get("config.json").map(Vec::as_slice));
+    let record_library = library.clone();
+    let record_dir = model_dir.to_path_buf();
+    let record = tokio::task::spawn_blocking(move || {
+        prepare_record(
+            &record_library,
+            &record_dir,
+            inventory,
+            &source,
+            &|path| match contents.get(path) {
+                Some(bytes) => Ok(sha256_of_bytes(bytes)),
+                None => sha256_of_file(&record_dir.join(path)),
+            },
+        )
+    })
+    .await
+    .map_err(join_failed)?;
+    match record {
+        Ok(Some(record)) => {
+            let rewrite = library
+                .preview_metadata_update(model_dir, move |metadata| {
+                    record.apply(metadata);
+                })
+                .await
+                .map_err(metadata_failed)?;
+            Ok(Ok(metadata_changes(rewrite.as_ref())))
+        }
+        Ok(None) => Ok(Ok(Vec::new())),
+        Err(error) => Ok(Err(unrecorded(true, &error))),
     }
 }
 
@@ -460,13 +671,13 @@ async fn fetch_and_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
-) -> Result<BTreeSet<String>> {
-    if plan.files.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let staged = client.stage_companions(plan, model_id).await?;
+) -> std::result::Result<(BTreeSet<String>, Recorded), Failure> {
+    let staged = client
+        .stage_companions(plan, model_id)
+        .await
+        .map_err(failed)?;
 
-    let authority = library.mutation_authority()?;
+    let authority = library.mutation_authority().map_err(failed)?;
     let target = [(model_id.to_string(), model_dir.to_path_buf())];
     let place_dir = model_dir.to_path_buf();
     let files = plan.files.clone();
@@ -477,21 +688,11 @@ async fn fetch_and_record(
         let placed = place_companions(&place_dir, staged.dir(), &files)?;
         // Hash the card and license now; the fields are applied below to a
         // record read under the library write lock.
-        let record = record_library
-            .load_metadata(&place_dir)?
-            .and_then(|metadata| {
-                match scan_companions(&place_dir).and_then(|inventory| {
-                    CompanionRecord::prepare(&place_dir, &metadata, inventory, Some(&source))
-                }) {
-                    Ok(record) => Some(record),
-                    Err(error) => {
-                        tracing::warn!(
-                            "Recording companion files for {place_dir:?} failed: {error}"
-                        );
-                        None
-                    }
-                }
-            });
+        let record = scan_companions(&place_dir).and_then(|inventory| {
+            prepare_record(&record_library, &place_dir, inventory, &source, &|path| {
+                sha256_of_file(&place_dir.join(path))
+            })
+        });
         // The files are placed; the stage is no longer needed.
         if let Err(error) = staged.remove() {
             tracing::warn!("Failed to remove a placed companion stage: {error}");
@@ -499,19 +700,30 @@ async fn fetch_and_record(
         Ok::<_, PumasError>((placed, record, guard))
     })
     .await
-    .map_err(|error| PumasError::Other(format!("Companion placement failed: {error}")))??;
-    if let Some(record) = record {
-        // Re-read under the write lock and change only the companion fields,
-        // so a concurrent metadata write is never replaced by a stale copy.
-        library
-            .update_metadata(model_dir, move |metadata| {
-                record.apply(metadata);
-            })
-            .await?;
-        library.index_model_dir(model_dir).await?;
-    }
-    guard.finish_success()?;
-    Ok(placed.into_iter().collect())
+    .map_err(join_failed)?
+    .map_err(failed)?;
+    let recorded = match record {
+        Ok(Some(record)) => {
+            // Re-read under the write lock and change only the companion
+            // fields, so a concurrent metadata write is never replaced by a
+            // stale copy.
+            let rewrite = library
+                .update_metadata_reporting(model_dir, move |metadata| {
+                    record.apply(metadata);
+                })
+                .await
+                .map_err(metadata_failed)?;
+            library.index_model_dir(model_dir).await.map_err(failed)?;
+            Ok(metadata_changes(rewrite.as_ref()))
+        }
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => {
+            tracing::warn!("Recording companion files for {model_dir:?} failed: {error}");
+            Err(unrecorded(false, &error))
+        }
+    };
+    guard.finish_success().map_err(failed)?;
+    Ok((placed.into_iter().collect(), recorded))
 }
 
 #[cfg(test)]

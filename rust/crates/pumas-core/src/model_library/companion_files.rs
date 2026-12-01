@@ -240,7 +240,7 @@ pub(crate) fn git_blob_oid(mut file: std::fs::File) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn sha256_of_file(path: &Path) -> Result<String> {
+pub(crate) fn sha256_of_file(path: &Path) -> Result<String> {
     let mut file =
         std::fs::File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
     let mut hasher = Sha256::new();
@@ -271,6 +271,32 @@ pub(crate) struct CompanionInventory {
 impl CompanionInventory {
     pub(crate) fn of_kind(&self, kind: CompanionKind) -> impl Iterator<Item = &StoredCompanion> {
         self.files.iter().filter(move |file| file.kind == kind)
+    }
+
+    /// The inventory once `added` files (repository-relative path and size)
+    /// are stored next to the scanned ones. `added_config` is the content of
+    /// an added root `config.json`, whose `auto_map` a scan could not read.
+    pub(crate) fn with_added(
+        mut self,
+        added: impl IntoIterator<Item = (String, u64)>,
+        added_config: Option<&[u8]>,
+    ) -> Self {
+        for (path, size_bytes) in added {
+            if !is_companion_candidate(&path) || self.files.iter().any(|file| file.path == path) {
+                continue;
+            }
+            self.files.push(StoredCompanion {
+                kind: classify(&path),
+                path,
+                size_bytes,
+            });
+        }
+        self.files.sort_by(|left, right| left.path.cmp(&right.path));
+        if let Some(config) = added_config {
+            (self.auto_map_modules, self.external_auto_map_references) =
+                auto_map_from_bytes(config);
+        }
+        self
     }
 
     #[cfg(test)]
@@ -408,11 +434,15 @@ fn auto_map_code(model_dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
         }
         Err(error) => return Err(PumasError::io_with_path(error, &config_path)),
     };
-    // A config that is not JSON names no code; package facts report it.
-    let Ok(config) = serde_json::from_slice::<Value>(&raw) else {
-        return Ok((Vec::new(), Vec::new()));
-    };
-    Ok(auto_map_references(&config))
+    Ok(auto_map_from_bytes(&raw))
+}
+
+/// `auto_map` code named by the bytes of a root `config.json`. A config that
+/// is not JSON names no code; package facts report it.
+fn auto_map_from_bytes(raw: &[u8]) -> (Vec<String>, Vec<String>) {
+    serde_json::from_slice::<Value>(raw)
+        .map(|config| auto_map_references(&config))
+        .unwrap_or_default()
 }
 
 pub(crate) fn auto_map_references(config: &Value) -> (Vec<String>, Vec<String>) {
@@ -469,10 +499,10 @@ impl CompanionSource {
 }
 
 fn artifact_ref(
-    model_dir: &Path,
     file: &StoredCompanion,
     source: Option<&CompanionSource>,
     previous: Option<&MetadataArtifactRef>,
+    sha256_of: &dyn Fn(&str) -> Result<String>,
 ) -> Result<MetadataArtifactRef> {
     let source_url = source
         .map(|source| source.blob_url(&file.path))
@@ -484,9 +514,14 @@ fn artifact_ref(
     Ok(MetadataArtifactRef {
         path: Some(file.path.clone()),
         source_url,
-        sha256: Some(sha256_of_file(&model_dir.join(&file.path))?),
+        sha256: Some(sha256_of(&file.path)?),
         status: Some(STORED_ARTIFACT_STATUS.to_string()),
     })
+}
+
+/// SHA-256 of bytes held in memory, as recorded for a stored file.
+pub(crate) fn sha256_of_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn artifact_refs_equal(left: Option<&MetadataArtifactRef>, right: &MetadataArtifactRef) -> bool {
@@ -537,14 +572,28 @@ impl CompanionRecord {
         inventory: CompanionInventory,
         source: Option<&CompanionSource>,
     ) -> Result<Self> {
+        Self::prepare_with(previous, inventory, source, &|path| {
+            sha256_of_file(&model_dir.join(path))
+        })
+    }
+
+    /// Like [`Self::prepare`], with the card and license digests supplied by
+    /// `sha256_of` (repository-relative path to SHA-256). A dry run supplies
+    /// the digests of verified bytes it has not stored.
+    pub(crate) fn prepare_with(
+        previous: &ModelMetadata,
+        inventory: CompanionInventory,
+        source: Option<&CompanionSource>,
+        sha256_of: &dyn Fn(&str) -> Result<String>,
+    ) -> Result<Self> {
         let model_card = inventory
             .model_card()
             .map(|card| {
                 artifact_ref(
-                    model_dir,
                     card,
                     source,
                     previous.model_card_artifact.as_ref(),
+                    sha256_of,
                 )
             })
             .transpose()?;
@@ -552,10 +601,10 @@ impl CompanionRecord {
             .license()
             .map(|license| {
                 artifact_ref(
-                    model_dir,
                     license,
                     source,
                     previous.license_artifact.as_ref(),
+                    sha256_of,
                 )
             })
             .transpose()?;
@@ -564,6 +613,16 @@ impl CompanionRecord {
             license,
             inventory,
         })
+    }
+
+    /// Only the code fields: `custom_code_sources` and the
+    /// `requires_custom_code` that `auto_map` sets. Nothing is hashed.
+    pub(crate) fn custom_code(inventory: CompanionInventory) -> Self {
+        Self {
+            model_card: None,
+            license: None,
+            inventory,
+        }
     }
 
     /// Write only the companion fields. Returns whether anything changed.

@@ -1116,6 +1116,40 @@ impl ModelLibrary {
         model_dir: &Path,
         change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
     ) -> Result<()> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Write)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::update_metadata`], returning the `metadata.json` rewrite it
+    /// made, or `None` when the record was already current.
+    pub(crate) async fn update_metadata_reporting(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::WriteReporting)
+            .await
+    }
+
+    /// The rewrite [`Self::update_metadata_reporting`] would make now with
+    /// the same `change`, computed through the same normalization and checks
+    /// without writing anything.
+    pub(crate) async fn preview_metadata_update(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Preview)
+            .await
+    }
+
+    async fn change_metadata(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+        effect: MetadataProjectionEffect,
+    ) -> Result<Option<MetadataRewrite>> {
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1129,7 +1163,7 @@ impl ModelLibrary {
             .await?
             .unwrap_or_default();
         change(&mut metadata);
-        save_metadata_projection_async(self.clone(), model_dir.to_path_buf(), metadata).await
+        project_metadata_async(self.clone(), model_dir.to_path_buf(), metadata, effect).await
     }
 
     /// Load user overrides from a model directory.
@@ -5251,11 +5285,50 @@ async fn load_baseline_metadata_value_async(
         })?
 }
 
+/// One rewrite of a model's `metadata.json`: the stored document and the one
+/// written in its place. A key of `before` that is absent from `after` is
+/// dropped by the rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetadataRewrite {
+    /// The stored document, `None` when there was none.
+    pub before: Option<Value>,
+    pub after: Value,
+}
+
+/// What a metadata projection does with the document it computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataProjectionEffect {
+    Write,
+    /// Write, and return the rewrite.
+    WriteReporting,
+    /// Return the rewrite that `WriteReporting` would make; write nothing.
+    Preview,
+}
+
 async fn save_metadata_projection_async(
     library: ModelLibrary,
     model_dir: PathBuf,
     metadata: ModelMetadata,
 ) -> Result<()> {
+    project_metadata_async(
+        library,
+        model_dir,
+        metadata,
+        MetadataProjectionEffect::Write,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Normalize `metadata` for `model_dir` and, unless it equals the stored
+/// record, write it (or, for a preview, only report it). Every effect runs the
+/// same checks, so a preview fails where the write would.
+async fn project_metadata_async(
+    library: ModelLibrary,
+    model_dir: PathBuf,
+    metadata: ModelMetadata,
+    effect: MetadataProjectionEffect,
+) -> Result<Option<MetadataRewrite>> {
     library.clone().run_import_blocking("import library metadata effect", move || {
         let mut normalized = metadata;
         if let Some(model_id) = library.get_model_id(&model_dir) {
@@ -5275,12 +5348,26 @@ async fn save_metadata_projection_async(
             library.index.list_active_model_dependency_bindings(model_id, None)
         }).transpose()?.unwrap_or_default();
         apply_recommended_backend_hint(&mut normalized, &active_bindings);
+        let after = serde_json::to_value(&normalized)?;
         if let Some(existing) = existing {
-            if serde_json::to_value(existing)? == serde_json::to_value(&normalized)? {
-                return Ok(());
+            if serde_json::to_value(existing)? == after {
+                return Ok(None);
             }
         }
-        library.write_metadata_projection(&model_dir.join(METADATA_FILENAME), &normalized)
+        let path = model_dir.join(METADATA_FILENAME);
+        let rewrite = match effect {
+            MetadataProjectionEffect::Write => None,
+            MetadataProjectionEffect::WriteReporting | MetadataProjectionEffect::Preview => {
+                Some(MetadataRewrite {
+                    before: atomic_read_json::<Value>(&path)?,
+                    after,
+                })
+            }
+        };
+        if effect != MetadataProjectionEffect::Preview {
+            library.write_metadata_projection(&path, &normalized)?;
+        }
+        Ok(rewrite)
     }).await?
 }
 

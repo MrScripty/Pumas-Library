@@ -42,6 +42,17 @@ export interface CompanionBackfillFile {
   size_bytes: number;
 }
 
+/** Unknown future values are tolerated and rendered as text. */
+export type CompanionMetadataChangeKind = 'fill' | 'change' | 'remove' | (string & {});
+
+/** One top-level metadata.json field that a backfill changes (or would, in a dry run). */
+export interface CompanionMetadataChange {
+  field: string;
+  kind: CompanionMetadataChangeKind;
+  before?: unknown;
+  after?: unknown;
+}
+
 export interface CompanionBackfillModelReport {
   model_id: string;
   outcome: CompanionBackfillOutcome;
@@ -51,6 +62,10 @@ export interface CompanionBackfillModelReport {
   revision?: string;
   revision_binding?: string;
   files: CompanionBackfillFile[];
+  /** The repository's current id when the recorded one was renamed or moved. */
+  moved_to?: string;
+  /** Absent from responses of an older backend. */
+  metadata_changes?: CompanionMetadataChange[];
 }
 
 export interface CompanionBackfillReport {

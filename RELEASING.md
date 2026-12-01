@@ -51,7 +51,10 @@ match source manifests exactly; the manifests identify `0.8.1`.
    no-inference desktop installers (GUI with an inference-disabled backend),
    three headless no-inference RPC archives, and three inference headless RPC
    archives for embedding. It also carries
-   checksums over those final bytes.
+   checksums over those final bytes. "Inference" means the inference plugins
+   (adapter code and the Torch sidecar source) are compiled in. No artifact
+   includes a runtime: llama.cpp, ONNX Runtime and Torch are managed downloads
+   that users install through the Pumas version manager.
 
 The Build workflow assembles **candidates** with read-only repository
 permissions. Only the Draft release workflow can write, and it only attaches a
@@ -325,9 +328,12 @@ Before tagging or publishing, satisfy the remaining artifact-plan obligations:
   scanned another commit. See [dependency scans](docs/SECURITY.md#dependency-scans).
 - Verify the final publication inventory. Candidate checksums cover every final
   artifact and metadata file; regenerate them if anything is added or changed.
-- If shipping a Torch runtime, verify its resolved dependencies and real
+- Torch, like llama.cpp and ONNX Runtime, is a managed download and never
+  ships in an artifact. Inference builds carry only the Torch sidecar source,
+  compiled into `pumas-rpc` as part of the inference plugins. Claims about
+  Torch inference need its resolved dependencies and real
   load/inference/control behavior on each claimed device/platform tuple. Unit
-  fakes and source adapters do not qualify a runtime distribution.
+  fakes and source adapters do not qualify them.
 - Real ONNX inference checks require a valid model/tokenizer fixture. A test
   that returns early without that fixture does not prove packaged inference.
 

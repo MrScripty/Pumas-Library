@@ -550,8 +550,8 @@
       "reason": "binding support matrix contains no accepted host tuple"
     },
     {
-      "id": "torch-sidecar",
-      "reason": "non-shipped until a real runtime/platform/device tuple is accepted"
+      "id": "inference-runtimes",
+      "reason": "llama.cpp, ONNX Runtime, Torch (its wheels and Python) and every other inference runtime are managed downloads installed through the Pumas version manager; no artifact bundles one. Inference builds include the inference plugins: the adapter code and the Torch sidecar source compiled into pumas-rpc"
     }
   ]
 }

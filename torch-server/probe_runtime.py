@@ -213,6 +213,30 @@ def device_probe(torch) -> tuple[dict, dict]:
     return hardware, capability
 
 
+def mps_probe(torch) -> dict:
+    """Metal (MPS) on Apple silicon: a runtime capability, not a build channel."""
+    scope = "MPS tensor operation"
+    backend = getattr(getattr(torch, "backends", None), "mps", None)
+    try:
+        available = bool(backend is not None and backend.is_available())
+    except Exception as error:
+        return {"status": "failed", "scope": scope, "error": str(error)}
+    if not available:
+        reason = (
+            "MPS is not available on this Mac"
+            if sys.platform == "darwin"
+            else "MPS exists only on Apple silicon macOS"
+        )
+        return {"status": "unavailable", "scope": scope, "reason": reason}
+    try:
+        tensor = torch.ones((2, 2), device="mps")
+        if (tensor @ tensor).cpu().tolist() != [[2.0, 2.0], [2.0, 2.0]]:
+            raise RuntimeError("Unexpected MPS matrix product")
+    except Exception as error:
+        return {"status": "failed", "scope": scope, "error": str(error)}
+    return {"status": "passed", "scope": scope}
+
+
 def probe(runtime: Path, sidecar: Path) -> dict:
     resolution_bytes = (runtime / "resolution.json").read_bytes()
     resolution = json.loads(resolution_bytes)
@@ -244,6 +268,10 @@ def probe(runtime: Path, sidecar: Path) -> dict:
             "status": "unavailable",
             "reason": "Torch import/version check failed",
         }
+        capabilities["mps_tensor"] = {
+            "status": "unavailable",
+            "reason": "Torch import/version check failed",
+        }
     else:
         try:
             tensor = torch.ones((2, 2))
@@ -253,6 +281,7 @@ def probe(runtime: Path, sidecar: Path) -> dict:
         except Exception as error:
             capabilities["cpu_tensor"] = {"status": "failed", "error": str(error)}
         hardware, capabilities["cuda_tensor"] = device_probe(torch)
+        capabilities["mps_tensor"] = mps_probe(torch)
     try:
         sys.path.insert(0, str(sidecar))
         from serve import create_app

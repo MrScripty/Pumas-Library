@@ -53,8 +53,8 @@ These rules apply to every route in this contract.
 | `request_id` | yes | Caller correlation ID, 1–128 of `A-Za-z0-9-_.:`. Echoed in every response. |
 | `model` | yes | Served model alias. |
 | `profile` | no | Exact serving profile; needed only when the alias is served by more than one profile. |
-| `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, or the reserved `audio`. |
-| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, or the reserved `labels`, `pcm_s16le`, `pcm_f32le`. |
+| `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, `prompt`, or the reserved `audio`. |
+| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `video_artifact`, `mesh_artifact`, or the reserved `labels`, `pcm_s16le`, `pcm_f32le`. |
 | `capability` | no | Selects one capability explicitly. |
 | `semantic_task` | no | Narrows resolution to one semantic task. |
 | `options` | no | Tagged options; defaults apply per capability. `image_generation` requires width and height. |
@@ -203,6 +203,8 @@ Capability inputs and outputs:
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
+| `video_generation` | `text`, or `prompt` with text and image parts where declared | `video_artifact` | `video_generation` |
+| `mesh_generation` | `image` | `mesh_artifact` | `mesh_generation` (optional) |
 
 Limits come from the serving runtime, not from Pumas. Each descriptor's
 `option_bounds` reports them: `max_tokens` is bounded by the served context
@@ -296,8 +298,8 @@ drain deadline; disposing the body closes the retained transport.
 ## Modalities
 
 A modality is a primitive kind of content or result: `text`, `image`,
-`audio` and `video` for content, `json` for structured results (decisions,
-rankings) and `vector` for embeddings. Each served model's `modalities` is
+`audio`, `video` and `mesh` (a glTF 2.0 binary 3D asset) for content, `json`
+for structured results (decisions, rankings) and `vector` for embeddings. Each served model's `modalities` is
 `{"input":[...],"output":[...]}` as its runtime declares it; for llama.cpp
 that is `/v1/models` `architecture` (from the GGUF and its projector), with
 embedders reported as producing `vector` and rerankers and decision models
@@ -327,8 +329,34 @@ header for the runtime. Audio parts are accepted in user messages only.
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
 messages without that request still resolve to `image_to_text`, as in
-earlier releases. Speech output, video input and `vector` input are not
-available in this release; a model may still declare them.
+earlier releases. Speech output and `vector` input are not available in
+this release; a model may still declare them.
+
+A video part is `{"kind":"video","encoding":"mp4"|"webm","data_base64":"..."}`:
+an encoded clip in canonical padded base64 whose bytes start with the named
+container's signature (an ISO-BMFF `ftyp` box, or the WebM EBML header).
+Pumas never decodes or samples a clip; the serving runtime does, with its own
+sampling. Video parts are accepted in user messages only, and messages that
+contain one resolve to `chat_generation`. Descriptors that accept video
+advertise `total_video_bytes`, the decoded video a request can carry within the
+request bound. Clip length is bounded by the model's context, which the
+runtime enforces with its reason. A served model's `modalities` may add
+`unavailable`: a list of declared modalities that cannot be used now, each
+with a `reason` (for example, a host tool the runtime needs is missing).
+
+`prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
+text and media parts, for example text and a conditioning image.
+`video_generation` and `mesh_generation` return their output as an artifact
+in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
+"width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
+"vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
+"sha256"}`. `video_generation` options are `{"kind":"video_generation",
+"width","height","frames","fps"?,"seed"?}`, and `mesh_generation` options are
+`{"kind":"mesh_generation","seed"?}`. An option bound may carry
+`multiple_of` when the adapter accepts only multiples of a step. In this
+build no runtime adapter serves either capability, so both are reported
+unavailable with `unsupported_adapter` (see
+[ADR 0010](../adr/0010-video-and-3d-modalities.md)).
 
 ## Audio transcription
 

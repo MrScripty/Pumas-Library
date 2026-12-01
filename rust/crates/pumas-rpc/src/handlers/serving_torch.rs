@@ -273,14 +273,19 @@ async fn cohere_package(state: &AppState, model_id: &str) -> Result<PathBuf, Str
     }
 }
 
-/// The device a managed Torch profile loads an audio model on. The profile
-/// owns device visibility, so CUDA device zero is its first visible device.
+/// The device a managed Torch profile loads an audio or text model on. The
+/// profile owns device visibility, so CUDA device zero is its first visible
+/// device. On Apple silicon the GPU is Metal (MPS); there is no CUDA.
 fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
     match mode {
         RuntimeDeviceMode::Cpu => ComputeDevice::Cpu,
         RuntimeDeviceMode::Auto => ComputeDevice::Auto,
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::Hybrid | RuntimeDeviceMode::SpecificDevice => {
-            ComputeDevice::Cuda(0)
+            if cfg!(target_os = "macos") {
+                ComputeDevice::Mps
+            } else {
+                ComputeDevice::Cuda(0)
+            }
         }
     }
 }
@@ -617,7 +622,7 @@ async fn start_torch_runtime(
                     state,
                     fail(
                         ModelServeErrorCode::MissingRuntime,
-                        "Selected Torch runtime failed its installed identity check",
+                        super::versions::TORCH_IDENTITY_REPAIR,
                     ),
                 )
                 .await
@@ -983,6 +988,18 @@ mod tests {
         let reason = text_runtime_refusal("embeddings", &mismatch);
         assert!(reason.contains("protocol 2 is incompatible"));
         assert!(!reason.contains("Transformers"));
+    }
+
+    #[test]
+    fn a_gpu_profile_loads_on_the_platform_gpu() {
+        let expected = if cfg!(target_os = "macos") {
+            ComputeDevice::Mps
+        } else {
+            ComputeDevice::Cuda(0)
+        };
+        assert_eq!(audio_device(RuntimeDeviceMode::Gpu), expected);
+        assert_eq!(audio_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
+        assert_eq!(audio_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
     }
 
     #[test]

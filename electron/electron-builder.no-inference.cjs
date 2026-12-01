@@ -17,22 +17,22 @@ module.exports = {
     : resource),
   appImage: {
     ...base.appImage,
-    artifactName: 'Pumas.Library-no-inference-${version}.${ext}',
+    artifactName: 'PumasLibrary_${version}_Portable_Linux_x86_64_NoInference.${ext}',
   },
   deb: {
     ...base.deb,
-    artifactName: 'pumas-library-electron-no-inference_${version}_amd64.${ext}',
+    artifactName: 'PumasLibrary_${version}_Setup_Linux_x86_64_NoInference.${ext}',
   },
   nsis: {
     ...base.nsis,
-    artifactName: 'Pumas.Library.Setup.no-inference.${version}.${ext}',
+    artifactName: 'PumasLibrary_${version}_Setup_Windows_x86_64_NoInference.${ext}',
   },
   portable: {
     ...base.portable,
-    artifactName: 'Pumas.Library.no-inference.${version}.${ext}',
+    artifactName: 'PumasLibrary_${version}_Portable_Windows_x86_64_NoInference.${ext}',
   },
   dmg: {
     ...base.dmg,
-    artifactName: 'Pumas.Library-no-inference-${version}-arm64.${ext}',
+    artifactName: 'PumasLibrary_${version}_Setup_MacOS_arm64_NoInference.${ext}',
   },
 };

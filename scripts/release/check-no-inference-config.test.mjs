@@ -58,3 +58,14 @@ test('no-inference packaging config matches the artifact plan', () => {
     assert.doesNotMatch(JSON.stringify(resource), /onnxruntime|llama|ggml|torch/i);
   }
 });
+
+test('full packaging config matches the artifact plan', () => {
+  const base = require('../../electron/package.json').build;
+  const expanded = (section, ext) => base[section].artifactName
+    .replaceAll('${version}', version).replaceAll('${ext}', ext);
+  assert.equal(expanded('appImage', 'AppImage'), planFilename('desktop-linux-appimage'));
+  assert.equal(expanded('deb', 'deb'), planFilename('desktop-linux-deb'));
+  assert.equal(expanded('nsis', 'exe'), planFilename('desktop-windows-nsis'));
+  assert.equal(expanded('portable', 'exe'), planFilename('desktop-windows-portable'));
+  assert.equal(expanded('dmg', 'dmg'), planFilename('desktop-macos-dmg'));
+});

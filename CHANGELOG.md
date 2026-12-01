@@ -22,6 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Windows the Torch sidecar refused every library model ("model_path must
+  be inside an approved model root"): Pumas gave it the library root in its
+  canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
+  path. The roots now reach the sidecar in their ordinary form.
+- Linux CUDA installs of Torch 2.14.0 `cu130` failed with "Untrusted or
+  non-binary artifact for torchvision": pip preferred PyPI's newer
+  torchvision over the official index's build for that CUDA version. The
+  resolver now passes over such versions until torchvision comes from the
+  official index, and leaves image support out with its reason if the index
+  has none.
+- Downloading a sentence-transformers model (for example all-MiniLM-L6-v2
+  with its module files) no longer ends in "Required pinned package-facts
+  output is stale or unsupported" while the model is actually complete. Pumas
+  recorded the model's declarations while the download was still settling;
+  it now waits for the download to finish first.
 - A managed Torch profile set to the GPU loads models on Metal (MPS) on
   macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
 - The Torch launch configuration names the venv's Python at its native place

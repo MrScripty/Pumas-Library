@@ -122,6 +122,7 @@ async fn identify(index: &FakeIndex, files: Vec<LocalInputFile>) -> SourceIdenti
         IdentificationInput {
             files,
             claimed_repo_id: None,
+            search_hints: Vec::new(),
         },
     )
     .await
@@ -260,6 +261,33 @@ async fn search_uses_the_recorded_original_file_name() {
     assert!(queries.iter().all(|query| !query.contains("0_6b")));
 }
 
+/// A package directory's name is searched before its generic file names.
+#[tokio::test]
+async fn search_hints_are_searched_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let index = FakeIndex::default();
+    identify_source(
+        &index,
+        IdentificationInput {
+            files: vec![local(
+                temp.path(),
+                "diffusion_pytorch_model.safetensors",
+                b"x",
+            )],
+            claimed_repo_id: None,
+            search_hints: vec!["tiny-sd-turbo".into()],
+        },
+    )
+    .await
+    .unwrap();
+    let queries = index.queries.lock().unwrap().clone();
+    assert_eq!(
+        queries.first().map(String::as_str),
+        Some("tiny-sd-turbo"),
+        "{queries:?}"
+    );
+}
+
 #[tokio::test]
 async fn truncated_copy_needs_confirmation_and_names_the_shortfall() {
     let temp = tempfile::tempdir().unwrap();
@@ -305,6 +333,7 @@ async fn identical_bytes_in_two_searched_repositories_are_ambiguous() {
         IdentificationInput {
             files: vec![local(temp.path(), "model.gguf", &bytes)],
             claimed_repo_id: Some("mirror/model-GGUF".into()),
+            search_hints: Vec::new(),
         },
     )
     .await
@@ -322,6 +351,7 @@ async fn a_claim_whose_bytes_differ_is_not_confirmed() {
         IdentificationInput {
             files: vec![local(temp.path(), "model.gguf", b"local")],
             claimed_repo_id: Some("acme/model".into()),
+            search_hints: Vec::new(),
         },
     )
     .await

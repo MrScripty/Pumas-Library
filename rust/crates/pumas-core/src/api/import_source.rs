@@ -101,6 +101,36 @@ async fn identify_files(
         IdentificationInput {
             files,
             claimed_repo_id,
+            search_hints: Vec::new(),
+        },
+    )
+    .await
+}
+
+/// A directory's own name is searched first: package files have generic
+/// names (`model-00001-of-00003.safetensors`, `unet/...`).
+async fn identify_import_path(
+    client: &HuggingFaceClient,
+    path: &Path,
+    files: Vec<LocalInputFile>,
+    claimed_repo_id: Option<String>,
+) -> Result<SourceIdentification> {
+    let search_hints = if tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        path.file_name()
+            .map(|name| vec![name.to_string_lossy().to_string()])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    identify_source(
+        client,
+        IdentificationInput {
+            files,
+            claimed_repo_id,
+            search_hints,
         },
     )
     .await
@@ -135,7 +165,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     let library = api.try_primary()?.model_library.clone();
     let path = canonical_import_path(&item.path).await?;
     let files = import_item_files(&path, &item.paths).await?;
-    let identification = identify_files(&client, files, item.repo_id.clone()).await?;
+    let identification = identify_import_path(&client, &path, files, item.repo_id.clone()).await?;
     let mut plan = ModelImportPlan {
         path: path.display().to_string(),
         package: None,
@@ -596,10 +626,8 @@ impl PumasApi {
     ) -> Result<SourceIdentification> {
         let client = hf_client(self)?;
         let path = canonical_import_path(path).await?;
-        let files = tokio::task::spawn_blocking(move || collect_local_files(&path))
-            .await
-            .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
-        identify_files(&client, files, repo_id).await
+        let files = import_item_files(&path, &[]).await?;
+        identify_import_path(&client, &path, files, repo_id).await
     }
 
     /// Plan imports: per path, the identification, the download a user would

@@ -1169,6 +1169,9 @@ async fn live_reidentification_dry_run_of_existing_records() {
 async fn live_import_record_equals_download_record() {
     let source = live_env("PUMAS_LIVE_IMPORT_SOURCE");
     let scratch = PathBuf::from(live_env("PUMAS_LIVE_SCRATCH"));
+    // Optional: the repository the user names, for packages whose names
+    // search cannot find. It only nominates; the bytes still decide.
+    let claim = std::env::var("PUMAS_LIVE_CLAIM").ok();
     std::fs::create_dir(&scratch).expect("PUMAS_LIVE_SCRATCH must be a new directory");
     let limit = Duration::from_secs(3600);
 
@@ -1176,7 +1179,7 @@ async fn live_import_record_equals_download_record() {
     let plan = importer
         .plan_model_import(vec![ModelImportPlanItem {
             path: source.clone(),
-            repo_id: None,
+            repo_id: claim.clone(),
             paths: Vec::new(),
         }])
         .await

@@ -129,6 +129,10 @@ pub(crate) struct LocalInputFile {
 pub(crate) struct IdentificationInput {
     pub files: Vec<LocalInputFile>,
     pub claimed_repo_id: Option<String>,
+    /// Names to search for before the file names: a package directory's own
+    /// name, for example, when its files have generic names
+    /// (`unet/diffusion_pytorch_model.safetensors`).
+    pub search_hints: Vec<String>,
 }
 
 /// List the files under an import path: the file itself, or every regular,
@@ -355,7 +359,11 @@ impl Nominations {
     }
 }
 
-fn search_queries(files: &[LocalSourceFile], embedded: &EmbeddedEvidence) -> Vec<String> {
+fn search_queries(
+    files: &[LocalSourceFile],
+    embedded: &EmbeddedEvidence,
+    hints: &[String],
+) -> Vec<String> {
     let mut queries = Vec::new();
     let mut push = |query: String| {
         let query = query.trim().to_string();
@@ -367,6 +375,9 @@ fn search_queries(files: &[LocalSourceFile], embedded: &EmbeddedEvidence) -> Vec
             queries.push(query);
         }
     };
+    for hint in hints {
+        push(hint.clone());
+    }
     for file in files.iter().filter(|file| file.weight) {
         let name = basename(&file.original_name);
         let unsharded = crate::model_library::sharding::extract_shard_info(name)
@@ -689,7 +700,7 @@ pub(crate) async fn identify_source(
         }
     }
     let mut search_failures = 0_usize;
-    let queries = search_queries(&files, &embedded);
+    let queries = search_queries(&files, &embedded, &input.search_hints);
     for query in &queries {
         match index
             .search_repositories(query, SEARCH_RESULTS_PER_QUERY)

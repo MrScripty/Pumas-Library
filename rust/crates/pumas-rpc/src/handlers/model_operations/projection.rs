@@ -317,6 +317,74 @@ pub fn validate_image_to_text_request(request: &OperationRequest) -> Result<(), 
         )),
     }
 }
+/// Shape checks for artifact generation before any adapter sees it: the
+/// options belong to the capability, sizes are positive, and the prompt has
+/// the parts the capability needs. Image bytes are decoded by the adapter's
+/// projection; the adapter's declared bounds are checked at admission.
+pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rejection> {
+    let parts: Vec<&ContentPart> = match &request.input {
+        OperationInput::Prompt { parts } => parts.iter().collect(),
+        _ => Vec::new(),
+    };
+    let count = |modality: Modality| parts.iter().filter(|p| p.modality() == modality).count();
+    match (request.capability, &request.options) {
+        (
+            Capability::VideoGeneration,
+            OperationOptions::VideoGeneration {
+                width,
+                height,
+                frames,
+                fps,
+                ..
+            },
+        ) => {
+            if *width == 0 || *height == 0 || *frames == 0 || *fps == Some(0) {
+                return Err(Rejection::invalid(
+                    "video_generation width, height, frames and fps must be positive",
+                ));
+            }
+            match &request.input {
+                OperationInput::Text { .. } => Ok(()),
+                OperationInput::Prompt { .. }
+                    if count(Modality::Text) >= 1
+                        && count(Modality::Image) <= 1
+                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
+                {
+                    Ok(())
+                }
+                _ => Err(Rejection::invalid(
+                    "video_generation takes text, or a prompt of text parts and at most one image part",
+                )),
+            }
+        }
+        (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => {
+            match &request.input {
+                OperationInput::Image { .. } | OperationInput::Text { .. } => Ok(()),
+                OperationInput::Prompt { .. }
+                    if count(Modality::Image) <= 1
+                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
+                {
+                    Ok(())
+                }
+                _ => Err(Rejection::invalid(
+                    "mesh_generation takes an image, text, or a prompt of text parts and at most one image part",
+                )),
+            }
+        }
+        (capability, _) => Err(Rejection::invalid(format!(
+            "{} options must be of kind \"{}\"",
+            serde_json::to_value(capability)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            if capability == Capability::VideoGeneration {
+                "video_generation"
+            } else {
+                "mesh_generation"
+            }
+        ))),
+    }
+}
 pub fn valid_identifier(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
@@ -346,6 +414,7 @@ fn input_kind(input: &OperationInput) -> &'static str {
         OperationInput::ContentBatch { .. } => "content_batch",
         OperationInput::Decision { .. } => "decision",
         OperationInput::Rerank { .. } => "rerank",
+        OperationInput::Prompt { .. } => "prompt",
     }
 }
 fn options_kind(options: &OperationOptions) -> &'static str {
@@ -356,6 +425,8 @@ fn options_kind(options: &OperationOptions) -> &'static str {
         OperationOptions::Audio { .. } => "audio",
         OperationOptions::Decision { .. } => "decision",
         OperationOptions::Rerank { .. } => "rerank",
+        OperationOptions::VideoGeneration { .. } => "video_generation",
+        OperationOptions::MeshGeneration { .. } => "mesh_generation",
     }
 }
 pub fn valid_model(value: &str) -> bool {

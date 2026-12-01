@@ -163,6 +163,24 @@ pub fn compute_fast_hash(path: impl AsRef<Path>) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Compute the whole-file SHA-256 of `path` as lowercase hex.
+pub fn compute_sha256(path: impl AsRef<Path>) -> Result<String> {
+    let path = path.as_ref();
+    let mut file = std::fs::File::open(path).map_err(|e| PumasError::io_with_path(e, path))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; CHUNK_SIZE];
+    loop {
+        let bytes_read = file
+            .read(&mut buffer)
+            .map_err(|e| PumasError::io_with_path(e, path))?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Verify a file's SHA256 hash matches expected value.
 ///
 /// # Arguments
@@ -174,23 +192,7 @@ pub fn compute_fast_hash(path: impl AsRef<Path>) -> Result<String> {
 ///
 /// Ok(()) if hash matches, Err if mismatch.
 pub fn verify_sha256(path: impl AsRef<Path>, expected: &str) -> Result<()> {
-    let path = path.as_ref();
-    let mut file = std::fs::File::open(path).map_err(|e| PumasError::io_with_path(e, path))?;
-
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; CHUNK_SIZE];
-
-    loop {
-        let bytes_read = file
-            .read(&mut buffer)
-            .map_err(|e| PumasError::io_with_path(e, path))?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-
-    let actual = hex::encode(hasher.finalize());
+    let actual = compute_sha256(path)?;
     let expected_lower = expected.to_lowercase();
 
     if actual == expected_lower {

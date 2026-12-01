@@ -264,6 +264,13 @@ pub(crate) struct ResolvedDownloadSelection {
     manifest: crate::acquisition::ArtifactManifest,
 }
 
+impl ResolvedDownloadSelection {
+    /// Every file the download selects: payload, shards and companions.
+    pub(crate) fn files(&self) -> &[FileToDownload] {
+        &self.files
+    }
+}
+
 fn resolve_download_selection(
     request: &DownloadRequest,
     revision: DownloadRevision,

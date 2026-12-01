@@ -472,7 +472,9 @@ impl HuggingFaceClient {
                 "filename_fuzzy"
             }
             .to_string(),
-            requires_confirmation: confidence < 0.6,
+            // A name never identifies bytes: every filename match is a
+            // candidate the caller must confirm.
+            requires_confirmation: true,
             hash_mismatch: false,
             matched_filename: Some(filename.to_string()),
             pending_full_verification: true,
@@ -543,9 +545,10 @@ impl HuggingFaceClient {
                 model_card_json: None,
                 license_status: Some("license_unknown".to_string()),
                 description: None,
-                match_confidence: 0.8, // High confidence from LFS match
+                match_confidence: 0.8,
                 match_method: "lfs_match".to_string(),
-                requires_confirmation: false,
+                // Only the name was compared, not the bytes.
+                requires_confirmation: true,
                 hash_mismatch: false,
                 matched_filename: Some(lfs_file.filename.clone()),
                 pending_full_verification: true,

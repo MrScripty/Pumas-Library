@@ -1,0 +1,712 @@
+//! Imports as downloads whose bytes are already on disk.
+//!
+//! `plan_model_import` searches backwards from local files to the repository,
+//! revision and file set they came from (see
+//! [`crate::model_library::source_identification`]) and builds the download a
+//! user would have made. `start_source_import` ingests a confirmed plan
+//! through that download: the local bytes seed its destination, the download
+//! verifies them against the published SHA-256, fetches only what is missing
+//! (with consent) and finalizes through the same importer. An import with no
+//! confirmed source stays a copied import that keeps `pending_online_lookup`;
+//! `reidentify_imported_models` repairs such records in place later.
+
+use super::hf::{DownloadSeed, PreparedIntentDownload};
+use crate::error::{PumasError, Result};
+use crate::model_library::artifact_identity::DownloadRevision;
+use crate::model_library::source_identification::{
+    collect_local_files, identify_source, IdentificationInput, LocalInputFile,
+};
+use crate::model_library::{self, DownloadRequest, HuggingFaceClient, ModelLibrary};
+use crate::models::{
+    ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
+    PlannedPackageFile, PlannedPackageFileState, ReidentificationItem, ReidentificationReport,
+    SourceIdentification, SourceIdentificationStatus, SourceImportRequest, SourceImportStarted,
+};
+use crate::PumasApi;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A plan with the prepared download it was built from.
+struct PlannedImport {
+    plan: ModelImportPlan,
+    prepared: Option<PreparedIntentDownload>,
+}
+
+fn hf_client(api: &PumasApi) -> Result<Arc<HuggingFaceClient>> {
+    api.try_primary()?
+        .hf_client
+        .clone()
+        .ok_or_else(|| PumasError::Config {
+            message: "HuggingFace client not initialized".into(),
+        })
+}
+
+async fn canonical_import_path(value: &str) -> Result<PathBuf> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(PumasError::InvalidParams {
+            message: "path is required".into(),
+        });
+    }
+    tokio::fs::canonicalize(trimmed).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            PumasError::FileNotFound(PathBuf::from(trimmed))
+        } else {
+            PumasError::io_with_path(error, trimmed)
+        }
+    })
+}
+
+async fn identify_files(
+    client: &HuggingFaceClient,
+    files: Vec<LocalInputFile>,
+    claimed_repo_id: Option<String>,
+) -> Result<SourceIdentification> {
+    identify_source(
+        client,
+        IdentificationInput {
+            files,
+            claimed_repo_id,
+        },
+    )
+    .await
+}
+
+/// The exact-files request a user would have made for these repository files.
+fn source_download_request(repo_id: &str, files: &[String]) -> DownloadRequest {
+    let (owner, name) = repo_id.split_once('/').unwrap_or((repo_id, repo_id));
+    let mut files = files.to_vec();
+    files.sort();
+    files.dedup();
+    DownloadRequest {
+        repo_id: repo_id.to_string(),
+        family: owner.to_string(),
+        official_name: name.to_string(),
+        model_type: None,
+        quant: None,
+        filename: None,
+        filenames: Some(files),
+        pipeline_tag: None,
+        bundle_format: None,
+        pipeline_class: None,
+        release_date: None,
+        download_url: None,
+        model_card_json: None,
+        license_status: None,
+    }
+}
+
+async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<PlannedImport> {
+    let client = hf_client(api)?;
+    let library = api.try_primary()?.model_library.clone();
+    let path = canonical_import_path(&item.path).await?;
+    let walk_path = path.clone();
+    let files = tokio::task::spawn_blocking(move || collect_local_files(&walk_path))
+        .await
+        .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
+    let identification = identify_files(&client, files, item.repo_id.clone()).await?;
+    let mut plan = ModelImportPlan {
+        path: path.display().to_string(),
+        package: None,
+        ingest: ImportIngestMode::Copy,
+        requires_fetch_consent: false,
+        reasons: Vec::new(),
+        identification,
+    };
+    let Some(source) = plan.identification.source.clone() else {
+        plan.reasons.push(match plan.identification.status {
+            SourceIdentificationStatus::Ambiguous => {
+                "Several repositories publish these bytes; choose one and plan again with its repo_id"
+                    .into()
+            }
+            SourceIdentificationStatus::Unavailable => {
+                "The source could not be searched; a copied import keeps pending_online_lookup"
+                    .into()
+            }
+            _ => "No confirmed source; a copied import keeps pending_online_lookup".into(),
+        });
+        return Ok(PlannedImport {
+            plan,
+            prepared: None,
+        });
+    };
+    let Some(commit) = source.revision.clone() else {
+        plan.reasons
+            .push("The confirmed source has no immutable revision".into());
+        return Ok(PlannedImport {
+            plan,
+            prepared: None,
+        });
+    };
+    let revision = DownloadRevision::from_commit(&commit).map_err(|_| PumasError::Validation {
+        field: "revision".into(),
+        message: format!("{commit} is not an immutable commit"),
+    })?;
+    let requested = source
+        .matched_files
+        .iter()
+        .map(|file| file.repo_path.clone())
+        .collect::<Vec<_>>();
+    let request = source_download_request(&source.repo_id, &requested);
+    let prepared = match PumasApi::prepare_hf_download_owned_at_revision(
+        library.clone(),
+        client.clone(),
+        &request,
+        revision.clone(),
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            plan.reasons.push(format!(
+                "The download of the confirmed source could not be planned: {error}"
+            ));
+            return Ok(PlannedImport {
+                plan,
+                prepared: None,
+            });
+        }
+    };
+    let selection_client = client.clone();
+    let selection_request = prepared.request().clone();
+    let selection_revision = revision.clone();
+    let selection = client
+        .run_download_invocation(move |context| async move {
+            selection_client
+                .resolve_download_selection_in_invocation(
+                    &context,
+                    &selection_request,
+                    selection_revision,
+                )
+                .await
+        })
+        .await;
+    let selection = match selection {
+        Ok(selection) => selection,
+        Err(error) => {
+            plan.reasons.push(format!(
+                "The download's file selection could not be resolved: {error}"
+            ));
+            return Ok(PlannedImport {
+                plan,
+                prepared: None,
+            });
+        }
+    };
+    let files = selection
+        .files()
+        .iter()
+        .map(|file| {
+            let matched = source
+                .matched_files
+                .iter()
+                .find(|matched| matched.repo_path == file.filename);
+            let truncated = source
+                .truncated_files
+                .iter()
+                .find(|shortfall| shortfall.repo_path == file.filename);
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+                state: if matched.is_some() {
+                    PlannedPackageFileState::Local
+                } else if truncated.is_some() {
+                    PlannedPackageFileState::Truncated
+                } else {
+                    PlannedPackageFileState::Missing
+                },
+                local_path: matched
+                    .map(|matched| matched.local_path.clone())
+                    .or_else(|| truncated.map(|shortfall| shortfall.local_path.clone())),
+            }
+        })
+        .collect::<Vec<_>>();
+    let missing = files
+        .iter()
+        .filter(|file| file.state != PlannedPackageFileState::Local)
+        .collect::<Vec<_>>();
+    let missing_bytes = missing
+        .iter()
+        .try_fold(0_u64, |total, file| file.size.map(|size| total + size));
+    let model_id = prepared.model_ref().model_id.clone();
+    let existing_model_id = library.index().get(&model_id)?.map(|record| record.id);
+    let destination = library.build_artifact_model_path(
+        prepared.model_type(),
+        prepared.architecture_family(),
+        prepared.selected_artifact_id(),
+    );
+    plan.requires_fetch_consent = !missing.is_empty();
+    if let Some(existing) = &existing_model_id {
+        plan.reasons
+            .push(format!("{existing} is already in the library"));
+    }
+    plan.package = Some(ImportPackagePlan {
+        repo_id: source.repo_id.clone(),
+        revision: commit,
+        requested_files: prepared.request().filenames.clone().unwrap_or_default(),
+        model_id,
+        selected_artifact_id: prepared.selected_artifact_id().to_string(),
+        model_type: prepared.model_type().to_string(),
+        pipeline_tag: prepared.request().pipeline_tag.clone(),
+        destination: destination.display().to_string(),
+        missing_files: missing.iter().map(|file| file.repo_path.clone()).collect(),
+        missing_bytes,
+        existing_model_id,
+        files,
+    });
+    plan.ingest = ImportIngestMode::Download;
+    Ok(PlannedImport {
+        plan,
+        prepared: Some(prepared),
+    })
+}
+
+/// Local weight files of an existing record, by their recorded original
+/// names and digests, so re-identification never rehashes known bytes or
+/// searches by the library's renamed file names.
+fn recorded_local_files(model_dir: &Path, metadata: &ModelMetadata) -> Result<Vec<LocalInputFile>> {
+    match metadata.files.as_ref().filter(|files| !files.is_empty()) {
+        Some(files) => Ok(files
+            .iter()
+            .filter(|file| model_dir.join(&file.name).is_file())
+            .map(|file| LocalInputFile {
+                path: model_dir.join(&file.name),
+                original_name: Some(
+                    file.original_name
+                        .clone()
+                        .unwrap_or_else(|| file.name.clone()),
+                ),
+                known_sha256: file.sha256.clone().filter(|digest| digest.len() == 64),
+            })
+            .collect()),
+        None => collect_local_files(model_dir).map(|files| {
+            files
+                .into_iter()
+                .filter(|file| {
+                    file.original_name
+                        .as_deref()
+                        .is_none_or(|name| name != "metadata.json" && name != "overrides.json")
+                })
+                .collect()
+        }),
+    }
+}
+
+/// Identify an existing record from its recorded files.
+pub(super) async fn identify_recorded_model(
+    client: &HuggingFaceClient,
+    model_dir: &Path,
+    metadata: &ModelMetadata,
+) -> Result<SourceIdentification> {
+    let files_dir = model_dir.to_path_buf();
+    let files_metadata = metadata.clone();
+    let files =
+        tokio::task::spawn_blocking(move || recorded_local_files(&files_dir, &files_metadata))
+            .await
+            .map_err(|error| PumasError::Other(format!("Model file listing failed: {error}")))??;
+    identify_files(client, files, metadata.repo_id.clone()).await
+}
+
+/// The legacy single-file lookup, answered by the reverse search. A source
+/// is `hash` at confidence 1.0 only when its bytes are confirmed; every other
+/// answer requires confirmation. `None` when no candidate corresponds.
+pub(super) async fn lookup_metadata_for_file(
+    client: &HuggingFaceClient,
+    path: &Path,
+) -> Result<Option<model_library::HfMetadataResult>> {
+    use crate::models::SourceMatchKind;
+
+    let identification = identify_files(
+        client,
+        vec![LocalInputFile {
+            path: path.to_path_buf(),
+            original_name: None,
+            known_sha256: None,
+        }],
+        None,
+    )
+    .await?;
+    if identification.status == SourceIdentificationStatus::Unavailable {
+        return Err(PumasError::Network {
+            message: identification.reasons.join("; "),
+            cause: None,
+        });
+    }
+    let candidate = identification.source.clone().or_else(|| {
+        identification
+            .candidates
+            .iter()
+            .find(|candidate| {
+                !matches!(
+                    candidate.match_kind,
+                    SourceMatchKind::NoMatch | SourceMatchKind::Unchecked
+                )
+            })
+            .cloned()
+    });
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let byte_match = candidate.match_kind == SourceMatchKind::AllFilesMatch;
+    let matched = candidate.matched_files.first();
+    let model = client.get_model_info_cached(&candidate.repo_id).await?;
+    Ok(Some(model_library::HfMetadataResult {
+        repo_id: candidate.repo_id.clone(),
+        official_name: Some(model.name),
+        family: None,
+        model_type: Some(model.kind),
+        subtype: None,
+        variant: None,
+        precision: None,
+        tags: vec![],
+        base_model: None,
+        download_url: Some(model.url),
+        release_date: model.release_date,
+        model_card_json: model
+            .model_card
+            .as_ref()
+            .and_then(|card| serde_json::to_string(card).ok()),
+        license_status: model
+            .license
+            .or_else(|| Some("license_unknown".to_string())),
+        description: None,
+        match_confidence: if !candidate.requires_confirmation {
+            1.0
+        } else if byte_match {
+            0.9
+        } else {
+            0.5
+        },
+        match_method: if byte_match { "hash" } else { "filename_fuzzy" }.to_string(),
+        requires_confirmation: candidate.requires_confirmation,
+        hash_mismatch: candidate.match_kind == SourceMatchKind::NameOnly,
+        matched_filename: matched.map(|file| file.repo_path.clone()).or_else(|| {
+            candidate
+                .truncated_files
+                .first()
+                .map(|file| file.repo_path.clone())
+        }),
+        pending_full_verification: false,
+        fast_hash: None,
+        expected_sha256: matched.map(|file| file.sha256.clone()),
+    }))
+}
+
+/// Records whose source is not established: copied imports, records still
+/// pending online lookup, and records matched by anything weaker than bytes.
+fn needs_reidentification(metadata: &ModelMetadata) -> bool {
+    let source = metadata.match_source.as_deref();
+    if matches!(source, Some("download" | "download_partial")) {
+        return false;
+    }
+    metadata.pending_online_lookup != Some(false)
+        || source == Some("import")
+        || (source == Some("hf") && metadata.match_method.as_deref() != Some("hash"))
+}
+
+fn changed(
+    changes: &mut BTreeMap<String, [Option<String>; 2]>,
+    field: &str,
+    old: Option<String>,
+    new: Option<String>,
+) {
+    if old != new {
+        changes.insert(field.to_string(), [old, new]);
+    }
+}
+
+impl PumasApi {
+    /// Identify the repository, revision and files a local path came from.
+    /// Exact evidence (SHA-256 against published LFS files) confirms a source;
+    /// names only nominate candidates, which always require confirmation.
+    pub async fn identify_model_source(
+        &self,
+        path: &str,
+        repo_id: Option<String>,
+    ) -> Result<SourceIdentification> {
+        let client = hf_client(self)?;
+        let path = canonical_import_path(path).await?;
+        let files = tokio::task::spawn_blocking(move || collect_local_files(&path))
+            .await
+            .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
+        identify_files(&client, files, repo_id).await
+    }
+
+    /// Plan imports: per path, the identification, the download a user would
+    /// have made for the confirmed source, what is local, what is missing and
+    /// where the model would live. Read-only.
+    pub async fn plan_model_import(
+        &self,
+        items: Vec<ModelImportPlanItem>,
+    ) -> Result<Vec<ModelImportPlan>> {
+        let mut plans = Vec::with_capacity(items.len());
+        for item in &items {
+            plans.push(plan_path(self, item).await?.plan);
+        }
+        Ok(plans)
+    }
+
+    /// Ingest a local path through the download of its confirmed source. The
+    /// plan is rebuilt here; the caller's acceptance is never trusted as
+    /// evidence. Completion is observed like any download.
+    pub async fn start_source_import(
+        &self,
+        request: SourceImportRequest,
+    ) -> Result<SourceImportStarted> {
+        let client = hf_client(self)?;
+        let library: Arc<ModelLibrary> = self.try_primary()?.model_library.clone();
+        let planned = plan_path(
+            self,
+            &ModelImportPlanItem {
+                path: request.path.clone(),
+                repo_id: Some(request.repo_id.clone()),
+            },
+        )
+        .await?;
+        let refuse = |message: String| PumasError::Validation {
+            field: "import.source".into(),
+            message,
+        };
+        let plan = planned.plan;
+        let source = plan
+            .identification
+            .source
+            .as_ref()
+            .filter(|source| source.repo_id.eq_ignore_ascii_case(&request.repo_id))
+            .ok_or_else(|| {
+                refuse(format!(
+                    "{} is not the confirmed source of {}: {}",
+                    request.repo_id,
+                    plan.path,
+                    plan.identification
+                        .reasons
+                        .iter()
+                        .chain(plan.reasons.iter())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ))
+            })?;
+        let (Some(package), Some(prepared)) = (plan.package.as_ref(), planned.prepared) else {
+            return Err(refuse(plan.reasons.join("; ")));
+        };
+        if let Some(expected) = request.revision.as_deref() {
+            if !expected.eq_ignore_ascii_case(&package.revision) {
+                return Err(refuse(format!(
+                    "{} moved from {expected} to {} since the plan; plan again",
+                    package.repo_id, package.revision
+                )));
+            }
+        }
+        if let Some(existing) = &package.existing_model_id {
+            return Err(refuse(format!("{existing} is already in the library")));
+        }
+        if !package.missing_files.is_empty() && !request.fetch_missing {
+            return Err(refuse(format!(
+                "The local copy lacks {} of the package; consent to fetching them (fetch_missing) or import without a source: {}",
+                package.missing_files.len(),
+                package.missing_files.join(", ")
+            )));
+        }
+        let seeds = source
+            .matched_files
+            .iter()
+            .map(|file| DownloadSeed {
+                repo_path: file.repo_path.clone(),
+                local_path: PathBuf::from(&file.local_path),
+                sha256: file.sha256.clone(),
+            })
+            .collect::<Vec<_>>();
+        let expected = prepared.model_ref().clone();
+        let download_id = PumasApi::start_prepared_hf_download_seeded(
+            library,
+            client,
+            prepared,
+            Some(&expected),
+            seeds,
+        )
+        .await?;
+        Ok(SourceImportStarted {
+            path: plan.path.clone(),
+            download_id,
+            model_id: package.model_id.clone(),
+            repo_id: package.repo_id.clone(),
+            revision: package.revision.clone(),
+            ingested_files: package
+                .files
+                .iter()
+                .filter(|file| file.state == PlannedPackageFileState::Local)
+                .map(|file| file.repo_path.clone())
+                .collect(),
+            fetched_files: package.missing_files.clone(),
+        })
+    }
+
+    /// Re-identify existing records whose source is not established, without
+    /// moving or copying their files. A dry run reports what would change.
+    /// Only a byte-confirmed source is applied; everything else is reported.
+    pub async fn reidentify_imported_models(
+        &self,
+        model_ids: Option<Vec<String>>,
+        dry_run: bool,
+    ) -> Result<ReidentificationReport> {
+        let client = hf_client(self)?;
+        let library = self.try_primary()?.model_library.clone();
+        let explicit = model_ids.is_some();
+        let ids = match model_ids {
+            Some(ids) => ids,
+            None => library
+                .list_models()
+                .await?
+                .into_iter()
+                .map(|record| record.id)
+                .collect(),
+        };
+        let mut report = ReidentificationReport {
+            dry_run,
+            items: Vec::new(),
+        };
+        for model_id in ids {
+            let model_dir = library.library_root().join(&model_id);
+            let load_library = library.clone();
+            let load_dir = model_dir.clone();
+            let Some(metadata) =
+                tokio::task::spawn_blocking(move || load_library.load_metadata(&load_dir))
+                    .await
+                    .map_err(|error| {
+                        PumasError::Other(format!("Metadata load failed: {error}"))
+                    })??
+            else {
+                continue;
+            };
+            if !explicit && !needs_reidentification(&metadata) {
+                continue;
+            }
+            let files_dir = model_dir.clone();
+            let files_metadata = metadata.clone();
+            let files = tokio::task::spawn_blocking(move || {
+                recorded_local_files(&files_dir, &files_metadata)
+            })
+            .await
+            .map_err(|error| PumasError::Other(format!("Model file listing failed: {error}")))??;
+            let identification = identify_files(&client, files, metadata.repo_id.clone()).await?;
+            let mut item = ReidentificationItem {
+                model_id: model_id.clone(),
+                changes: BTreeMap::new(),
+                applied: false,
+                reasons: Vec::new(),
+                identification,
+            };
+            let Some(source) = item.identification.source.clone() else {
+                item.reasons
+                    .push("No byte-confirmed source; the record is left unchanged".into());
+                if !dry_run
+                    && item.identification.status == SourceIdentificationStatus::Unidentified
+                {
+                    library.mark_lookup_failed(&model_id).await?;
+                }
+                report.items.push(item);
+                continue;
+            };
+            let revision = DownloadRevision::from_commit(source.revision.as_deref().unwrap_or(""))
+                .map_err(|_| PumasError::Validation {
+                    field: "revision".into(),
+                    message: "Confirmed source has no immutable revision".into(),
+                })?;
+            let (remote, evidence) = client
+                .get_model_snapshot_at_revision(&source.repo_id, &revision)
+                .await?;
+            let mut updated = metadata.clone();
+            updated.repo_id = Some(source.repo_id.clone());
+            updated.upstream_revision = revision.as_persisted().map(ToOwned::to_owned);
+            updated.pipeline_tag = evidence
+                .pipeline_tag
+                .clone()
+                .or_else(|| Some(remote.kind.clone()).filter(|kind| kind != "unknown"));
+            updated.huggingface_evidence = Some(evidence);
+            updated.release_date = remote.release_date.clone().or(updated.release_date);
+            updated.download_url = Some(remote.url.clone());
+            if remote.model_card.is_some() {
+                updated.model_card = remote.model_card.clone();
+            }
+            updated.license_status = remote
+                .license
+                .clone()
+                .or_else(|| Some("license_unknown".into()));
+            updated.match_source = Some("hf".into());
+            updated.match_method = Some("hash".into());
+            updated.match_confidence = Some(1.0);
+            updated.pending_online_lookup = Some(false);
+            updated.metadata_needs_review = Some(false);
+            updated.review_reasons = Some(Vec::new());
+            updated.review_status = Some("not_required".into());
+            model_library::apply_pipeline_task_semantics(library.index(), &mut updated)?;
+
+            let text = |value: &Option<String>| value.clone();
+            changed(
+                &mut item.changes,
+                "repo_id",
+                text(&metadata.repo_id),
+                text(&updated.repo_id),
+            );
+            changed(
+                &mut item.changes,
+                "upstream_revision",
+                text(&metadata.upstream_revision),
+                text(&updated.upstream_revision),
+            );
+            changed(
+                &mut item.changes,
+                "pipeline_tag",
+                text(&metadata.pipeline_tag),
+                text(&updated.pipeline_tag),
+            );
+            changed(
+                &mut item.changes,
+                "task_type_primary",
+                text(&metadata.task_type_primary),
+                text(&updated.task_type_primary),
+            );
+            changed(
+                &mut item.changes,
+                "license_status",
+                text(&metadata.license_status),
+                text(&updated.license_status),
+            );
+            changed(
+                &mut item.changes,
+                "match_method",
+                text(&metadata.match_method),
+                text(&updated.match_method),
+            );
+            changed(
+                &mut item.changes,
+                "pending_online_lookup",
+                metadata
+                    .pending_online_lookup
+                    .map(|value| value.to_string()),
+                updated.pending_online_lookup.map(|value| value.to_string()),
+            );
+            changed(
+                &mut item.changes,
+                "model_card",
+                metadata.model_card.as_ref().map(|_| "present".to_string()),
+                updated.model_card.as_ref().map(|_| "present".to_string()),
+            );
+            if !dry_run && !item.changes.is_empty() {
+                updated.updated_date = Some(chrono::Utc::now().to_rfc3339());
+                library.save_metadata(&model_dir, &updated).await?;
+                library.index_model_dir(&model_dir).await?;
+                item.applied = true;
+            }
+            report.items.push(item);
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+#[path = "import_source_tests.rs"]
+mod tests;

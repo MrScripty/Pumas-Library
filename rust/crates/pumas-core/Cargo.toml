@@ -163,7 +163,9 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"
 contract-schema = ["dep:schemars"]
 default = ["full"]
 full = ["hf-client", "process-manager", "gpu-monitor", "onnx-runtime"]
-onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers"]
+onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers", "nvidia-driver"]
+# Read the host NVIDIA driver's CUDA support (it is never installed by Pumas).
+nvidia-driver = ["dep:libloading"]
 hf-client = []       # HuggingFace model search & download
 test-support = ["hf-client"] # Explicit integration-fixture admission; not a runtime importer
 process-manager = [] # Inference runtime process management

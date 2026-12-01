@@ -13,8 +13,9 @@
   from selected release/build and compare full official wheel tags.
 - **Verification:** Resolver fixture/native wheel checks, serialized resolver
   manifest tests, and retained-preview validation.
-- **Status:** M1 code and fixture tests complete. Native official-index scans
-  remain part of M2 acceptance.
+- **Status:** Closed. Native installs resolved the official `+cpu` (Linux,
+  Windows) and plain-version (macOS arm64) wheels in v0.8.0 tag run
+  43533436826.
 
 ## XP-2 — Host detection and interpreter discovery are Linux-only
 
@@ -28,8 +29,9 @@
   default until Windows driver compatibility evidence exists.
 - **Verification:** Native Windows/macOS interpreter and hardware fixtures;
   live official index scan on each target.
-- **Status:** M1 implementation and cross-target fixtures complete. Native
-  Windows/macOS discovery and index scans remain part of M2 acceptance.
+- **Status:** Closed for interpreter discovery (managed CPython on all three
+  targets, run 43533436826). Driver detection for CUDA selections now reads
+  the driver's own CUDA report (XP-6).
 
 ## XP-3 — Runtime paths and lifecycle reject or assume Linux
 
@@ -48,8 +50,9 @@
   stop, and shutdown.
 - **Verification:** Native process-tree/Job lifecycle and path tests plus real
   RPC start/health/stop on Windows and macOS.
-- **Status:** M1 implementation and Linux regression tests complete. Native
-  Windows/macOS lifecycle and RPC acceptance remain part of M2.
+- **Status:** Closed. Native start/health/stop and restart passed on all three
+  targets (run 43533436826); the launch config's last hard-coded
+  `venv/bin/python` is removed (XP-9).
 
 ## XP-4 — Current model evidence does not establish Windows/macOS inference
 
@@ -77,5 +80,126 @@
   cryptographic randomness and return a typed failure if the OS RNG fails.
 - **Verification:** Token generation tests on Linux, Windows, and macOS; no
   time-, process-, or hostname-derived fallback.
-- **Status:** M1 implementation and Linux tests complete. Windows/macOS runtime
-  token-generation execution remains part of native M2 acceptance.
+- **Status:** Closed. Every native install on Windows and macOS created and
+  consumed a selection token (run 43533436826).
+
+## XP-6 — A CUDA selection was attempted on a host whose driver cannot run it
+
+- **Severity:** High; a multi-gigabyte install that can never use the GPU.
+- **Evidence:** `preview_torch_runtime` admitted any explicit `cu…` build.
+  Linux `auto` read `nvidia-smi`, but an explicit choice was never checked,
+  and Windows had no check at all.
+- **Owner/boundary:** `pumas-app-manager` selection; the host fact lives in
+  `pumas-core::platform::nvidia_driver`.
+- **Disposition:** Fixed in M3. The selection is refused with `host_driver`,
+  the CUDA versions involved and NVIDIA's download page; nothing installs.
+- **Verification:** unit tests for the CUDA rule; RPC projection tests;
+  `torch-native-e2e` refusal check on each OS.
+- **Status:** Implemented; native evidence in the ledger.
+
+## XP-7 — Linux `auto` and explicit CUDA checks read the driver differently
+
+- **Severity:** Low.
+- **Evidence:** `auto` still maps `nvidia-smi`'s driver version to channels
+  through a floor table (`installer/torch.rs::cuda_build_for_driver`); the
+  explicit-build refusal uses the driver's own CUDA report. They agree on
+  every CUDA major from 10 on, but they are two authorities.
+- **Disposition:** Defer. Revisit with decision pending owner 1 (Windows
+  `auto`): moving `auto` to the driver report would serve both targets.
+
+## XP-8 — Sentence-transformers declarations race the download completion receipt
+
+- **Severity:** High for embedder and reranker downloads; outside this plan.
+- **Evidence:** downloading `sentence-transformers/all-MiniLM-L6-v2` with
+  `modules.json`, `1_Pooling/config.json` and the other module files ends in
+  `error: Validation error for downloads.hf_completion_receipts: Required
+  pinned package-facts output is stale or unsupported`. The library lists the
+  model as complete and clean, and the backend's shutdown then fails. The
+  declarations reactor (`pumas-core/src/api/declarations.rs`) writes
+  `sentence_transformers` into `metadata.json` as soon as
+  `download_incomplete` clears, before the receipt is validated and settled.
+  Without the module files the same download completes.
+- **Owner/boundary:** model library declarations and HF acquisition.
+- **Disposition:** Fixed on this branch (`b2920d61`), minimally, because it
+  blocked the acceptance on hosted Windows. The reactor waits (at most ten
+  minutes) while an unfinished download still targets the model, then
+  records the declarations. A real download of the model with its module
+  files then completes, and its declarations are recorded afterwards. Called
+  out to the coordinator: the reactor belongs to the rerank/embed lane.
+- **Revisit:** if receipt settlement gains its own completion event, the
+  reactor can follow that instead of polling the download list.
+
+## XP-9 — Torch launch config named `venv/bin/python` on every OS
+
+- **Severity:** Medium (former DRBT-I8 and the Torch part of SF-10).
+- **Evidence:** `process/launcher.rs:74`; the persistent owner patched the
+  path for non-Linux Torch profiles.
+- **Disposition:** Fixed in M3. The config uses `platform::venv_python`, the
+  patch is removed, and a test pins the native path.
+
+## XP-10 — A GPU profile on macOS asked the sidecar for CUDA
+
+- **Severity:** Medium.
+- **Evidence:** `serving_torch.rs::audio_device` mapped GPU modes to
+  `cuda:0` on every OS.
+- **Disposition:** Fixed in M3: GPU modes load on MPS on macOS.
+
+## XP-11 — MPS was not reported as a capability
+
+- **Severity:** Low.
+- **Evidence:** the probe folded `mps_available` into the hardware
+  fingerprint only.
+- **Disposition:** Fixed in M3: an `mps_tensor` capability with a reason when
+  unavailable. MPS execution is not claimed.
+
+## XP-12 — A damaged selected Torch runtime could not be repaired
+
+- **Severity:** High for recovery.
+- **Evidence:** trial and serving refuse a runtime whose Torch no longer
+  imports as its version, but `remove_version` refused the selected version
+  and nothing can deselect Torch. With one installed version the only repair
+  (remove and reinstall) was unreachable. The start-time identity check also
+  does not rehash files: a change that keeps `import torch` working is not
+  detected at start (the first local repair attempt appended a comment to
+  `torch/version.py` and the runtime still started).
+- **Disposition:** Fixed in M3 for damaged runtimes; the general case is
+  decision pending owner 2. The refusal message names the repair. A
+  whole-file rehash at start is not added: the install-time staged-file check
+  plus the start-time identity check are the accepted contract.
+
+## XP-13 — DRBT-A5 Torch HTTP responsiveness scenarios (transferred)
+
+- **Severity:** Medium; outside runtime management.
+- **Disposition:** Deferred; see the plan's Deferred section.
+
+## XP-14 — Release contract says Torch is not shipped (SF-06)
+
+- **Severity:** High for release docs; owner decision.
+- **Disposition:** Not changed here; decision pending owner 4 in the plan.
+
+## XP-15 — ROCm builds have no host-driver check
+
+- **Severity:** Low.
+- **Disposition:** Deferred; see the plan.
+
+## XP-16 — PyPI's newer torchvision displaced the official CUDA build
+
+- **Severity:** High; every Linux `cu130` install of Torch 2.14.0 failed.
+- **Evidence:** pip resolved torchvision 0.29.2 (a `py3-none` wheel on PyPI,
+  built for another CUDA version) over the official index's 0.29.1+cu130, and
+  the lock refused it: "Untrusted or non-binary artifact for torchvision".
+  CPU and cu132 were unaffected because their official indexes carry 0.29.2.
+- **Disposition:** Fixed in `0ed82361`. The resolver repeats the resolution
+  without such versions until torchvision comes from the official index (at
+  most eight times). If the index has none, image support is left out with
+  its reason. Verified by the local cu130 run (torchvision 0.29.1+cu130 from
+  the official index).
+
+## XP-17 — The Windows sidecar refused every library model
+
+- **Severity:** High; no model could be served through Torch on Windows.
+- **Evidence:** hosted Windows run 46616859434: "model_path must be inside an
+  approved model root: \\?\C:\...\shared-resources\models". The root was
+  passed in its canonical verbatim form, the model path in its ordinary form.
+- **Disposition:** Fixed in `e82edba4`. `PUMAS_TORCH_MODEL_ROOTS` entries go
+  through `platform::child_process_path`; a Windows unit test pins the form.

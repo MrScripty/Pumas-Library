@@ -7,9 +7,18 @@
   Windows in main Build 41702863505. The C10 Debian evidence in [M3](reports/m3-evidence.md) is for
   the 0.8.0-rc.1 review candidate, not the final 0.8.0 package. The C1 watcher/classification
   composed flow and C6 process-termination probes in [M2](reports/m2-evidence.md) are still pending.
+- Status review (2026-12-01, `main` at `b5f31c5c`): still **Verifying**. 0.8.0 was published on
+  2026-11-30 with this work. No change since the previous review adds the C1 watcher/transfer probe
+  or the C6 controlled-termination probe. PR #158 (`fc011cb9`) keeps copied-import publication
+  out of the watcher, but it is not the C1 multi-file transfer probe. C10 still has evidence only
+  for the rc.1 candidate. I12 is obsolete: the audio recipe it names was removed in `7ded028e`.
+  This plan does not gate 0.9.0 ([release plan](../release-0.9.0/plan.md)). Hard-crash recovery
+  of download custody outside this plan's claims is tracked as SF-11 in the
+  [standards follow-ups](../standards-follow-ups-2026-12/issues.md).
 - Created: 2026-10-10.
 - Canonical identity: `docs/plans/download-location-reconciliation/plan.md`.
-- Admission operation for a subsequent implementation request: `start`.
+- Admission operation for a subsequent request: `verify`. Implementation is merged, and only
+  evidence remains.
 - Current phase: verification of the remaining composed custody and interruption claims.
 - Exactly one next slice: **M2 — remaining composed custody and interruption evidence**.
 - Objective acceptance: **pending**. Existing guard tests support the design;

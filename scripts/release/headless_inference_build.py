@@ -20,7 +20,15 @@ import headless_inference as package
 import s3_build_provenance as provenance
 
 TARGETS = package.TARGETS
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
+]
 RPC_FEATURES = ["inference-plugins", "s3"]
 require = package.require
 
@@ -300,7 +308,7 @@ def produce(
         "LICENSE.txt": license_file,
         "THIRD-PARTY-NOTICES.txt": notices_file,
     }
-    archive = output / (f"pumas-rpc-inference-{version}-{target_id}.{target['format']}")
+    archive = output / package.archive_filename(version, target)
     _, archive_sha = package.assemble(inputs, build, contract, schema, archive)
     (output / "build-record.json").write_bytes(package.canonical(build))
     evidence = {

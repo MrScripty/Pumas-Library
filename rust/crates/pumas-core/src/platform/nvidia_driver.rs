@@ -1,0 +1,92 @@
+//! The host's NVIDIA driver, as the driver itself reports it.
+//!
+//! The NVIDIA driver belongs to the operating system, not to a Pumas runtime:
+//! Pumas only detects it here and points at the official download. It never
+//! installs, tracks, updates or removes it. Runtimes that need CUDA (ONNX
+//! Runtime CUDA builds, Torch CUDA wheels) read this one probe, so their
+//! refusals agree on what the driver offers.
+#![allow(unsafe_code)]
+
+/// The driver's user-mode library, which every CUDA program loads.
+#[cfg(windows)]
+pub const DRIVER_LIBRARY: &str = "nvcuda.dll";
+/// The driver's user-mode library, which every CUDA program loads.
+#[cfg(not(windows))]
+pub const DRIVER_LIBRARY: &str = "libcuda.so.1";
+
+/// NVIDIA's official driver download page.
+pub const NVIDIA_DRIVER_DOWNLOAD_URL: &str = "https://www.nvidia.com/en-us/drivers/";
+
+/// What the host system's NVIDIA driver offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvidiaDriverStatus {
+    /// The driver library cannot be loaded: no NVIDIA driver is installed.
+    Missing,
+    /// The driver loaded but did not report the CUDA version it supports.
+    Unreported,
+    /// The newest CUDA version the driver supports, encoded as CUDA does
+    /// (`major * 1000 + minor * 10`, so 12.8 is 12080).
+    Supports(i32),
+}
+
+impl NvidiaDriverStatus {
+    /// The newest CUDA `(major, minor)` the driver supports, when it said so.
+    pub fn supported_cuda(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Supports(version) if version > 0 => {
+                let version = version.unsigned_abs();
+                Some((version / 1000, (version % 1000) / 10))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Ask the installed NVIDIA driver which CUDA version it supports.
+///
+/// This loads the driver library and calls `cuDriverGetVersion`, which needs
+/// no `cuInit` and creates no context. It blocks briefly while the library
+/// loads; async callers run it on a blocking thread.
+pub fn probe() -> NvidiaDriverStatus {
+    // SAFETY: This loads the system's NVIDIA driver by its fixed name, the
+    // same library every CUDA program loads; it is never a model or
+    // request-supplied path.
+    let Ok(library) = (unsafe { libloading::Library::new(DRIVER_LIBRARY) }) else {
+        return NvidiaDriverStatus::Missing;
+    };
+    // SAFETY: The CUDA driver API exports `CUresult cuDriverGetVersion(int*)`
+    // with the C ABI. The symbol borrows `library`, which outlives the call.
+    let Ok(get_version) =
+        (unsafe { library.get::<unsafe extern "C" fn(*mut i32) -> i32>(b"cuDriverGetVersion\0") })
+    else {
+        return NvidiaDriverStatus::Unreported;
+    };
+    let mut version = 0;
+    // SAFETY: cuDriverGetVersion may be called before cuInit and only writes
+    // one int through the valid pointer it is given.
+    let result = unsafe { get_version(&mut version) };
+    if result != 0 || version <= 0 {
+        NvidiaDriverStatus::Unreported
+    } else {
+        NvidiaDriverStatus::Supports(version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_supported_cuda_version_decodes_as_cuda_encodes_it() {
+        assert_eq!(
+            NvidiaDriverStatus::Supports(12080).supported_cuda(),
+            Some((12, 8))
+        );
+        assert_eq!(
+            NvidiaDriverStatus::Supports(13000).supported_cuda(),
+            Some((13, 0))
+        );
+        assert_eq!(NvidiaDriverStatus::Missing.supported_cuda(), None);
+        assert_eq!(NvidiaDriverStatus::Unreported.supported_cuda(), None);
+    }
+}

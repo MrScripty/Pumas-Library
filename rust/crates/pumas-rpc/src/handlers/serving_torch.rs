@@ -256,14 +256,19 @@ fn torch_speech_task(metadata: &Value) -> &'static str {
 /// The sidecar load type that asks it to choose the speech task.
 const TORCH_SPEECH_ANY_MODEL_TYPE: &str = "speech";
 
-/// The device a managed Torch profile loads an audio model on. The profile
-/// owns device visibility, so CUDA device zero is its first visible device.
+/// The device a managed Torch profile loads an audio or text model on. The
+/// profile owns device visibility, so CUDA device zero is its first visible
+/// device. On Apple silicon the GPU is Metal (MPS); there is no CUDA.
 fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
     match mode {
         RuntimeDeviceMode::Cpu => ComputeDevice::Cpu,
         RuntimeDeviceMode::Auto => ComputeDevice::Auto,
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::Hybrid | RuntimeDeviceMode::SpecificDevice => {
-            ComputeDevice::Cuda(0)
+            if cfg!(target_os = "macos") {
+                ComputeDevice::Mps
+            } else {
+                ComputeDevice::Cuda(0)
+            }
         }
     }
 }
@@ -583,7 +588,7 @@ async fn start_torch_runtime(
                     state,
                     fail(
                         ModelServeErrorCode::MissingRuntime,
-                        "Selected Torch runtime failed its installed identity check",
+                        super::versions::TORCH_IDENTITY_REPAIR,
                     ),
                 )
                 .await
@@ -928,6 +933,18 @@ pub(super) async fn unserve_torch_model(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_gpu_profile_loads_on_the_platform_gpu() {
+        let expected = if cfg!(target_os = "macos") {
+            ComputeDevice::Mps
+        } else {
+            ComputeDevice::Cuda(0)
+        };
+        assert_eq!(audio_device(RuntimeDeviceMode::Gpu), expected);
+        assert_eq!(audio_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
+        assert_eq!(audio_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
+    }
 
     #[test]
     fn the_sidecar_receives_each_module_with_its_role() {

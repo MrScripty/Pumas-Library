@@ -202,6 +202,18 @@ async fn onnx_manager(
         )
         .unwrap(),
     );
+    // The loopback server publishes no package index, so the listing falls
+    // back to the GitHub releases it serves, without reaching PyPI.
+    let index = format!("{base_url}/simple/");
+    manager.cuda_availability = Arc::new(installer::CudaAvailability::new(
+        installer::CudaWheelSources {
+            runtime_index: index.clone(),
+            requirement_indexes: vec![index.clone()],
+            wheel_index: index,
+            client: Some(reqwest::Client::builder().no_proxy().build().unwrap()),
+            cache: Arc::default(),
+        },
+    ));
     manager
 }
 

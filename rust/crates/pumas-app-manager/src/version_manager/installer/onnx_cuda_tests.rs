@@ -324,7 +324,10 @@ fn publish(server: &FixtureServer, prefix: &str, project: &str, entries: Vec<Ind
 fn platform_tag(platform: WheelPlatform) -> &'static str {
     match platform {
         WheelPlatform::LinuxX64 => "manylinux_2_27_x86_64",
+        WheelPlatform::LinuxAarch64 => "manylinux_2_28_aarch64",
+        WheelPlatform::MacosArm64 => "macosx_14_0_arm64",
         WheelPlatform::WindowsX64 => "win_amd64",
+        WheelPlatform::WindowsArm64 => "win_arm64",
     }
 }
 
@@ -344,8 +347,10 @@ fn nvidia_wheel(
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (seed, (linux, windows)) in libraries.iter().enumerate() {
         let path = match platform {
-            WheelPlatform::LinuxX64 => format!("nvidia/{component}/lib/{linux}"),
-            WheelPlatform::WindowsX64 => format!("nvidia/{component}/bin/{windows}"),
+            WheelPlatform::WindowsX64 | WheelPlatform::WindowsArm64 => {
+                format!("nvidia/{component}/bin/{windows}")
+            }
+            _ => format!("nvidia/{component}/lib/{linux}"),
         };
         writer.start_file(path, stored).unwrap();
         writer
@@ -554,6 +559,9 @@ fn publish_cuda12_closure(server: &FixtureServer, platform: WheelPlatform, paylo
 
 fn sources(server: &FixtureServer) -> CudaWheelSources {
     CudaWheelSources {
+        // No `onnxruntime` project there: listings fall back to the GitHub
+        // releases these tests publish, unless a test publishes one.
+        runtime_index: format!("{}/runtime/simple/", server.base_url),
         requirement_indexes: vec![
             format!("{}/pypi/simple/", server.base_url),
             format!("{}/feed{{major}}/simple/", server.base_url),
@@ -905,8 +913,8 @@ async fn extraction_keeps_only_shared_libraries_and_their_licenses() {
             .iter()
             .flat_map(|package| package.libraries.iter())
             .map(|(linux, windows)| match platform {
-                WheelPlatform::LinuxX64 => (*linux).to_owned(),
                 WheelPlatform::WindowsX64 => (*windows).to_owned(),
+                _ => (*linux).to_owned(),
             })
             .collect();
         expected.sort();
@@ -966,6 +974,7 @@ fn a_wheel_that_ships_a_library_as_a_link_is_refused() {
             version: RELEASE.into(),
             wheel: "fixture.whl".into(),
             requires: vec![],
+            runtime: None,
         },
         wheels: vec![onnx_cuda::SelectedWheel {
             project: "nvidia-link".into(),
@@ -1088,7 +1097,7 @@ fn listed(tag: &str) -> pumas_library::models::GitHubRelease {
 async fn listed_cuda_builds_carry_their_install_state() {
     use pumas_library::models::InstallAvailability as State;
     let server = FixtureServer::start().await;
-    let platform = WheelPlatform::host().unwrap();
+    let platform = WheelPlatform::cuda_host().unwrap();
     publish_onnxruntime_gpu(&server, "/pypi/simple", platform, CUDA12_EXTRAS);
     publish_cuda12_closure(&server, platform, 64);
     // The CUDA 13 lookup is slow; the CUDA 12 feed cannot be reached.
@@ -1304,7 +1313,7 @@ mod installs {
         publish_cuda12_closure(server, platform, WHEEL_PAYLOAD);
     }
 
-    async fn test_api(root: &Path) -> pumas_library::PumasApi {
+    pub(super) async fn test_api(root: &Path) -> pumas_library::PumasApi {
         pumas_library::PumasApi::builder(root)
             .with_hf_client(false)
             .with_process_manager(false)
@@ -1313,7 +1322,7 @@ mod installs {
             .unwrap()
     }
 
-    async fn onnx_manager(
+    pub(super) async fn onnx_manager(
         root: &Path,
         api: &pumas_library::PumasApi,
         server: &FixtureServer,
@@ -1338,7 +1347,10 @@ mod installs {
     }
 
     /// The outcome of one install: `Ok` on success, else the error message.
-    async fn install(manager: &VersionManager, tag: &str) -> std::result::Result<(), String> {
+    pub(super) async fn install(
+        manager: &VersionManager,
+        tag: &str,
+    ) -> std::result::Result<(), String> {
         let mut updates = manager
             .install_version(tag)
             .await
@@ -1978,3 +1990,6 @@ mod installs {
         manager.shutdown_installations().await.ok();
     }
 }
+
+#[path = "onnx_runtime_wheels_tests.rs"]
+mod runtime_wheels;

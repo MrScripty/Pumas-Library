@@ -159,7 +159,7 @@ impl CudaAvailability {
 
     async fn look_up(&self, tag: &str) -> Answer {
         let (release, major) = cuda_build(tag)?;
-        let platform = WheelPlatform::host()?;
+        let platform = WheelPlatform::cuda_host()?;
         match onnx_cuda::resolve(&self.sources, tag, &release, major, platform).await {
             Ok(_) => Some(CudaBuildOutcome::Installs),
             Err(error) => refusal_reason(&error).map(CudaBuildOutcome::Unavailable),

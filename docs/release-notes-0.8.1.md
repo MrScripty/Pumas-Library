@@ -6,6 +6,15 @@ back to v0.7.0's single scheme; see [Downloads](#downloads).
 
 ## Fixes
 
+- **ONNX Runtime installs again.** Since 2026-11-17 the `microsoft/onnxruntime`
+  GitHub repository answers 404, so the ONNX Runtime panel failed with
+  "GitHub API returned 404" and ONNX profiles could not launch. Pumas now
+  installs ONNX Runtime from Microsoft's Python wheels (`onnxruntime` on PyPI;
+  `onnxruntime-gpu` on PyPI and Microsoft's CUDA 12 and CUDA 13 feeds), checked
+  against the SHA-256 each index publishes, and uses GitHub releases only when
+  no index can be read. Only the native libraries are kept, so no Python is
+  needed. Build names (`v1.32.0+cpu`) and versions you already installed are
+  unchanged.
 - **Copied imports no longer race the file watcher.** A copied import is no
   longer seen by the watcher as an external change, so a background
   re-classification can't interfere while the import finishes.

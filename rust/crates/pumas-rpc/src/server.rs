@@ -342,10 +342,11 @@ pub(crate) async fn start_server_with_startup(
         stop,
     } = startup;
     // No runtime this process launched can be writing yet, so unpublished
-    // generation outputs from an earlier run are disposable.
+    // generation outputs from an earlier run are disposable. Then the
+    // retention limits are reported and one eviction pass runs.
     #[cfg(feature = "inference-plugins")]
     crate::artifacts::ArtifactStore::for_launcher_data(&api.launcher_data_dir())
-        .remove_unpublished()
+        .prepare_at_startup()
         .await;
     #[cfg(feature = "inference-plugins")]
     let gateway_http_client = build_gateway_http_client()?;

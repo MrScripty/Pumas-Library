@@ -374,11 +374,32 @@ host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
 and nothing is published. `mesh_generation` has no adapter yet and is
 reported unavailable with `unsupported_adapter`.
 
-Generated artifacts are kept until deleted: `GET /v1/artifacts` lists them
-(`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
+Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
+lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
 `created_unix`, `facts`, and `total_bytes`), `GET /v1/artifacts/{id}` returns
 the bytes with their media type and an `x-pumas-artifact-sha256` header, and
-`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`).
+`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`,
+including for an artifact already evicted).
+
+Pumas evicts artifacts by age and size after each publish and once at
+startup: first every artifact older than the age limit, then the oldest until
+`total_bytes` is within the size limit. The limits are the settings
+`PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS` and
+`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES` (environment variables, positive whole
+numbers). Unset, the age limit is 30 days and the size limit is one tenth of
+the total capacity of the volume holding the store. A set value that is not a
+positive whole number is refused, not replaced: that limit does not run, and
+the listing and the startup log give the reason. If the volume's capacity
+cannot be read, the default size limit does not run either. Eviction never
+removes an artifact while a `GET /v1/artifacts/{id}` response is streaming it,
+nor the artifact whose publication triggered the pass; such an artifact is
+reconsidered on the next pass. Unpublished staging output is never evicted.
+The listing adds `retention`: `{max_bytes, max_bytes_source,
+max_age_seconds, max_age_source}`, where a source is `setting` or `default`
+and a limit that is not in force has null value and source plus
+`max_bytes_unavailable_reason` or `max_age_unavailable_reason`; and
+`recent_evictions`, newest first (at most the last 100): `{id, media_type,
+bytes, created_unix, evicted_unix, reason}` with `reason` `age` or `size`.
 
 ## Audio transcription
 

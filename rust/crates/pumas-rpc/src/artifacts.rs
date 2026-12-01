@@ -7,16 +7,36 @@
 //! records its digest and facts in `manifest.json`, and publishes the whole
 //! directory by one rename. A published artifact is complete; staging
 //! directories are never visible as artifacts and are removed at startup.
-//! Artifacts are kept until a caller deletes them.
+//!
+//! Artifacts are kept until a caller deletes them or [`retention`] evicts
+//! them: after each publish and once at startup, artifacts older than the age
+//! limit go first, then the oldest until the total fits the size limit. A
+//! removal first renames the artifact directory into `.removing/`, so an
+//! artifact is either whole or gone.
+pub mod retention;
+
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub use retention::{ArtifactLease, Eviction, RetentionPass, RetentionPolicy, RetentionSettings};
+use retention::{EvictionReason, StoreShared};
 
 use pumas_library::runtime_profiles::{
     generated_artifacts_dir, new_generated_artifact_id,
     GENERATED_ARTIFACTS_STAGING_DIR_NAME as STAGING_DIR_NAME,
 };
 const MANIFEST: &str = "manifest.json";
+/// Where removed artifact directories wait for deletion; emptied at startup.
+const REMOVING_DIR_NAME: &str = ".removing";
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
+}
 
 /// A published artifact as recorded in its manifest.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,14 +92,27 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A handle on the store at one root. Handles on the same root share their
+/// leases and removal lock.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
     root: PathBuf,
+    settings: RetentionSettings,
+    shared: Arc<StoreShared>,
 }
 
 impl ArtifactStore {
+    /// A store whose retention limits come from the environment settings.
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self::with_settings(root, RetentionSettings::from_env())
+    }
+    pub fn with_settings(root: PathBuf, settings: RetentionSettings) -> Self {
+        let shared = StoreShared::for_root(&root);
+        Self {
+            root,
+            settings,
+            shared,
+        }
     }
     pub fn for_launcher_data(launcher_data: &Path) -> Self {
         Self::new(generated_artifacts_dir(launcher_data))
@@ -106,7 +139,21 @@ impl ArtifactStore {
     pub async fn remove_unpublished(&self) {
         let _ = tokio::fs::remove_dir_all(self.staging_root()).await;
     }
-    /// Check a staged output and publish it.
+    /// Startup: remove unpublished outputs and interrupted removals, report
+    /// the retention limits, and run one eviction pass.
+    pub async fn prepare_at_startup(&self) {
+        self.remove_unpublished().await;
+        let _ = tokio::fs::remove_dir_all(self.root.join(REMOVING_DIR_NAME)).await;
+        RetentionPolicy::for_store(&self.settings, &self.root)
+            .await
+            .log();
+        if let Err(error) = self.evict().await {
+            tracing::warn!(%error, "generated-artifact eviction at startup failed");
+        }
+    }
+    /// Check a staged output and publish it, then run an eviction pass that
+    /// keeps the new artifact. An eviction failure is logged; it does not
+    /// undo the publication.
     pub async fn publish(
         &self,
         id: &str,
@@ -114,11 +161,31 @@ impl ArtifactStore {
         media_type: &str,
         facts: serde_json::Value,
     ) -> Result<ArtifactRecord, PublishError> {
+        self.publish_at(id, file, media_type, facts, now_unix())
+            .await
+    }
+    /// [`Self::publish`] at a given time (seconds since the Unix epoch).
+    pub(crate) async fn publish_at(
+        &self,
+        id: &str,
+        file: &str,
+        media_type: &str,
+        facts: serde_json::Value,
+        now: u64,
+    ) -> Result<ArtifactRecord, PublishError> {
         let store = self.clone();
         let (id, file, media_type) = (id.to_owned(), file.to_owned(), media_type.to_owned());
-        tokio::task::spawn_blocking(move || store.publish_blocking(&id, &file, &media_type, facts))
-            .await
-            .map_err(|_| PublishError::Io("artifact publication was interrupted".into()))?
+        let record = tokio::task::spawn_blocking(move || {
+            store.publish_blocking(&id, &file, &media_type, facts, now)
+        })
+        .await
+        .map_err(|_| PublishError::Io("artifact publication was interrupted".into()))??;
+        // The new artifact must reach its caller: the pass it triggers keeps it.
+        let _published = self.shared.lease(&record.id);
+        if let Err(error) = self.evict_at(now).await {
+            tracing::warn!(%error, "generated-artifact eviction after publish failed");
+        }
+        Ok(record)
     }
     fn publish_blocking(
         &self,
@@ -126,6 +193,7 @@ impl ArtifactStore {
         file: &str,
         media_type: &str,
         facts: serde_json::Value,
+        now: u64,
     ) -> Result<ArtifactRecord, PublishError> {
         let invalid = |message: String| PublishError::Invalid(message);
         let io = |error: std::io::Error| PublishError::Io(error.to_string());
@@ -180,10 +248,7 @@ impl ArtifactStore {
             bytes,
             sha256: digest.sha256,
             file: name.to_owned(),
-            created_unix: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs())
-                .unwrap_or_default(),
+            created_unix: now,
             facts,
         };
         let manifest =
@@ -218,6 +283,24 @@ impl ArtifactStore {
         let path = directory.join(&record.file);
         Ok(Some((record, path)))
     }
+    /// The published artifact, its path, and a lease that keeps eviction
+    /// from removing it until dropped. `None` when there is none or it is
+    /// being evicted.
+    pub async fn open_for_reading(
+        &self,
+        id: &str,
+    ) -> std::io::Result<Option<(ArtifactRecord, PathBuf, ArtifactLease)>> {
+        if !valid_id(id) {
+            return Ok(None);
+        }
+        let Some(lease) = self.shared.lease(id) else {
+            return Ok(None);
+        };
+        Ok(self
+            .open(id)
+            .await?
+            .map(|(record, path)| (record, path, lease)))
+    }
     /// Every published artifact, newest first. An unreadable manifest is
     /// skipped and reported in the log, not deleted.
     pub async fn list(&self) -> std::io::Result<Vec<ArtifactRecord>> {
@@ -243,15 +326,136 @@ impl ArtifactStore {
         records.sort_by(|a, b| b.created_unix.cmp(&a.created_unix).then(a.id.cmp(&b.id)));
         Ok(records)
     }
-    /// Delete a published artifact. `false` when there is none.
+    /// Delete a published artifact. `false` when there is none, including
+    /// one an eviction already removed.
     pub async fn delete(&self, id: &str) -> std::io::Result<bool> {
         if !valid_id(id) {
             return Ok(false);
         }
-        match tokio::fs::remove_dir_all(self.root.join(id)).await {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
+        let _exclusive = self.shared.removal.lock().await;
+        self.remove_published(id).await
+    }
+    /// Rename the artifact out of view, then delete it. The caller holds the
+    /// removal lock. A leftover in `.removing/` is deleted at startup.
+    async fn remove_published(&self, id: &str) -> std::io::Result<bool> {
+        let directory = self.root.join(id);
+        if !tokio::fs::try_exists(&directory).await? {
+            return Ok(false);
+        }
+        let removing = self.root.join(REMOVING_DIR_NAME);
+        tokio::fs::create_dir_all(&removing).await?;
+        match tokio::fs::rename(&directory, removing.join(id)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if let Err(error) = tokio::fs::remove_dir_all(removing.join(id)).await {
+            tracing::warn!(%error, id, "removed generated artifact was not deleted; retried at startup");
+        }
+        Ok(true)
+    }
+    /// The limits in force and the most recent evictions, newest first.
+    pub async fn retention(&self) -> std::io::Result<(RetentionPolicy, Vec<Eviction>)> {
+        let policy = RetentionPolicy::for_store(&self.settings, &self.root).await;
+        Ok((policy, retention::read_record(&self.root).await?))
+    }
+    /// Run one eviction pass now.
+    pub async fn evict(&self) -> std::io::Result<RetentionPass> {
+        self.evict_at(now_unix()).await
+    }
+    /// Evict artifacts older than the age limit, then the oldest until the
+    /// total is within the size limit. A limit that is not in force does not
+    /// run. Leased artifacts are kept (and still counted) until a later pass.
+    /// An artifact whose manifest is unreadable is not listed, so it is
+    /// neither counted nor removed.
+    pub(crate) async fn evict_at(&self, now: u64) -> std::io::Result<RetentionPass> {
+        let _exclusive = self.shared.removal.lock().await;
+        let policy = RetentionPolicy::for_store(&self.settings, &self.root).await;
+        let mut remaining = self.list().await?;
+        remaining.reverse(); // oldest first
+        let mut pass = RetentionPass::default();
+        if let Some(max_age) = policy.max_age_seconds() {
+            let mut kept = Vec::with_capacity(remaining.len());
+            for record in remaining {
+                if now.saturating_sub(record.created_unix) > max_age
+                    && self
+                        .evict_one(&record, EvictionReason::Age, now, &mut pass)
+                        .await
+                {
+                    continue;
+                }
+                kept.push(record);
+            }
+            remaining = kept;
+        }
+        if let Some(max_bytes) = policy.max_bytes() {
+            let mut total: u64 = remaining.iter().map(|record| record.bytes).sum();
+            for record in &remaining {
+                if total <= max_bytes {
+                    break;
+                }
+                if self
+                    .evict_one(record, EvictionReason::Size, now, &mut pass)
+                    .await
+                {
+                    total = total.saturating_sub(record.bytes);
+                }
+            }
+        }
+        if let Err(error) = retention::append_record(&self.root, &pass.evicted).await {
+            tracing::warn!(%error, "generated-artifact eviction record was not written");
+        }
+        Ok(pass)
+    }
+    #[cfg(test)]
+    pub(crate) fn is_leased(&self, id: &str) -> bool {
+        self.shared.is_leased(id)
+    }
+    /// `true` when the artifact is gone.
+    async fn evict_one(
+        &self,
+        record: &ArtifactRecord,
+        reason: EvictionReason,
+        now: u64,
+        pass: &mut RetentionPass,
+    ) -> bool {
+        if !self.shared.claim_for_removal(&record.id) {
+            tracing::info!(
+                id = record.id,
+                ?reason,
+                "generated artifact over its limit is being read; kept until a later pass"
+            );
+            pass.kept_while_leased.push(record.id.clone());
+            return false;
+        }
+        let removed = self.remove_published(&record.id).await;
+        self.shared.release_removal(&record.id);
+        match removed {
+            Ok(true) => {
+                let age_seconds = now.saturating_sub(record.created_unix);
+                tracing::info!(
+                    id = record.id,
+                    bytes = record.bytes,
+                    age_seconds,
+                    ?reason,
+                    "generated artifact evicted"
+                );
+                pass.evicted.push(Eviction {
+                    id: record.id.clone(),
+                    media_type: record.media_type.clone(),
+                    bytes: record.bytes,
+                    created_unix: record.created_unix,
+                    evicted_unix: now,
+                    reason,
+                });
+                true
+            }
+            // Removed outside this store since it was listed.
+            Ok(false) => true,
+            Err(error) => {
+                tracing::warn!(%error, id = record.id, "generated artifact could not be evicted");
+                false
+            }
         }
     }
 }
@@ -375,5 +579,154 @@ mod tests {
             .publish(&id, "mesh.glb", "model/gltf-binary", serde_json::json!({}))
             .await
             .unwrap();
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    /// A store in a fresh directory with explicit limits, so the ambient
+    /// environment cannot change the outcome.
+    fn limited(root: &Path, max_bytes: u64, max_age_seconds: u64) -> ArtifactStore {
+        ArtifactStore::with_settings(
+            generated_artifacts_dir(root),
+            RetentionSettings {
+                max_bytes: Some(max_bytes.to_string()),
+                max_age_seconds: Some(max_age_seconds.to_string()),
+            },
+        )
+    }
+
+    async fn published_at(store: &ArtifactStore, now: u64) -> String {
+        let id = staged(store, &[("video.webm", WEBM)]).await;
+        store
+            .publish_at(&id, "video.webm", "video/webm", serde_json::json!({}), now)
+            .await
+            .unwrap();
+        id
+    }
+
+    fn ids(records: &[ArtifactRecord]) -> Vec<&str> {
+        records.iter().map(|record| record.id.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn artifacts_older_than_the_age_limit_are_evicted_and_recorded() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), u64::MAX, 30 * DAY);
+        let old = published_at(&store, 1_000).await;
+        let fresh = published_at(&store, 1_000 + 20 * DAY).await;
+        let now = 1_000 + 31 * DAY;
+        let pass = store.evict_at(now).await.unwrap();
+        assert_eq!(ids(&store.list().await.unwrap()), [fresh.as_str()]);
+        let expected = Eviction {
+            id: old.clone(),
+            media_type: "video/webm".into(),
+            bytes: WEBM.len() as u64,
+            created_unix: 1_000,
+            evicted_unix: now,
+            reason: EvictionReason::Age,
+        };
+        assert_eq!(pass.evicted, std::slice::from_ref(&expected));
+        let (_, recent) = store.retention().await.unwrap();
+        assert_eq!(recent, [expected]);
+        // Deleting by id still works, and reports what eviction removed as gone.
+        assert!(!store.delete(&old).await.unwrap());
+        assert!(store.open(&old).await.unwrap().is_none());
+        assert!(store.delete(&fresh).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_oldest_artifacts_are_evicted_until_the_total_fits() {
+        let root = tempfile::tempdir().unwrap();
+        let one = WEBM.len() as u64;
+        let store = limited(root.path(), 2 * one, 365 * DAY);
+        let first = published_at(&store, 10).await;
+        let second = published_at(&store, 20).await;
+        assert_eq!(store.list().await.unwrap().len(), 2);
+        // Publishing a third runs the pass that removes the oldest.
+        let third = published_at(&store, 30).await;
+        assert_eq!(
+            ids(&store.list().await.unwrap()),
+            [third.as_str(), second.as_str()]
+        );
+        let (_, recent) = store.retention().await.unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, first);
+        assert_eq!(recent[0].reason, EvictionReason::Size);
+    }
+
+    #[tokio::test]
+    async fn a_just_published_artifact_is_kept_even_alone_over_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), 1, 365 * DAY);
+        let first = published_at(&store, 10).await;
+        assert_eq!(ids(&store.list().await.unwrap()), [first.as_str()]);
+        let second = published_at(&store, 20).await;
+        assert_eq!(ids(&store.list().await.unwrap()), [second.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn a_leased_artifact_is_kept_until_its_lease_is_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), u64::MAX, 100);
+        let read = published_at(&store, 10).await;
+        let (_, _, lease) = store.open_for_reading(&read).await.unwrap().unwrap();
+        let newer = published_at(&store, 150).await;
+        // Over the age limit, but being read.
+        assert_eq!(store.list().await.unwrap().len(), 2);
+        let pass = store.evict_at(200).await.unwrap();
+        assert_eq!(pass.kept_while_leased, std::slice::from_ref(&read));
+        assert!(pass.evicted.is_empty());
+        drop(lease);
+        let pass = store.evict_at(210).await.unwrap();
+        assert_eq!(pass.evicted.len(), 1);
+        assert_eq!(pass.evicted[0].id, read);
+        assert_eq!(pass.evicted[0].reason, EvictionReason::Age);
+        assert_eq!(ids(&store.list().await.unwrap()), [newer.as_str()]);
+        assert!(store.open_for_reading(&read).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn staging_and_store_files_are_never_evicted() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), 1, 1);
+        let artifact = published_at(&store, 10).await;
+        let unpublished = staged(&store, &[("video.webm", WEBM)]).await;
+        let pass = store.evict_at(10 + DAY).await.unwrap();
+        assert_eq!(pass.evicted.len(), 1);
+        assert_eq!(pass.evicted[0].id, artifact);
+        assert!(store
+            .staging_root()
+            .join(&unpublished)
+            .join("video.webm")
+            .is_file());
+        // The eviction record is not an artifact and survives the next pass.
+        assert!(store.evict_at(20 + DAY).await.unwrap().evicted.is_empty());
+        assert_eq!(store.retention().await.unwrap().1.len(), 1);
+        assert!(store.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_eviction_racing_a_delete_removes_the_artifact_once() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), u64::MAX, 1);
+        let id = published_at(&store, 10).await;
+        let (deleted, pass) = tokio::join!(store.delete(&id), store.evict_at(10 + DAY));
+        let deleted = deleted.unwrap();
+        let evicted = pass.unwrap().evicted.len();
+        assert_eq!(usize::from(deleted) + evicted, 1);
+        assert!(store.list().await.unwrap().is_empty());
+        assert!(!store.root.join(REMOVING_DIR_NAME).join(&id).exists());
+    }
+
+    #[tokio::test]
+    async fn the_startup_pass_removes_staging_and_evicts() {
+        let root = tempfile::tempdir().unwrap();
+        let store = limited(root.path(), u64::MAX, 1);
+        let old = published_at(&store, 10).await;
+        staged(&store, &[("video.webm", WEBM)]).await;
+        store.prepare_at_startup().await;
+        assert!(!store.staging_root().exists());
+        assert!(store.open(&old).await.unwrap().is_none());
+        assert_eq!(store.retention().await.unwrap().1[0].id, old);
     }
 }

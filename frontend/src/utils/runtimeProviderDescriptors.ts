@@ -72,6 +72,18 @@ export const runtimeProviderDescriptors: Record<RuntimeProviderId, RuntimeProvid
     canLaunchOnServe: false,
     requiresSavedRouteForImplicitServe: true,
   },
+  trellis_cpp: {
+    id: 'trellis_cpp',
+    label: 'trellis.cpp',
+    compatibleExecutableFormats: ['gguf'],
+    dedicatedPlacementModes: [],
+    supportsGpuLayers: false,
+    supportsTensorSplit: false,
+    supportsContextSize: false,
+    defaultContextSize: null,
+    canLaunchOnServe: true,
+    requiresSavedRouteForImplicitServe: true,
+  },
 };
 
 const modeLabels: Record<RuntimeProviderMode, string> = {
@@ -80,6 +92,7 @@ const modeLabels: Record<RuntimeProviderMode, string> = {
   llama_cpp_dedicated: 'Dedicated',
   onnx_serve: 'Serve',
   torch_serve: 'Serve',
+  trellis_serve: 'Serve',
 };
 
 const deviceModeLabels: Record<RuntimeDeviceMode, string> = {

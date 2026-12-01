@@ -44,6 +44,14 @@ describe('runtime provider descriptors', () => {
       supportsContextSize: false,
       defaultContextSize: null,
     });
+    expect(providerLabel('trellis_cpp')).toBe('trellis.cpp');
+    expect(modeLabel('trellis_serve')).toBe('Serve');
+    expect(getRuntimeProviderDescriptor('trellis_cpp')).toMatchObject({
+      compatibleExecutableFormats: ['gguf'],
+      canLaunchOnServe: true,
+      // A GGUF image-to-3D model is never served by trellis.cpp implicitly.
+      requiresSavedRouteForImplicitServe: true,
+    });
     // Runtime app ids and modes are discovered from the backend registry.
     for (const field of ['managedRuntimeAppId', 'profileModes', 'managementModes', 'deviceModes']) {
       expect(getRuntimeProviderDescriptor('onnx_runtime')).not.toHaveProperty(field);

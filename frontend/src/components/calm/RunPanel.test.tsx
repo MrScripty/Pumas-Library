@@ -4,10 +4,11 @@ import type { ModelRunOptions, RuntimeProfileConfig } from '../../types/api-runt
 import { TEST_RUNTIME_PROVIDERS } from '../../test/runtimeProviders';
 import { projectEngines } from './engines';
 
-const { getRunOptions, serveModel, profileState } = vi.hoisted(() => ({
+const { getRunOptions, serveModel, profileState, actionState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[] },
+  actionState: { phase: 'idle' },
 }));
 
 vi.mock('../../api/adapter', () => ({
@@ -35,7 +36,7 @@ vi.mock('../../hooks/useServingStatus', () => ({
 }));
 vi.mock('../model-serve/useModelServingActions', () => ({
   useModelServingActions: () => ({
-    actionPhase: 'idle',
+    actionPhase: actionState.phase,
     isLoading: false,
     isUnavailable: false,
     isSubmitting: false,
@@ -121,6 +122,14 @@ describe('RunPanel', () => {
     profileState.profiles = [preset('gpu-preset', 'gpu'), preset('cpu-preset', 'cpu')];
     getRunOptions.mockReset().mockResolvedValue({ success: true, options: options('fits') });
     serveModel.mockReset().mockResolvedValue(undefined);
+    actionState.phase = 'idle';
+  });
+
+  it('blocks another run while the last request is unconfirmed', async () => {
+    actionState.phase = 'uncertain';
+    mount();
+    expect(await screen.findByText(/Serving status unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeDisabled();
   });
 
   it('renders engines and refusal reasons from the backend and picks a runnable engine', async () => {

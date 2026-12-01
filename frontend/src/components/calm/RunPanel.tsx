@@ -299,6 +299,11 @@ export function RunPanel({
     descriptor,
     runOption,
   });
+  // Matches the accepted serve control: no new start while a request is
+  // unconfirmed or the serving status cannot be observed.
+  const servingUnobservable =
+    actions.isUnavailable || observation.kind === 'unavailable' || actions.actionPhase === 'uncertain';
+  const startBlocked = actions.isLoading || servingUnobservable || actions.actionPhase !== 'idle';
   const served = actions.servedStatus;
   // The full served row carries the endpoint and memory the control row omits.
   const servedRow = servingStatus.servedModels.find(
@@ -473,7 +478,7 @@ export function RunPanel({
                 <Check className="i" aria-hidden="true" />
                 Done
               </button>
-              <button type="button" className="btn" onClick={() => void stop()} disabled={actions.isSubmitting}>
+              <button type="button" className="btn" onClick={() => void stop()} disabled={actions.actionPhase === 'stopping'}>
                 <Square className="i sm" aria-hidden="true" />
                 {actions.actionPhase === 'stopping' ? 'Stopping' : 'Stop model'}
               </button>
@@ -807,13 +812,15 @@ export function RunPanel({
           type="button"
           className="btn big primary"
           onClick={() => void start()}
-          disabled={Boolean(blockReason) || Boolean(aliasError) || actions.isSubmitting || !engine}
+          disabled={Boolean(blockReason) || Boolean(aliasError) || startBlocked || !engine}
         >
           <Play className="i" aria-hidden="true" />
           {engine ? `Run on ${engine.name}` : 'Run'}
         </button>
         {blockReason ? (
           <span className="note">{blockReason}</span>
+        ) : servingUnobservable ? (
+          <span className="note">Serving status unavailable. Wait for it to be confirmed before running again.</span>
         ) : (
           engine &&
           selectedProfile &&

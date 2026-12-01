@@ -1,4 +1,4 @@
-import { Square } from 'lucide-react';
+import { Square, TriangleAlert } from 'lucide-react';
 import type { ServedModelStatus } from '../../types/api-serving';
 import type { RuntimeProfileConfig } from '../../types/api-runtime-profiles';
 import type { ServingControlObservation } from '../../hooks/useServingStatus';
@@ -35,8 +35,20 @@ export function StopServedButton({ modelName, served, profiles, servedModels, ob
   );
   const stopping = actions.actionPhase === 'stopping';
   const label = stopping ? `Stopping ${modelName}` : `Stop ${modelName} and free its memory`;
+  const failure =
+    actions.serveError?.message ??
+    (actions.actionPhase === 'uncertain' ? (actions.message ?? 'The engine did not confirm the stop.') : null);
 
   return (
+    <>
+      {failure && (
+        <Tooltip content={failure}>
+          <span className="warn" role="status">
+            <TriangleAlert className="i sm" aria-hidden="true" />
+            <span className="sr">Could not stop {modelName}: {failure}</span>
+          </span>
+        </Tooltip>
+      )}
     <Tooltip content={label}>
       <button
         type="button"
@@ -54,5 +66,6 @@ export function StopServedButton({ modelName, served, profiles, servedModels, ob
         <Square className="i sm" aria-hidden="true" />
       </button>
     </Tooltip>
+    </>
   );
 }

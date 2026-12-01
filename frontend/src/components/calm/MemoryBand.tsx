@@ -1,7 +1,6 @@
 import { Activity, Gpu, MemoryStick } from 'lucide-react';
 import type { SystemResources } from '../../types/apps';
 import type { ServedModelStatus } from '../../types/api-serving';
-import { Tooltip } from '../ui';
 import { hueStyle } from './EngineGlyph';
 import { servedMemoryPool, type MemoryPool } from './engines';
 import { formatGb } from './format';
@@ -82,16 +81,18 @@ function Meter({
           const name = modelNames.get(row.model_id) ?? row.model_alias ?? row.model_id;
           const engine = engineNames.get(row.provider) ?? row.provider;
           const text = `${name} on ${engine}: ${formatGb(row.memory_bytes ?? 0)}`;
+          // A plain title keeps the button a direct child of the bar, so its
+          // percentage width is measured against the bar.
           return (
-            <Tooltip key={`${row.provider}:${row.profile_id}:${row.model_id}`} content={text}>
-              <button
-                type="button"
-                className="seg"
-                style={{ ...hueStyle(row.provider), width: percent(row.memory_bytes ?? 0, totalBytes) }}
-                aria-label={`${text}. Show in library`}
-                onClick={() => onFocusModel(row.model_id)}
-              />
-            </Tooltip>
+            <button
+              key={`${row.provider}:${row.profile_id}:${row.model_id}`}
+              type="button"
+              className="seg"
+              title={text}
+              style={{ ...hueStyle(row.provider), width: percent(row.memory_bytes ?? 0, totalBytes) }}
+              aria-label={`${text}. Show in library`}
+              onClick={() => onFocusModel(row.model_id)}
+            />
           );
         })}
         {previewBytes > 0 && previewProvider && (

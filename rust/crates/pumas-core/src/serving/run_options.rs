@@ -63,7 +63,7 @@ pub enum PlacementFit {
     ExceedsGpuMemory,
     /// The system share exceeds the free system memory.
     ExceedsSystemMemory,
-    /// The placement needs a GPU and the sample reported no GPU memory.
+    /// The placement needs a GPU and the sample reported none.
     NoGpu,
     /// The estimate or the memory sample is unavailable.
     Unknown,
@@ -162,10 +162,20 @@ fn estimate_placement(
     };
     let has_gpu = memory.vram_total_bytes.is_some_and(|total| total > 0);
     let (vram, ram) = match device_mode {
+        // The runtime picks the device (an ONNX CPU build stays on the CPU),
+        // so where the weights go is not known here.
+        RuntimeDeviceMode::Auto => {
+            return PlacementEstimate {
+                device_mode,
+                vram_bytes: None,
+                ram_bytes: None,
+                fit: PlacementFit::Unknown,
+            };
+        }
         RuntimeDeviceMode::Cpu => (0, weights),
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => (weights, 0),
         // The runtime offloads what fits and keeps the rest in system memory.
-        RuntimeDeviceMode::Hybrid | RuntimeDeviceMode::Auto => {
+        RuntimeDeviceMode::Hybrid => {
             let on_gpu = if has_gpu {
                 memory.vram_free_bytes.map_or(0, |free| free.min(weights))
             } else {
@@ -296,6 +306,10 @@ mod tests {
         let cpu = placement(ollama, RuntimeDeviceMode::Cpu);
         assert_eq!((cpu.vram_bytes, cpu.ram_bytes), (Some(0), Some(30 * GIB)));
         assert_eq!(cpu.fit, PlacementFit::Fits);
+        // The runtime chooses the device for Auto, so nothing is guessed.
+        let auto = placement(ollama, RuntimeDeviceMode::Auto);
+        assert_eq!((auto.vram_bytes, auto.ram_bytes), (None, None));
+        assert_eq!(auto.fit, PlacementFit::Unknown);
     }
 
     #[test]

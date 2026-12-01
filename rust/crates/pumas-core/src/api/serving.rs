@@ -134,16 +134,22 @@ impl PumasApi {
         // A failed sample leaves every fit Unknown rather than failing the read.
         let memory = match tokio::task::spawn_blocking(move || tracker.get_system_resources()).await
         {
-            Ok(Ok(sample)) => FreeMemoryObservation {
-                ram_free_bytes: Some(sample.ram_total.saturating_sub(sample.ram_used)),
-                ram_total_bytes: Some(sample.ram_total),
-                vram_free_bytes: Some(
-                    sample
-                        .gpu_memory_total
-                        .saturating_sub(sample.gpu_memory_used),
-                ),
-                vram_total_bytes: Some(sample.gpu_memory_total),
-            },
+            // The GPU monitor reports zeros both for "no GPU" and for a failed
+            // measurement, so zero total GPU memory is unknown, not absent.
+            Ok(Ok(sample)) => {
+                let gpu_measured = sample.gpu_memory_total > 0;
+                FreeMemoryObservation {
+                    ram_free_bytes: (sample.ram_total > 0)
+                        .then(|| sample.ram_total.saturating_sub(sample.ram_used)),
+                    ram_total_bytes: (sample.ram_total > 0).then_some(sample.ram_total),
+                    vram_free_bytes: gpu_measured.then(|| {
+                        sample
+                            .gpu_memory_total
+                            .saturating_sub(sample.gpu_memory_used)
+                    }),
+                    vram_total_bytes: gpu_measured.then_some(sample.gpu_memory_total),
+                }
+            }
             _ => FreeMemoryObservation {
                 ram_free_bytes: None,
                 ram_total_bytes: None,

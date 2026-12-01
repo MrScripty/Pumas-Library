@@ -411,6 +411,14 @@ async fn refetch_without_repo_id_identifies_by_bytes_not_by_model_id() {
         Some(COMMIT)
     );
     assert!(!item.applied);
+    // The report names every field the repair writes, not a chosen subset.
+    for field in ["huggingface_evidence", "input_modalities", "review_status"] {
+        assert!(
+            item.changes.contains_key(field),
+            "{field}: {:?}",
+            item.changes
+        );
+    }
     let unchanged = library.load_metadata(&dir).unwrap().unwrap();
     assert_eq!(unchanged.repo_id, None);
     assert_eq!(unchanged.pending_online_lookup, Some(true));
@@ -577,5 +585,57 @@ async fn live_import_record_equals_download_record() {
         imported["upstream_revision"],
         imported["task_type_primary"],
         imported["license_status"]
+    );
+}
+
+#[tokio::test]
+async fn a_local_lfs_companion_is_used_only_when_its_bytes_match() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let card = temp.path().join("README.md");
+    std::fs::write(&card, b"card bytes").unwrap();
+    let local = |sha256: Option<String>| crate::models::LocalSourceFile {
+        path: card.display().to_string(),
+        original_name: "README.md".into(),
+        size: 10,
+        sha256,
+        weight: false,
+    };
+    let identification = |file| SourceIdentification {
+        status: SourceIdentificationStatus::Confirmed,
+        source: None,
+        candidates: Vec::new(),
+        local_files: vec![file],
+        embedded_metadata: Default::default(),
+        reasons: Vec::new(),
+    };
+    let published = hex::encode(Sha256::digest(b"card bytes"));
+    assert_eq!(
+        verified_local_companion(
+            &identification(local(None)),
+            "README.md",
+            Some(10),
+            Some(&published)
+        )
+        .await
+        .unwrap()
+        .as_deref(),
+        Some(card.display().to_string().as_str())
+    );
+    let other = "0".repeat(64);
+    assert!(verified_local_companion(
+        &identification(local(None)),
+        "README.md",
+        Some(10),
+        Some(&other)
+    )
+    .await
+    .unwrap()
+    .is_none());
+    // A file the Hub publishes without a SHA-256 is always fetched.
+    assert!(
+        verified_local_companion(&identification(local(None)), "README.md", Some(10), None)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

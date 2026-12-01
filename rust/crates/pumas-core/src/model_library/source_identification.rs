@@ -223,7 +223,7 @@ type LocalDigestKey = (PathBuf, u64, Option<SystemTime>);
 static LOCAL_DIGESTS: LazyLock<Mutex<HashMap<LocalDigestKey, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-async fn local_sha256(path: &Path, size: u64) -> Result<String> {
+pub(crate) async fn local_sha256(path: &Path, size: u64) -> Result<String> {
     let modified = std::fs::metadata(path)
         .ok()
         .and_then(|metadata| metadata.modified().ok());
@@ -449,10 +449,30 @@ async fn check_candidate(
                     digest
                 }
             };
-            if let Some(published) = same_size
+            // Identical bytes can be published under several paths. Prefer
+            // the file's own original path, then its name, and never map two
+            // local files to one published file.
+            let unclaimed = same_size
                 .iter()
-                .find(|published| published.sha256.eq_ignore_ascii_case(&digest))
-            {
+                .filter(|published| published.sha256.eq_ignore_ascii_case(&digest))
+                .filter(|published| {
+                    !candidate
+                        .matched_files
+                        .iter()
+                        .any(|matched| matched.repo_path == published.filename)
+                })
+                .collect::<Vec<_>>();
+            let preferred = unclaimed
+                .iter()
+                .find(|published| published.filename == file.original_name)
+                .or_else(|| {
+                    unclaimed.iter().find(|published| {
+                        basename(&published.filename)
+                            .eq_ignore_ascii_case(basename(&file.original_name))
+                    })
+                })
+                .or_else(|| unclaimed.first());
+            if let Some(published) = preferred {
                 candidate.matched_files.push(SourceFileMatch {
                     local_path,
                     repo_path: published.filename.clone(),

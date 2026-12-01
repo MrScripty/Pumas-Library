@@ -7,6 +7,9 @@ import type {
   HFMetadataLookupResponse,
   ImportBatchResponse,
   ImportPathClassification,
+  ModelImportPlan,
+  SourceImportRequest,
+  StartSourceImportResponse,
 } from '../../types/api';
 
 const {
@@ -17,9 +20,11 @@ const {
   lookupHFMetadataForBundleDirectoryMock,
   lookupHFMetadataMock,
   planModelImportMock,
+  startSourceImportMock,
   validateFileTypeMock,
 } = vi.hoisted(() => ({
-  planModelImportMock: vi.fn<(_path: string) => Promise<null>>(),
+  planModelImportMock: vi.fn<(_path: string) => Promise<ModelImportPlan | null>>(),
+  startSourceImportMock: vi.fn<(_request: SourceImportRequest) => Promise<StartSourceImportResponse>>(),
   classifyImportPathsMock: vi.fn<(_paths: string[]) => Promise<ImportPathClassification[]>>(),
   detectShardedSetsMock: vi.fn<(_paths: string[]) => Promise<DetectShardedSetsResponse>>(),
   getEmbeddedMetadataMock: vi.fn<(_path: string) => Promise<EmbeddedMetadataResponse>>(),
@@ -38,6 +43,7 @@ vi.mock('../../api/import', () => ({
     lookupHFMetadata: lookupHFMetadataMock,
     lookupHFMetadataForBundleDirectory: lookupHFMetadataForBundleDirectoryMock,
     planModelImport: planModelImportMock,
+    startSourceImport: startSourceImportMock,
     validateFileType: validateFileTypeMock,
   },
 }));
@@ -273,6 +279,77 @@ describe('useModelImportWorkflow', () => {
         model_type: 'llm',
       }),
     ]);
+    expect(onImportComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a source import as a started download, not a finished import', async () => {
+    classifyImportPathsMock.mockResolvedValue([getClassifyResult(0)]);
+    detectShardedSetsMock.mockResolvedValue({ success: true, groups: {} });
+    validateFileTypeMock.mockResolvedValue({ success: true, valid: true, detected_type: 'gguf' });
+    getEmbeddedMetadataMock.mockResolvedValue({ success: true, file_type: 'gguf', metadata: {} });
+    lookupHFMetadataMock.mockResolvedValue({ success: true, found: false });
+    planModelImportMock.mockResolvedValue({
+      path: '/imports/model-00001-of-00002.gguf',
+      identification: {
+        status: 'confirmed',
+        candidates: [],
+        local_files: [],
+        embedded_metadata: {},
+        reasons: [],
+      },
+      package: {
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        revision: '0123456789abcdef0123456789abcdef01234567',
+        requested_files: ['model.gguf'],
+        model_id: 'llm/qwen3/qwen3-8b-gguf',
+        selected_artifact_id: 'qwen3-8b-gguf',
+        model_type: 'llm',
+        destination: '/library/llm/qwen3/qwen3-8b-gguf',
+        files: [],
+        missing_files: [],
+      },
+      ingest: 'download',
+      requires_fetch_consent: false,
+      reasons: [],
+    });
+    startSourceImportMock.mockResolvedValue({
+      success: true,
+      import: {
+        path: '/imports/model-00001-of-00002.gguf',
+        download_id: 'download-1',
+        model_id: 'llm/qwen3/qwen3-8b-gguf',
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        revision: '0123456789abcdef0123456789abcdef01234567',
+        ingested_files: ['model.gguf'],
+        fetched_files: [],
+      },
+    });
+    const onImportComplete = vi.fn();
+    const importPaths = ['/imports/model-00001-of-00002.gguf'];
+    const { result } = renderHook(() => useModelImportWorkflow({ importPaths, onImportComplete }));
+    await flushEffects(3);
+    await act(async () => {
+      result.current.proceedToLookup();
+    });
+    await flushEffects(4);
+
+    await act(async () => {
+      await result.current.startImport();
+    });
+    await flushEffects(2);
+
+    expect(startSourceImportMock).toHaveBeenCalledWith({
+      path: '/imports/model-00001-of-00002.gguf',
+      repo_id: 'Qwen/Qwen3-8B-GGUF',
+      revision: '0123456789abcdef0123456789abcdef01234567',
+      fetch_missing: false,
+    });
+    expect(importBatchMock).not.toHaveBeenCalled();
+    expect(result.current.importedCount).toBe(0);
+    expect(result.current.entries[0]?.sourceDownload).toEqual({
+      downloadId: 'download-1',
+      repoId: 'Qwen/Qwen3-8B-GGUF',
+    });
     expect(onImportComplete).toHaveBeenCalledTimes(1);
   });
 });

@@ -1496,7 +1496,7 @@ impl ModelImporter {
         metadata.review_reasons = Some(Vec::new());
         metadata.review_status = Some("not_required".to_string());
 
-        apply_pipeline_task_semantics(self.library.index(), &mut metadata)?;
+        apply_pipeline_task_semantics(self.library.index(), &mut metadata, true)?;
 
         for reason in &resolved_model_type.review_reasons {
             push_review_reason(&mut metadata, reason);
@@ -1839,9 +1839,13 @@ pub struct ImportProgress {
 /// Derive task, modalities and review state from `metadata.pipeline_tag`, the
 /// way a download records them. Shared by download finalization and by
 /// re-identification of imported records.
+///
+/// `record_pending_mapping` registers an unknown task signature for review;
+/// a preview passes false so it leaves the index unchanged.
 pub(crate) fn apply_pipeline_task_semantics(
     index: &crate::index::ModelIndex,
     metadata: &mut ModelMetadata,
+    record_pending_mapping: bool,
 ) -> Result<()> {
     // Resolve task semantics from source task label/signature.
     // This path is source-first: use pipeline_tag when provided, then normalize.
@@ -1855,7 +1859,7 @@ pub(crate) fn apply_pipeline_task_semantics(
     metadata.output_modalities = Some(normalized.output_modalities.clone());
 
     let active_mapping = index.get_active_task_signature_mapping(&normalized.signature_key)?;
-    if active_mapping.is_none() {
+    if active_mapping.is_none() && record_pending_mapping {
         index.upsert_pending_task_signature_mapping(
             &normalized.signature_key,
             &normalized.input_modalities,

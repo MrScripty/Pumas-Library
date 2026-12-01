@@ -352,6 +352,46 @@ async fn files_are_hashed_only_when_a_published_size_matches() {
     assert!(result.local_files[0].sha256.is_none());
 }
 
+#[tokio::test]
+async fn identical_local_copies_map_to_their_own_published_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let bytes = b"same weights".to_vec();
+    let index = FakeIndex::default()
+        .with_repo(
+            "acme/model",
+            vec![("first/model.gguf", &bytes), ("second/model.gguf", &bytes)],
+        )
+        .searching(&["acme/model"]);
+    std::fs::create_dir_all(temp.path().join("first")).unwrap();
+    std::fs::create_dir_all(temp.path().join("second")).unwrap();
+    let mut second = local(temp.path(), "second/model.gguf", &bytes);
+    second.original_name = Some("second/model.gguf".into());
+    let mut first = local(temp.path(), "first/model.gguf", &bytes);
+    first.original_name = Some("first/model.gguf".into());
+
+    let result = identify(&index, vec![second, first]).await;
+
+    assert_eq!(result.status, SourceIdentificationStatus::Confirmed);
+    let mut pairs = result
+        .source
+        .unwrap()
+        .matched_files
+        .into_iter()
+        .map(|file| {
+            let local = file.local_path.rsplit('/').nth(1).unwrap().to_string();
+            (local, file.repo_path)
+        })
+        .collect::<Vec<_>>();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        vec![
+            ("first".to_string(), "first/model.gguf".to_string()),
+            ("second".to_string(), "second/model.gguf".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn repository_references_parse_only_model_repositories() {
     assert_eq!(

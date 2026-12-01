@@ -195,6 +195,7 @@ export function useModelImportWorkflow({
       }));
 
       let imported = 0;
+      let started = 0;
       let failed = invalidFileEntries.length;
 
       for (const entry of sourceEntries) {
@@ -208,14 +209,20 @@ export function useModelImportWorkflow({
             revision: pkg.revision,
             fetch_missing: plan.requires_fetch_consent && fetchMissingConsent,
           });
-          imported += response.success ? 1 : 0;
+          // A started download is not a finished import: it is counted
+          // separately and shown as completing.
+          started += response.success ? 1 : 0;
           failed += response.success ? 0 : 1;
+          const download = response.import;
           setEntries((prev) => prev.map((candidate) => (
             candidate.path === entry.path
               ? {
                 ...candidate,
                 status: response.success ? 'success' : 'error',
                 error: response.success ? undefined : response.error,
+                sourceDownload: download
+                  ? { downloadId: download.download_id, repoId: download.repo_id }
+                  : undefined,
               }
               : candidate
           )));
@@ -257,7 +264,7 @@ export function useModelImportWorkflow({
       setFailedCount(failed);
       setStep('complete');
 
-      if (imported > 0) {
+      if (imported > 0 || started > 0) {
         onImportComplete();
       }
     } catch (error) {

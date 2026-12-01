@@ -57,6 +57,8 @@ export function ImportResultStep({
     );
   }
 
+  const startedCount = entries.filter((entry) => entry.sourceDownload).length;
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-center py-6">
@@ -64,8 +66,16 @@ export function ImportResultStep({
           <div className="flex flex-col items-center">
             <CheckCircle2 className="w-16 h-16 text-[hsl(var(--launcher-accent-success))] mb-3" />
             <p className="text-lg font-medium text-[hsl(var(--launcher-text-primary))]">
-              {importedCount} item{importedCount !== 1 ? 's' : ''} imported successfully
+              {importedCount > 0 || startedCount === 0
+                ? `${importedCount} item${importedCount !== 1 ? 's' : ''} imported successfully`
+                : 'Import started'}
             </p>
+            {startedCount > 0 && (
+              <p className="text-sm text-[hsl(var(--launcher-text-muted))] mt-1">
+                {startedCount} completing as {startedCount === 1 ? 'a download' : 'downloads'} of
+                their verified source
+              </p>
+            )}
             {verifiedCount > 0 && (
               <p className="text-sm text-[hsl(var(--launcher-text-muted))] flex items-center gap-1 mt-1">
                 <ShieldCheck className="w-4 h-4 text-[hsl(var(--launcher-accent-success))]" />
@@ -117,6 +127,12 @@ export function ImportResultStep({
                 {entry.error && (
                   <p className="text-xs text-[hsl(var(--launcher-accent-error))] truncate">
                     {entry.error}
+                  </p>
+                )}
+                {entry.sourceDownload && (
+                  <p className="text-xs text-[hsl(var(--launcher-text-muted))] truncate">
+                    Downloading from {entry.sourceDownload.repoId}; it appears in the library
+                    when the download completes
                   </p>
                 )}
               </div>

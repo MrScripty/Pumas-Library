@@ -194,35 +194,46 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
             });
         }
     };
-    let files = selection
-        .files()
-        .iter()
-        .map(|file| {
-            let matched = source
-                .matched_files
-                .iter()
-                .find(|matched| matched.repo_path == file.filename);
-            let truncated = source
-                .truncated_files
-                .iter()
-                .find(|shortfall| shortfall.repo_path == file.filename);
-            PlannedPackageFile {
-                repo_path: file.filename.clone(),
-                size: file.size,
-                sha256: file.sha256.clone(),
-                state: if matched.is_some() {
-                    PlannedPackageFileState::Local
-                } else if truncated.is_some() {
-                    PlannedPackageFileState::Truncated
-                } else {
-                    PlannedPackageFileState::Missing
-                },
-                local_path: matched
-                    .map(|matched| matched.local_path.clone())
-                    .or_else(|| truncated.map(|shortfall| shortfall.local_path.clone())),
-            }
-        })
-        .collect::<Vec<_>>();
+    let mut files = Vec::with_capacity(selection.files().len());
+    for file in selection.files() {
+        let matched = source
+            .matched_files
+            .iter()
+            .find(|matched| matched.repo_path == file.filename);
+        let truncated = source
+            .truncated_files
+            .iter()
+            .find(|shortfall| shortfall.repo_path == file.filename);
+        let (state, local_path) = if let Some(matched) = matched {
+            (
+                PlannedPackageFileState::Local,
+                Some(matched.local_path.clone()),
+            )
+        } else if let Some(shortfall) = truncated {
+            (
+                PlannedPackageFileState::Truncated,
+                Some(shortfall.local_path.clone()),
+            )
+        } else if let Some(local) = verified_local_companion(
+            &plan.identification,
+            &file.filename,
+            file.size,
+            file.sha256.as_deref(),
+        )
+        .await?
+        {
+            (PlannedPackageFileState::Local, Some(local))
+        } else {
+            (PlannedPackageFileState::Missing, None)
+        };
+        files.push(PlannedPackageFile {
+            repo_path: file.filename.clone(),
+            size: file.size,
+            sha256: file.sha256.clone(),
+            state,
+            local_path,
+        });
+    }
     let missing = files
         .iter()
         .filter(|file| file.state != PlannedPackageFileState::Local)
@@ -261,6 +272,44 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         plan,
         prepared: Some(prepared),
     })
+}
+
+/// A local copy of a selected non-weight file whose bytes equal its published
+/// SHA-256 (an LFS companion such as a large card or tokenizer). Files the
+/// Hub publishes without a SHA-256 are fetched: the download verifies them
+/// by transferring them, so a local copy cannot stand in for them.
+async fn verified_local_companion(
+    identification: &SourceIdentification,
+    repo_path: &str,
+    size: Option<u64>,
+    sha256: Option<&str>,
+) -> Result<Option<String>> {
+    let (Some(size), Some(sha256)) = (size, sha256) else {
+        return Ok(None);
+    };
+    let name = repo_path.rsplit('/').next().unwrap_or(repo_path);
+    let local = identification.local_files.iter().find(|local| {
+        local.size == size
+            && (local.original_name == repo_path
+                || local
+                    .original_name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|local_name| local_name.eq_ignore_ascii_case(name)))
+    });
+    let Some(local) = local else {
+        return Ok(None);
+    };
+    let digest = match &local.sha256 {
+        Some(digest) => digest.clone(),
+        None => {
+            crate::model_library::source_identification::local_sha256(Path::new(&local.path), size)
+                .await?
+        }
+    };
+    Ok(digest
+        .eq_ignore_ascii_case(sha256)
+        .then(|| local.path.clone()))
 }
 
 /// Local weight files of an existing record, by their recorded original
@@ -406,15 +455,38 @@ fn needs_reidentification(metadata: &ModelMetadata) -> bool {
         || (source == Some("hf") && metadata.match_method.as_deref() != Some("hash"))
 }
 
-fn changed(
-    changes: &mut BTreeMap<String, [Option<String>; 2]>,
-    field: &str,
-    old: Option<String>,
-    new: Option<String>,
-) {
-    if old != new {
-        changes.insert(field.to_string(), [old, new]);
-    }
+/// Every top-level field re-identification changes, with short renderings of
+/// the old and new values. Structured values are summarized, not dumped.
+fn record_changes(
+    before: &ModelMetadata,
+    after: &ModelMetadata,
+) -> Result<BTreeMap<String, [Option<String>; 2]>> {
+    let render = |value: Option<&serde_json::Value>| match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(value @ (serde_json::Value::Bool(_) | serde_json::Value::Number(_))) => {
+            Some(value.to_string())
+        }
+        Some(serde_json::Value::Array(items)) => Some(format!("{} items", items.len())),
+        Some(serde_json::Value::Object(fields)) => Some(format!("{} fields", fields.len())),
+    };
+    let before = serde_json::to_value(before)?;
+    let after = serde_json::to_value(after)?;
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(before
+        .keys()
+        .chain(after.keys())
+        .filter(|field| field.as_str() != "updated_date")
+        .filter(|field| before.get(*field) != after.get(*field))
+        .map(|field| {
+            (
+                field.clone(),
+                [render(before.get(field)), render(after.get(field))],
+            )
+        })
+        .collect())
 }
 
 impl PumasApi {
@@ -470,8 +542,7 @@ impl PumasApi {
             message,
         };
         let plan = planned.plan;
-        let source = plan
-            .identification
+        plan.identification
             .source
             .as_ref()
             .filter(|source| source.repo_id.eq_ignore_ascii_case(&request.repo_id))
@@ -510,13 +581,16 @@ impl PumasApi {
                 package.missing_files.join(", ")
             )));
         }
-        let seeds = source
-            .matched_files
+        let seeds = package
+            .files
             .iter()
-            .map(|file| DownloadSeed {
-                repo_path: file.repo_path.clone(),
-                local_path: PathBuf::from(&file.local_path),
-                sha256: file.sha256.clone(),
+            .filter(|file| file.state == PlannedPackageFileState::Local)
+            .filter_map(|file| {
+                Some(DownloadSeed {
+                    repo_path: file.repo_path.clone(),
+                    local_path: PathBuf::from(file.local_path.as_ref()?),
+                    sha256: file.sha256.clone()?,
+                })
             })
             .collect::<Vec<_>>();
         let expected = prepared.model_ref().clone();
@@ -642,59 +716,9 @@ impl PumasApi {
             updated.metadata_needs_review = Some(false);
             updated.review_reasons = Some(Vec::new());
             updated.review_status = Some("not_required".into());
-            model_library::apply_pipeline_task_semantics(library.index(), &mut updated)?;
+            model_library::apply_pipeline_task_semantics(library.index(), &mut updated, !dry_run)?;
 
-            let text = |value: &Option<String>| value.clone();
-            changed(
-                &mut item.changes,
-                "repo_id",
-                text(&metadata.repo_id),
-                text(&updated.repo_id),
-            );
-            changed(
-                &mut item.changes,
-                "upstream_revision",
-                text(&metadata.upstream_revision),
-                text(&updated.upstream_revision),
-            );
-            changed(
-                &mut item.changes,
-                "pipeline_tag",
-                text(&metadata.pipeline_tag),
-                text(&updated.pipeline_tag),
-            );
-            changed(
-                &mut item.changes,
-                "task_type_primary",
-                text(&metadata.task_type_primary),
-                text(&updated.task_type_primary),
-            );
-            changed(
-                &mut item.changes,
-                "license_status",
-                text(&metadata.license_status),
-                text(&updated.license_status),
-            );
-            changed(
-                &mut item.changes,
-                "match_method",
-                text(&metadata.match_method),
-                text(&updated.match_method),
-            );
-            changed(
-                &mut item.changes,
-                "pending_online_lookup",
-                metadata
-                    .pending_online_lookup
-                    .map(|value| value.to_string()),
-                updated.pending_online_lookup.map(|value| value.to_string()),
-            );
-            changed(
-                &mut item.changes,
-                "model_card",
-                metadata.model_card.as_ref().map(|_| "present".to_string()),
-                updated.model_card.as_ref().map(|_| "present".to_string()),
-            );
+            item.changes = record_changes(&metadata, &updated)?;
             if !dry_run && !item.changes.is_empty() {
                 updated.updated_date = Some(chrono::Utc::now().to_rfc3339());
                 library.save_metadata(&model_dir, &updated).await?;

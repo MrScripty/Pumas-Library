@@ -181,8 +181,9 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     let response = super::super::openai_gateway_audio::handle_audio_speech(
         State(state.clone()),
         None,
-        Ok(Bytes::from(
-            r#"{"model":"speech","input":"hi","response_format":"wav"}"#,
+        Ok(Json(
+            serde_json::from_str(r#"{"model":"speech","input":"hi","response_format":"wav"}"#)
+                .unwrap(),
         )),
     )
     .await;
@@ -211,7 +212,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
         let response = super::super::openai_gateway_audio::handle_audio_speech(
             State(state.clone()),
             None,
-            Ok(Bytes::from(body)),
+            Ok(Json(serde_json::from_str(body).unwrap())),
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");

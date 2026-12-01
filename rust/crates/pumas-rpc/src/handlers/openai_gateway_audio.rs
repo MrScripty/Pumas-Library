@@ -15,13 +15,16 @@ use super::model_operations::{audio, handle_model_operations};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
-    extract::{rejection::BytesRejection, State},
+    extract::{
+        rejection::{BytesRejection, JsonRejection},
+        State,
+    },
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -47,14 +50,13 @@ fn openai_error(status: StatusCode, code: &str, message: impl Into<String>) -> R
 
 /// A body the server could not read (over its size limit, for example),
 /// in the route's OpenAI error shape.
-fn body_rejection(rejection: BytesRejection) -> Response {
-    let status = rejection.status();
+fn body_rejection(status: StatusCode, reason: String) -> Response {
     let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
         "request_limit"
     } else {
         "invalid_request"
     };
-    openai_error(status, code, rejection.body_text())
+    openai_error(status, code, reason)
 }
 
 fn invalid(message: impl Into<String>) -> Response {
@@ -250,7 +252,7 @@ pub async fn handle_audio_transcriptions(
 ) -> Response {
     let body = match body {
         Ok(body) => body,
-        Err(rejection) => return body_rejection(rejection),
+        Err(rejection) => return body_rejection(rejection.status(), rejection.body_text()),
     };
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -352,17 +354,15 @@ pub async fn handle_audio_transcriptions(
 pub async fn handle_audio_speech(
     State(state): State<Arc<AppState>>,
     disconnect: Option<Extension<RequestDisconnect>>,
-    body: Result<Bytes, BytesRejection>,
+    body: Result<Json<Map<String, Value>>, JsonRejection>,
 ) -> Response {
-    let body = match body {
-        Ok(body) => body,
-        Err(rejection) => return body_rejection(rejection),
+    // The JSON extractor reads a JSON object body; any other body (too large,
+    // not JSON, not an object) is answered in this route's error shape.
+    let request = match body {
+        Ok(Json(object)) => Value::Object(object),
+        Err(rejection) => return body_rejection(rejection.status(), rejection.body_text()),
     };
-    let request: Value = match serde_json::from_slice(&body) {
-        Ok(value @ Value::Object(_)) => value,
-        _ => return invalid("the request body must be a JSON object"),
-    };
-    for key in request.as_object().expect("checked object").keys() {
+    for key in request.as_object().expect("an object body").keys() {
         if !matches!(
             key.as_str(),
             "model" | "input" | "voice" | "response_format" | "speed"
@@ -498,7 +498,7 @@ mod tests {
                 axum::routing::post(|body: Result<Bytes, BytesRejection>| async move {
                     match body {
                         Ok(_) => StatusCode::OK.into_response(),
-                        Err(rejection) => body_rejection(rejection),
+                        Err(rejection) => body_rejection(rejection.status(), rejection.body_text()),
                     }
                 }),
             )

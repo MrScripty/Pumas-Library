@@ -410,7 +410,8 @@ HTTP status.
   (`415 unsupported_media`) and other formats are refused with the
   supported ones named. Multipart parts with transfer encodings or nested
   multipart are refused.
-- `POST /v1/audio/speech` takes JSON `model`, `input`, optional `voice`, and
+- `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
+  with `model`, `input`, optional `voice`, and
   optional `response_format` (`wav` only) and `speed` (`1` only). It answers
   `audio/wav` holding 16-bit PCM at the model's sample rate.
 

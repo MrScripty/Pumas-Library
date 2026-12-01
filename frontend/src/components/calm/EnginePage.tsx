@@ -99,7 +99,15 @@ export function EnginePage({
   const latest = latestStableRelease(versions.availableVersions)?.tagName ?? null;
   const updateAvailable = Boolean(latest && versions.isSupported && !versions.installedVersions.includes(latest));
   const running = engine.state === 'running' || engine.state === 'starting' || Boolean(legacyProcess?.running);
-  const runningProfiles = engine.statuses.filter((status) => status.state === 'running' || status.state === 'starting');
+  // Presets the backend reports running, plus any serving a loaded model.
+  const runningProfileIds = [
+    ...new Set([
+      ...engine.statuses
+        .filter((status) => status.state === 'running' || status.state === 'starting')
+        .map((status) => status.profile_id),
+      ...engine.served.map((row) => row.profile_id),
+    ]),
+  ];
   const startProfile =
     engine.profiles.find((profile) => profile.management_mode === 'managed' && profile.enabled) ?? null;
   const logPath = engine.statuses.find((status) => status.log_path)?.log_path ?? null;
@@ -126,8 +134,8 @@ export function EnginePage({
           setLifecycleError(response.error ?? `${engine.name} did not start.`);
         }
       } else {
-        for (const status of runningProfiles) {
-          const response = await api.stop_runtime_profile(status.profile_id);
+        for (const profileId of runningProfileIds) {
+          const response = await api.stop_runtime_profile(profileId);
           if (!response.success) {
             setLifecycleError(response.error ?? `${engine.name} did not stop.`);
           }

@@ -62,10 +62,9 @@ describe('projectEngines', () => {
     expect(legacy[0]?.state).toBe('running');
   });
 
-  it('keeps only active served rows and shows the loaded dot for loaded ones', () => {
+  it('keeps only active served rows, shows the loaded dot and treats a loaded model as running', () => {
     const engines = projectEngines({
       ...base,
-      statuses: [{ profile_id: 'llama', state: 'running' }],
       servedModels: [served({}), served({ model_id: 'llm/b', load_state: 'failed' })],
     });
     expect(engines[1]?.served.map((row) => row.model_id)).toEqual(['llm/a']);

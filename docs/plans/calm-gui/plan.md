@@ -2,13 +2,14 @@
 
 **Plan status:** `Active`
 
-**Current phase:** M1, backend discovery for the run panel (2026-12-01)
+**Current phase:** M6, Find models result rows (2026-12-01)
 
-**Next slice:** M1: provider capability discovery and per-model run options
+**Next slice:** M6: calm result rows for Find models (CG-I5), then owner review on the real library
 
-**Acceptance status:** `pending`
+**Acceptance status:** `partial`
 
-**Execution ledger:** [execution-ledger.md](execution-ledger.md)
+**Execution ledger:** [execution-ledger.md](execution-ledger.md); **issues:** [issues.md](issues.md);
+**screenshots:** [reports/screenshots](reports/screenshots)
 
 **Design authority:** the owner's mockup in
 [docs/mockups/calm-gui](../../mockups/calm-gui/README.md). Where this plan and the
@@ -31,13 +32,13 @@ new capability value.
 
 | ID | Observable criterion | Kind | Environment | Mode | Status | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `pending` | pending |
-| A2 | Every function reachable in the v0.8.0 GUI is still reachable: import (picker, drop, S3), Hugging Face search and download with pause/resume/cancel, metadata/notes/documents, conversion, hold-to-delete, star, Ollama link, runtime versions (install, switch, default, remove), runtime profiles (create, edit, delete, start, stop), serving start/stop, Torch probe/trial/install preview, link health, migration reports, companion backfill, launcher update, HF sign-in, library-root chooser. The reachability table in this plan names where each lives. | `user-workflow` | `representative` | `manual` | `pending` | pending |
-| A3 | The run panel's engine choices, their refusal reasons, the placements offered, and the memory fit verdict come from backend RPCs. No frontend module maps formats or tasks to engines. | `contract` | `simulated` | `automated` | `pending` | pending |
-| A4 | New RPC fields and methods are additive. Existing v1 payloads decode unchanged; the generated desktop contract matches a fresh export. | `contract` | `simulated` | `automated` | `pending` | pending |
-| A5 | Frontend unit tests, lint and typecheck pass; Electron and desktop-contract tests pass. | `focused` | `not-applicable` | `automated` | `pending` | pending |
-| A6 | Keyboard: every control in the rail, library rows, run panel and engine pages is reachable and operable by keyboard with a visible focus ring; `/` focuses search; Escape closes the run panel; background updates do not move focus. Reduced motion stops the request ripple and transitions. | `user-workflow` | `representative` | `manual` | `pending` | pending |
-| A7 | Light and dark themes both render every screen; the theme follows the OS until the user picks one. | `user-workflow` | `representative` | `manual` | `pending` | pending |
+| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `partial` | Library, engine (installed and not), run panel setup/loading/running, Find models, light and narrow: [screenshots](reports/screenshots). Find models rows are M6 |
+| A2 | Every function reachable in the v0.8.0 GUI is still reachable: import (picker, drop, S3), Hugging Face search and download with pause/resume/cancel, metadata/notes/documents, conversion, hold-to-delete, star, Ollama link, runtime versions (install, switch, default, remove), runtime profiles (create, edit, delete, start, stop), serving start/stop, Torch probe/trial/install preview, link health, migration reports, companion backfill, launcher update, HF sign-in, library-root chooser. The reachability table in this plan names where each lives. | `user-workflow` | `representative` | `manual` | `partial` | Reachability table below; the live click-through covered library, run, stop, engine install state, presets, versions and Find models search |
+| A3 | The run panel's engine choices, their refusal reasons, the placements offered, and the memory fit verdict come from backend RPCs. No frontend module maps formats or tasks to engines. | `contract` | `simulated` | `automated` | `satisfied` | `runPanelModel.test.ts`, `RunPanel.test.tsx`, `engines.test.ts`; `utils/runtimeProviderDescriptors.ts` keeps labels only |
+| A4 | New RPC fields and methods are additive. Existing v1 payloads decode unchanged; the generated desktop contract matches a fresh export. | `contract` | `simulated` | `automated` | `satisfied` | Rust `run_options` tests and `advertised_request_controls_match_placement_validation`; Electron conformance 47/47 and Electron tests 305/305 after regeneration |
+| A5 | Frontend unit tests, lint and typecheck pass; Electron and desktop-contract tests pass. | `focused` | `not-applicable` | `automated` | `satisfied` | Frontend 130 files / 876 tests, library-only 4, lint, typecheck; Electron test, validate, conformance (ledger) |
+| A6 | Keyboard: every control in the rail, library rows, run panel and engine pages is reachable and operable by keyboard with a visible focus ring; `/` focuses search; Escape closes the run panel; background updates do not move focus. Reduced motion stops the request ripple and transitions. | `user-workflow` | `representative` | `manual` | `partial` | Real Electron: `/` focuses search, the panel opens on the selected engine radio, Escape closes it and focus returns. A screen-reader pass is pending |
+| A7 | Light and dark themes both render every screen; the theme follows the OS until the user picks one. | `user-workflow` | `representative` | `manual` | `partial` | Dark and light screenshots of library and run panel; engine page in light is pending |
 
 ## Constraints
 
@@ -95,9 +96,9 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 
 | ID | Gap | Disposition |
 | --- | --- | --- |
-| G1 | The GUI decides which engine can run a model from a hand-written table (`utils/runtimeProviderDescriptors.ts`: formats, launch-on-serve, placement controls). This is functionality living in the UI. | **Fill (M1).** Extend `get_runtime_providers` additively with each provider's artifact formats, serving tasks, launch-on-serve modes and placement controls, from `ProviderBehavior`. Delete the frontend table. |
-| G2 | No per-model answer to "which engines can run this, and why not". | **Fill (M1).** New `get_model_run_options { model_id }`: one entry per registered provider with `runnable` or a refusal `{ code, message }` from the same checks `validate_model_serving` applies. |
-| G3 | No memory estimate or fit check before running. | **Fill (M1).** `get_model_run_options` returns the model's weight bytes and, per offered placement, the VRAM and RAM it would add and whether that fits in the free memory the telemetry sampler last observed, with the basis of the estimate. Context (KV cache) memory is not modelled yet; the basis says so and the run panel shows it. |
+| G1 | The GUI decides which engine can run a model from a hand-written table (`utils/runtimeProviderDescriptors.ts`: formats, launch-on-serve, placement controls). This is functionality living in the UI. | **Filled (M1).** Extend `get_runtime_providers` additively with each provider's artifact formats, serving tasks, launch-on-serve modes and placement controls, from `ProviderBehavior`. Delete the frontend table. |
+| G2 | No per-model answer to "which engines can run this, and why not". | **Filled (M1).** New `get_model_run_options { model_id }`: one entry per registered provider with `runnable` or a refusal `{ code, message }` from the same checks `validate_model_serving` applies. |
+| G3 | No memory estimate or fit check before running. | **Filled (M1).** `get_model_run_options` returns the model's weight bytes and, per offered placement, the VRAM and RAM it would add and whether that fits in the free memory the telemetry sampler last observed, with the basis of the estimate. Context (KV cache) memory is not modelled yet; the basis says so and the run panel shows it. |
 | G4 | Served models report one `memory_bytes` (only Ollama fills it); the band wants VRAM and RAM per model. | **Defer.** Band shows a segment per model that reports memory, attributed by placement, and folds the rest into "other". Owner: serving providers. Trigger: per-provider memory measurement lands. |
 | G5 | No "request in flight" signal per served model (the ripple). | **Defer.** The ripple is wired to an optional field and stays off until the gateway publishes it. Owner: gateway. |
 | G6 | No log tail RPC; only "open log". | **Defer.** Engine page shows Open log. Trigger: a bounded log-tail read is added for profiles. |
@@ -124,6 +125,10 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | Install an engine inside the run panel | The panel's Install opens the engine page | Runtime installation has its own progress, version choice and dependency flow; duplicating it in the panel would be a second owner |
 | Context slider changes the fit estimate | Fit shows weights only and states that context adds more | G3 basis |
 | Hatched preview on hovering ▶ | Preview while the run panel is open | Hover preview needs an RPC per hover; decided against background traffic |
+| Row actions hide below 720 px | Row actions stay reachable at every width | Hiding them made delete and convert unreachable on narrow windows |
+| Damaged file offers re-download | Damaged file opens the details with the integrity message | No backend re-download action exists for a damaged file yet |
+| (current GUI) "Serve" inside the metadata runtime-route tab | Removed; run from the library row | The route tab keeps saving the model's preset; the run panel is the one place to run |
+| "Save as preset" in the run panel | "Edit presets" opens the engine page | Creating presets stays with the preset editor (one owner) |
 
 ## Decisions Pending Owner
 
@@ -131,31 +136,43 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 - D2 Theme choice persists in renderer local storage as a presentation preference.
 - D3 Install-from-run-panel navigates to the engine page (see departures).
 - D4 Memory fit uses weights-only estimates until a context-aware estimate exists.
+- D5 Link toggles show on every engine page (the old GUI offered them on every
+  app page); the mockup shows them only for Ollama.
+- D6 Engine Start starts the first managed preset; Stop stops every running
+  preset. The legacy Ollama/Torch process controls apply only while an engine
+  has no preset.
+- D7 Screenshots are committed under `reports/screenshots` as acceptance
+  evidence (1.2 MB).
 
 ## Superseded Remediation Items
 
 From [frontend-and-ui](../current-standards-remediation-2026-09-03/frontend-and-ui/issues.md):
 
 - FE-I12 (Link Health and Migration Reports disclosures lack expanded
-  relationships): those panels move under "Library maintenance"; the move fixes
-  the disclosure semantics. Resolved by M3.
+  relationships): the panels move under "Library maintenance" unchanged; the
+  move does not fix the disclosure semantics, so FE-I12 stays open.
+- FE-I52 (runtime-profile snapshot staleness): observed live (CG-I2) and
+  mitigated in the engine projection; FE-I52 stays open.
 - Serving-dialog items FE-I53, FE-I55, FE-I56, FE-I58 are not superseded: the
   run panel reuses the accepted draft and action hook, so their behavior and
   tests carry over.
 - No other row is touched by a presentation change.
+
+The `onnx-runtime-versions/` ignore entry is outside this plan's lane but
+needed: the backend creates that folder under any launcher root.
 
 ## Milestones
 
 | ID | Goal | Write set | Gate | State |
 | --- | --- | --- | --- | --- |
 | M0 | Design reference and plan | `docs/mockups/calm-gui`, `docs/plans/calm-gui` | review | `Accepted` |
-| M1 | Backend discovery: G1, G2, G3 | `rust/crates/pumas-core/src/providers`, `rust/crates/pumas-rpc` (contract, handlers), `electron/src` (registry, preload), generated contract, `frontend/src/types` | Rust tests for the projection and run options; contract regenerate + conformance | `Active` |
-| M2 | Tokens, fonts, title bar, rail, memory band, theme | `frontend/src/index.css`, new `frontend/src/components/calm/*`, `App.tsx`, `LibraryOnlyApp.tsx`; delete `Header*`, `AppSidebar`, `AppIcon`, `AppIndicator`, `StatusFooter` | unit tests, typecheck, lint | `Planned` |
-| M3 | Library view and rows | `ModelManager` split into Library and Find models views, `LocalModel*` | unit tests | `Planned` |
-| M4 | Run panel | replace `ModelServeDialog` and `model-serve` form with the drawer; keep `useModelServingActions` | unit tests incl. carried serving tests | `Planned` |
-| M5 | Engine pages | replace `app-panels/*Panel` with one engine page; keep version, profile and Torch sections | unit tests | `Planned` |
-| M6 | Find models view | `RemoteModelsList` presentation | unit tests | `Planned` |
-| M7 | Real-app verification and screenshots | none (evidence) | A1, A2, A6, A7 | `Planned` |
+| M1 | Backend discovery: G1, G2, G3 | `rust/crates/pumas-core/src/providers`, `rust/crates/pumas-rpc` (contract, handlers), `electron/src` (registry, preload), generated contract, `frontend/src/types` | Rust tests for the projection and run options; contract regenerate + conformance | `Accepted` |
+| M2 | Tokens, fonts, title bar, rail, memory band, theme | `frontend/src/index.css`, new `frontend/src/components/calm/*`, `App.tsx`, `LibraryOnlyApp.tsx`; delete `Header*`, `AppSidebar`, `AppIcon`, `AppIndicator`, `StatusFooter` | unit tests, typecheck, lint | `Accepted` |
+| M3 | Library view and rows | `ModelManager` split into Library and Find models views, `LocalModel*` | unit tests | `Accepted` |
+| M4 | Run panel | replace `ModelServeDialog` and `model-serve` form with the drawer; keep `useModelServingActions` | unit tests incl. carried serving tests | `Accepted` |
+| M5 | Engine pages | replace `app-panels/*Panel` with one engine page; keep version, profile and Torch sections | unit tests | `Implemented` |
+| M6 | Find models view | `RemoteModelsList` presentation | unit tests | `Active` |
+| M7 | Real-app verification and screenshots | none (evidence) | A1, A2, A6, A7 | `Verifying` |
 
 ## Re-plan Triggers
 

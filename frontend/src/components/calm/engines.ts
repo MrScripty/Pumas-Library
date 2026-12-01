@@ -92,12 +92,15 @@ export interface ProjectEnginesInput {
 function engineState(
   statuses: readonly RuntimeProfileStatus[],
   installed: readonly string[] | null,
-  legacy: AppIconState | undefined
+  legacy: AppIconState | undefined,
+  hasLoadedModel: boolean
 ): EngineState {
   if (statuses.some((status) => status.state === 'starting') || legacy === 'starting') {
     return 'starting';
   }
-  if (statuses.some((status) => RUNNING_STATES.has(status.state)) || legacy === 'running') {
+  // A loaded model proves the engine runs even when the preset snapshot lags
+  // the serving feed (frontend remediation FE-I52).
+  if (hasLoadedModel || statuses.some((status) => RUNNING_STATES.has(status.state)) || legacy === 'running') {
     return 'running';
   }
   if (statuses.some((status) => status.state === 'failed') || legacy === 'error') {
@@ -120,7 +123,12 @@ export function projectEngines(input: ProjectEnginesInput): Engine[] {
     const served = input.servedModels.filter(
       (row) => row.provider === descriptor.provider && ACTIVE_LOAD_STATES.has(row.load_state)
     );
-    const state = engineState(statuses, installedVersions, input.legacyIconStates[descriptor.app_id]);
+    const state = engineState(
+      statuses,
+      installedVersions,
+      input.legacyIconStates[descriptor.app_id],
+      served.some((row) => row.load_state === 'loaded')
+    );
     const plugin = input.plugins.get(descriptor.app_id);
     const running = statuses.find((status) => RUNNING_STATES.has(status.state) && status.endpoint_url);
     const failed = statuses.find((status) => status.last_error);

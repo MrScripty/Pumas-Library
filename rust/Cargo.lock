@@ -2812,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "pumas-app-manager"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "pumas-library"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "pumas-rpc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "pumas-uniffi"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "pumas-library",
  "serde",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "pumas_rustler"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "pumas-library",
  "rustler",

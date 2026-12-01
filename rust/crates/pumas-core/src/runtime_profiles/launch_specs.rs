@@ -37,6 +37,11 @@ pub const GENERATED_ARTIFACTS_DIR_NAME: &str = "generated-artifacts";
 /// Directory under the artifact store where runtimes write unpublished output.
 pub const GENERATED_ARTIFACTS_STAGING_DIR_NAME: &str = ".staging";
 
+/// A new generated-artifact identity: 32 lowercase hexadecimal characters.
+pub fn new_generated_artifact_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// The generated-artifact store of a launcher data directory.
 pub fn generated_artifacts_dir(launcher_data: &Path) -> PathBuf {
     launcher_data.join(GENERATED_ARTIFACTS_DIR_NAME)

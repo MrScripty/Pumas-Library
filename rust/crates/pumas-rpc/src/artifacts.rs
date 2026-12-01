@@ -9,12 +9,12 @@
 //! directories are never visible as artifacts and are removed at startup.
 //! Artifacts are kept until a caller deletes them.
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pumas_library::runtime_profiles::{
-    generated_artifacts_dir, GENERATED_ARTIFACTS_STAGING_DIR_NAME as STAGING_DIR_NAME,
+    generated_artifacts_dir, new_generated_artifact_id,
+    GENERATED_ARTIFACTS_STAGING_DIR_NAME as STAGING_DIR_NAME,
 };
 const MANIFEST: &str = "manifest.json";
 
@@ -90,7 +90,7 @@ impl ArtifactStore {
     }
     /// Reserve a new, empty staging directory for one output.
     pub async fn stage(&self) -> std::io::Result<(String, PathBuf)> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
+        let id = new_generated_artifact_id();
         let directory = self.staging_root().join(&id);
         tokio::fs::create_dir_all(&directory).await?;
         Ok((id, directory))
@@ -157,26 +157,19 @@ impl ArtifactStore {
         if !metadata.file_type().is_file() || metadata.len() == 0 {
             return Err(invalid(format!("{name} is not a nonempty regular file")));
         }
-        let mut reader = std::fs::File::open(&path).map_err(io)?;
-        let mut hasher = Sha256::new();
-        let mut head = Vec::with_capacity(16);
-        let mut buffer = vec![0u8; 1 << 20];
-        let mut bytes = 0u64;
-        loop {
-            let read = reader.read(&mut buffer).map_err(io)?;
-            if read == 0 {
-                break;
-            }
-            if head.len() < 16 {
-                head.extend_from_slice(&buffer[..read.min(16 - head.len())]);
-            }
-            hasher.update(&buffer[..read]);
-            bytes += read as u64;
-        }
+        let mut head = [0u8; 16];
+        let read = std::fs::File::open(&path)
+            .and_then(|mut file| file.read(&mut head))
+            .map_err(io)?;
+        let head = &head[..read];
+        // The runtime has finished writing; nothing else writes in staging.
+        let digest = pumas_library::model_library::compute_dual_hash(&path)
+            .map_err(|error| PublishError::Io(error.to_string()))?;
+        let bytes = std::fs::symlink_metadata(&path).map_err(io)?.len();
         if bytes != metadata.len() {
             return Err(invalid(format!("{name} changed while it was read")));
         }
-        if !signature(&head) {
+        if !signature(head) {
             return Err(invalid(format!(
                 "{name} does not start with the {media_type} signature"
             )));
@@ -185,7 +178,7 @@ impl ArtifactStore {
             id: id.to_owned(),
             media_type: media_type.to_owned(),
             bytes,
-            sha256: hex::encode(hasher.finalize()),
+            sha256: digest.sha256,
             file: name.to_owned(),
             created_unix: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -292,7 +285,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(record.bytes, WEBM.len() as u64);
-        assert_eq!(record.sha256, hex::encode(Sha256::digest(WEBM)));
+        assert_eq!(
+            record.sha256,
+            "b0f1051fd395d034b038c70a5dd36e4dfc3fd5c413bd9cb30f2b2239190f8ab8"
+        );
         assert!(!store.staging_root().join(&id).exists());
         assert_eq!(store.list().await.unwrap(), vec![record.clone()]);
         let (opened, path) = store.open(&id).await.unwrap().unwrap();

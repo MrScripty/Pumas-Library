@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 50d43a5606d0444215bbfca3a956ed879242da1217943cc5930daa4dc117d2e3. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 7d980a80715332e3e0fb818b15e268b0e89aa54f44ce72671882a2b9f7158a8c. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);

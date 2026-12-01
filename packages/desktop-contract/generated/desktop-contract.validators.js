@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 50d43a5606d0444215bbfca3a956ed879242da1217943cc5930daa4dc117d2e3. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 7d980a80715332e3e0fb818b15e268b0e89aa54f44ce72671882a2b9f7158a8c. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -17698,7 +17698,7 @@ function validate130(data, { instancePath = "", parentData, parentDataProperty, 
 var schema159 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
 var schema156 = { "additionalProperties": false, "properties": { "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "fit": { "$ref": "#/definitions/PlacementFit" }, "ram_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "vram_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["device_mode", "vram_bytes", "ram_bytes", "fit"], "type": "object" };
 var schema157 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
-var schema158 = { "oneOf": [{ "enum": ["fits"], "type": "string" }, { "const": "exceeds_gpu_memory", "description": "The GPU share exceeds the free GPU memory.", "type": "string" }, { "const": "exceeds_system_memory", "description": "The system share exceeds the free system memory.", "type": "string" }, { "const": "no_gpu", "description": "The placement needs a GPU and the sample reported no GPU memory.", "type": "string" }, { "const": "unknown", "description": "The estimate or the memory sample is unavailable.", "type": "string" }] };
+var schema158 = { "oneOf": [{ "enum": ["fits"], "type": "string" }, { "const": "exceeds_gpu_memory", "description": "The GPU share exceeds the free GPU memory.", "type": "string" }, { "const": "exceeds_system_memory", "description": "The system share exceeds the free system memory.", "type": "string" }, { "const": "no_gpu", "description": "The placement needs a GPU and the sample reported none.", "type": "string" }, { "const": "unknown", "description": "The estimate or the memory sample is unavailable.", "type": "string" }] };
 function validate133(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;

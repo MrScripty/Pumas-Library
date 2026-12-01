@@ -1,7 +1,10 @@
 # ADR 0005: Modalities are composable primitives
 
-Status: Accepted (2026-11-06). Implementation is tracked in the
-[modality primitives plan](../plans/modality-primitives/plan.md).
+Status: Accepted (2026-11-06); amended 2026-12-01 for speech output.
+Content and result primitives are implemented and qualified live on
+llama.cpp b12099 (the modality primitives plan, closed 2026-12-01). Speech
+input and output end to end are tracked in the
+[audio end-to-end plan](../plans/audio-end-to-end/plan.md).
 
 Affected boundaries: the typed model operations in
 `rust/crates/pumas-rpc/src/handlers/model_operations*` (request grammar,
@@ -72,6 +75,25 @@ llama.cpp already reports what a loaded model accepts and produces:
 - Image validation moves into the shared primitive layer unchanged. Audio
   input reuses the existing PCM part shape and bounds; Pumas adds the WAV
   header itself and never parses an audio container.
-- Speech output is a defined primitive with no 0.8.0 transport: llama.cpp
-  offers it only through its realtime WebSocket API and `llama-tts`, so it is
-  reported unavailable with a reason.
+- Speech output is the `audio` primitive as a result (amended 2026-12-01).
+  `speech_generation` takes `text` and returns
+  `{kind: "audio", encoding, sample_rate_hz, channels, sample_count,
+  data_base64}` in the requested encoding at the model's own sample rate;
+  Pumas converts between the two PCM encodings. llama.cpp serves it through
+  `/tts` (b12099 and later) when the loaded session lists voices in
+  `/props`, and those voices are discovered on the descriptor; Torch serves
+  it from text-to-waveform architectures the installed Transformers maps.
+  Speech input to text (`audio_transcription`) runs on llama.cpp's own
+  `/v1/audio/transcriptions` for models that take audio, and on Torch
+  speech-to-text and CTC architectures. A model that cannot do either reports
+  why on its descriptor. Streaming speech (llama.cpp `/v1/realtime`) is not
+  used.
+- Containers appear only at the edges: a runtime's WAV answer and the
+  OpenAI-compatible routes' WAV upload and answer are read and written as
+  16-bit or float PCM; compressed containers are refused with the supported
+  format named.
+- Not yet implemented: the `json` result primitive for chat structured output
+  against a caller schema (decisions and rankings already check their own
+  schemas). It needs a JSON Schema validator decision first: the `jsonschema`
+  crate (full drafts, a new audited dependency) or a documented subset (types,
+  required properties, enums, arrays).

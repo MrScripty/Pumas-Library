@@ -7,7 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Speech output: the new `speech_generation` capability turns text into
+  audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
+  llama.cpp models that declare speech output, such as LFM3-Audio and
+  LFM3-Omni, speak through llama.cpp's `/tts` with the voices their session
+  lists; Torch speaks with text-to-waveform models such as MMS-TTS (VITS).
+- Speech recognition on more runtimes: `audio_transcription` now runs on
+  llama.cpp models that take audio (through llama.cpp's own transcription
+  route) and on any Torch speech-to-text or CTC architecture the installed
+  Transformers implements, such as Whisper, instead of Cohere ASR only. Which
+  task a Torch audio model loads for comes from its recorded task, or from its
+  architecture when none is recorded.
+- OpenAI-compatible `POST /v1/audio/transcriptions` (WAV upload) and
+  `POST /v1/audio/speech` (WAV answer), and the JSON-RPC methods
+  `run_model_operation`, `get_served_models` and `get_model_capabilities` for
+  the desktop. Models that cannot transcribe or speak say why on their
+  capability descriptors.
+
+### Changed
+
+- A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
+  is now refused with `capability_unavailable` and the reason, instead of
+  `unsupported_modality`.
+
 ### Fixed
+
+- Torch transcription no longer needs a model-specific loader, so a Cohere
+  ASR model in a runtime that lacks librosa is refused at load with that
+  reason (reinstall the runtime to add the audio packages) instead of failing
+  without one.
 
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.

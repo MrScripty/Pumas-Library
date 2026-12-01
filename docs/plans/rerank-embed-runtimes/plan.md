@@ -23,7 +23,7 @@ run from quantized GGUFs. Pumas reads each model's own declarations and holds
 no per-model code.
 
 The remaining LFM3 and d1 GGUFs are acquired so the
-[modality primitives plan](../modality-primitives/plan.md) can finish S4.
+modality primitives work ([ADR 0005](../../adr/0005-modality-primitives.md), closed 2026-12-01) can finish S4.
 
 ## Objective Acceptance
 

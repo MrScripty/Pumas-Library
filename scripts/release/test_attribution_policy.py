@@ -50,13 +50,9 @@ class LicenseExpressionTests(unittest.TestCase):
             "MIT OR",
             "MIT Apache-2.0",
             "MIT; Apache-2.0",
+            "MIT, Apache-2.0",
         ):
             self.assertFalse(notices.license_satisfied(expression, ALLOWED), expression)
-
-    def test_comma_list_requires_every_license(self):
-        python = notices.MANAGED_PYTHON_LICENSES
-        self.assertTrue(notices.license_satisfied("Python-2.0, CNRI-Python", python))
-        self.assertFalse(notices.license_satisfied("Python-2.0, GPL-3.0-only", python))
 
 
 class PolicyViolationTests(unittest.TestCase):
@@ -81,14 +77,11 @@ class PolicyViolationTests(unittest.TestCase):
             ],
         )
 
-    def test_python_licenses_are_accepted_only_for_the_managed_cpython_archive(self):
-        cpython = record(
-            "Python-2.0, CNRI-Python",
-            scope="Managed Python full-archive notice superset for x86_64-unknown-linux-gnu",
-        )
-        self.assertEqual(notices.policy_violations([cpython], [], ALLOWED), [])
-        crate = record("Python-2.0")
-        self.assertEqual(len(notices.policy_violations([crate], [], ALLOWED)), 1)
+    def test_no_component_has_a_license_exception(self):
+        # Downloaded runtimes are not collected, so no scope widens the policy.
+        cpython = record("Python-2.0", scope="Managed Python full-archive notice superset")
+        self.assertEqual(len(notices.policy_violations([cpython], [], ALLOWED)), 1)
+        self.assertFalse(hasattr(notices, "MANAGED_PYTHON_LICENSES"))
 
     def test_policy_comes_from_the_cargo_deny_allow_list(self):
         allowed = notices.allowed_licenses(notices.ROOT / notices.LICENSE_POLICY)

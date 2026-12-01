@@ -26,12 +26,15 @@ v0.8.0 desktop packages contain this manager source, but v0.8.0 qualification
 does not exercise Torch installation: `torch-native-e2e` is not a dependency of
 the `release-candidate` job, and candidate builds omit it (see
 [Releasing](../../../RELEASING.md)). v0.8.0 therefore accepts none of X1–X8.
-The [missing declared CPython license references](reports/managed-python-license-collection/missing-declared-license-references.md)
-blocker is also still open: the hosted `torch-native-e2e` runs recorded in the
-artifact-acquisition ledger (Builds 36934392505 through 36995870643) failed on
-all three targets during CPython 3.14.7 full-archive license collection
-(declared `LICENSE.zstd.txt` absent everywhere, `LICENSE.zlib-ng.txt` also
-absent on Linux and macOS). The superseded Linux
+The former missing declared CPython license references blocker is withdrawn:
+the hosted `torch-native-e2e` runs (Builds 36934392505 through 36995870643)
+failed during CPython 3.14.7 full-archive license collection, and the owner
+decided on 2026-12-01 that Pumas reproduces licenses only for what it
+redistributes. Managed CPython is downloaded from its upstream on request, not
+redistributed, so the acceptance tool no longer downloads the full archive or
+collects its licenses, and the release notices no longer include CPython. The
+collected evidence (`reports/managed-python-license-collection/`) was removed;
+it remains in Git history at `fcda237e`. The superseded Linux
 `torch-upstream-version-management` plan, the completed
 `torch-diffusion-serving` (Tuldok image) plan, and the accepted
 `torch-image-provider-contract` plan were removed from the working tree in the
@@ -505,10 +508,9 @@ and unit fixtures do not substitute for the Windows/macOS runtime claims.
   concurrency/cancellation, immutable retention, tamper, and safe cleanup tests.
 - **State:** Manager/provider/resolver/UI implementation is present; native
   clean-host v2.14.0 CPU/Core provisioning and restart passed on all three
-  shipped targets. All three target-specific CPython notice supersets are
-  included and their provider pins, enum-arm target mapping, selected/full
-  archive identity, exact legal-file lists, and full-archive hashes pass
-  generation and packaging checks. Cancellation/cache/tamper cases remain open.
+  shipped targets. CPython is downloaded, not redistributed, so release
+  notices carry no CPython license texts (owner decision 2026-12-01).
+  Cancellation/cache/tamper cases remain open.
 
 ### M2 — Native acceptance and inventory
 

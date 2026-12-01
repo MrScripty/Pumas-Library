@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
   when a shipped dependency has no license text or declares a license outside
   `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+- The notices now cover only what Pumas ships: the bundled Rust crates,
+  JavaScript and Electron. They no longer reproduce the licenses of runtimes
+  Pumas downloads from upstream on request (managed CPython and uv, ONNX
+  Runtime), which Pumas does not redistribute. The Torch acceptance run no
+  longer downloads the CPython full archive to collect its licenses.
 
 ## [0.8.2] - 2026-12-01
 

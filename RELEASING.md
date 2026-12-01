@@ -184,10 +184,18 @@ generator reads `cargo metadata`/`cargo tree` offline and the installed
 | `default` | `pumas-rpc` with default features: the locked normal/build Rust closure for Linux x86_64, macOS arm64 and Windows x86_64, the production JavaScript closure of `frontend` and `electron`, and Electron | Desktop installers (full and no-inference) and no-inference headless archives |
 | `s3` | The default closure plus the optional `s3` feature (the AWS SDK and its dependencies) | Inference headless archives |
 
-Both profiles also carry the notices of runtimes Pumas downloads but never
-bundles (ONNX Runtime, uv and the managed CPython distribution). The Rust and
-JavaScript closures are conservative supersets: they list every package
-resolved for any desktop target, not only code that is linked. `inventory.json`
+The notices cover only what Pumas redistributes: the Rust crates compiled into
+`pumas-rpc`, the JavaScript bundled into the desktop app, Electron (whose own
+`LICENSE.electron.txt` and `LICENSES.chromium.html` ship beside the executable)
+and the SQLite and JPEG code those crates build in. The Torch sidecar's Python
+source is Pumas's own code, compiled into `pumas-rpc` and written out with
+Pumas's `LICENSE`; the Python packages it imports are installed at run time.
+Runtimes, interpreters, wheels and models that Pumas downloads from their
+upstream on request (managed CPython and uv, Torch, llama.cpp, ONNX Runtime and
+others) are not redistributed by Pumas, so their licenses are not reproduced;
+they travel with the downloads. The Rust and JavaScript closures are
+conservative supersets: they list every package resolved for any desktop
+target, not only code that is linked. `inventory.json`
 records each package, the SHA-256 of each legal text, the release version and
 the SHA-256 of every input file the collection was generated from.
 
@@ -197,15 +205,14 @@ Generation is the license check. It refuses, listing every problem at once, a
 dependency that has no license file, a license text that is empty or not UTF-8,
 no declared license or one it cannot parse, or a declared license that the
 `[licenses].allow` list in `rust/deny.toml` does not satisfy (an `OR` needs one
-allowed choice, an `AND` needs all). The managed CPython archive alone also
-accepts `Python-2.0` and `CNRI-Python`. Adding a license to `rust/deny.toml` is
+allowed choice, an `AND` needs all). Adding a license to `rust/deny.toml` is
 a licensing decision for every shipped dependency, Rust and JavaScript alike.
 The `release-attribution` CI job runs both profiles on every trigger and blocks
 the run on a refusal.
 
 `check-attribution.cjs [--features s3]` checks a generated collection against
 the current checkout: input hashes, release version, the complete Rust closure
-and the managed CPython evidence. A missing, stale or other-version collection
+and the pinned upstream texts. A missing, stale or other-version collection
 fails with the command that regenerates it. `rust/deny.toml` is one of the
 recorded inputs, so a policy change also needs a fresh generation. The
 Electron `beforePack` hook runs it on the default profile, and the headless
@@ -215,24 +222,14 @@ collection from another version or checkout.
 
 ### Hand-maintained inputs
 
-These are source, committed and reviewed like code:
-
-- `scripts/release/licenses/` holds upstream license texts pinned by
-  `sources.json` (SHA-256 and source URL at an exact revision) for packages
-  whose published archives omit their license, plus ONNX Runtime, uv and the
-  JPEG wrapper. The bundled JPEG codec keeps both its `LICENSE.md` and the IJG
-  terms from `README.ijg`; the wrapper MIT text is pinned to the published
-  crate's VCS revision.
-- `scripts/release/licenses/managed-python-sources.json` names, per target, the
-  runtime report and the CPython full-archive evidence (`PYTHON.json` and its
-  license files) under `docs/plans/torch-cross-platform-runtime-management/`.
-  The generator checks them against the shipped uv pins and the reviewed
-  python-build-standalone release.
-- `scripts/release/licenses/managed-python-supplemental/` holds license texts
-  that a CPython `PYTHON.json` declares but its full archive omits. Each text
-  has a `.provenance.json` record naming the source archive (URL and SHA-256)
-  and the path inside it; the generator verifies the bytes and labels the
-  notice as supplied from that source archive, not from the CPython archive.
+`scripts/release/licenses/` is source, committed and reviewed like code. It
+holds upstream license texts pinned by `sources.json` (SHA-256 and source URL
+at an exact revision) for bundled crates whose published archives omit their
+license (`binrw`, `governor`, the `objc2` family, the `simd` crates and the
+`turbojpeg-sys` wrapper). The bundled JPEG codec keeps both its `LICENSE.md`
+and the IJG terms from `README.ijg`; the wrapper MIT text is pinned to the
+published crate's VCS revision. Add a text here only for a component Pumas
+ships.
 
 ### Where the notices go
 

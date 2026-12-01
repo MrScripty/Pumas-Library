@@ -587,6 +587,34 @@ pub(super) async fn stop_runtime_profile_if_generation(
     result
 }
 
+/// Stop the owned process of a dedicated-model profile only if it was
+/// launched for `model_path`; any other owned process is left running.
+pub(super) async fn stop_runtime_profile_if_model(
+    primary: &PrimaryState,
+    profile_id: RuntimeProfileId,
+    model_path: &std::path::Path,
+) -> std::result::Result<bool, PumasError> {
+    let Some((receipt, result)) = primary
+        .runtime_profile_service
+        .process_owner
+        .stop_if_model_with_receipt(&profile_id, model_path)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if result.is_ok() {
+        primary
+            .serving_service
+            .record_profile_unavailable_for_owned_generation(
+                &profile_id,
+                receipt.generation,
+                &primary.runtime_profile_service.process_owner,
+            )
+            .await?;
+    }
+    result
+}
+
 pub(super) async fn stop_all_managed_runtime_profiles(
     primary: &PrimaryState,
 ) -> std::result::Result<ManagedRuntimeShutdownSummary, PumasError> {

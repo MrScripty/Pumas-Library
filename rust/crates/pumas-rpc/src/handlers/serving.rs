@@ -215,7 +215,12 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             .await
         }
         Some(ProviderUnloadBehavior::DedicatedProcess) => {
-            let stopped = state.api.stop_runtime_profile(profile_id).await;
+            // Stop only the process launched for this model; a successor
+            // started for another model after the lookup keeps running.
+            let stopped = state
+                .api
+                .stop_runtime_profile_serving_model(profile_id, &served_status.model_id)
+                .await;
             Ok(serde_json::to_value(UnserveModelResponse {
                 success: true,
                 error: stopped

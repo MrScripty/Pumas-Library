@@ -462,6 +462,15 @@ mod imp {
                 reason: format!("process {} has exited", recorded.pid),
             };
         }
+        // Windows can still list a process that has exited while any handle
+        // pins its process object, and sysinfo reports no exit status there.
+        // The object's signaled state is the authoritative exit evidence.
+        #[cfg(windows)]
+        if !crate::platform::process::is_process_alive(recorded.pid) {
+            return IdentityCheck::Gone {
+                reason: format!("process {} has exited", recorded.pid),
+            };
+        }
         match observed.executable {
             Some(executable) if executable == recorded.executable => IdentityCheck::Alive,
             Some(executable) => IdentityCheck::Unverifiable {

@@ -300,6 +300,22 @@ fn missing_video_tools() -> Option<String> {
     missing_tools(std::env::var_os("PATH").as_deref(), &["ffmpeg", "ffprobe"])
 }
 
+/// A regular file the runtime can execute (on Unix, with an execute bit).
+fn executable(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
 fn missing_tools(path: Option<&std::ffi::OsStr>, tools: &[&str]) -> Option<String> {
     let directories: Vec<_> = path
         .map(std::env::split_paths)
@@ -313,7 +329,7 @@ fn missing_tools(path: Option<&std::ffi::OsStr>, tools: &[&str]) -> Option<Strin
             let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
             !directories
                 .iter()
-                .any(|directory| directory.join(&file).is_file())
+                .any(|directory| executable(&directory.join(&file)))
         })
         .collect();
     (!missing.is_empty()).then(|| {
@@ -378,14 +394,24 @@ mod video_tool_tests {
     fn missing_video_tools_are_named() {
         let directory = tempfile::tempdir().unwrap();
         let file = |name: &str| {
-            std::fs::write(
-                directory
-                    .path()
-                    .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
-                b"",
-            )
-            .unwrap()
+            let path = directory
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&path, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         };
+        // A file without an execute bit does not count as the tool.
+        #[cfg(unix)]
+        {
+            std::fs::write(directory.path().join("ffmpeg"), b"").unwrap();
+            let path = std::env::join_paths([directory.path()]).unwrap();
+            let reason = super::missing_tools(Some(&path), &["ffmpeg"]).unwrap();
+            assert!(reason.contains("needs ffmpeg"), "{reason}");
+        }
         let path = std::env::join_paths([directory.path()]).unwrap();
         let reason = super::missing_tools(Some(&path), &["ffmpeg", "ffprobe"]).unwrap();
         assert!(reason.contains("ffmpeg and ffprobe"), "{reason}");

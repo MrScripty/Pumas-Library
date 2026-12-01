@@ -139,6 +139,8 @@ def run(root, model_dir, versions, version, path_value, label):
         emit(f"{label}:answer", status=status, body=answer)
         status, refused = operation(base, "video-vl", clip, encoding="webm")
         emit(f"{label}:mismatched_container", status=status, body=refused)
+        require(status == 400 and refused.get("error", {}).get("code") == "invalid_request",
+                "A3 mismatched container refusal", refused)
         return entry, chat, answer
     finally:
         if base is not None:

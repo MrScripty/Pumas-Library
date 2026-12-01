@@ -1273,7 +1273,14 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
     ),
     (
         "image",
-        &["torchvision", "diffusers", "accelerate", "peft", "sdnq", "av"],
+        &[
+            "torchvision",
+            "diffusers",
+            "accelerate",
+            "peft",
+            "sdnq",
+            "av",
+        ],
     ),
     (
         "audio",

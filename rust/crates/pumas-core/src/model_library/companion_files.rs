@@ -519,11 +519,6 @@ fn artifact_ref(
     })
 }
 
-/// SHA-256 of bytes held in memory, as recorded for a stored file.
-pub(crate) fn sha256_of_bytes(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
 fn artifact_refs_equal(left: Option<&MetadataArtifactRef>, right: &MetadataArtifactRef) -> bool {
     left.is_some_and(|left| {
         left.path == right.path

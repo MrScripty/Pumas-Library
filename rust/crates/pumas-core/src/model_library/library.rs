@@ -5354,6 +5354,11 @@ async fn project_metadata_async(
                 return Ok(None);
             }
         }
+        // Checked here, not only in the write, so a preview fails where the
+        // write would.
+        if normalized.import_publication.is_some() {
+            super::download_recovery::require_import_document_size(&normalized)?;
+        }
         let path = model_dir.join(METADATA_FILENAME);
         let rewrite = match effect {
             MetadataProjectionEffect::Write => None,

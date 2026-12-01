@@ -486,16 +486,19 @@ impl HuggingFaceClient {
         }))
     }
 
-    /// Read the planned files named by `paths` into memory, each bounded by
-    /// its published size and verified against its published hash. Nothing
-    /// is stored. A dry run reads the few files whose content determines the
-    /// recorded metadata (the model card, the license, a root `config.json`)
-    /// so that it reports exactly what the real run records.
+    /// Read the planned files named by `paths`, each bounded by its published
+    /// size and verified against its published hash, and return their
+    /// SHA-256. Only the files named in `keep` are held in memory; the others
+    /// are hashed as they stream. Nothing is stored. A dry run reads the few
+    /// files whose content determines the recorded metadata (the model card
+    /// and license digests, a root `config.json`'s `auto_map`) so that it
+    /// reports exactly what the real run records.
     pub(crate) async fn read_planned_companions(
         &self,
         plan: &CompanionFetchPlan,
         paths: &BTreeSet<String>,
-    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        keep: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, PlannedContent>> {
         let mut read = BTreeMap::new();
         for file in plan.files.iter().filter(|file| paths.contains(&file.path)) {
             let encoded = file
@@ -539,20 +542,21 @@ impl HuggingFaceClient {
                     message: format!("HTTP {status}"),
                 });
             }
-            let mut bytes = Vec::new();
+            let mut verifier = StreamVerifier::new(file);
+            let mut bytes = keep.contains(&file.path).then(Vec::new);
             while let Some(chunk) = response.chunk().await.map_err(|error| {
                 network(format!(
                     "Failed to read {} from {}: {error}",
                     file.path, plan.repo_id
                 ))
             })? {
-                if bytes.len() as u64 + chunk.len() as u64 > file.size {
-                    return Err(integrity_mismatch(&file.path, "size"));
+                verifier.update(&chunk)?;
+                if let Some(bytes) = &mut bytes {
+                    bytes.extend_from_slice(&chunk);
                 }
-                bytes.extend_from_slice(&chunk);
             }
-            verify_bytes(&bytes, file)?;
-            read.insert(file.path.clone(), bytes);
+            let sha256 = verifier.finish()?;
+            read.insert(file.path.clone(), PlannedContent { sha256, bytes });
         }
         Ok(read)
     }
@@ -853,29 +857,77 @@ fn verify_file(file: &std::path::Path, planned: &PlannedCompanion) -> Result<()>
     Ok(())
 }
 
-/// Check bytes held in memory against a planned file's size and the Hub's
-/// published hash.
-fn verify_bytes(bytes: &[u8], planned: &PlannedCompanion) -> Result<()> {
-    if bytes.len() as u64 != planned.size {
-        return Err(integrity_mismatch(&planned.path, "size"));
+/// A planned file read without storing it: its verified SHA-256, and its
+/// bytes when the caller asked to keep them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlannedContent {
+    pub sha256: String,
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// Verify a planned file as it streams: its size never exceeds the published
+/// size, and at the end its length and hash match what the Hub published.
+struct StreamVerifier<'a> {
+    planned: &'a PlannedCompanion,
+    read: u64,
+    sha256: Sha256,
+    /// Git blob id over `blob {size}\0` and the bytes, with the published
+    /// id. The published size is known up front, and a different length
+    /// fails the size check.
+    git_blob: Option<(sha1::Sha1, &'a str)>,
+}
+
+impl<'a> StreamVerifier<'a> {
+    fn new(planned: &'a PlannedCompanion) -> Self {
+        let git_blob = match &planned.digest {
+            CompanionDigest::GitBlob(expected) => {
+                use sha1::Digest as _;
+                let mut hasher = sha1::Sha1::new();
+                hasher.update(format!("blob {}\0", planned.size).as_bytes());
+                Some((hasher, expected.as_str()))
+            }
+            CompanionDigest::LfsSha256(_) => None,
+        };
+        Self {
+            planned,
+            read: 0,
+            sha256: Sha256::new(),
+            git_blob,
+        }
     }
-    match &planned.digest {
-        CompanionDigest::GitBlob(expected) => {
+
+    fn update(&mut self, chunk: &[u8]) -> Result<()> {
+        self.read = self.read.saturating_add(chunk.len() as u64);
+        if self.read > self.planned.size {
+            return Err(integrity_mismatch(&self.planned.path, "size"));
+        }
+        self.sha256.update(chunk);
+        if let Some((git_blob, _)) = &mut self.git_blob {
             use sha1::Digest as _;
-            let mut hasher = sha1::Sha1::new();
-            hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
-            hasher.update(bytes);
-            if !hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected) {
-                return Err(integrity_mismatch(&planned.path, "Git blob id"));
-            }
+            git_blob.update(chunk);
         }
-        CompanionDigest::LfsSha256(expected) => {
-            if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(expected) {
-                return Err(integrity_mismatch(&planned.path, "SHA-256"));
-            }
-        }
+        Ok(())
     }
-    Ok(())
+
+    /// The SHA-256 of the verified bytes.
+    fn finish(self) -> Result<String> {
+        if self.read != self.planned.size {
+            return Err(integrity_mismatch(&self.planned.path, "size"));
+        }
+        let sha256 = hex::encode(self.sha256.finalize());
+        if let Some((git_blob, expected)) = self.git_blob {
+            use sha1::Digest as _;
+            if !hex::encode(git_blob.finalize()).eq_ignore_ascii_case(expected) {
+                return Err(integrity_mismatch(&self.planned.path, "Git blob id"));
+            }
+        }
+        if let CompanionDigest::LfsSha256(expected) = &self.planned.digest {
+            if !sha256.eq_ignore_ascii_case(expected) {
+                return Err(integrity_mismatch(&self.planned.path, "SHA-256"));
+            }
+        }
+        Ok(sha256)
+    }
 }
 
 /// Whether every planned file is staged and verifies. Blocking.

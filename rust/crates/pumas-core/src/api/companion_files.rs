@@ -7,8 +7,8 @@
 //! `upstream_revision`) or the model directory name.
 
 use crate::model_library::companion_files::{
-    custom_code_sources, model_files, names_custom_code, scan_companions, sha256_of_bytes,
-    sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
+    custom_code_sources, model_files, names_custom_code, scan_companions, sha256_of_file,
+    CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
 };
 use crate::model_library::{
     place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
@@ -626,10 +626,20 @@ async fn preview_record(
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
     let contents = client
-        .read_planned_companions(plan, &content_paths)
+        .read_planned_companions(
+            plan,
+            &content_paths,
+            &BTreeSet::from(["config.json".into()]),
+        )
         .await
         .map_err(failed)?;
-    let inventory = present.with_added(added, contents.get("config.json").map(Vec::as_slice));
+    // The config is parsed whole, as the real run's scan reads the stored one.
+    let inventory = present.with_added(
+        added,
+        contents
+            .get("config.json")
+            .and_then(|content| content.bytes.as_deref()),
+    );
     let record_library = library.clone();
     let record_dir = model_dir.to_path_buf();
     let record = tokio::task::spawn_blocking(move || {
@@ -639,7 +649,7 @@ async fn preview_record(
             inventory,
             &source,
             &|path| match contents.get(path) {
-                Some(bytes) => Ok(sha256_of_bytes(bytes)),
+                Some(content) => Ok(content.sha256.clone()),
                 None => sha256_of_file(&record_dir.join(path)),
             },
         )

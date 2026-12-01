@@ -125,6 +125,21 @@ class PipelineIndexTests(unittest.TestCase):
         self.assertIn("custom_vae", reason)
         self.assertIn("only diffusers and transformers", reason)
 
+    def test_component_from_a_diffusers_pipeline_package_is_accepted(self):
+        # LTX-2 declares ["ltx2", "LTX2TextConnectors"]: diffusers resolves it to
+        # its own diffusers.pipelines.ltx2 package, which is installed code.
+        package = types.ModuleType("diffusers.pipelines.ltx2")
+        package.LTX2TextConnectors = type("LTX2TextConnectors", (), {})
+        modules = {**fake_libraries(), "diffusers.pipelines.ltx2": package}
+        with patch.dict(sys.modules, modules):
+            pipeline_class = validate_video_index(
+                wan_index(connectors=["ltx2", "LTX2TextConnectors"])
+            )
+            self.assertEqual(pipeline_class.__name__, "WanPipeline")
+            with self.assertRaises(ModelLoadRefusal) as refused:
+                validate_video_index(wan_index(connectors=["ltx2", "Missing"]))
+        self.assertIn("does not export", str(refused.exception))
+
     def test_component_class_the_library_does_not_export_is_refused(self):
         reason = self.refusal(wan_index(transformer=["diffusers", "RemoteTransformer"]))
         self.assertIn("RemoteTransformer", reason)

@@ -276,6 +276,19 @@ class VideoOperation:
             return {"event": "error", "code": "cancelled", "message": "Video generation stopped"}
         except VideoRefusal as error:
             return {"event": "error", "code": error.code, "message": error.message}
+        except ImportError as error:
+            # A pipeline imported an optional package at call time that this
+            # runtime lacks; name it instead of an opaque failure.
+            missing = getattr(error, "name", None) or "a package the pipeline needs"
+            logger.warning("Video pipeline needs a missing package", exc_info=True)
+            return {
+                "event": "error",
+                "code": "package_unavailable",
+                "message": (
+                    f"The video pipeline needs {missing}, which this Torch runtime lacks; "
+                    "reinstall or repair the runtime"
+                ),
+            }
         except InvalidVideoOutput:
             logger.warning("Video pipeline returned unusable frames", exc_info=True)
             return {

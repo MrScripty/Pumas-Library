@@ -2064,6 +2064,7 @@ class ResolverTests(unittest.TestCase):
             "accelerate",
             "peft",
             "sdnq",
+            "av",
             "librosa",
             "soundfile",
             "soxr",

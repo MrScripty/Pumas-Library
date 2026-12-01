@@ -773,7 +773,7 @@ fn decode_operation_error(status: reqwest::StatusCode, body: &[u8]) -> TorchOper
         ),
         Some("out_of_memory") => TorchOperationError::OutOfMemory,
         Some("cancelled") => TorchOperationError::Cancelled,
-        Some("encoder_unavailable" | "output_unavailable") => TorchOperationError::Unavailable(
+        Some("encoder_unavailable" | "output_unavailable" | "package_unavailable") => TorchOperationError::Unavailable(
             field("message")
                 .unwrap_or("the Torch runtime cannot write this output")
                 .chars()

@@ -134,6 +134,28 @@ def read_pipeline_index(model_dir: Path) -> dict:
     return index
 
 
+def _component_module(name: str, library: str) -> Any:
+    """The module a component's declared library resolves to.
+
+    diffusers and transformers are loaded by name. A library that names one of
+    diffusers' own pipeline packages (``["ltx2", "LTX2TextConnectors"]``)
+    resolves, as diffusers itself resolves it, to ``diffusers.pipelines.<name>``:
+    still installed diffusers code, never repository code.
+    """
+    if library in COMPONENT_LIBRARIES:
+        return _import_library(library)
+    if library.isidentifier() and not library.startswith("_"):
+        try:
+            return importlib.import_module(f"diffusers.pipelines.{library}")
+        except ImportError:
+            pass
+    raise ModelLoadRefusal(
+        f"Component {name} names library {library!r}; only "
+        f"{' and '.join(COMPONENT_LIBRARIES)} components and diffusers' own "
+        "pipeline packages are loaded"
+    )
+
+
 def validate_video_index(index: dict) -> type:
     """Return the declared pipeline class once every declaration is checked.
 
@@ -174,12 +196,8 @@ def validate_video_index(index: dict) -> type:
         if len(value) != 2 or not all(isinstance(part, str) for part in value):
             raise ModelLoadRefusal(f"Component {name} must name [library, class]")
         library, component_class = value
-        if library not in COMPONENT_LIBRARIES:
-            raise ModelLoadRefusal(
-                f"Component {name} names library {library!r}; only "
-                f"{' and '.join(COMPONENT_LIBRARIES)} components are loaded"
-            )
-        if _public_class(_import_library(library), component_class) is None:
+        module = _component_module(name, library)
+        if _public_class(module, component_class) is None:
             raise ModelLoadRefusal(
                 f"Component {name} names {component_class!r}, which the installed "
                 f"{library} does not export"

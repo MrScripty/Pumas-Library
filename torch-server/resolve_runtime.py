@@ -386,8 +386,10 @@ TEXT = (
     "protobuf",
 )
 # sdnq is the backend of SDNQ-quantized diffusers packages (quant_method
-# "sdnq"); the video adapter imports it before loading such a package.
-IMAGE = ("torchvision", "diffusers", "accelerate", "peft", "sdnq")
+# "sdnq"); the video adapter imports it before loading such a package. av
+# (PyAV) is the video I/O diffusers' video pipelines import at call time, for
+# example LTX-2 image conditioning's H.264 re-compression.
+IMAGE = ("torchvision", "diffusers", "accelerate", "peft", "sdnq", "av")
 # Accelerate is listed with audio too: Cohere ASR needs it even when the image
 # packages could not install.
 AUDIO = ("accelerate", "librosa", "soundfile", "soxr", "numpy", "scipy")

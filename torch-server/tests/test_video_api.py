@@ -455,6 +455,15 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertEqual(files, [])
 
+    def test_missing_call_time_package_is_named(self):
+        def fails(*_args, **_options):
+            raise ImportError("PyAV is required", name="av")
+
+        _response, events, files = self.stream(fails)
+        self.assertEqual(events[-1]["code"], "package_unavailable")
+        self.assertIn("needs av", events[-1]["message"])
+        self.assertEqual(files, [])
+
     def test_out_of_memory_after_start_is_typed(self):
         oom = type("OutOfMemoryError", (RuntimeError,), {})
 

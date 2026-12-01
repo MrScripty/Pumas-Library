@@ -13,7 +13,8 @@ test-support = ["pumas-library/test-support"]
 
 [dependencies]
 # Internal crates
-pumas-library = { workspace = true }
+# Torch CUDA selections read the host driver's CUDA support before installing.
+pumas-library = { workspace = true, features = ["nvidia-driver"] }
 
 # Async runtime
 tokio = { workspace = true, features = ["rt", "sync", "time", "process", "io-util", "fs"] }

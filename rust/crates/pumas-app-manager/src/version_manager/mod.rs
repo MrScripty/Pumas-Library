@@ -79,7 +79,8 @@ pub use torch_inspection::{
     TorchRuntimeOptions,
 };
 pub use torch_preview::{
-    TorchArtifact, TorchPreview, TorchPreviewOutcome, TorchPreviewRejectionReason,
+    TorchArtifact, TorchHostDriverIssue, TorchHostDriverState, TorchPreview, TorchPreviewOutcome,
+    TorchPreviewRejectionReason, TORCH_MACOS_CUDA_REFUSAL,
 };
 pub use torch_verified::{TorchVerifiedPackage, TorchVerifiedRuntime};
 
@@ -340,6 +341,10 @@ pub struct VersionManager {
     #[cfg(test)]
     torch_admission_pause: Option<Arc<TorchAdmissionPause>>,
     torch_install_selections: torch_preview::TorchInstallSelections,
+    /// The host driver tests present to Torch CUDA selections, so they do
+    /// not depend on the machine running them.
+    #[cfg(test)]
+    nvidia_driver_override: Option<pumas_library::platform::nvidia_driver::NvidiaDriverStatus>,
     #[cfg(test)]
     torch_publication_pause: Option<Arc<installer::TorchPublicationPause>>,
     #[cfg(test)]
@@ -502,6 +507,10 @@ impl VersionManager {
             #[cfg(test)]
             torch_admission_pause: None,
             torch_install_selections: Arc::new(Mutex::new(Default::default())),
+            #[cfg(test)]
+            nvidia_driver_override: Some(
+                pumas_library::platform::nvidia_driver::NvidiaDriverStatus::Supports(13_000),
+            ),
             #[cfg(test)]
             torch_publication_pause: None,
             #[cfg(test)]

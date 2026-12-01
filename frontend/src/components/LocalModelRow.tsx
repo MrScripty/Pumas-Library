@@ -117,6 +117,16 @@ function placementText(row: ServedModelStatus): string {
   }
 }
 
+/** ", 42%" for the bytes of the selected artifact already present; empty when unknown. */
+function partialPercent(model: ModelInfo): string {
+  const progress = model.downloadProgress;
+  if (typeof progress !== 'number' || !Number.isFinite(progress)) {
+    return '';
+  }
+  const bounded = Math.min(0.99, Math.max(0, progress));
+  return bounded > 0 && bounded < 0.01 ? ', <1%' : `, ${Math.round(bounded * 100)}%`;
+}
+
 function downloadPercent(rowState: LocalModelRowState): number {
   return Math.round(rowState.ringDegrees / 3.6);
 }
@@ -180,7 +190,7 @@ function RowStatus({
       <Tooltip content={rowState.partialError ?? 'Some expected files are missing.'}>
         <span className="warn">
           <TriangleAlert className="i sm" aria-hidden="true" />
-          <span className="txt">Partial download</span>
+          <span className="txt">Partial download{partialPercent(model)}</span>
         </span>
       </Tooltip>
     );

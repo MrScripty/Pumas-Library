@@ -121,7 +121,7 @@
     },
     {
       "name": "bytes",
-      "version": "1.12.1"
+      "version": "1.12.2"
     },
     {
       "name": "bzip2",
@@ -149,7 +149,7 @@
     },
     {
       "name": "cfg_aliases",
-      "version": "0.2.1"
+      "version": "0.2.2"
     },
     {
       "name": "chacha20",
@@ -161,7 +161,7 @@
     },
     {
       "name": "clap",
-      "version": "4.6.7"
+      "version": "4.6.9"
     },
     {
       "name": "clap_builder",
@@ -169,7 +169,7 @@
     },
     {
       "name": "clap_derive",
-      "version": "4.6.7"
+      "version": "4.6.9"
     },
     {
       "name": "clap_lex",
@@ -217,7 +217,7 @@
     },
     {
       "name": "crc32fast",
-      "version": "1.5.4"
+      "version": "1.5.5"
     },
     {
       "name": "crossbeam-channel",
@@ -245,7 +245,7 @@
     },
     {
       "name": "ctrlc",
-      "version": "3.5.2"
+      "version": "3.5.3"
     },
     {
       "name": "daachorse",
@@ -301,11 +301,11 @@
     },
     {
       "name": "dirs",
-      "version": "5.0.1"
+      "version": "7.0.0"
     },
     {
       "name": "dirs-sys",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
       "name": "dispatch2",
@@ -381,7 +381,7 @@
     },
     {
       "name": "form_urlencoded",
-      "version": "1.2.2"
+      "version": "1.2.3"
     },
     {
       "name": "fs-set-times",
@@ -637,7 +637,7 @@
     },
     {
       "name": "libloading",
-      "version": "0.9.0"
+      "version": "0.9.1"
     },
     {
       "name": "libsqlite3-sys",
@@ -741,7 +741,11 @@
     },
     {
       "name": "nix",
-      "version": "0.31.3"
+      "version": "0.31.4"
+    },
+    {
+      "name": "nix",
+      "version": "0.32.0"
     },
     {
       "name": "nom",
@@ -889,7 +893,7 @@
     },
     {
       "name": "rand",
-      "version": "0.10.3"
+      "version": "0.10.4"
     },
     {
       "name": "rand",
@@ -929,15 +933,15 @@
     },
     {
       "name": "regex",
-      "version": "1.13.1"
+      "version": "1.13.2"
     },
     {
       "name": "regex-automata",
-      "version": "0.4.18"
+      "version": "0.4.19"
     },
     {
       "name": "regex-syntax",
-      "version": "0.8.11"
+      "version": "0.8.12"
     },
     {
       "name": "reqwest",
@@ -1081,7 +1085,7 @@
     },
     {
       "name": "syn",
-      "version": "3.0.9"
+      "version": "3.0.10"
     },
     {
       "name": "sync_wrapper",
@@ -1249,7 +1253,7 @@
     },
     {
       "name": "url",
-      "version": "2.5.8"
+      "version": "2.5.9"
     },
     {
       "name": "urlencoding",
@@ -1265,7 +1269,7 @@
     },
     {
       "name": "uuid",
-      "version": "1.29.2"
+      "version": "1.29.3"
     },
     {
       "name": "vcpkg",
@@ -1277,7 +1281,7 @@
     },
     {
       "name": "walkdir",
-      "version": "2.5.0"
+      "version": "2.5.1"
     },
     {
       "name": "want",
@@ -1333,10 +1337,6 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.48.0"
-    },
-    {
-      "name": "windows-sys",
       "version": "0.52.0"
     },
     {
@@ -1349,15 +1349,7 @@
     },
     {
       "name": "windows-targets",
-      "version": "0.48.5"
-    },
-    {
-      "name": "windows-targets",
       "version": "0.52.6"
-    },
-    {
-      "name": "windows_x86_64_msvc",
-      "version": "0.48.5"
     },
     {
       "name": "windows_x86_64_msvc",
@@ -1926,9 +1918,9 @@
     },
     {
       "name": "bytes",
-      "version": "1.12.1",
+      "version": "1.12.2",
       "license_declared": "MIT",
-      "source": "https://crates.io/api/v1/crates/bytes/1.12.1/download",
+      "source": "https://crates.io/api/v1/crates/bytes/1.12.2/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2053,9 +2045,9 @@
     },
     {
       "name": "cfg_aliases",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "license_declared": "MIT",
-      "source": "https://crates.io/api/v1/crates/cfg_aliases/0.2.1/download",
+      "source": "https://crates.io/api/v1/crates/cfg_aliases/0.2.2/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2096,9 +2088,9 @@
     },
     {
       "name": "clap",
-      "version": "4.6.7",
+      "version": "4.6.9",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/clap/4.6.7/download",
+      "source": "https://crates.io/api/v1/crates/clap/4.6.9/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2130,9 +2122,9 @@
     },
     {
       "name": "clap_derive",
-      "version": "4.6.7",
+      "version": "4.6.9",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/clap_derive/4.6.7/download",
+      "source": "https://crates.io/api/v1/crates/clap_derive/4.6.9/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2334,9 +2326,9 @@
     },
     {
       "name": "crc32fast",
-      "version": "1.5.4",
+      "version": "1.5.5",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/crc32fast/1.5.4/download",
+      "source": "https://crates.io/api/v1/crates/crc32fast/1.5.5/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2457,9 +2449,9 @@
     },
     {
       "name": "ctrlc",
-      "version": "3.5.2",
+      "version": "3.5.3",
       "license_declared": "MIT/Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/ctrlc/3.5.2/download",
+      "source": "https://crates.io/api/v1/crates/ctrlc/3.5.3/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2671,9 +2663,9 @@
     },
     {
       "name": "dirs",
-      "version": "5.0.1",
+      "version": "7.0.0",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/dirs/5.0.1/download",
+      "source": "https://crates.io/api/v1/crates/dirs/7.0.0/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -2688,9 +2680,9 @@
     },
     {
       "name": "dirs-sys",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/dirs-sys/0.4.1/download",
+      "source": "https://crates.io/api/v1/crates/dirs-sys/0.5.0/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -3007,9 +2999,9 @@
     },
     {
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/form_urlencoded/1.2.2/download",
+      "source": "https://crates.io/api/v1/crates/form_urlencoded/1.2.3/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -4047,9 +4039,9 @@
     },
     {
       "name": "libloading",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "license_declared": "ISC",
-      "source": "https://crates.io/api/v1/crates/libloading/0.9.0/download",
+      "source": "https://crates.io/api/v1/crates/libloading/0.9.1/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -4521,9 +4513,22 @@
     },
     {
       "name": "nix",
-      "version": "0.31.3",
+      "version": "0.31.4",
       "license_declared": "MIT",
-      "source": "https://crates.io/api/v1/crates/nix/0.31.3/download",
+      "source": "https://crates.io/api/v1/crates/nix/0.31.4/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+        }
+      ]
+    },
+    {
+      "name": "nix",
+      "version": "0.32.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/nix/0.32.0/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5102,9 +5107,9 @@
     },
     {
       "name": "rand",
-      "version": "0.10.3",
+      "version": "0.10.4",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/rand/0.10.3/download",
+      "source": "https://crates.io/api/v1/crates/rand/0.10.4/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5288,9 +5293,9 @@
     },
     {
       "name": "regex",
-      "version": "1.13.1",
+      "version": "1.13.2",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/regex/1.13.1/download",
+      "source": "https://crates.io/api/v1/crates/regex/1.13.2/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5305,9 +5310,9 @@
     },
     {
       "name": "regex-automata",
-      "version": "0.4.18",
+      "version": "0.4.19",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/regex-automata/0.4.18/download",
+      "source": "https://crates.io/api/v1/crates/regex-automata/0.4.19/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5322,9 +5327,9 @@
     },
     {
       "name": "regex-syntax",
-      "version": "0.8.11",
+      "version": "0.8.12",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/regex-syntax/0.8.11/download",
+      "source": "https://crates.io/api/v1/crates/regex-syntax/0.8.12/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5930,9 +5935,9 @@
     },
     {
       "name": "syn",
-      "version": "3.0.9",
+      "version": "3.0.10",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/syn/3.0.9/download",
+      "source": "https://crates.io/api/v1/crates/syn/3.0.10/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -6612,9 +6617,9 @@
     },
     {
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/url/2.5.8/download",
+      "source": "https://crates.io/api/v1/crates/url/2.5.9/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -6680,9 +6685,9 @@
     },
     {
       "name": "uuid",
-      "version": "1.29.2",
+      "version": "1.29.3",
       "license_declared": "Apache-2.0 OR MIT",
-      "source": "https://crates.io/api/v1/crates/uuid/1.29.2/download",
+      "source": "https://crates.io/api/v1/crates/uuid/1.29.3/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -6731,9 +6736,9 @@
     },
     {
       "name": "walkdir",
-      "version": "2.5.0",
+      "version": "2.5.1",
       "license_declared": "Unlicense/MIT",
-      "source": "https://crates.io/api/v1/crates/walkdir/2.5.0/download",
+      "source": "https://crates.io/api/v1/crates/walkdir/2.5.1/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -6973,23 +6978,6 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.48.0",
-      "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/windows-sys/0.48.0/download",
-      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
-      "texts": [
-        {
-          "path": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "path": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ]
-    },
-    {
-      "name": "windows-sys",
       "version": "0.52.0",
       "license_declared": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/windows-sys/0.52.0/download",
@@ -7041,43 +7029,9 @@
     },
     {
       "name": "windows-targets",
-      "version": "0.48.5",
-      "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/windows-targets/0.48.5/download",
-      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
-      "texts": [
-        {
-          "path": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "path": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ]
-    },
-    {
-      "name": "windows-targets",
       "version": "0.52.6",
       "license_declared": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/windows-targets/0.52.6/download",
-      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
-      "texts": [
-        {
-          "path": "license-apache-2.0",
-          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
-        },
-        {
-          "path": "license-mit",
-          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-        }
-      ]
-    },
-    {
-      "name": "windows_x86_64_msvc",
-      "version": "0.48.5",
-      "license_declared": "MIT OR Apache-2.0",
-      "source": "https://crates.io/api/v1/crates/windows_x86_64_msvc/0.48.5/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -8521,12 +8475,12 @@
     "electron/package.json": "a1bd7ca72d333c19dcfc716ce009a4abd885bf6e26d1fb0c95cc0acf47bfe7e8",
     "frontend/package.json": "0c5eff7c03b9c81936ab9e627b8e65dd7515a6c1128f0d165f0697b5cfbd54d7",
     "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
-    "rust/Cargo.lock": "be38b33ef0c3fee2932943f1a123473293e985664c248ecfb52636d56112b6df",
-    "rust/Cargo.toml": "52fc2e7be71cf9391dcfac109615612733926a288224525d345c2e01c48fd2aa",
+    "rust/Cargo.lock": "a507c286188d769489c98993f015f3a16f9e62e02b5d82b178274772f983c8f1",
+    "rust/Cargo.toml": "ab75e5c165dd7c49ca6c4ac050066b27c4c5fdc6a0ef8ae1c0329d2aa22899d7",
     "rust/crates/pumas-app-manager/Cargo.toml": "6e6116d6f5396204cbb6abfed86f804ec4590e0a4935ea8ee9fe842a403a197a",
     "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs": "6653fe6402c497573201c5a76567a839fe4229bc749c8c0489b61ba62411c8f9",
     "rust/crates/pumas-core/Cargo.toml": "c125e9e23f29f0b2526d2f6499fef31f7a6ef59b35aeb597eb3a91ff637e339f",
-    "rust/crates/pumas-rpc/Cargo.toml": "2a5c01cc72dcd3fc4d58e650430cb8f0d6c63771eaf06f8064c6611fd23e8fd1",
+    "rust/crates/pumas-rpc/Cargo.toml": "0303b4a0b8f8056b4fae41692f1acaa058f7b1e927ecba9f1a43bd2713f848e2",
     "scripts/release/artifact-plan.json": "91350564febd7f8a5181eb2befb5f324773b57431b22b8b2cfbb1decf9a564ed",
     "scripts/release/licenses/managed-python-sources.json": "eabda4e2a25a92cfa8610865e79d11a50836930f53098efe89dd90778c4212ca",
     "scripts/release/licenses/managed-python-supplemental/zlib-ng-2.2.4-LICENSE.md": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee",
@@ -8535,5 +8489,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
   },
-  "notices_sha256": "f04d9a9a02c7e3696f5aeb0694667af328873c63a485981837f5e1dd7c518a2d"
+  "notices_sha256": "4e4fdb3027e1472d4e61400a11d0240fcecdbf167820614c77346454fbe04056"
 }

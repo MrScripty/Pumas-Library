@@ -16,9 +16,13 @@ GPU Torch profile. Through the public HTTP routes it checks:
 
 Run under `~/.cache/pumas-agents/gpu.sh`. Usage:
 
-    video_generation_acceptance.py ROOT PACKAGE_DIR TORCH_VERSIONS VERSION WIDTH HEIGHT FRAMES FPS
+    video_generation_acceptance.py ROOT PACKAGE_DIR TORCH_VERSIONS VERSION WIDTH HEIGHT FRAMES FPS [STEPS GUIDANCE]
+
+With a pipeline that declares image conditioning, it also checks A5: a
+`prompt` of text and a generated PNG produces a clip of the requested size.
 """
 
+import base64
 import hashlib
 import http.client
 import json
@@ -68,12 +72,30 @@ def rpc(base, method, params=None, timeout=900):
     return reply["result"]
 
 
-def operation(width, height, frames, fps, stream=False, seed=11):
+SAMPLING = {}
+
+
+def operation(width, height, frames, fps, stream=False, seed=11, image=None):
+    content = {"kind": "text", "text": PROMPT}
+    if image is not None:
+        content = {"kind": "prompt", "parts": [
+            {"kind": "text", "text": "The red ball rolls slowly to the right"},
+            {"kind": "image", "encoding": "png", "data_base64": image}]}
     return {"contract_version": 1, "request_id": "video-generation", "model": ALIAS,
-            "input": {"kind": "text", "text": PROMPT}, "output": "video_artifact",
+            "input": content, "output": "video_artifact",
             "options": {"kind": "video_generation", "width": width, "height": height,
-                        "frames": frames, "fps": fps, "seed": seed},
+                        "frames": frames, "fps": fps, "seed": seed, **SAMPLING},
             "stream": stream}
+
+
+def conditioning_png(root, width, height):
+    path = root / "conditioning.png"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    f"color=c=white:s={width}x{height}", "-f", "lavfi", "-i",
+                    f"color=c=red:s={width // 6}x{width // 6}", "-filter_complex",
+                    f"[0][1]overlay=x={width // 6}:y={height // 3}", "-frames:v", "1", str(path)],
+                   check=True)
+    return base64.b64encode(path.read_bytes()).decode()
 
 
 def ffprobe(path):
@@ -112,6 +134,8 @@ def sse_events(base, body, stop_after_progress=False):
 def main():
     root, package, versions, version = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
     width, height, frames, fps = (int(value) for value in sys.argv[5:9])
+    if len(sys.argv) > 10:
+        SAMPLING.update(steps=int(sys.argv[9]), guidance=float(sys.argv[10]))
     link = root / "torch-versions"
     if not link.exists():
         link.symlink_to(versions)
@@ -169,6 +193,22 @@ def main():
         emit("ffprobe", **probe)
         require((probe["width"], probe["height"], int(probe["nb_read_frames"])) == (width, height, frames),
                 "A4 ffprobe", probe)
+
+        if "image" in video["input_modalities"]:
+            started = time.monotonic()
+            status, _, body = request(base, "/v1/model-operations",
+                                      operation(width, height, frames, fps, seed=15,
+                                                image=conditioning_png(root, width, height)))
+            conditioned = json.loads(body)
+            emit("image_conditioned", status=status, body=conditioned,
+                 seconds=round(time.monotonic() - started, 1))
+            require(status == 200 and conditioned["result"]["kind"] == "video", "A5", conditioned)
+            _, _, data = request(base, f"/v1/artifacts/{conditioned['result']['artifact']['id']}")
+            clip_i2v = root / ("clip-i2v." + conditioned["result"]["artifact"]["media_type"].split("/")[1])
+            clip_i2v.write_bytes(data)
+            emit("ffprobe_i2v", **ffprobe(clip_i2v))
+        else:
+            emit("image_conditioned", skipped="the pipeline declares no conditioning image")
 
         events = sse_events(base, operation(width, height, frames, fps, stream=True, seed=12))
         names = [name for name, _ in events]

@@ -18,6 +18,14 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def release_metadata_filenames(plan, version):
+    """Map each required release-metadata id to its plan-declared filename."""
+    return {
+        entry["id"]: entry["filename"].replace("{version}", version)
+        for entry in plan["release_metadata"]["required"]
+    }
+
+
 def write_metadata(directory, build_id, source, repository=ROOT):
     directory, repository = Path(directory), Path(repository)
     version = json.loads((repository / "package.json").read_text())["version"]
@@ -25,9 +33,11 @@ def write_metadata(directory, build_id, source, repository=ROOT):
     artifacts = {
         entry["filename"].replace("{version}", version): entry for entry in plan["artifacts"]
     }
+    metadata_names = release_metadata_filenames(plan, version)
+    checksums_name = metadata_names["checksums"]
     # The existing checker has already collected the complete flat artifact set.
     # Reject missing/foreign files here too before emitting partial descriptions.
-    present = {p.name for p in directory.iterdir() if p.name != "checksums-sha256.txt"}
+    present = {p.name for p in directory.iterdir() if p.name != checksums_name}
     if present != set(artifacts):
         raise ValueError("metadata requires the exact fresh artifact-plan inventory")
     for name in artifacts:
@@ -115,7 +125,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
         with (directory / (filename + ".spdx.json")).open("x") as stream:
             stream.write(json.dumps(document, indent=2) + "\n")
     shutil.copyfile(repository / "LICENSE", directory / "LICENSE.txt")
-    (directory / f"THIRD-PARTY-NOTICES-{version}.txt").write_bytes(b"\n\n".join(notices))
+    (directory / metadata_names["third-party-notices"]).write_bytes(b"\n\n".join(notices))
     provenance = {
         "_type": "https://in-toto.io/Statement/v1",
         "subject": subjects,
@@ -152,13 +162,11 @@ def write_metadata(directory, build_id, source, repository=ROOT):
             "runDetails": {"builder": {"id": source["builder"]}},
         },
     }
-    (directory / f"pumas-library-{version}.provenance.jsonl").write_text(
-        json.dumps(provenance) + "\n"
-    )
-    final = sorted(p for p in directory.iterdir() if p.name != "checksums-sha256.txt")
+    (directory / metadata_names["release-provenance"]).write_text(json.dumps(provenance) + "\n")
+    final = sorted(p for p in directory.iterdir() if p.name != checksums_name)
     if any(p.is_symlink() or not p.is_file() for p in final):
         raise ValueError("final metadata inventory must contain regular files only")
-    (directory / "checksums-sha256.txt").write_text(
+    (directory / checksums_name).write_text(
         "".join(f"{digest(path)}  {path.name}\n" for path in final)
     )
 

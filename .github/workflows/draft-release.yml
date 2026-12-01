@@ -37,7 +37,11 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify the candidate's checksums
         working-directory: release-candidate
-        run: sha256sum --check --strict checksums-sha256.txt
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        # The file is named by scripts/release/artifact-plan.json:
+        # PumasLibrary_{version}_Checksums_SHA256.txt, version = tag without "v".
+        run: sha256sum --check --strict "PumasLibrary_${TAG#v}_Checksums_SHA256.txt"
       - name: Attach to the draft release without publishing it
         env:
           GH_TOKEN: ${{ github.token }}

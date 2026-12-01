@@ -4,8 +4,10 @@
 //! cuBLAS, cuFFT, cuRAND and cuDNN when its CUDA execution provider
 //! initializes. Pumas installs them with that ONNX Runtime version, from the
 //! wheels NVIDIA publishes on PyPI, through the same acquisition as the
-//! ONNX Runtime archive: every wheel is downloaded resumably and verified
-//! against the SHA-256 its index published before anything is extracted.
+//! ONNX Runtime build itself (the `onnxruntime-gpu` wheel whose metadata is
+//! read here, or a GitHub release archive): every wheel is downloaded
+//! resumably and verified against the SHA-256 its index published before
+//! anything is extracted.
 //!
 //! Nothing is pinned. Which libraries a build needs, and which releases are
 //! compatible, come from the metadata Microsoft publishes for the matching
@@ -52,7 +54,7 @@ pub(crate) const PYPI_SIMPLE_INDEX: &str = "https://pypi.org/simple/";
 /// version (`{major}`), as the ONNX Runtime install documentation names it.
 pub(crate) const ORT_CUDA_FEED_TEMPLATE: &str =
     "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-{major}/pypi/simple/";
-const ORT_GPU_PROJECT: &str = "onnxruntime-gpu";
+pub(super) const ORT_GPU_PROJECT: &str = "onnxruntime-gpu";
 /// The `onnxruntime-gpu` extras that add the CUDA runtime and cuDNN.
 const ORT_CUDA_EXTRAS: [&str; 2] = ["cuda", "cudnn"];
 const CUDA_RUNTIME_PROJECT: &str = "nvidia-cuda-runtime";
@@ -72,11 +74,16 @@ fn refused(message: impl Into<String>) -> PumasError {
     }
 }
 
-/// Where CUDA library metadata and wheels are read from.
+/// The package indexes ONNX Runtime wheels, CUDA library metadata and NVIDIA's
+/// CUDA library wheels are read from.
 #[derive(Clone, Debug)]
 pub(crate) struct CudaWheelSources {
-    /// Indexes searched, in order, for the `onnxruntime-gpu` metadata of a
-    /// release. `{major}` is replaced by the build's CUDA major version.
+    /// The index ONNX Runtime's CPU wheels (`onnxruntime`) are listed and
+    /// taken from.
+    pub(crate) runtime_index: String,
+    /// Indexes searched, in order, for the `onnxruntime-gpu` wheel and
+    /// metadata of a release. `{major}` is replaced by the build's CUDA major
+    /// version.
     pub(crate) requirement_indexes: Vec<String>,
     /// The index NVIDIA's library wheels are taken from.
     pub(crate) wheel_index: String,
@@ -89,6 +96,7 @@ pub(crate) struct CudaWheelSources {
 impl CudaWheelSources {
     pub(crate) fn official() -> Self {
         Self {
+            runtime_index: PYPI_SIMPLE_INDEX.to_owned(),
             requirement_indexes: vec![
                 PYPI_SIMPLE_INDEX.to_owned(),
                 ORT_CUDA_FEED_TEMPLATE.to_owned(),
@@ -99,7 +107,7 @@ impl CudaWheelSources {
         }
     }
 
-    fn client(&self) -> Result<reqwest::Client> {
+    pub(super) fn client(&self) -> Result<reqwest::Client> {
         if let Some(client) = &self.client {
             return Ok(client.clone());
         }
@@ -125,6 +133,11 @@ pub(super) struct RequirementsSource {
     pub(super) wheel: String,
     /// The requirements its `cuda` and `cudnn` extras add.
     pub(super) requires: Vec<String>,
+    /// The `onnxruntime-gpu` wheel itself, which carries the CUDA build's
+    /// libraries, when its index published a SHA-256 for it. Selections kept
+    /// by earlier versions of Pumas lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) runtime: Option<SelectedWheel>,
 }
 
 /// One NVIDIA wheel chosen for an install, with its index SHA-256.
@@ -163,7 +176,7 @@ impl CudaWheelSelection {
     }
 }
 
-fn valid_sha256(value: &str) -> bool {
+pub(super) fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -267,6 +280,12 @@ pub(super) async fn resolve_excluding(
             looked.push(format!("{} has no {ORT_GPU_PROJECT}", index.display()));
             continue;
         };
+        // A wheel a kept selection found gone gives way to another of the
+        // release, as NVIDIA's wheels do below.
+        let files: Vec<IndexFile> = files
+            .into_iter()
+            .filter(|file| !skipped_files.contains(&file.filename))
+            .collect();
         let Some(file) = best_wheel(&files, &release_version, platform) else {
             looked.push(format!(
                 "{} has no {ORT_GPU_PROJECT} {release} wheel for {}",
@@ -506,6 +525,18 @@ pub(super) async fn resolve_excluding(
         })
         .collect();
     wheels.sort_by(|left, right| left.filename.cmp(&right.filename));
+    let runtime = requirement_file
+        .sha256
+        .as_deref()
+        .filter(|digest| valid_sha256(digest))
+        .map(|digest| SelectedWheel {
+            project: ORT_GPU_PROJECT.to_owned(),
+            version: release.to_string(),
+            filename: requirement_file.filename.clone(),
+            url: requirement_file.url.to_string(),
+            sha256: digest.to_owned(),
+            size: requirement_file.size,
+        });
     Ok(CudaWheelSelection {
         schema_version: SELECTION_SCHEMA,
         tag: tag.to_owned(),
@@ -520,6 +551,7 @@ pub(super) async fn resolve_excluding(
                 .iter()
                 .map(|requirement| requirement.text.clone())
                 .collect(),
+            runtime,
         },
         wheels,
     })
@@ -539,6 +571,10 @@ pub(super) struct VanishedWheel {
 /// answered something else, such as a server error or a different digest
 /// for the same file name, which a retry or the verified download decides.
 ///
+/// The selection's `onnxruntime-gpu` wheel (`requirements.runtime`) is
+/// checked too, on the index its metadata came from; a caller that does not
+/// download it clears it first.
+///
 /// Wheels are checked concurrently, as many at once as a version listing
 /// resolves builds, and index pages come from the shared index cache.
 pub(super) async fn vanished_wheel(
@@ -546,51 +582,60 @@ pub(super) async fn vanished_wheel(
     selection: &CudaWheelSelection,
 ) -> Option<VanishedWheel> {
     use futures::StreamExt;
-    let index = PackageIndex::new(
-        &sources.wheel_index,
-        sources.client().ok()?,
-        sources.cache.clone(),
-    )
-    .ok()?;
+    let client = sources.client().ok()?;
+    let wheel_index =
+        PackageIndex::new(&sources.wheel_index, client.clone(), sources.cache.clone()).ok()?;
+    // The `onnxruntime-gpu` wheel a selection installs is checked on the index
+    // its metadata came from, before NVIDIA's wheels.
+    let mut checked = Vec::new();
+    if let Some(runtime) = &selection.requirements.runtime {
+        let index =
+            PackageIndex::new(&selection.requirements.index, client, sources.cache.clone()).ok()?;
+        checked.push((index, runtime.clone()));
+    }
+    checked.extend(
+        selection
+            .wheels
+            .iter()
+            .map(|wheel| (wheel_index.clone(), wheel.clone())),
+    );
     let mut found: Vec<(usize, VanishedWheel)> =
-        futures::stream::iter(selection.wheels.clone().into_iter().enumerate())
-            .map(|(position, wheel)| {
-                let index = index.clone();
-                async move {
-                    let vanished = |reason: String| {
-                        Some((
-                            position,
-                            VanishedWheel {
-                                filename: wheel.filename.clone(),
-                                reason,
-                            },
+        futures::stream::iter(checked.into_iter().enumerate())
+            .map(|(position, (index, wheel))| async move {
+                let vanished = |reason: String| {
+                    Some((
+                        position,
+                        VanishedWheel {
+                            filename: wheel.filename.clone(),
+                            reason,
+                        },
+                    ))
+                };
+                match index.files(&wheel.project).await {
+                    Ok(None) => {
+                        return vanished(format!(
+                            "{} is no longer on {}: the project answers not found",
+                            wheel.project,
+                            index.display()
                         ))
-                    };
-                    match index.files(&wheel.project).await {
-                        Ok(None) => {
-                            return vanished(format!(
-                                "{} is no longer on {}: the project answers not found",
-                                wheel.project,
-                                index.display()
-                            ))
-                        }
-                        Ok(Some(files))
-                            if !files.iter().any(|file| file.filename == wheel.filename) =>
-                        {
-                            return vanished(format!(
-                                "{} no longer lists {}",
-                                index.display(),
-                                wheel.filename
-                            ))
-                        }
-                        _ => {}
                     }
-                    match index.head_status(&wheel.url).await {
-                        Some(status) if super::python_index::is_not_found(status) => vanished(
-                            format!("{} answers {status} at its file URL", wheel.filename),
-                        ),
-                        _ => None,
+                    Ok(Some(files))
+                        if !files.iter().any(|file| file.filename == wheel.filename) =>
+                    {
+                        return vanished(format!(
+                            "{} no longer lists {}",
+                            index.display(),
+                            wheel.filename
+                        ))
                     }
+                    _ => {}
+                }
+                match index.head_status(&wheel.url).await {
+                    Some(status) if super::python_index::is_not_found(status) => vanished(format!(
+                        "{} answers {status} at its file URL",
+                        wheel.filename
+                    )),
+                    _ => None,
                 }
             })
             .buffer_unordered(super::onnx_cuda_availability::LISTING_CONCURRENCY)
@@ -702,7 +747,7 @@ struct CudaLibrariesRecord<'a> {
     packages: Vec<InstalledPackage>,
 }
 
-fn hash_file(path: &Path) -> Result<String> {
+pub(super) fn hash_file(path: &Path) -> Result<String> {
     let mut file = File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
     let mut digest = Sha256::new();
     std::io::copy(&mut file, &mut digest).map_err(|error| PumasError::io_with_path(error, path))?;
@@ -710,7 +755,7 @@ fn hash_file(path: &Path) -> Result<String> {
 }
 
 /// Copy one zip entry to `destination`, held to its declared size.
-fn copy_entry(
+pub(super) fn copy_entry(
     entry: &mut zip::read::ZipFile<'_, File>,
     destination: &Path,
     index: usize,
@@ -733,7 +778,7 @@ fn copy_entry(
         .map_err(|error| PumasError::io_with_path(error, destination))
 }
 
-fn is_link(entry: &zip::read::ZipFile<'_, File>) -> bool {
+pub(super) fn is_link(entry: &zip::read::ZipFile<'_, File>) -> bool {
     entry
         .unix_mode()
         .is_some_and(|mode| mode & 0o170_000 == 0o120_000)

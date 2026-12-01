@@ -4,9 +4,9 @@
 
 **Current phase:** S4, Torch video generation, live qualification (2026-12-01)
 
-**Next slice:** S4 live: serve Wan2.2-TI2V-5B and run A4, A6 and A8 on the GPU.
+**Next slice:** S4 live on the real model: acquire Wan2.2-TI2V-5B (paused download) and rerun A4 and A6 on it.
 
-**Acceptance status:** `partial` (A1–A3 satisfied)
+**Acceptance status:** `partial` (A1–A3 and A8 satisfied; A4 and A6 shown on a random-weight pipeline)
 
 **Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
 on [ADR 0005](../../adr/0005-modality-primitives.md), whose
@@ -59,11 +59,11 @@ Notes:
 | A1 | `GET /v1/served-models` reports `video` in the modalities of a loaded Qwen3-VL GGUF with its projector, and `chat_generation` accepts `video`. With `ffmpeg` absent from the runtime's `PATH`, `video` is reported unavailable with that reason. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
 | A2 | Qwen3-VL-2B answers a question about a synthetic clip (a red square moving left to right, made with ffmpeg's `lavfi` sources) through `/v1/model-operations`: it names the colour and the direction. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
 | A3 | A video part sent to a text-only or image-only model is refused with `unsupported_modality` naming the declared set. A clip whose bytes do not match its declared container is refused with `invalid_request`. | `contract` | `simulated` | `automated` | `satisfied` | `video_tests.rs`; live container case in the [S2 report](reports/s2-video-llama-cpp.md) |
-| A4 | Wan2.2-TI2V-5B generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `pending` | pending |
+| A4 | Wan2.2-TI2V-5B generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `partial`: system path shown on a random-weight WanPipeline; Wan2.2 pending its download | [S4 report](reports/s4-video-generation.md) |
 | A5 | The same model generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `pending` | pending |
-| A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `pending` | pending |
+| A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `partial`: shown on the random-weight pipeline | [S4 report](reports/s4-video-generation.md) |
 | A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `pending` | pending |
-| A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `pending` | pending |
+| A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `satisfied` | `artifacts.rs` tests; live read and delete in the [S4 report](reports/s4-video-generation.md) |
 | A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `pending` | pending |
 
 ## Scope

@@ -42,3 +42,16 @@
     takes no image, so the generic adapter reports `accepts_image: false`.
     A5 (image-conditioned video) needs a package that declares an
     image-to-video pipeline.
+- **S4 live (system path):**
+  - `scripts/acceptance/video_generation_acceptance.py` passed on the GPU with
+    `pruna-test/wan-t2v-tiny-random`, a random-weight `WanPipeline`:
+    descriptor bounds from the slot; a 256x256, 17-frame H.264 clip
+    published, its digest matched, and ffprobe reported 256x256, 17 frames;
+    50 monotonic progress events; a disconnect after the first progress event
+    published nothing, and the next request succeeded; delete then 404.
+  - Wan2.2-TI2V-5B download paused at 0.9 GB: it ran at about 0.7 MB/s and
+    held the library lock.
+  - Finding (library owner): in-place import of a diffusers directory files
+    `WanPipeline` as `diffusion`/text-to-image. Downloads with the `text-to-video`
+    tag are filed as `video`.
+  - Report: [s4-video-generation.md](reports/s4-video-generation.md).

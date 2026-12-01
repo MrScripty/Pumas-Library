@@ -1146,6 +1146,16 @@ async fn dispatch_admitted_command(
             runtime_profiles::get_runtime_providers(state).await,
         )),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::GetModelRunOptions { model_id } => state
+            .api
+            .get_model_run_options(&model_id)
+            .await
+            .map(|options| {
+                RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(
+                    options,
+                )))
+            }),
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchRuntimeOptions => {
             let vm = require_version_manager(state, "torch").await?;
             let options = vm.torch_runtime_options().await?;

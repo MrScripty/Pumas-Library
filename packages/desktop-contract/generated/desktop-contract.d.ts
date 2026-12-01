@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c8351051f726739de4a9cf5f5db576767efd05bc3e77ed55731bc92a5a4b3275. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 50d43a5606d0444215bbfca3a956ed879242da1217943cc5930daa4dc117d2e3. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -53,10 +53,12 @@ export type DownloadStatusFoundOutcome = { "downloadId": string; "downloadedByte
 export type DownloadStatusMissingOutcome = { "error": string; "success": false };
 export type DownloadStatusOutcome = (DownloadStatusFoundOutcome) | (DownloadStatusMissingOutcome);
 export type EmbeddedMetadataResponse = { "file_type": string; "metadata": { readonly [key: string]: DesktopJsonValue } };
+export type ExecutableArtifactFormat = "safetensors" | "gguf" | "onnx";
 export type FileGroup = { "filenames": ReadonlyArray<string>; "label": string; "shardCount": number };
 export type FindTorchAlternativesParams = { "build": string; "python": string; "tag": string };
 export type FinishedRetainedImport = "acknowledged" | "already_ready";
 export type FinishRetainedImportOutcome = { "outcome": FinishedRetainedImport; "success": true };
+export type FreeMemoryObservation = { "ram_free_bytes": number | null; "ram_total_bytes": number | null; "vram_free_bytes": number | null; "vram_total_bytes": number | null };
 export type GetBackendSetupParams = { "backend": QuantBackend };
 export type GetHfDownloadDetailsParams = ({ "quants"?: ReadonlyArray<string> | null; "repo_id": string }) | ({ "quants"?: ReadonlyArray<string> | null; "repoId": string });
 export type GetReleaseDependenciesOutcome = { "dependencies": ReadonlyArray<string>; "success": true };
@@ -102,6 +104,7 @@ export type LibraryUpgradeConfirmation = { "oldWritersStopped": true; "noDowngra
 export type LibraryUpgradeResult = ({ "status": "upgraded" }) | ({ "status": "unavailable" }) | ({ "status": "failed"; "stage": "upgrade" | "open" }) | ({ "status": "ready"; "state": LauncherRootReadyState });
 export type LinkHealthOutcome = (LinkHealthResponse);
 export type LinkHealthResponse = { "broken_links": ReadonlyArray<string>; "error"?: null; "errors": ReadonlyArray<string>; "healthy_links": number; "orphaned_links": ReadonlyArray<string>; "status": "healthy" | "degraded"; "success": true; "total_links": number; "warnings": ReadonlyArray<string> };
+export type MemoryEstimateBasis = ("package_size_without_context") | ("unavailable");
 export type ModelCategoryOutcome = { "category": "llm" | "vlm" | "decision" | "embedding" | "reranker" | "diffusion" | "video" | "audio" | "vision" | "unknown"; "model_id": string; "success": true };
 export type ModelDownloadSnapshotOutcome = { "cursor": string; "downloads": ReadonlyArray<DownloadProgressOutcome>; "revision": number };
 export type ModelDownloadUpdateOutcome = { "cursor": string; "snapshot": ModelDownloadSnapshotOutcome; "snapshot_required": boolean; "stale_cursor": boolean };
@@ -117,6 +120,9 @@ export type ModelLibraryUpdateNotification = { "cursor": string; "events"?: Read
 export type ModelLookupOutcome = { "contract_version": 1; "requested_model_id": string; "resolution": ModelLookupResolutionWire };
 export type ModelLookupParams = { "model_id": string };
 export type ModelLookupResolutionWire = ({ "status": "found" }) | ({ "replacement_model_id": string; "status": "reclassified" }) | ({ "status": "missing" });
+export type ModelMemoryEstimate = { "basis": MemoryEstimateBasis; "bytes": number | null };
+export type ModelRunOptions = { "estimate": ModelMemoryEstimate; "memory": FreeMemoryObservation; "model_id": string; "providers": ReadonlyArray<ProviderRunOption>; "trained_context_tokens": number | null };
+export type ModelRunOptionsOutcome = { "options": ModelRunOptions; "success": true };
 export type ModelRuntimeRoute = { "auto_load": boolean; "model_id": string; "profile_id"?: string | null; "provider": RuntimeProviderId };
 export type ModelServeError = { "code": ModelServeErrorCode; "message": string; "model_id"?: string | null; "profile_id"?: string | null; "provider"?: (RuntimeProviderId) | (null); "severity": ModelServeErrorSeverity };
 export type ModelServeErrorCode = "invalid_request" | "model_not_found" | "model_not_executable" | "profile_not_found" | "profile_stopped" | "unsupported_provider" | "unsupported_placement" | "device_unavailable" | "insufficient_memory" | "provider_load_failed" | "missing_runtime" | "invalid_format" | "endpoint_unavailable" | "duplicate_model_alias" | "ambiguous_model_routing" | "unknown";
@@ -128,7 +134,11 @@ export type ParamType = "Number" | "Integer" | "String" | "Boolean";
 export type PartialDownloadActionName = "resume" | "recover" | "attach" | "none";
 export type PartialDownloadOutcome = { "action": PartialDownloadActionName; "download_id": string | null; "error": string | null; "reason_code": (PartialDownloadReason) | (null); "status": (DownloadStatus) | (null); "success": boolean };
 export type PartialDownloadReason = "hf_client_unavailable" | "download_root_busy" | "model_not_found" | "model_not_partial" | "recovery_unavailable" | "recovery_context_stale" | "resume_rejected" | "already_completed" | "already_cancelled" | "invalid_repo_id" | "repo_not_found" | "rate_limited" | "permission_denied" | "network_error" | "recover_failed";
+export type PlacementEstimate = { "device_mode": RuntimeDeviceMode; "fit": PlacementFit; "ram_bytes": number | null; "vram_bytes": number | null };
+export type PlacementFit = ("fits") | ("exceeds_gpu_memory") | ("exceeds_system_memory") | ("no_gpu") | ("unknown");
 export type PreviewTorchRuntimeParams = { "adapter"?: string | null; "build": string; "extras"?: ReadonlyArray<string> | null; "python": string; "tag": string; "verified_versions"?: boolean };
+export type ProviderModeRequestControls = { "controls": ReadonlyArray<ServingRequestControl>; "provider_mode": RuntimeProviderMode };
+export type ProviderRunOption = { "placements": ReadonlyArray<PlacementEstimate>; "provider": RuntimeProviderId; "refusal": (ModelServeError) | (null); "runnable": boolean };
 export type PublicError = { "class": PublicErrorClass; "code": number; "message": string };
 export type PublicErrorClass = "invalid_request" | "not_found" | "conflict" | "cancelled" | "unavailable" | "operation_failed" | "internal";
 export type QuantBackend = ("python_conversion") | ("llama_cpp") | ("nvfp4") | ("fp8") | ("sherry");
@@ -155,7 +165,7 @@ export type RuntimeProfilesSnapshot = { "cursor": string; "default_profile_id"?:
 export type RuntimeProfilesSnapshotResponse = { "error"?: string | null; "snapshot": RuntimeProfilesSnapshot; "success": boolean };
 export type RuntimeProfileStatus = { "endpoint_url"?: string | null; "last_error"?: string | null; "log_path"?: string | null; "pid"?: number | null; "profile_id": string; "runtime_version"?: string | null; "state": RuntimeLifecycleState };
 export type RuntimeProfileUpdateFeed = { "cursor": string; "events": ReadonlyArray<RuntimeProfileEvent>; "snapshot_required": boolean; "stale_cursor": boolean };
-export type RuntimeProviderDescriptor = { "app_id": string; "device_modes": ReadonlyArray<RuntimeDeviceMode>; "provider": RuntimeProviderId; "provider_modes": ReadonlyArray<RuntimeProviderMode>; "supports_external_profiles": boolean; "supports_managed_profiles": boolean; "version_managed": boolean };
+export type RuntimeProviderDescriptor = { "app_id": string; "artifact_formats": ReadonlyArray<ExecutableArtifactFormat>; "device_modes": ReadonlyArray<RuntimeDeviceMode>; "launch_on_serve_modes": ReadonlyArray<RuntimeProviderMode>; "provider": RuntimeProviderId; "provider_modes": ReadonlyArray<RuntimeProviderMode>; "request_controls": ReadonlyArray<ProviderModeRequestControls>; "serving_tasks": ReadonlyArray<ServingTask>; "supports_external_profiles": boolean; "supports_managed_profiles": boolean; "version_managed": boolean };
 export type RuntimeProviderId = "torch" | "ollama" | "llama_cpp" | "onnx_runtime";
 export type RuntimeProviderMode = "torch_serve" | "ollama_serve" | "llama_cpp_router" | "llama_cpp_dedicated" | "onnx_serve";
 export type RuntimeProvidersOutcome = { "providers": ReadonlyArray<RuntimeProviderDescriptor>; "success": true };
@@ -204,11 +214,13 @@ export type ServedModelLoadState = "requested" | "loading" | "loaded" | "unloadi
 export type ServedModelStatus = { "context_size"?: number | null; "device_id"?: string | null; "device_mode": RuntimeDeviceMode; "endpoint_url"?: string | null; "gpu_layers"?: number | null; "keep_loaded": boolean; "last_error"?: (ModelServeError) | (null); "load_state": ServedModelLoadState; "loaded_at"?: string | null; "memory_bytes"?: number | null; "model_alias"?: string | null; "model_id": string; "profile_id": string; "provider": RuntimeProviderId; "tensor_split"?: ReadonlyArray<number> | null };
 export type ServingEndpointMode = "not_configured" | "provider_endpoint" | "pumas_gateway";
 export type ServingEndpointStatus = { "endpoint_mode": ServingEndpointMode; "endpoint_url"?: string | null; "message"?: string | null; "model_count": number };
+export type ServingRequestControl = "device_mode" | "device_id" | "gpu_layers" | "tensor_split" | "context_size";
 export type ServingStatusEvent = { "cursor": string; "event_kind": ServingStatusEventKind; "model_id"?: string | null; "profile_id"?: string | null; "provider"?: (RuntimeProviderId) | (null) };
 export type ServingStatusEventKind = "model_loaded" | "model_unloaded" | "load_failed" | "snapshot_required";
 export type ServingStatusResponse = { "error"?: string | null; "snapshot": ServingStatusSnapshot; "success": boolean };
 export type ServingStatusSnapshot = { "cursor": string; "endpoint": ServingEndpointStatus; "last_errors": ReadonlyArray<ModelServeError>; "router_profiles": ReadonlyArray<RouterProfileSyncStatus>; "schema_version": number; "served_models": ReadonlyArray<ServedModelStatus> };
 export type ServingStatusUpdateFeed = { "cursor": string; "events": ReadonlyArray<ServingStatusEvent>; "snapshot_required": boolean; "stale_cursor": boolean };
+export type ServingTask = ("image_generation" | "image_to_text" | "chat" | "completion" | "embedding" | "reranking") | ("decision");
 export type SetDefaultVersionOutcome = { "success": boolean };
 export type SetDefaultVersionParams = ({ "app_id": string; "tag"?: string | null }) | ({ "appId": string; "tag"?: string | null });
 export type SetHfTokenParams = { "token": string };
@@ -333,6 +345,7 @@ export declare function decodeModelIndexRefreshOutcome(input: unknown): DecodeOu
 export declare function decodeModelLibraryUpdateNotification(input: unknown): DecodeOutcome<ModelLibraryUpdateNotification>;
 export declare function decodeModelLookupOutcome(input: unknown): DecodeOutcome<ModelLookupOutcome>;
 export declare function decodeModelLookupParams(input: unknown): DecodeOutcome<ModelLookupParams>;
+export declare function decodeModelRunOptionsOutcome(input: unknown): DecodeOutcome<ModelRunOptionsOutcome>;
 export declare function decodeModelsOutcome(input: unknown): DecodeOutcome<ModelsOutcome>;
 export declare function decodeNetworkStatusResponse(input: unknown): DecodeOutcome<NetworkStatusResponse>;
 export declare function decodePartialDownloadOutcome(input: unknown): DecodeOutcome<PartialDownloadOutcome>;

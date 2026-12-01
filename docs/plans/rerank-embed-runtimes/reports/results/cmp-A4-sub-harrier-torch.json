@@ -1,0 +1,17 @@
+{
+ "ref": "/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle/results/ref-harrier.json",
+ "subject": "/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle/results/sub-harrier-torch.json",
+ "dimensions": [
+  640,
+  640
+ ],
+ "cosines": [
+  0.99996,
+  0.99996,
+  0.99997,
+  0.99996,
+  0.99997,
+  0.99994
+ ],
+ "min_cosine": 0.99994
+}

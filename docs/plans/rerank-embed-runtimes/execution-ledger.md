@@ -224,3 +224,156 @@ remains pending the reference safetensors and a served session.
   four remaining models pass their live checks.
 - **Library change by the user:** five Qwen3.5/3.6 GGUFs were deleted
   through Pumas at 08:11–08:13 to free disk space (user-confirmed).
+
+## Acceptance run (2026-12-01)
+
+### Reconciliation
+
+All the work above is on `main`, through PR #127 (`feat/rerank-embed-runtimes`,
+head `7ba04b78`, merged 2026-11-12T22:12Z). `d5969a20`, `b14bcc6f`, `f402c09c`
+and `99a1f4ba` are ancestors of `main`. The removed `rerank-embed` worktree was
+detached at `e31d5f75`, the merge of PR #152 on `main`. No local or remote
+branch holds unmerged commits for this plan.
+
+The old scratchpad oracle scripts (`scratchpad/oracle/*`) were lost with their
+session. The scripts were rewritten and are kept in
+[reports/oracle](reports/oracle/).
+
+### Environment
+
+- Pumas 0.8.0 (the installed desktop build; its owner was attached, not
+  restarted). llama.cpp b12099+cuda-12. Torch v2.15.0 (torch 2.15.0+cu134,
+  Transformers 5.22.2) running the sidecar that ships with Pumas.
+- RTX 5090 Laptop, driver 595.84.
+- Each GPU session ran under the GPU lock. Each served model was unserved, and
+  its profile was stopped afterwards.
+
+### Procedure
+
+1. `run_references.sh` builds the oracle: sentence-transformers 6.3.0 in fp32
+   on CUDA, run on each local package. It uses a separate venv layered on the
+   Torch v2.15.0 site-packages, so the subject's own code is not part of the
+   reference. Prism's three sentence-transformers config files (KB) come from
+   `infgrad/Prism-Qwen3.5-Reranker-0.8B@c6072978`, the revision Pumas recorded
+   its declarations from.
+2. `run_subjects.sh` serves each subject through `serve_model`, runs the same
+   inputs through `POST /v1/model-operations`, then calls `unserve_model` and
+   `stop_runtime_profile`. For ONNX, pass `--launch-profile` with
+   `--provider onnx_runtime --profile-id onnx-text-live --device-mode cpu`.
+3. `compare_all.sh` compares the results in logit space. Sigmoid outputs are
+   converted back: ×4 for the scaled one-token head. Embeddings are compared
+   by cosine.
+
+The inputs are four rerank sets (a boiling-point query with 8 documents, a
+Red Planet query with 6, zerank-2's card pair and Prism's card pair) and six
+embedding texts in English, German, Japanese and a 40-sentence passage.
+
+### Results
+
+| Claim | Subject (runtime) | Result |
+| --- | --- | --- |
+| A1 | derived 0.6B head, Q8_0 (llama.cpp via Pumas) | max \|Δ\| 0.255. Two inversions, both pairs whose reference scores are ≤ 0.146 apart |
+| A2 | 0.6B one-token head, scaled, derived by this branch's script (llama-server b12099 directly) | max \|Δ\| 0.326 over reference logits up to 21.3. One inversion, a pair 0.036 apart |
+| A2 | zerank-2 Q4_K_M, derived head from 2026-11-12 (Pumas) | card pair 4.42 / −4.46, correct order. Three relevant passages tie at 0.99999988 (= 1 − 2⁻²³) |
+| A2 | zerank-2 Q4_K_M, scaled head (llama-server directly) | card pair 4.42 / −4.46. The tied passages now score 15.66, 16.22 and 15.66, distinct |
+| A2 | zerank-2 Q8_0, downloaded through Pumas today, scaled head (llama-server directly) | card pair 5.23 / −4.46 against the card's bf16 5.41 / −4.50. Q4_K_M's 1.0 shortfall on the positive pair is therefore quantization |
+| A3 | Qwen3-Reranker-0.6B (Torch via Pumas, bf16) | max \|Δ\| 0.281. One inversion, a pair 0.045 apart |
+| A3 | bge-reranker-v2-m3 (Torch via Pumas) | identical to the reference (Δ 0.0) |
+| A3 | Prism-0.8B (Torch via Pumas, Sigmoid declared) | max \|Δ\| 0.106, same order everywhere |
+| A4 | harrier GGUF Q8_0 (llama.cpp via Pumas) | cosine ≥ 0.99965, 640 dimensions |
+| A4 | harrier safetensors (Torch via Pumas) | cosine ≥ 0.99994 |
+| A5 | bge GGUF Q8_0 (llama.cpp via Pumas) | max \|Δ\| 0.49. Two inversions, pairs ≤ 0.112 apart |
+| A4, A5 | ONNX | blocked: see below |
+
+The A3 criterion was corrected. The Prism card's 0.98/0.01 is produced with
+`infgrad/Prism-Qwen3.5-Reranker-4B`. The 0.8B package gives 0.889/0.192 on
+that pair, both in sentence-transformers fp32 and through Pumas.
+
+The Qwen3-Reranker-4B heads were also served for comparison. The derived Q8_0
+head and Voodisss' own Q4_K_M head order every set the same way. Their largest
+logit difference is 1.5, on the "2+2" pair, where both scores are negative.
+
+**Finding: one-token heads saturate.** llama.cpp computes rank pooling's
+softmax in float32. `σ(ℓ_true)` therefore rounds to 0.99999988 once ℓ_true
+passes about 16. Relevant documents for zerank-2 reach that, and so does the
+0.6B `yes` logit (20–21), so those documents tie. Fixed in `e7ef82ce`: the
+true row is scaled by ¼, and ADR 0006 is amended (decision pending owner).
+
+### A6 sweep
+
+`validate_model_serving_config` was run on all 29 rerank and embedding
+records, then every record that passed was served
+([reports/results/a6.json](reports/results/a6.json)).
+
+- **Served, with an operation answered (18).**
+  - llama.cpp:
+    - rerank: bge GGUF; derived 0.6B, zerank-2 and 4B heads; Voodisss 4B;
+      ggml-org Qwen3-Reranker-0.6B Q8_0;
+    - embed: harrier GGUF; EmbeddingGemma 2 (768 dimensions); Qwen3-Embedding
+      0.6B, 4B, 8B Q4_K_M and 8B Q8 (1024, 2560, 4096 and 4096 dimensions).
+  - Torch:
+    - rerank: bge, Qwen3-Reranker-0.6B, Prism-0.8B;
+    - embed: harrier, Qwen3-Embedding-0.6B, Qwen3-VL-Embedding-2B (4.27 GB,
+      2048 dimensions).
+- **Refused at validation with a reason.**
+  - Headless reranker GGUFs: the mradermacher 0.6B, zerank-2 Q4_K_M,
+    QuantFactory 4B and CLM-v0.1-8B. Reason: "no ranking head
+    (cls.output.weight) … derive one with the gguf_to_ranking_gguf conversion".
+  - Two partial records: "model has no executable primary artifact".
+  - Three ONNX packages: "selected runtime profile is not running". Launching
+    the profile refuses with "No ONNX Runtime version is installed and active".
+- **Refused at load.** The two NVFP4 `compressed-tensors` packages, both over
+  4 GB. On 0.8.0 the reason is generic: "Torch runtime failed to load model;
+  inspect its log". The log shows that `compressed-tensors>=0.15.0` is
+  missing. Fixed in `b83e6d3b`. This branch's sidecar, run standalone in the
+  v2.15.0 runtime, answers both loads with 400 `model_rejected`: "its weights
+  are quantized with 'compressed-tensors' (nvfp4-pack-quantized), and this
+  Torch install does not include the package Transformers needs to load that
+  format". Pumas already maps `model_rejected` into the serving reason.
+
+### A7
+
+On this branch:
+
+- `cargo test -p pumas-rpc --bin pumas-rpc -- model_operations openai_gateway serving`: 195 passed.
+- `cargo test -p pumas-library --lib -- onnx_runtime conversion declarations`: 222 passed.
+- `cargo test -p pumas-rpc --bin pumas-rpc serving_torch`: 7 passed, including
+  the new refusal test.
+- `cargo clippy -p pumas-rpc --bin pumas-rpc -- -D warnings`, and
+  `cargo fmt --check`.
+- The ranking-head script tests (15) and the Torch sidecar tests (226) pass,
+  and ruff passes.
+
+No wire type changed. The one-token score scale is the only new behaviour,
+and it applies only to heads derived from now on.
+
+### A8
+
+All five models are in the library and `complete`, each recorded with its
+Hugging Face `download_url` and selected files:
+
+- LFM3-1.7B: Q4_K_M;
+- LFM3-Omni-2B: Q4_K_M with its Q8_0 mmproj;
+- LFM3-VL-2B: Q4_K_M with its Q8_0 mmproj;
+- d1-2B: Q8_0 with its mmproj;
+- d1-Omni-2B: Q8_0 with its mmproj.
+
+Their live checks are in the modality primitives plan (S4, 2026-11-12).
+
+### Library changes
+
+- Added `mradermacher/zerank-2-GGUF` `zerank-2.Q8_0.gguf` (4.28 GB) through
+  Pumas. It has no head yet: a derivation through the installed 0.8.0 would
+  write the unscaled layout. Derive it after this branch ships.
+- The heads derived for A2 and the zerank-2 checks were written to a scratch
+  directory outside the library and deleted afterwards.
+
+### ONNX blocker
+
+`api.github.com/repos/microsoft/onnxruntime` returns 404, and so does the
+github.com page. Pumas 0.8.0's `get_available_versions` for `onnx-runtime`
+fails with "GitHub API returned 404 Not Found", and no ONNX Runtime version is
+installed. The ONNX evidence from 2026-11-12 was taken before ONNX moved to a
+host process (ADR 0009) and before `e3808864`, so it does not count as
+acceptance. The coordinator assigned a NuGet/PyPI source for ONNX Runtime to
+another agent.

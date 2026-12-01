@@ -108,9 +108,9 @@ These models publish their scoring as a sentence-transformers
 - A derived model costs one more copy of the source GGUF on disk.
 - Quantization moves derived scores slightly. Against sentence-transformers
   on the original weights, Q8_0 heads stayed within 0.33 in logit space and
-  inverted only pairs whose reference scores were within 0.15. zerank-2
-  Q4_K_M reproduces its card's negative pair (−4.46 vs −4.50) but scores its
-  positive pair 1.0 low (4.42 vs 5.41).
+  inverted only pairs whose reference scores were within 0.15. On zerank-2's
+  card pair (reference 5.41 and −4.50), Q8_0 gives 5.23 and −4.46 and Q4_K_M
+  gives 4.42 and −4.46.
 - New causal rerankers that publish a `LogitScore` contract need no Pumas code.
   New llama.cpp architectures need one entry in the backend's head layouts.
 - If llama.cpp gains native support for these heads, the direction can be

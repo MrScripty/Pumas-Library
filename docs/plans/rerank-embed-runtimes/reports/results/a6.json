@@ -1,0 +1,463 @@
+{
+ "validation_sweep": [
+  {
+   "model_id": "decision/bert/gpustack--bge-reranker-v2-m3-gguf__files_3f74a8c721f5__3f74a8c721f5__revision_3093af03b1a635e67b084b1d8c03c5f5e020fd05",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "decision/xlm-roberta/baai--bge-reranker-v2-m3__files_3f23b401ffcf__3f23b401ffcf__revision_953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+   "type": "reranker",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "decision/xlm-roberta/onnx-community--bge-reranker-v2-m3-onnx__files_54bb4a0734b3__54bb4a0734b3__revision_6f5ff65298512715a1e669753bc754d2bc8f367b",
+   "type": "reranker",
+   "format": "onnx",
+   "artifact": "complete",
+   "provider": "onnx_runtime",
+   "valid": false,
+   "errors": [
+    {
+     "code": "profile_stopped",
+     "message": "selected runtime profile is not running"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/alexliap/qwen3-embedding-8b-nvfp4",
+   "type": "embedding",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/gemma-embedding2/unsloth--embeddinggemma-2-gguf__files_555e3f992f30__555e3f992f30__revision_031f0d4b35536f69ab3509d4893c923264fcf253",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/gemma3/mykor--harrier-oss-v1-270m-gguf__files_37110b08b041__37110b08b041__revision_fe07a2a15994730f1b8f13943927bc8198bd7fa7",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/gemma3_text/microsoft--harrier-oss-v1-270m__files_eaa0469ae991__eaa0469ae991__revision_31de22b673913c7d658c0f03f792d77c2dcf8ebd",
+   "type": "embedding",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/gemma3_text/onnx-community--harrier-oss-v1-270m-onnx__files_907ba86a0345__907ba86a0345__revision_d59c919d0159aea2c19ed7d04288fcdd048d0f9c",
+   "type": "embedding",
+   "format": "onnx",
+   "artifact": "complete",
+   "provider": "onnx_runtime",
+   "valid": false,
+   "errors": [
+    {
+     "code": "profile_stopped",
+     "message": "selected runtime profile is not running"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/nomic_bert/nomic-ai--nomic-embed-text-v1_5__files_0a032b7277be",
+   "type": "embedding",
+   "format": "onnx",
+   "artifact": "complete",
+   "provider": "onnx_runtime",
+   "valid": false,
+   "errors": [
+    {
+     "code": "profile_stopped",
+     "message": "selected runtime profile is not running"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen/qwen3-embedding-06b",
+   "type": "embedding",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen3/qwen--qwen3-embedding-8b-gguf__q4_k_m",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-06b-gguf",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-4b-gguf",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-8b-gguf",
+   "type": "embedding",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/qwen3_vl/hyper-ai--qwen3-vl-embedding-8b-fp8__files_418521b059d5",
+   "type": "embedding",
+   "format": "safetensors",
+   "artifact": "partial",
+   "provider": "torch",
+   "valid": false,
+   "errors": [
+    {
+     "code": "model_not_executable",
+     "message": "model has no executable primary artifact"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "embedding/vit/qwen3-vl-embedding-2b",
+   "type": "embedding",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/forturne/qwen3-reranker-4b-nvfp4",
+   "type": "reranker",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/czl--clm-v0_1-8b-gguf__files_715cae0a2180__715cae0a2180__revision_c97b04a092bc76b152faf6b57b522b766e159bec",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": false,
+   "errors": [
+    {
+     "code": "invalid_format",
+     "message": "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp would return meaningless relevance scores; derive one with the gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it is a generative model"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/mradermacher--qwen3-reranker-0_6b-gguf__files_c827ac36f2e2__c827ac36f2e2__revision_6727da811d2cc45b078b744bffaaab122a0691da",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": false,
+   "errors": [
+    {
+     "code": "invalid_format",
+     "message": "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp would return meaningless relevance scores; derive one with the gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it is a generative model"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/mradermacher--qwen3-reranker-0_6b-gguf__files_c827ac36f2e2__c827ac36f2e2__revision_6727da811d2cc45b078b744bffaaab122a0691da-ranking",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/mradermacher--zerank-2-gguf__files_41ae7f172344__41ae7f172344__revision_6886178557c58b375fcb79c8751673b97baeb633",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": false,
+   "errors": [
+    {
+     "code": "invalid_format",
+     "message": "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp would return meaningless relevance scores; derive one with the gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it is a generative model"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/mradermacher--zerank-2-gguf__files_41ae7f172344__41ae7f172344__revision_6886178557c58b375fcb79c8751673b97baeb633-ranking",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/qwen--qwen3-reranker-0_6b__files_cfda16f7a480__cfda16f7a480__revision_e61197ed45024b0ed8a2d74b80b4d909f1255473",
+   "type": "reranker",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/qwen--qwen3-reranker-0_6b__full_repo__cd7b36b222fa__revision_e61197ed45024b0ed8a2d74b80b4d909f1255473",
+   "type": "reranker",
+   "format": "safetensors",
+   "artifact": "partial",
+   "provider": "torch",
+   "valid": false,
+   "errors": [
+    {
+     "code": "model_not_executable",
+     "message": "model has no executable primary artifact"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/qwen3-reranker-0_6b-q8_0-gguf",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/qwen3-reranker-4b-gguf",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": false,
+   "errors": [
+    {
+     "code": "invalid_format",
+     "message": "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp would return meaningless relevance scores; derive one with the gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it is a generative model"
+    }
+   ],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/qwen3-reranker-4b-gguf-ranking",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3/voodisss--qwen3-reranker-4b-gguf-llama_cpp__files_c855c90e800b__c855c90e800b__revision_1b452c803342e73ac3644551b727dfd51a09fd5b",
+   "type": "reranker",
+   "format": "gguf",
+   "artifact": "complete",
+   "provider": "llama_cpp",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  },
+  {
+   "model_id": "reranker/qwen3_5_text/infgrad--prism-qwen3_5-reranker-0_8b__files_1aebe2f41b52",
+   "type": "reranker",
+   "format": "safetensors",
+   "artifact": "complete",
+   "provider": "torch",
+   "valid": true,
+   "errors": [],
+   "warnings": []
+  }
+ ],
+ "served": [
+  {
+   "model_id": "embedding/gemma-embedding2/unsloth--embeddinggemma-2-gguf__files_555e3f992f30__555e3f992f30__revision_031f0d4b35536f69ab3509d4893c923264fcf253",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": 768,
+   "load_seconds": 3.1,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-06b-gguf",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": 1024,
+   "load_seconds": 1.8,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/qwen/qwen3-embedding-06b",
+   "provider": "torch",
+   "outcome": "served",
+   "dimensions": 1024,
+   "load_seconds": 12.1,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-4b-gguf",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": 2560,
+   "load_seconds": 3.7,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/qwen3/qwen--qwen3-embedding-8b-gguf__q4_k_m",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": 4096,
+   "load_seconds": 5.3,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/qwen3/qwen3-embedding-8b-gguf",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": 4096,
+   "load_seconds": 9.7,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/alexliap/qwen3-embedding-8b-nvfp4",
+   "provider": "torch",
+   "outcome": "refused",
+   "dimensions": null,
+   "load_seconds": null,
+   "reason": "The model could not load in this Torch runtime: Torch inference error: Load returned 500 Internal Server Error: Torch runtime failed to load model; inspect its log (internal_error)",
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "reranker/qwen3/qwen3-reranker-0_6b-q8_0-gguf",
+   "provider": "llama_cpp",
+   "outcome": "served",
+   "dimensions": null,
+   "load_seconds": 2.3,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "reranker/forturne/qwen3-reranker-4b-nvfp4",
+   "provider": "torch",
+   "outcome": "refused",
+   "dimensions": null,
+   "load_seconds": null,
+   "reason": "The model could not load in this Torch runtime: Torch inference error: Load returned 500 Internal Server Error: Torch runtime failed to load model; inspect its log (internal_error)",
+   "unserved": true,
+   "profile_stopped": true
+  },
+  {
+   "model_id": "embedding/vit/qwen3-vl-embedding-2b",
+   "provider": "torch",
+   "outcome": "served",
+   "dimensions": 2048,
+   "load_seconds": 11.8,
+   "reason": null,
+   "unserved": true,
+   "profile_stopped": true
+  }
+ ],
+ "branch_sidecar_nvfp4": [
+  {
+   "model": "reranker/forturne/qwen3-reranker-4b-nvfp4",
+   "status": 400,
+   "reply": {
+    "detail": {
+     "code": "model_rejected",
+     "message": "its weights are quantized with 'compressed-tensors' (nvfp4-pack-quantized), and this Torch install does not include the package Transformers needs to load that format"
+    }
+   }
+  },
+  {
+   "model": "embedding/alexliap/qwen3-embedding-8b-nvfp4",
+   "status": 400,
+   "reply": {
+    "detail": {
+     "code": "model_rejected",
+     "message": "its weights are quantized with 'compressed-tensors' (nvfp4-pack-quantized), and this Torch install does not include the package Transformers needs to load that format"
+    }
+   }
+  }
+ ]
+}

@@ -134,6 +134,16 @@ impl PyVersion {
         &self.text
     }
 
+    /// The semantic version of a final release with at most three release
+    /// segments (`1.29` is `1.29.0`); `None` for anything else.
+    pub(super) fn to_semver(&self) -> Option<semver::Version> {
+        if self.epoch != 0 || !self.is_final() || self.post.is_some() || self.release.len() > 3 {
+            return None;
+        }
+        let segment = |index: usize| self.release.get(index).copied().unwrap_or(0);
+        Some(semver::Version::new(segment(0), segment(1), segment(2)))
+    }
+
     fn release_cmp(&self, other: &Self) -> Ordering {
         let length = self.release.len().max(other.release.len());
         (0..length)
@@ -326,41 +336,70 @@ impl std::fmt::Display for Specifier {
     }
 }
 
-/// The platform a CUDA library wheel must run on, as markers and wheel tags
-/// see it. ONNX Runtime publishes CUDA builds for these two only.
+/// The platform a wheel must run on, as markers and wheel tags see it: the
+/// platforms ONNX Runtime publishes wheels for. CUDA builds, and NVIDIA's CUDA
+/// library wheels, exist only for [`Self::has_cuda_builds`] platforms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WheelPlatform {
     LinuxX64,
+    LinuxAarch64,
+    MacosArm64,
     WindowsX64,
+    WindowsArm64,
 }
 
 impl WheelPlatform {
-    /// The running platform, if ONNX Runtime has CUDA builds for it.
+    /// The running platform, if ONNX Runtime publishes wheels for it.
     pub(super) fn host() -> Option<Self> {
-        match (std::env::consts::OS, std::env::consts::ARCH) {
+        Self::for_target(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    /// The platform `os`/`arch` (`std::env::consts` spelling) names.
+    pub(super) fn for_target(os: &str, arch: &str) -> Option<Self> {
+        match (os, arch) {
             ("linux", "x86_64") => Some(Self::LinuxX64),
+            ("linux", "aarch64") => Some(Self::LinuxAarch64),
+            ("macos", "aarch64") => Some(Self::MacosArm64),
             ("windows", "x86_64") => Some(Self::WindowsX64),
+            ("windows", "aarch64") => Some(Self::WindowsArm64),
             _ => None,
         }
+    }
+
+    /// The running platform, if ONNX Runtime has CUDA builds for it.
+    pub(super) fn cuda_host() -> Option<Self> {
+        Self::host().filter(|platform| platform.has_cuda_builds())
+    }
+
+    /// Whether ONNX Runtime CUDA builds and NVIDIA's CUDA library wheels
+    /// exist for this platform.
+    pub(super) fn has_cuda_builds(self) -> bool {
+        matches!(self, Self::LinuxX64 | Self::WindowsX64)
     }
 
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::LinuxX64 => "linux-x86_64",
+            Self::LinuxAarch64 => "linux-aarch64",
+            Self::MacosArm64 => "macos-arm64",
             Self::WindowsX64 => "windows-x86_64",
+            Self::WindowsArm64 => "windows-arm64",
         }
     }
 
     fn marker_value(self, variable: &str) -> Option<&'static str> {
-        Some(match (self, variable) {
-            (Self::LinuxX64, "platform_system") => "Linux",
-            (Self::LinuxX64, "sys_platform") => "linux",
-            (Self::LinuxX64, "platform_machine") => "x86_64",
-            (Self::LinuxX64, "os_name") => "posix",
-            (Self::WindowsX64, "platform_system") => "Windows",
-            (Self::WindowsX64, "sys_platform") => "win32",
-            (Self::WindowsX64, "platform_machine") => "AMD64",
-            (Self::WindowsX64, "os_name") => "nt",
+        let (system, platform, machine, os_name) = match self {
+            Self::LinuxX64 => ("Linux", "linux", "x86_64", "posix"),
+            Self::LinuxAarch64 => ("Linux", "linux", "aarch64", "posix"),
+            Self::MacosArm64 => ("Darwin", "darwin", "arm64", "posix"),
+            Self::WindowsX64 => ("Windows", "win32", "AMD64", "nt"),
+            Self::WindowsArm64 => ("Windows", "win32", "ARM64", "nt"),
+        };
+        Some(match variable {
+            "platform_system" => system,
+            "sys_platform" => platform,
+            "platform_machine" => machine,
+            "os_name" => os_name,
             _ => return None,
         })
     }
@@ -373,17 +412,26 @@ impl WheelPlatform {
         }
         let matches = match self {
             // glibc builds only: ONNX Runtime's own Linux build needs glibc.
-            Self::LinuxX64 => linux_tag_supported(tag, host_glibc()),
+            Self::LinuxX64 => linux_tag_supported(tag, "x86_64", host_glibc()),
+            Self::LinuxAarch64 => linux_tag_supported(tag, "aarch64", host_glibc()),
+            // The minimum macOS a tag names is left to the loader, which
+            // refuses a library built for a newer macOS with its reason.
+            Self::MacosArm64 => {
+                tag.starts_with("macosx_")
+                    && (tag.ends_with("_arm64") || tag.ends_with("_universal2"))
+            }
             Self::WindowsX64 => tag == "win_amd64",
+            Self::WindowsArm64 => tag == "win_arm64",
         };
         matches.then_some(0)
     }
 
     /// Whether `name` is a shared library the dynamic loader of this platform
-    /// loads by name: `libcudart.so.12` on Linux, `cudart64_12.dll` on Windows.
+    /// loads by name: `libcudart.so.12` on Linux, `libonnxruntime.dylib` on
+    /// macOS, `cudart64_12.dll` on Windows.
     pub(super) fn is_shared_library(self, name: &str) -> bool {
         match self {
-            Self::LinuxX64 => {
+            Self::LinuxX64 | Self::LinuxAarch64 => {
                 let Some((stem, versions)) = name.split_once(".so") else {
                     return false;
                 };
@@ -396,33 +444,34 @@ impl WheelPlatform {
                             })
                         }))
             }
-            Self::WindowsX64 => name.len() > 4 && name.to_ascii_lowercase().ends_with(".dll"),
+            Self::MacosArm64 => name.len() > 6 && name.ends_with(".dylib"),
+            Self::WindowsX64 | Self::WindowsArm64 => {
+                name.len() > 4 && name.to_ascii_lowercase().ends_with(".dll")
+            }
         }
     }
 }
 
-/// The glibc version a manylinux x86_64 platform tag requires (PEP 600, with
-/// the PEP 513/571/599 aliases), or `None` for any other tag.
-fn manylinux_x86_64_glibc(tag: &str) -> Option<(u32, u32)> {
-    match tag {
-        "manylinux1_x86_64" => Some((2, 5)),
-        "manylinux2010_x86_64" => Some((2, 12)),
-        "manylinux2014_x86_64" => Some((2, 17)),
+/// The glibc version a manylinux platform tag for `arch` requires (PEP 600,
+/// with the PEP 513/571/599 aliases), or `None` for any other tag.
+fn manylinux_glibc(tag: &str, arch: &str) -> Option<(u32, u32)> {
+    let policy = tag.strip_suffix(arch)?.strip_suffix('_')?;
+    match policy {
+        "manylinux1" => Some((2, 5)),
+        "manylinux2010" => Some((2, 12)),
+        "manylinux2014" => Some((2, 17)),
         _ => {
-            let (major, minor) = tag
-                .strip_prefix("manylinux_")?
-                .strip_suffix("_x86_64")?
-                .split_once('_')?;
+            let (major, minor) = policy.strip_prefix("manylinux_")?.split_once('_')?;
             Some((major.parse().ok()?, minor.parse().ok()?))
         }
     }
 }
 
-/// Whether a Linux x86_64 wheel tag runs with `glibc`: a manylinux tag whose
+/// Whether a Linux `arch` wheel tag runs with `glibc`: a manylinux tag whose
 /// glibc requirement the host meets. An unknown host glibc admits every
 /// manylinux tag (a library resolved for another machine).
-fn linux_tag_supported(tag: &str, glibc: Option<(u32, u32)>) -> bool {
-    manylinux_x86_64_glibc(tag)
+fn linux_tag_supported(tag: &str, arch: &str, glibc: Option<(u32, u32)>) -> bool {
+    manylinux_glibc(tag, arch)
         .is_some_and(|required| glibc.is_none_or(|available| required <= available))
 }
 
@@ -863,6 +912,8 @@ pub(super) struct IndexFile {
     pub(super) url: reqwest::Url,
     pub(super) sha256: Option<String>,
     pub(super) size: Option<u64>,
+    /// When the index says the file was uploaded (PEP 700), as it wrote it.
+    pub(super) upload_time: Option<String>,
     pub(super) yanked: bool,
     /// `None`: no core metadata. `Some(None)`: metadata without a digest.
     pub(super) core_metadata: Option<Option<String>>,
@@ -1239,6 +1290,10 @@ fn index_file(entry: &serde_json::Value, page: &reqwest::Url, project: &str) -> 
         filename: filename.to_owned(),
         sha256: entry.get("hashes").and_then(sha256_value),
         size: entry.get("size").and_then(serde_json::Value::as_u64),
+        upload_time: entry
+            .get("upload-time")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
         yanked,
         core_metadata,
         // A file of another project is not this project's wheel.
@@ -1469,7 +1524,7 @@ mod tests {
             "manylinux_2_27_x86_64",
             "manylinux_2_28_x86_64",
         ] {
-            assert!(linux_tag_supported(tag, host), "{tag}");
+            assert!(linux_tag_supported(tag, "x86_64", host), "{tag}");
         }
         for tag in [
             "manylinux_2_34_x86_64",
@@ -1478,15 +1533,100 @@ mod tests {
             "linux_x86_64",
             "win_amd64",
         ] {
-            assert!(!linux_tag_supported(tag, host), "{tag}");
+            assert!(!linux_tag_supported(tag, "x86_64", host), "{tag}");
         }
-        assert!(linux_tag_supported("manylinux_2_34_x86_64", None));
+        assert!(linux_tag_supported("manylinux_2_34_x86_64", "x86_64", None));
         assert_eq!(
-            manylinux_x86_64_glibc("manylinux2010_x86_64"),
+            manylinux_glibc("manylinux2010_x86_64", "x86_64"),
             Some((2, 12))
         );
+        assert!(linux_tag_supported(
+            "manylinux_2_28_aarch64",
+            "aarch64",
+            host
+        ));
+        assert!(!linux_tag_supported(
+            "manylinux_2_34_aarch64",
+            "aarch64",
+            host
+        ));
+        assert!(!linux_tag_supported(
+            "manylinux_2_28_x86_64",
+            "aarch64",
+            host
+        ));
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         assert!(host_glibc().is_some_and(|(major, _)| major == 2));
+    }
+
+    #[test]
+    fn every_onnx_runtime_wheel_platform_ranks_only_its_own_tags() {
+        let rank = |platform: WheelPlatform, filename: &str| {
+            WheelName::parse(filename)
+                .and_then(|wheel| wheel.rank(platform))
+                .map(|(platform_rank, _)| platform_rank)
+        };
+        let cases = [
+            (
+                WheelPlatform::LinuxAarch64,
+                "onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_aarch64.whl",
+            ),
+            (
+                WheelPlatform::MacosArm64,
+                "onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+            ),
+            (
+                WheelPlatform::MacosArm64,
+                "onnxruntime-1.24.1-cp312-cp312-macosx_13_0_universal2.whl",
+            ),
+            (
+                WheelPlatform::WindowsArm64,
+                "onnxruntime-1.32.0-cp312-cp312-win_arm64.whl",
+            ),
+            (
+                WheelPlatform::WindowsX64,
+                "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+            ),
+        ];
+        for (platform, filename) in cases {
+            assert_eq!(rank(platform, filename), Some(0), "{filename}");
+            for other in [
+                WheelPlatform::LinuxX64,
+                WheelPlatform::LinuxAarch64,
+                WheelPlatform::MacosArm64,
+                WheelPlatform::WindowsX64,
+                WheelPlatform::WindowsArm64,
+            ]
+            .into_iter()
+            .filter(|other| *other != platform)
+            {
+                assert_eq!(rank(other, filename), None, "{filename} on {}", other.id());
+            }
+        }
+        assert!(WheelPlatform::MacosArm64.is_shared_library("libonnxruntime.1.32.0.dylib"));
+        assert!(!WheelPlatform::MacosArm64.is_shared_library("libonnxruntime.so"));
+        assert!(WheelPlatform::WindowsArm64.is_shared_library("onnxruntime.dll"));
+        assert!(WheelPlatform::LinuxAarch64.is_shared_library("libonnxruntime.so.1.32.0"));
+        assert!(WheelPlatform::LinuxX64.has_cuda_builds());
+        assert!(WheelPlatform::WindowsX64.has_cuda_builds());
+        assert!(!WheelPlatform::LinuxAarch64.has_cuda_builds());
+        assert!(!WheelPlatform::MacosArm64.has_cuda_builds());
+        assert_eq!(
+            WheelPlatform::for_target("macos", "x86_64"),
+            None,
+            "ONNX Runtime publishes no macOS x86_64 wheels"
+        );
+    }
+
+    #[test]
+    fn final_releases_have_a_semantic_version() {
+        let semver = |text: &str| version(text).to_semver().map(|v| v.to_string());
+        assert_eq!(semver("1.32.0").as_deref(), Some("1.32.0"));
+        assert_eq!(semver("1.29").as_deref(), Some("1.29.0"));
+        assert_eq!(semver("1.28.0rc1"), None);
+        assert_eq!(semver("1.29.dev20260811001"), None);
+        assert_eq!(semver("1.24.1.post1"), None);
+        assert_eq!(semver("1.2.3.4"), None);
     }
 
     #[test]

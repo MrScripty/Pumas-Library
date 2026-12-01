@@ -300,7 +300,7 @@ def produce(
         "LICENSE.txt": license_file,
         "THIRD-PARTY-NOTICES.txt": notices_file,
     }
-    archive = output / (f"pumas-rpc-inference-{version}-{target_id}.{target['format']}")
+    archive = output / package.archive_filename(version, target)
     _, archive_sha = package.assemble(inputs, build, contract, schema, archive)
     (output / "build-record.json").write_bytes(package.canonical(build))
     evidence = {

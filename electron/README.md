@@ -187,6 +187,33 @@ that dependency and runtime evaluation. Both tools are generation-only owned
 dependencies; checked outputs are coordinated replacements, not a promise of
 support for older backend cohorts.
 
+## Launcher Root and First Frame
+
+`src/launcher-root.ts` decides which library the desktop opens. An explicit
+root always wins: first `PUMAS_LAUNCHER_ROOT`, then `--launcher-root`. Next
+comes the root persisted in user data. Only when there is neither does the
+shell use discovery, the AppImage portable folder, or a packaged or
+development default. An explicit or persisted path must name a launcher root,
+its `shared-resources` directory or `shared-resources/models`. Anything else,
+or a persisted record that is malformed or unreadable, returns
+`recovery-required` with its reason. The shell never falls through to another
+library that discovery happens to find: an empty or invalid explicit value
+does not create a new root, and neither does a bad saved one. A new selection
+is persisted atomically (temporary file, file sync, rename, parent-directory
+sync).
+
+The renderer shows no backend-consuming content until it has decoded the
+committed launcher-root state. Main reveals the window only after the frame
+for that state has been painted (`src/window-presentation.ts`). Main inserts a
+marker stylesheet, removes it once the renderer commits, and calls `show()`
+only after it captures a frame without the marker. This costs about one second
+before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+revealing a frame that might be stale or blank. If the renderer has not
+committed by the presentation deadline, main tells it the visibility timed out.
+If it still has not committed after a further grace period, main ends the
+application as a fatal startup failure rather than showing a window it cannot
+vouch for.
+
 ## Sidecar and Events
 
 Electron owns process lifecycle and forwards backend event streams to the
@@ -239,4 +266,4 @@ Packaging requires `frontend/dist` plus a matching `pumas-rpc` staged under
 `CSC_IDENTITY_AUTO_DISCOVERY=false`, so installers are unsigned and the
 config declares no signing identity. Do not treat a successful package assembly as proof
 that the application runs on that platform. See [Releasing](../RELEASING.md)
-and the [open desktop, release and Torch issues](../docs/plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/issues.md).
+and the [open standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md).

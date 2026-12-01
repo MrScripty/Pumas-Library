@@ -30,7 +30,7 @@ Do not dispatch this merely because a PR is green. Complete native artifact and
 trained-model acceptance before the maintainer's later tag/publication decision.
 The same existing package jobs and final inventory checker serve rehearsals and
 tags; branch rehearsal does not imply a prerelease or final release. A tag must
-match source manifests exactly; the manifests identify `0.8.0`.
+match source manifests exactly; the manifests identify `0.8.1`.
 
 1. Update `CHANGELOG.md` and the version's release notes. Keep an empty
    `Unreleased` section for subsequent changes.
@@ -69,7 +69,7 @@ failures.
 ```bash
 pnpm install --frozen-lockfile
 npm run check:dependency-ownership
-npm run check:release-versions -- v0.8.0
+npm run check:release-versions -- v0.8.1
 node --test scripts/release/*.test.mjs
 ./scripts/rust/check.sh
 cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
@@ -152,7 +152,7 @@ crate archives and host-binding bundles are not release assets.
 
 ## Attribution and artifact metadata
 
-The checked-in [attribution collection](docs/release-attribution/0.8.0/README.md)
+The checked-in [attribution collection](docs/release-attribution/0.8.1/README.md)
 is embedded in desktop packages. After dependency or manifest changes, run
 `python3 scripts/release/generate-notices.py` and review the source-text inventory.
 CI and Electron beforePack reject missing or stale attribution. Preserve

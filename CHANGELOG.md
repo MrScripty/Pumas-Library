@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+See the [release notes](docs/release-notes-0.8.1.md) for downloads. The
+last two fixes below were already in the 0.8.0 downloads, which were built
+after the 0.8.0 notes were written; they are listed here for the first time.
+
 ### Added
 
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the

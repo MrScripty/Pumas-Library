@@ -45,12 +45,17 @@ error that says how to install a compatible version; metadata/library-only use
 needs no native SDK.
 
 ONNX Runtime is a downloaded, version-managed runtime like llama.cpp. The
-version manager (app id `onnx-runtime`) lists official `microsoft/onnxruntime`
-releases that export the C API the `ort` binding requests (C API 24, so 1.24 or
-newer), one entry per build the host has an archive for (`+cpu`, `+cuda12`,
-`+cuda13`), installs them into `onnx-runtime-versions/<tag>` through the shared
-acquisition service (resumable, publisher SHA-256 verified), and tracks
-installed, active and default versions. Each ONNX Runtime profile runs its own
+version manager (app id `onnx-runtime`) lists official ONNX Runtime releases
+that export the C API the `ort` binding requests (C API 24, so 1.24 or newer),
+one entry per build the host has a package for (`+cpu`, `+cuda12`, `+cuda13`),
+installs them into `onnx-runtime-versions/<tag>` through the shared acquisition
+service (resumable, publisher SHA-256 verified), and tracks installed, active
+and default versions. Releases come from Microsoft's Python wheels first
+(`onnxruntime` on PyPI, `onnxruntime-gpu` on PyPI and its `onnxruntime-cuda-12`
+and `onnxruntime-cuda-13` feeds), of which only the native libraries are kept,
+and from the `microsoft/onnxruntime` GitHub release archives only when the
+package indexes cannot list any; a failed listing names every source and its
+reason. Each ONNX Runtime profile runs its own
 ONNX host (`pumas-rpc --onnx-host`) that loads `lib/` of the version the
 profile launches, so profiles on different versions serve at once; see
 [ADR 0009](adr/0009-onnx-runtime-downloaded-runtime.md). 1.24.2 is the

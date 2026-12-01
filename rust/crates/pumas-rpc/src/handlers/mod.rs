@@ -37,6 +37,8 @@ mod serving_ollama;
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
+#[cfg(feature = "inference-plugins")]
+mod serving_trellis;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -2728,7 +2730,7 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 4);
+            assert_eq!(providers.len(), 5);
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

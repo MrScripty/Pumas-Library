@@ -94,6 +94,8 @@ pub(super) async fn observe(
             [pooled_output(model_type, Modality::Vector)],
         ),
         RuntimeProviderId::Torch => fixed([Modality::Text], [Modality::Image]),
+        // trellis.cpp generates a mesh from one image.
+        RuntimeProviderId::TrellisCpp => fixed([Modality::Image], [Modality::Mesh]),
         _ => fixed(
             [Modality::Text],
             [pooled_output(model_type, Modality::Text)],

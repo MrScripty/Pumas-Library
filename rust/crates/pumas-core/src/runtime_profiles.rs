@@ -119,6 +119,7 @@ impl RuntimeProviderAdapters {
             Arc::new(LlamaCppRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
             Arc::new(OnnxRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
             Arc::new(TorchRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
+            Arc::new(TrellisCppRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
         ])
     }
 
@@ -458,6 +459,29 @@ impl RuntimeProviderAdapter for TorchRuntimeProviderAdapter {
         {
             return Err(PumasError::InvalidParams {
                 message: "Torch requires a managed torch_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub struct TrellisCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::TrellisCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::trellis_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::TrellisCpp
+            || profile.provider_mode != RuntimeProviderMode::TrellisServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "trellis.cpp requires a managed trellis_serve profile".to_string(),
             });
         }
         Ok(())

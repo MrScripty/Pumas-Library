@@ -101,7 +101,16 @@ mod tests {
             .iter()
             .map(|provider| provider["provider"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["ollama", "llama_cpp", "onnx_runtime", "torch"]);
+        assert_eq!(
+            ids,
+            [
+                "ollama",
+                "llama_cpp",
+                "onnx_runtime",
+                "torch",
+                "trellis_cpp"
+            ]
+        );
 
         let onnx = &providers[2];
         assert_eq!(

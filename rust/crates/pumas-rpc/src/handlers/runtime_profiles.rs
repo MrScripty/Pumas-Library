@@ -498,6 +498,7 @@ mod tests {
                 ("llama_cpp", "llama-cpp"),
                 ("onnx_runtime", "onnx-runtime"),
                 ("torch", "torch"),
+                ("trellis_cpp", "trellis-cpp"),
             ]
         );
         assert!(providers

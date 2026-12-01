@@ -72,7 +72,7 @@ pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Res
     serve_validated(state, command.request).await
 }
 
-async fn serve_validated(
+pub(super) async fn serve_validated(
     state: &AppState,
     request: ServeModelRequest,
 ) -> pumas_library::Result<Value> {
@@ -109,6 +109,9 @@ async fn serve_validated(
         }
         Some(ProviderServingAdapterKind::OnnxRuntime) => {
             serve_onnx_model(state, request, operation).await
+        }
+        Some(ProviderServingAdapterKind::TrellisCppRuntime) => {
+            super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
         None => {
             let error = serving_error(
@@ -213,6 +216,15 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
         }
         Some(ProviderUnloadBehavior::SessionManager) => {
             unserve_onnx_model(state, command.request, profile_id, model_alias).await
+        }
+        Some(ProviderUnloadBehavior::DedicatedProcess) => {
+            super::serving_trellis::unserve_trellis_model(
+                state,
+                command.request,
+                profile_id,
+                model_alias,
+            )
+            .await
         }
         None => Ok(serde_json::to_value(UnserveModelResponse {
             success: true,

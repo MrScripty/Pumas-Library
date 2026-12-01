@@ -1,6 +1,7 @@
 //! Additive selected-model capabilities and closed typed operations.
 mod decision;
 mod generation;
+mod mesh;
 mod modality;
 mod parts;
 mod projection;
@@ -105,6 +106,7 @@ pub async fn handle_capabilities(
         Err(rejection) => return reject(None, rejection),
     };
     let (modalities, capabilities) = describe(&state, &served).await;
+    let license = model_license(&state, &served.model_id).await;
     Json(CapabilitiesResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
         model: query.model,
@@ -113,10 +115,46 @@ pub async fn handle_capabilities(
         max_response_bytes: MAX_BYTES,
         max_stream_event_bytes: MAX_EVENT_BYTES,
         context_tokens: served.context_size,
+        license,
         modalities,
         capabilities,
     })
     .into_response()
+}
+
+/// The license the library records for a model, when it records one.
+async fn model_license(state: &AppState, model_id: &str) -> Option<ModelLicense> {
+    let record = state
+        .api
+        .model_library()
+        .get_model(model_id)
+        .await
+        .ok()
+        .flatten()?;
+    license_of(&record.metadata)
+}
+
+fn license_of(metadata: &serde_json::Value) -> Option<ModelLicense> {
+    let text = |pointer: &str| {
+        metadata
+            .pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let stored = |artifact: &str| {
+        let status = text(&format!("/{artifact}/status"));
+        status
+            .is_some_and(|status| status == "stored")
+            .then(|| text(&format!("/{artifact}/path")))
+            .flatten()
+    };
+    Some(ModelLicense {
+        declared: text("/license_status").or_else(|| text("/model_card/license"))?,
+        license_file: stored("license_artifact"),
+        model_card_file: stored("model_card_artifact"),
+    })
 }
 
 /// List every served (model, profile) pair with its current capabilities.
@@ -150,20 +188,30 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
     }
     let described =
         futures::future::join_all(served.iter().map(|model| describe(&state, model))).await;
+    let licenses = futures::future::join_all(
+        served
+            .iter()
+            .map(|model| model_license(&state, &model.model_id)),
+    )
+    .await;
     let models = served
         .iter()
         .zip(described)
-        .map(|(model, (modalities, capabilities))| ServedModelEntry {
-            model: served_alias(model).to_owned(),
-            profile: model.profile_id.as_str().to_owned(),
-            model_id: model.model_id.clone(),
-            provider: enum_name(&model.provider),
-            load_state: enum_name(&model.load_state),
-            context_tokens: model.context_size,
-            profile_required: alias_count[served_alias(model)] > 1,
-            modalities,
-            capabilities,
-        })
+        .zip(licenses)
+        .map(
+            |((model, (modalities, capabilities)), license)| ServedModelEntry {
+                model: served_alias(model).to_owned(),
+                profile: model.profile_id.as_str().to_owned(),
+                model_id: model.model_id.clone(),
+                provider: enum_name(&model.provider),
+                load_state: enum_name(&model.load_state),
+                context_tokens: model.context_size,
+                profile_required: alias_count[served_alias(model)] > 1,
+                license,
+                modalities,
+                capabilities,
+            },
+        )
         .collect();
     Json(ServedModelsResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
@@ -315,6 +363,9 @@ pub async fn handle_model_operations(
     // Artifact generation has its own adapter projection (ADR 0010).
     if request.capability == Capability::VideoGeneration {
         return generation::dispatch_video(state, disconnect, request, &served).await;
+    }
+    if request.capability == Capability::MeshGeneration {
+        return mesh::dispatch_mesh(state, disconnect, request, &served).await;
     }
     let body = match image_body {
         Some(body)
@@ -712,6 +763,7 @@ async fn describe(
     let onnx_task = onnx_session.as_ref().map(|session| session.task);
     let runtime_ready = match served.provider {
         RuntimeProviderId::OnnxRuntime => onnx_session.is_some(),
+        RuntimeProviderId::TrellisCpp => mesh::runtime_ready(state, served).await,
         RuntimeProviderId::Torch => match served.endpoint_url.as_ref() {
             Some(endpoint) => openai_gateway::check_live_torch_runtime(
                 state,
@@ -919,7 +971,11 @@ async fn describe(
                     vec![InputFormat::PngBase64, InputFormat::JpegBase64],
                     vec![OutputFormat::MeshArtifact],
                     None,
-                    vec![],
+                    if served.provider == RuntimeProviderId::TrellisCpp {
+                        mesh::bounds()
+                    } else {
+                        vec![]
+                    },
                 ),
                 Capability::ImageToText => (
                     SemanticTask::ImageToText,
@@ -979,8 +1035,16 @@ async fn describe(
                 None
             }
         } else if capability == Capability::MeshGeneration {
-            // No runtime adapter serves 3D generation yet (ADR 0010).
-            Some(AvailabilityReason::UnsupportedAdapter)
+            // trellis.cpp serves image-to-3D models (ADR 0010).
+            if served.provider != RuntimeProviderId::TrellisCpp {
+                Some(AvailabilityReason::UnsupportedAdapter)
+            } else if semantic_match(capability, task, model_type, served.provider) != Some(true) {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else if !runtime_ready {
+                Some(AvailabilityReason::RuntimeUnavailable)
+            } else {
+                None
+            }
         } else if capability == Capability::AudioClassification {
             Some(AvailabilityReason::UnsupportedAdapter)
         } else if capability == Capability::AudioTranscription {
@@ -1021,6 +1085,12 @@ async fn describe(
                         || video_facts
                             .as_ref()
                             .is_some_and(|facts| facts.accepts_image)
+                })
+                // A 3D model takes text only when it declares text input.
+                .filter(|modality| {
+                    capability != Capability::MeshGeneration
+                        || *modality != Modality::Text
+                        || observation.declares_input(Modality::Text)
                 })
                 .collect()
         } else {
@@ -1074,7 +1144,7 @@ fn media_bounds(mut bounds: Vec<OptionBound>, audio: bool) -> Vec<OptionBound> {
     }
     bounds
 }
-fn semantic_task_evidence(metadata: &serde_json::Value) -> Option<&str> {
+pub(super) fn semantic_task_evidence(metadata: &serde_json::Value) -> Option<&str> {
     // A canonical modality signature loses distinctions such as classification.
     // Prefer the explicit source task before using its normalized signature.
     ["pipeline_tag", "task_type_primary"]
@@ -1087,6 +1157,10 @@ fn semantic_task_evidence(metadata: &serde_json::Value) -> Option<&str> {
         })
 }
 
+/// Hugging Face and normalized task names for image-to-3D models.
+pub(super) fn image_to_3d_task(task: &str) -> bool {
+    matches!(task, "image-to-3d" | "image_to_3d" | "image->3d")
+}
 /// Hugging Face and normalized task names for rerankers.
 fn text_ranking_task(task: &str) -> bool {
     matches!(task, "text-ranking" | "text_ranking" | "text->ranking")
@@ -1146,6 +1220,7 @@ fn semantic_match(
             Capability::ImageGeneration => {
                 matches!(task, "text-to-image" | "text_to_image" | "text->image")
             }
+            Capability::MeshGeneration => image_to_3d_task(task),
             Capability::ImageToText => {
                 matches!(task, "image-to-text" | "image_to_text" | "image->text")
                     || vision_language_task(task)

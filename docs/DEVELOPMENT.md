@@ -265,7 +265,7 @@ refuses to touch a release that is already published. See
 | --- | --- |
 | Closed request/response contracts for every RPC method, desktop stream ownership, download teardown and crash recovery | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-01, SF-02, SF-11 |
 | Representative renderer workflows (launcher-root matrix and first frame, default/library-only built entries, startup degradation) | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-08, as calm GUI acceptance |
-| Release SBOM/provenance assets and the release-channel contract | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05, SF-06 |
+| Release SBOM/provenance assets | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05 |
 | Target runtime support for Torch | [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) |
 
 These gaps remain pending until their owners record the required

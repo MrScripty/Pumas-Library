@@ -65,8 +65,8 @@ work.
 no ordering. The release target is in
 [release 0.9.0](../release-0.9.0/plan.md).
 
-**Blockers:** SF-06 needs an owner decision before the 0.9.0 release notes and
-artifact plan can be finalized.
+**Blockers:** none. SF-06 was closed on 2026-12-01: releases are full
+releases marked Latest, and the artifact plan and RELEASING.md say so.
 
 **Re-plan triggers:**
 

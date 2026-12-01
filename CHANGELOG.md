@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `run_model_operation`, `get_served_models` and `get_model_capabilities` for
   the desktop. Models that cannot transcribe or speak say why on their
   capability descriptors.
+- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
+  GitHub API (`api.github.com`) when listing or resolving runtime releases,
+  which lifts the anonymous rate limit. Pumas never stores the token, never
+  logs it, and never passes it to runtimes or other child processes. Without
+  it, requests stay anonymous as before. CI passes the job's short-lived
+  `github.token`, so no credential is committed.
 
 ### Changed
 
@@ -38,7 +44,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   ASR model in a runtime that lacks librosa is refused at load with that
   reason (reinstall the runtime to add the audio packages) instead of failing
   without one.
-
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.
   Payload proof also ignores the brief staging sibling of an atomic

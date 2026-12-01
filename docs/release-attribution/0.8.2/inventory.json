@@ -7539,9 +7539,9 @@
     },
     {
       "name": "framer-motion",
-      "version": "14.14.0",
+      "version": "14.10.1",
       "license_declared": "MIT",
-      "source": "https://www.npmjs.com/package/framer-motion/v/14.14.0",
+      "source": "https://www.npmjs.com/package/framer-motion/v/14.10.1",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -7565,9 +7565,9 @@
     },
     {
       "name": "lucide-react",
-      "version": "1.77.0",
+      "version": "1.70.0",
       "license_declared": "ISC",
-      "source": "https://www.npmjs.com/package/lucide-react/v/1.77.0",
+      "source": "https://www.npmjs.com/package/lucide-react/v/1.70.0",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -7576,7 +7576,7 @@
         },
         {
           "path": "dist/esm/icons/copyright.mjs",
-          "sha256": "ba70e2ac8836b740b505c1a88115cb12f90751b8a4964e6ea2ea33402cae95d6"
+          "sha256": "7bf025ccbcc913a8bf8d2c76766ec9b55132e17060c1d714a234f45848167294"
         },
         {
           "path": "dist/esm/icons/copyright.mjs.map",
@@ -7586,9 +7586,9 @@
     },
     {
       "name": "motion-dom",
-      "version": "14.14.0",
+      "version": "14.10.1",
       "license_declared": "MIT",
-      "source": "https://www.npmjs.com/package/motion-dom/v/14.14.0",
+      "source": "https://www.npmjs.com/package/motion-dom/v/14.10.1",
       "scope": "JavaScript production dependency closure; includes tree-shaken code",
       "texts": [
         {
@@ -8061,9 +8061,9 @@
     },
     {
       "name": "Electron",
-      "version": "45.3.2",
+      "version": "43.8.1",
       "license_declared": "MIT",
-      "source": "https://github.com/electron/electron/tree/v45.3.2",
+      "source": "https://github.com/electron/electron/tree/v43.8.1",
       "scope": "Desktop runtime; bundled Chromium notices remain adjacent to executable",
       "texts": [
         {
@@ -8535,5 +8535,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
   },
-  "notices_sha256": "deb43d162918cd000538ed3f739977d184ffef702b8606139450200ca218f830"
+  "notices_sha256": "6694e6ca0482dbbbda1767af8de03a65e5873aea30aa6ff4595b50d5878273bb"
 }

@@ -70605,8 +70605,8 @@ SOFTWARE.
 
 ==============================================================================
 
-framer-motion 14.14.0 (JavaScript production dependency closure; includes tree-shaken code)
-Source: https://www.npmjs.com/package/framer-motion/v/14.14.0
+framer-motion 14.10.1 (JavaScript production dependency closure; includes tree-shaken code)
+Source: https://www.npmjs.com/package/framer-motion/v/14.10.1
 Declared license: MIT
 --- LICENSE.md ---
 The MIT License (MIT)
@@ -70664,8 +70664,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-lucide-react 1.77.0 (JavaScript production dependency closure; includes tree-shaken code)
-Source: https://www.npmjs.com/package/lucide-react/v/1.77.0
+lucide-react 1.70.0 (JavaScript production dependency closure; includes tree-shaken code)
+Source: https://www.npmjs.com/package/lucide-react/v/1.70.0
 Declared license: ISC
 --- LICENSE ---
 ISC License
@@ -70714,7 +70714,7 @@ SOFTWARE.
 
 --- dist/esm/icons/copyright.mjs ---
 /**
- * @license lucide-react v1.77.0 - ISC
+ * @license lucide-react v1.70.0 - ISC
  *
  * This source code is licensed under the ISC license.
  * See the LICENSE file in the root directory of this source tree.
@@ -70728,8 +70728,8 @@ export { default } from './circle-letter-c.mjs';
 
 ==============================================================================
 
-motion-dom 14.14.0 (JavaScript production dependency closure; includes tree-shaken code)
-Source: https://www.npmjs.com/package/motion-dom/v/14.14.0
+motion-dom 14.10.1 (JavaScript production dependency closure; includes tree-shaken code)
+Source: https://www.npmjs.com/package/motion-dom/v/14.10.1
 Declared license: MIT
 --- LICENSE.md ---
 The MIT License (MIT)
@@ -85846,8 +85846,8 @@ Source: https://www.sqlite.org/
 
 ==============================================================================
 
-Electron 45.3.2 (Desktop runtime; bundled Chromium notices remain adjacent to executable)
-Source: https://github.com/electron/electron/tree/v45.3.2
+Electron 43.8.1 (Desktop runtime; bundled Chromium notices remain adjacent to executable)
+Source: https://github.com/electron/electron/tree/v43.8.1
 Declared license: MIT
 --- LICENSE ---
 Copyright (c) Electron contributors

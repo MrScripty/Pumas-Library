@@ -40,7 +40,7 @@ real path when that plan lands on `main`.
 | R-BASALT | Managed Basalt runtime | [PR #173](https://github.com/MrScripty/Pumas-Library/pull/173) (open); it has no plan | Yes | pending |
 | R-GUI | The new "calm" GUI | Calm GUI plan *(placeholder, not yet written)*; mockups in `docs/mockups/calm-gui/` *(placeholder, not yet on `main`)* | Yes | pending |
 | R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-06, SF-07 (copy), SF-08 | Yes | pending |
-| R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-17 | No | — |
+| R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18 | No | — |
 | R-DLR | Download-location reconciliation C1/C6 composed probes | [Download-location reconciliation](../download-location-reconciliation/plan.md) | No (shipped in 0.8.0; evidence only) | pending |
 | R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05, SF-06 | Yes | pending |
 

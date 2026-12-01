@@ -24,6 +24,8 @@ pub mod filesystem;
 #[cfg(target_os = "linux")]
 pub mod linux_group;
 pub mod managed_child;
+#[cfg(feature = "nvidia-driver")]
+pub mod nvidia_driver;
 pub mod paths;
 pub mod permissions;
 pub mod process;

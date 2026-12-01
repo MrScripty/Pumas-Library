@@ -18,6 +18,16 @@ written; they are listed here for the first time.
 
 ### Added
 
+- Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
+  or too old is refused before anything downloads, with the reason (the CUDA
+  version the build needs and what the driver supports) and NVIDIA's driver
+  download page. The driver belongs to the operating system: Pumas names it
+  and links it, and never installs it. The refusal is a new `host_driver`
+  reason with a `hostDriver` object on the `preview_torch_runtime` result.
+  On macOS a CUDA build is refused with its reason instead of a generic
+  "invalid selection" error.
+- The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
+  `mps_tensor` capability, with a reason when it is unavailable.
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never
@@ -39,6 +49,33 @@ written; they are listed here for the first time.
 
 ### Fixed
 
+- On Windows the Torch sidecar refused every library model ("model_path must
+  be inside an approved model root"): Pumas gave it the library root in its
+  canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
+  path. The roots now reach the sidecar in their ordinary form.
+- Linux CUDA installs of Torch 2.14.0 `cu130` failed with "Untrusted or
+  non-binary artifact for torchvision": pip preferred PyPI's newer
+  torchvision over the official index's build for that CUDA version. The
+  resolver now passes over such versions until torchvision comes from the
+  official index, and leaves image support out with its reason if the index
+  has none.
+- Downloading a sentence-transformers model (for example all-MiniLM-L6-v2
+  with its module files) no longer ends in "Required pinned package-facts
+  output is stale or unsupported" while the model is actually complete. Pumas
+  recorded the model's declarations while the download was still settling;
+  it now waits for the download to finish first.
+- A managed Torch profile set to the GPU loads models on Metal (MPS) on
+  macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
+- The Torch launch configuration names the venv's Python at its native place
+  (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
+  persistent sidecar owner no longer has to correct it per platform.
+- A Torch runtime whose Torch no longer imports as its installed version (a
+  damaged install) now says so when it refuses to start or serve, and names
+  the repair: remove the version and install it again. A damaged Torch
+  version can now be removed even while it is the selected one (a healthy
+  selected version still cannot). Afterwards your default version is
+  selected if one is installed, otherwise none is, and a reinstall of the
+  removed version must be selected again.
 - ONNX Runtime can be installed again. Since 2026-11-17 the
   `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
   panel failed with "GitHub API returned 404" and ONNX profiles could not

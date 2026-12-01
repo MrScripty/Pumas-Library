@@ -63,10 +63,13 @@ fn a_video_part_is_checked_against_its_declared_container() {
             .validate()
             .unwrap();
     }
+    // Nonzero padding bits make the base64 noncanonical.
+    let noncanonical = WEBM_HEAD.replace("AQ==", "AR==");
     for (encoding, data) in [
         ("mp4", WEBM_HEAD),
         ("webm", MP4_HEAD),
         ("mp4", "not base64"),
+        ("webm", noncanonical.as_str()),
     ] {
         let rejection = request(video_messages(encoding, data), "text")
             .validate()

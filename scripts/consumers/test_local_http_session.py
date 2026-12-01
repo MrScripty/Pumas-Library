@@ -98,6 +98,9 @@ class DescriptorFixtures(unittest.TestCase):
         self.assertEqual(self.decode(self.descriptor())["future_field"], {"kept": True})
         unavailable = self.descriptor(availability={"state": "unavailable", "reason": "runtime_unavailable"})
         self.assertEqual(self.decode(unavailable)["availability"]["reason"], "runtime_unavailable")
+        stepped = self.descriptor(option_bounds=[{"option": "max_tokens", "minimum": 1, "maximum": 8,
+                                                  "multiple_of": 4}])
+        self.assertEqual(self.decode(stepped)["option_bounds"][0]["multiple_of"], 4)
         self.assertEqual(self.decode(self.descriptor(capability="decision", semantic_task="decision"))["capability"],
                          "decision")
 
@@ -113,6 +116,12 @@ class DescriptorFixtures(unittest.TestCase):
             "descriptor streaming must be Boolean": [self.descriptor(streaming="no")],
             "missing descriptor fields": [self.descriptor(availability={"state": "unavailable"})],
             "unknown descriptor availability": [self.descriptor(availability={"state": "maybe"})],
+            "descriptor bound step must be a": [
+                self.descriptor(option_bounds=[{"option": "max_tokens", "minimum": 1, "maximum": 8,
+                                                "multiple_of": "4"}]),
+                self.descriptor(option_bounds=[{"option": "max_tokens", "minimum": 1, "maximum": 8,
+                                                "multiple_of": 0}]),
+            ],
         }
         for reason, values in cases.items():
             for data in values:

@@ -1,9 +1,10 @@
 # ADR 0006: Ranking heads are derived from the model's scoring contract
 
-Status: Accepted (2026-11-09); amended 2026-12-01 so that a one-token head
-is scaled (see the head layout below). Implemented. Its acceptance evidence
-(A1, A2) is in the
-[rerank and embedding runtimes plan](../plans/rerank-embed-runtimes/plan.md).
+Status: Accepted (2026-11-09) and implemented. Amended 2026-12-01 to scale
+a one-token head (see the head layout below); the owner has not yet
+confirmed that amendment. Acceptance evidence for A1 and A2, with the oracle
+scripts and the references, is in the retired rerank and embedding runtimes
+plan (`git log -- docs/plans/rerank-embed-runtimes`, PR #184).
 
 Affected boundaries:
 

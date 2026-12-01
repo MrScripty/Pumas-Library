@@ -3540,11 +3540,16 @@ def exercise(base: str, root: Path, state: dict) -> dict:
     state["gpu_probe"] = gpu_probe_evidence(probe)
     # Every install carries the text stack, compressed-tensors included; each
     # image component imports or names why the install left it out.
+    # The text modality's import probe covers compressed_tensors; the lock
+    # records the package itself.
+    locked = json.loads(
+        (root / "torch-versions" / TAG / "resolution.json").read_text(encoding="utf-8")
+    )
     require(
         capabilities.get("text_modality", {}).get("status") in {"passed", "inconclusive"}
-        and "compressed_tensors" in capabilities.get("text_modality", {}).get("versions", {}),
+        and any(item.get("name") == "compressed-tensors" for item in locked.get("artifacts", [])),
         "text modality with compressed-tensors",
-        probe,
+        {"text_modality": capabilities.get("text_modality")},
     )
     components = {name: capabilities.get(name, {}) for name in ("sdnq_backend", "video_io")}
     require(

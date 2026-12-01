@@ -1,9 +1,12 @@
 """Condense the A6 serve results (without vectors) into one JSON for the plan report."""
+
 import json
 import sys
 from pathlib import Path
 
-R = Path(__file__).resolve().parent / "results"
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+from paths import RESULTS as R  # noqa: E402
+
 rows = []
 for path in sorted((R / "a6").glob("*.json")):
     if path.name.startswith("sidecar-"):

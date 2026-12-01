@@ -1,4 +1,5 @@
 """Call the attached Pumas owner's JSON-RPC and print the result as JSON."""
+
 import json
 import os
 import sys

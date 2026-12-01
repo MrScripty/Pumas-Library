@@ -2,11 +2,14 @@
 
 Old derived one-token heads serve sigmoid(l); scaled ones serve sigmoid(l / 4).
 """
+
 import json
 import math
-from pathlib import Path
 
-R = Path(__file__).resolve().parent / "results"
+import sys
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+from paths import RESULTS as R  # noqa: E402
 
 
 def to_logit(p, factor):

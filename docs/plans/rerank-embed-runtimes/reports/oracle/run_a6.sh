@@ -2,8 +2,9 @@
 # A6: serve every remaining rerank/embedding library model that passes validation,
 # run one typed operation through /v1/model-operations, unserve, stop the profile.
 set -uo pipefail
-O=/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle
-R="$O/results/a6"
+source "$(dirname "$0")/paths.sh"
+O="$HERE"
+R="$ORACLE_RESULTS/a6"
 mkdir -p "$R"
 cd /tmp
 LL="--provider llama_cpp --profile-id v080-live-eg2 --device-mode gpu"

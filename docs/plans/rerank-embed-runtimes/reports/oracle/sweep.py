@@ -3,6 +3,7 @@
 Uses validate_model_serving_config only (no load). Prints one line per model:
 valid, or the refusal codes and messages.
 """
+
 import json
 import sys
 
@@ -36,15 +37,17 @@ for model_id, model in sorted(models.items()):
     else:
         reply = rpc.call(
             "validate_model_serving_config",
-            {"request": {
-                "model_id": model_id,
-                "config": {
-                    "provider": provider,
-                    "profile_id": profile,
-                    "device_mode": device,
-                    "keep_loaded": False,
-                },
-            }},
+            {
+                "request": {
+                    "model_id": model_id,
+                    "config": {
+                        "provider": provider,
+                        "profile_id": profile,
+                        "device_mode": device,
+                        "keep_loaded": False,
+                    },
+                }
+            },
         )
         row["provider"] = provider
         row["valid"] = reply.get("valid")
@@ -56,7 +59,10 @@ for model_id, model in sorted(models.items()):
 
 json.dump(rows, open(sys.argv[1], "w"), indent=1)
 for row in rows:
-    verdict = "VALID" if row.get("valid") else "; ".join(
-        f"{e['code']}: {e['message']}" for e in row.get("errors", [])
-    ) or row.get("result")
+    verdict = (
+        "VALID"
+        if row.get("valid")
+        else "; ".join(f"{e['code']}: {e['message']}" for e in row.get("errors", []))
+        or row.get("result")
+    )
     print(f"{row['type']:9} {row['format']:11} {row['model_id'][:90]}\n    -> {verdict}")

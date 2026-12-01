@@ -3,6 +3,7 @@ score the oracle sets through its /v1/rerank route. Always stops the server.
 
 Usage: direct_llama.py <gguf> <out.json>
 """
+
 import json
 import subprocess
 import sys
@@ -12,11 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oracle import RERANK_SETS  # noqa: E402
+from paths import LLAMA_SERVER  # noqa: E402
 
-SERVER = (
-    "/media/jeremy/OrangeCream/Linux Software/repos/owned/ai-systems/Pumas-Library/"
-    "llama-cpp-versions/b12099+cuda-12/llama-b12099/llama-server"
-)
+SERVER = str(LLAMA_SERVER)
 PORT = 18931
 
 
@@ -33,9 +32,27 @@ def post(path, payload):
 gguf, out = sys.argv[1], sys.argv[2]
 log = open(out + ".log", "w")
 proc = subprocess.Popen(
-    [SERVER, "-m", gguf, "--reranking", "-ngl", "99", "-c", "4096", "-ub", "2048", "-b", "2048",
-     "--host", "127.0.0.1", "--port", str(PORT), "--no-webui"],
-    stdout=log, stderr=subprocess.STDOUT,
+    [
+        SERVER,
+        "-m",
+        gguf,
+        "--reranking",
+        "-ngl",
+        "99",
+        "-c",
+        "4096",
+        "-ub",
+        "2048",
+        "-b",
+        "2048",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(PORT),
+        "--no-webui",
+    ],
+    stdout=log,
+    stderr=subprocess.STDOUT,
 )
 try:
     for _ in range(240):

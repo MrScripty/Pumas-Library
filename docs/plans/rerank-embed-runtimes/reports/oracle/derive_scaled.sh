@@ -2,13 +2,13 @@
 # Derive ranking heads with this branch's script (scaled one-token layout) into
 # the scratch directory. Sources are read from the library and never modified.
 set -euo pipefail
-O=/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle
-REPO="/media/jeremy/OrangeCream/Linux Software/repos/owned/ai-systems/Pumas-Library"
-WT="$REPO/.claude/worktrees/agent-abd8c7f680a1aef57"
-M="$REPO/shared-resources/models/reranker/qwen3"
-PY="$REPO/launcher-data/converter-venv/bin/python"
-SCRIPT="$WT/rust/crates/pumas-core/src/conversion/ranking_head_script.py"
-D="$O/derived"
+source "$(dirname "$0")/paths.sh"
+O="$HERE"
+M="$MODELS/reranker/qwen3"
+# The converter venv Pumas sets up (gguf, jinja2); the script is this checkout's.
+PY=${ORACLE_CONVERTER_PYTHON:-$PUMAS_ROOT/launcher-data/converter-venv/bin/python}
+SCRIPT="$(cd "$HERE/../../../../.." && pwd)/rust/crates/pumas-core/src/conversion/ranking_head_script.py"
+D="$ORACLE_WORK/derived"
 mkdir -p "$D"
 cd /tmp
 derive() { # name source-gguf metadata [--true-only]

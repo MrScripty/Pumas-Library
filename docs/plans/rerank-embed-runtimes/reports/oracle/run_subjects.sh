@@ -2,8 +2,9 @@
 # Serve each subject through the attached Pumas owner and record its scores/vectors.
 # Each run unserves its model and stops its profile, even on failure.
 set -uo pipefail
-O=/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle
-R="$O/results"
+source "$(dirname "$0")/paths.sh"
+O="$HERE"
+R="$ORACLE_RESULTS"
 cd /tmp
 run() { python3 -I "$O/oracle.py" pumas "$@" 2>&1 | tail -4; }
 LL="--provider llama_cpp --profile-id v080-live-eg2 --device-mode gpu"

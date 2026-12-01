@@ -250,10 +250,19 @@ session. The scripts were rewritten and are kept in
 
 ### Procedure
 
+Run the scripts from a checkout. `paths.sh` and `paths.py` resolve the
+launcher root (`PUMAS_ROOT`, by default the checkout), the results directory
+(`ORACLE_RESULTS`, by default `reports/results`) and a git-ignored scratch
+directory (`ORACLE_WORK`) for the oracle venv and derived GGUFs. `compare`
+refuses a subject that is missing a set, a score or a vector.
+
 1. `run_references.sh` builds the oracle: sentence-transformers 6.3.0 in fp32
    on CUDA, run on each local package. It uses a separate venv layered on the
    Torch v2.15.0 site-packages, so the subject's own code is not part of the
-   reference. Prism's three sentence-transformers config files (KB) come from
+   reference. To build that venv, create `$ORACLE_WORK/venv` with the Torch
+   install's managed Python and add a `.pth` file naming the v2.15.0
+   site-packages. Then run `pip install --no-deps sentence-transformers` and
+   `pip install scipy scikit-learn`. Prism's three sentence-transformers config files (KB) come from
    `infgrad/Prism-Qwen3.5-Reranker-0.8B@c6072978`, the revision Pumas recorded
    its declarations from.
 2. `run_subjects.sh` serves each subject through `serve_model`, runs the same

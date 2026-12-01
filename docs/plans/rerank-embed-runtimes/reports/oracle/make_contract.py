@@ -2,6 +2,7 @@
 
 Usage: make_contract.py <metadata.json> <out.json> [--true-only]
 """
+
 import json
 import sys
 

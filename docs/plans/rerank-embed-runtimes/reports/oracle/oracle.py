@@ -56,7 +56,8 @@ EMBED_TEXTS = [
     "Mars is often called the Red Planet because of iron oxide on its surface.",
     "Der Eiffelturm steht in Paris und wurde 1889 eröffnet.",
     "人工知能は多くの産業を変えつつある。",
-    "A long passage: " + " ".join(
+    "A long passage: "
+    + " ".join(
         f"Sentence {i} describes how rerankers and embedders are evaluated across runtimes."
         for i in range(40)
     ),
@@ -70,7 +71,10 @@ def reference(args):
     dtype = getattr(torch, args.dtype)
     if args.kind == "rerank":
         model = CrossEncoder(
-            args.model_dir, device="cuda", model_kwargs={"torch_dtype": dtype}, local_files_only=True
+            args.model_dir,
+            device="cuda",
+            model_kwargs={"torch_dtype": dtype},
+            local_files_only=True,
         )
         if args.true_only:
             # zerank-2's contract form: the true token's logit alone.
@@ -85,7 +89,10 @@ def reference(args):
         result = {"kind": "rerank", "scale": "logit", "sets": sets}
     else:
         model = SentenceTransformer(
-            args.model_dir, device="cuda", model_kwargs={"torch_dtype": dtype}, local_files_only=True
+            args.model_dir,
+            device="cuda",
+            model_kwargs={"torch_dtype": dtype},
+            local_files_only=True,
         )
         vectors = model.encode(EMBED_TEXTS, batch_size=1, convert_to_numpy=True)
         result = {"kind": "embed", "vectors": [[float(x) for x in v] for v in vectors]}
@@ -143,7 +150,11 @@ def pumas(args):
                         "request_id": f"oracle:{n}",
                         "model": alias,
                         "profile": profile,
-                        "input": {"kind": "rerank", "query": item["query"], "documents": item["documents"]},
+                        "input": {
+                            "kind": "rerank",
+                            "query": item["query"],
+                            "documents": item["documents"],
+                        },
                         "output": "relevance_scores",
                     },
                 )
@@ -172,7 +183,17 @@ def pumas(args):
             record.update(kind="embed", vectors=body["result"]["vectors"])
     finally:
         for key, method, params in (
-            ("unserve", "unserve_model", {"request": {"model_id": args.model_id, "provider": args.provider, "profile_id": args.profile_id}}),
+            (
+                "unserve",
+                "unserve_model",
+                {
+                    "request": {
+                        "model_id": args.model_id,
+                        "provider": args.provider,
+                        "profile_id": args.profile_id,
+                    }
+                },
+            ),
             ("stop", "stop_runtime_profile", {"profile_id": args.profile_id}),
         ):
             try:
@@ -195,9 +216,33 @@ def order(values):
     return sorted(range(len(values)), key=lambda i: -values[i])
 
 
+def check_complete(ref, sub):
+    """Refuse to compare unless both sides cover every case with matching shapes,
+    so a partial subject cannot report agreement on a subset."""
+    if ref.get("kind") != sub.get("kind"):
+        sys.exit(f"kind mismatch: reference {ref.get('kind')!r}, subject {sub.get('kind')!r}")
+    if ref["kind"] == "rerank":
+        expected = [len(item["documents"]) for item in RERANK_SETS]
+        for side, data in (("reference", ref), ("subject", sub)):
+            got = [len(scores) for scores in data.get("sets") or []]
+            if got != expected:
+                sys.exit(f"{side} has documents per set {got}, expected {expected}")
+            if any(not isinstance(x, (int, float)) for s in data["sets"] for x in s):
+                sys.exit(f"{side} has a missing or non-numeric score")
+    else:
+        for side, data in (("reference", ref), ("subject", sub)):
+            vectors = data.get("vectors") or []
+            if len(vectors) != len(EMBED_TEXTS):
+                sys.exit(f"{side} has {len(vectors)} vectors, expected {len(EMBED_TEXTS)}")
+        dims = {len(v) for v in ref["vectors"]} | {len(v) for v in sub["vectors"]}
+        if len(dims) != 1:
+            sys.exit(f"vector dimensions differ: {sorted(dims)}")
+
+
 def compare(args):
     ref = json.load(open(args.ref))
     sub = json.load(open(args.subject))
+    check_complete(ref, sub)
     report = {"ref": args.ref, "subject": args.subject}
     if ref["kind"] == "rerank":
         per_set = []
@@ -246,7 +291,15 @@ def compare(args):
     print(json.dumps(summary))
     if ref["kind"] == "rerank":
         for p in report["sets"]:
-            print(p["query"][:40], "| ref", p["reference"], "| sub", p["subject_logit"], "| same order", p["same_order"])
+            print(
+                p["query"][:40],
+                "| ref",
+                p["reference"],
+                "| sub",
+                p["subject_logit"],
+                "| same order",
+                p["same_order"],
+            )
 
 
 def main():

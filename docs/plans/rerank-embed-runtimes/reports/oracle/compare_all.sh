@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compare every subject that exists with its sentence-transformers reference.
-O=/media/jeremy/OrangeCream/pumas-agent-targets/rerank-oracle
-R="$O/results"
+source "$(dirname "$0")/paths.sh"
+O="$HERE"
+R="$ORACLE_RESULTS"
 cd /tmp
 cmp() { # claim ref subject scale
   [ -f "$R/$3.json" ] || return 0

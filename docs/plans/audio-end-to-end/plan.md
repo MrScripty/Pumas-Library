@@ -82,19 +82,15 @@ chat about a clip. Speech output was not available anywhere.
 
 ## Decisions pending owner
 
-- **Compressed containers on `/v1/audio/transcriptions`.** Only WAV is read;
-  MP3/FLAC/Opus are refused with `unsupported_media`. llama.cpp could decode
-  them itself if the upload were forwarded unchanged, but Torch could not, and
-  one behaviour across runtimes was chosen. Reversible: forward containers to
-  runtimes that decode them.
-- **Multipart parsing without a new dependency.** The form reader is a strict
-  subset parser in `openai_gateway_audio.rs` (no nested parts or transfer
-  encodings) instead of enabling axum's `multipart` feature, which adds
-  `multer` and a release-attribution refresh. Reversible: switch to axum's
-  extractor in the release lane.
-- **`/v1/audio/speech` voices.** OpenAI clients send voices such as `alloy`;
-  Pumas refuses voices the model does not list, naming the ones it has,
-  rather than mapping names.
+None open. Resolved by the owner on 2026-12-01 and implemented in the
+follow-up (A4):
+
+- **Containers:** any format the host's FFmpeg decodes is accepted for audio
+  input everywhere, decoded by Pumas before any runtime; speech is answered in
+  any `response_format` FFmpeg can encode, WAV and PCM without it.
+- **Multipart:** axum's `multipart` (multer) replaces the in-tree parser.
+- **Voices:** declaration-driven discovery replaces the KittenTTS voice list;
+  OpenAI voice names are still refused unless a model declares them.
 
 ## Milestones
 
@@ -103,6 +99,7 @@ chat about a clip. Speech output was not available anywhere.
 | A1 | Typed speech capability, adapters, gateway and RPC | see In scope | `cargo test -p pumas-rpc` (model operations, gateway), sidecar unit tests, clippy | `Accepted` |
 | A2 | Live qualification | this plan, ledger | Acceptance A1–A3 | `Accepted` |
 | A3 | Review and CI | PR | Acceptance A5, review comments resolved | `Verifying` |
+| A4 | Owner follow-up: FFmpeg audio in and out, axum multipart, CodeQL #127, declared voices | `model_operations/{ffmpeg,audio,speech,modality}.rs`, `openai_gateway{,_audio}.rs`, `pumas-core/model_library/{voices,library}.rs`, sidecar speech loader, docs | model-operations, gateway and voices tests; live MP3/OGG/WAV in and out | `Active` |
 
 ## Re-plan triggers
 

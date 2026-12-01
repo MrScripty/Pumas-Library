@@ -105,3 +105,49 @@ is deleted: S1–S4 accepted (S4's spoken question and acceptance 5 above);
 S5, the `json` result primitive for chat structured output, is not
 implemented and is recorded with its open validator decision (D1) in
 ADR 0005's consequences. D2 (router-mode multimodal) was resolved in S1.
+
+## 2026-12-01: A4 owner follow-up (formats, multipart, CodeQL, voices)
+
+Owner decisions on #191: accept any audio format the host's FFmpeg handles,
+use axum's multipart, fix CodeQL alert #127, and discover voices from
+declarations instead of the KittenTTS list.
+
+- **FFmpeg:** `model_operations/ffmpeg.rs` finds `ffmpeg` on the `PATH`
+  (the ADR 0010 policy; reason "… needs ffmpeg on the PATH of the runtime;
+  install FFmpeg on this host"), decodes `encoding: "file"` audio to PCM
+  before validation, and encodes speech for `/v1/audio/speech`. WAV needs no
+  FFmpeg. PR #183 (video) carries the same discovery for `ffmpeg`/`ffprobe`;
+  whichever merges second should share one helper.
+- **Multipart:** axum `multipart` (multer 3.1.0, spin 0.9.9 added to
+  Cargo.lock) replaces the in-tree form parser, which is deleted.
+- **CodeQL #127:** the OpenAI proxy decodes its body once at the HTTP
+  boundary with axum's JSON extractor (`Json::from_bytes`) and the dispatch
+  lane takes the decoded value; the typed lane passes its value without a
+  serialize/parse round trip. No `serde_json::from_slice` of a request body
+  remains in `openai_gateway.rs`.
+- **Voices:** `pumas_library::model_library::voices` reads `voice_aliases`,
+  `voices` lists and files (`.npz` entries, `.json` keys, `.safetensors`
+  tensors), speaker maps and `voices/` directories. KittenTTS settings use it;
+  the hardcoded eight-voice list and the "Leo" default are gone (the default
+  is now the first declared voice). Torch descriptors list speaker-map voices
+  and the sidecar passes the speaker id to a forward pass that takes one.
+
+Live (scratch owner, llama.cpp b12099 + Torch 2.15, host FFmpeg 6.1.1):
+
+Audio in through `/v1/audio/transcriptions`, VoxPopuli clip as WAV, MP3, Ogg
+Opus and Ogg Vorbis: Whisper and LFM3-Audio each heard the reference words
+exactly in all four formats (8/8).
+
+Speech out through `/v1/audio/speech`, "The quick brown fox jumps over the
+lazy dog." from LFM3-Audio (voice `female`, 24 kHz) and MMS-TTS (16 kHz) in
+`wav`, `mp3`, `opus` (Ogg, 48 kHz), `flac`, `aac` (ADTS) and `pcm`: ffprobe
+confirmed each container and codec, and Whisper transcribed every one back to
+the same words (12/12).
+
+Voices: LFM3-Audio's descriptor lists `female`, `male` (from `/props`);
+`voice: "alloy"` is refused naming them; MMS-TTS (no declared speakers)
+refuses any voice. The imported KittenTTS nano package's voice setting lists
+its eight `voice_aliases` with their values, read from its `config.json`.
+
+Tests: `cargo test -p pumas-rpc -- model_operations openai_gateway` 175
+passed; `pumas-library` voices and KittenTTS tests passed; sidecar 235 passed.

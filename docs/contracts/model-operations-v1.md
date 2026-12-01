@@ -319,8 +319,23 @@ exactly `sample_count × channels × sample size` bytes in canonical padded
 base64. Float samples must be finite and in [-1, 1]. A request holds at most
 4 clips and 16 MiB of audio; descriptors that declare audio advertise these
 as `audio_count`, `total_audio_bytes`, `audio_seconds` and `sample_rate`.
-Pumas never parses audio containers: it wraps the declared PCM in a WAV
-header for the runtime. Audio parts are accepted in user messages only.
+Pumas wraps the declared PCM in a WAV header for the runtime. Audio parts
+are accepted in user messages only.
+
+Any audio input, part or clip may instead be an audio file:
+`{"kind":"audio","encoding":"file","data_base64":"..."}` with no
+`sample_rate_hz`, `channels` or `sample_count`. The file may be in any
+format the host's FFmpeg decodes (WAV, MP3, Ogg Vorbis and Opus, FLAC, AAC,
+...). Pumas decodes it to `pcm_s16le` at its own sample rate before
+validation, so every runtime receives PCM; more than two channels are
+averaged to one, and the decoded audio must meet the bounds above. 16-bit
+or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
+Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
+installs it. Without it, any other format is refused with
+`capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
+read is refused with `invalid_request` and FFmpeg's reason. A request holds
+at most 4 audio files. Transcription descriptors list `audio_file` among
+their input formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
@@ -378,7 +393,17 @@ report whether its own limit cut a transcript, so its results report
 or `pcm_f32le`, and options `{"kind":"speech","voice":"..."}` with `voice`
 optional. A descriptor that offers voices lists them in `voices`; a voice
 outside that list (or any voice when none is listed) is refused before the
-provider. The result is the audio primitive:
+provider. Voices come from the runtime or from the model's own files, never
+from a list in Pumas:
+
+- llama.cpp: the voices its loaded session lists in `/props`.
+- Torch: the speakers the package declares in a `config.json` speaker map
+  (`id2speaker`/`id2spk`, or `speaker_id`/`spk2id`/`speaker2id`); a named
+  voice is passed to the model as its speaker id, for a model whose forward
+  pass takes one.
+
+A model that declares no voices takes only its default voice. The result is
+the audio primitive:
 
 ```json
 {"kind":"audio","encoding":"pcm_s16le","sample_rate_hz":24000,"channels":1,
@@ -403,17 +428,22 @@ errors keep the typed `code`, `outcome` and reason in
 `{"error":{"message","type":"pumas_error","code","outcome"}}` with the same
 HTTP status.
 
-- `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file` (a
-  WAV file of 16-bit or float PCM), `model` (a served alias) and optional
-  `language` and `response_format` (`json`, the default, answering
-  `{"text":"..."}`, or `text`). Other fields, compressed containers
-  (`415 unsupported_media`) and other formats are refused with the
-  supported ones named. Multipart parts with transfer encodings or nested
-  multipart are refused.
+- `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
+  (an audio file in any format the host's FFmpeg decodes, as above; WAV
+  needs none), `model` (a served alias) and optional `language` and
+  `response_format` (`json`, the default, answering `{"text":"..."}`, or
+  `text`). Other or repeated fields and other formats are refused with the
+  supported ones named.
 - `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
-  with `model`, `input`, optional `voice`, and
-  optional `response_format` (`wav` only) and `speed` (`1` only). It answers
-  `audio/wav` holding 16-bit PCM at the model's sample rate.
+  with `model`, `input`, optional `voice`, and optional `response_format` and
+  `speed` (`1` only). The audio is 16-bit PCM at the model's sample rate:
+  `wav` (the default, `audio/wav`) and `pcm` (raw samples, `audio/pcm`, with
+  the rate and channels in `x-pumas-sample-rate` and `x-pumas-channels`) need
+  no FFmpeg; `mp3` (`audio/mpeg`), `opus` (Ogg, `audio/ogg`), `flac`
+  (`audio/flac`) and `aac` (ADTS, `audio/aac`) are encoded with the host's
+  FFmpeg and are refused with `capability_unavailable` naming FFmpeg without
+  it. Unlike OpenAI's `pcm`, the raw samples are at the model's own rate,
+  not 24 kHz.
 
 ### JSON-RPC
 

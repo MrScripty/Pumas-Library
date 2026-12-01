@@ -74,7 +74,7 @@ llama.cpp already reports what a loaded model accepts and produces:
   one exists.
 - Image validation moves into the shared primitive layer unchanged. Audio
   input reuses the existing PCM part shape and bounds; Pumas adds the WAV
-  header itself and never parses an audio container.
+  header itself for the runtime.
 - Speech output is the `audio` primitive as a result (amended 2026-12-01).
   `speech_generation` takes `text` and returns
   `{kind: "audio", encoding, sample_rate_hz, channels, sample_count,
@@ -88,10 +88,19 @@ llama.cpp already reports what a loaded model accepts and produces:
   speech-to-text and CTC architectures. A model that cannot do either reports
   why on its descriptor. Streaming speech (llama.cpp `/v1/realtime`) is not
   used.
-- Containers appear only at the edges: a runtime's WAV answer and the
-  OpenAI-compatible routes' WAV upload and answer are read and written as
-  16-bit or float PCM; compressed containers are refused with the supported
-  format named.
+- Audio containers are converted at the edges with the host's FFmpeg
+  (amended 2026-12-01, owner decision). Any audio input may be a file
+  (`encoding: "file"`) in any format the host's FFmpeg decodes; Pumas decodes
+  it to the PCM primitive before validation, so every runtime receives the
+  same samples. Speech on the OpenAI-compatible route is answered as WAV or
+  raw PCM without FFmpeg, or encoded to MP3, Opus, FLAC or AAC with it.
+  FFmpeg is host-owned, with the discovery and reason of ADR 0010: without it
+  WAV still works and other formats are refused with a reason naming FFmpeg.
+- Voices are declarations, not Pumas lists: a runtime's own list (llama.cpp
+  `/props` voices) or the model's files (`voice_aliases`, a `voices` list or
+  voices file, a speaker-id map, a `voices/` directory), read by
+  `model_library::voices`. A model that declares none takes its default
+  voice.
 - Not yet implemented: the `json` result primitive for chat structured output
   against a caller schema (decisions and rankings already check their own
   schemas). It needs a JSON Schema validator decision first: the `jsonschema`

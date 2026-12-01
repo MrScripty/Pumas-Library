@@ -20,8 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Transformers implements, such as Whisper, instead of Cohere ASR only. Which
   task a Torch audio model loads for comes from its recorded task, or from its
   architecture when none is recorded.
-- OpenAI-compatible `POST /v1/audio/transcriptions` (WAV upload) and
-  `POST /v1/audio/speech` (WAV answer), and the JSON-RPC methods
+- Audio in any format the host's FFmpeg reads: every audio input, part or
+  clip may be a file (`encoding: "file"`), such as MP3, Ogg Vorbis or Opus,
+  FLAC or WAV, which Pumas decodes to PCM before any runtime sees it.
+  `/v1/audio/speech` answers `wav` or `pcm` without FFmpeg and `mp3`, `opus`,
+  `flac` or `aac` with it. Without FFmpeg, WAV still works and other formats
+  are refused with a reason naming FFmpeg.
+- Speech voices come from the runtime or the model's own files: llama.cpp's
+  voice list, or a package's `voice_aliases`, `voices` list or file, speaker
+  map or `voices/` directory. Torch multi-speaker models take the speakers
+  they declare. KittenTTS voices are read from the package rather than a list
+  in Pumas; a package that declares none offers only its default voice.
+- OpenAI-compatible `POST /v1/audio/transcriptions` and
+  `POST /v1/audio/speech`, and the JSON-RPC methods
   `run_model_operation`, `get_served_models` and `get_model_capabilities` for
   the desktop. Models that cannot transcribe or speak say why on their
   capability descriptors.

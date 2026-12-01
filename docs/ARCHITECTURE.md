@@ -234,8 +234,8 @@ build.
 
 ## Known Boundary Work
 
-The [current-standards remediation issues](plans/current-standards-remediation-2026-09-03/issues.md)
-track gaps in RPC authentication/decoding, persistence atomicity and migration,
-async shutdown, cached-state provenance, release evidence, accessibility, and
-binding support. Those findings supersede optimistic claims in removed plans or
+The [standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) track
+the open gaps: closed contracts for every RPC method, desktop stream ownership,
+runtime exit events, legacy launch/stop lifecycle, download teardown, release
+evidence and binding removal. Those findings supersede optimistic claims in removed plans or
 older documentation.

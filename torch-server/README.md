@@ -264,7 +264,7 @@ diffusion serving plan (`git show 78c52fcf:docs/plans/torch-diffusion-serving/`)
 The managed runtime lock is the production dependency candidate; the root
 `requirements.txt` remains a direct-development input. Keep qualification,
 vulnerability and license evidence attached to the exact managed lock. See [Releasing](../RELEASING.md), [Security](../docs/SECURITY.md), and
-the [open desktop, release and Torch issues](../docs/plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/issues.md).
+the [open standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md).
 
 Native compatibility checks (using a qualified managed Python environment):
 

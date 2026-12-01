@@ -15,9 +15,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   logs it, and never passes it to runtimes or other child processes. Without
   it, requests stay anonymous as before. CI passes the job's short-lived
   `github.token`, so no credential is committed.
+- Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
+  Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
+  its files, and downloads and publishes it into the library (RPC
+  `start_s3_prefix_import`). It works with AWS S3 and S3-compatible stores
+  (MinIO, Cloudflare R2, Backblaze B2, Wasabi, Ceph) using path or
+  virtual-host addressing, custom endpoints and regions, and follows an AWS
+  bucket's real region. Credentials can come from the standard AWS chain
+  (environment, shared profile, SSO, instance metadata), a named profile,
+  keys typed for one import, or none for public buckets; Pumas never stores
+  them. Large files download over several parallel ranged connections and
+  continue from where they stopped after a dropped connection. Files are
+  checked against the store's SHA-256 checksum when it has one and otherwise
+  hashed as they arrive. Refusals now say why: access denied, wrong secret,
+  expired key, wrong region, clock skew, missing bucket, throttling or no
+  credentials found.
+- S3 import is now built into every release (desktop, inference-disabled and
+  headless). Before, shipped builds answered every S3 request as unavailable.
 
 ### Fixed
 
+- Large S3 files no longer fail when one download takes longer than about 30
+  seconds per attempt; each ranged request now has its own budget.
+- A refused S3 selection, such as a missing bucket, no longer blocks the next
+  S3 import until the app restarts.
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.
   Payload proof also ignores the brief staging sibling of an atomic

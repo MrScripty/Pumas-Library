@@ -78,7 +78,7 @@ The [2026-11 audit remediation](plans/audit-remediation-2026-11/plan.md) plan
 fixes the findings of the 2026-11-02 audit; owner decisions D1-D6 are recorded
 there. These hold open acceptance gates:
 
-- [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; AQ-HTTP and AQ-S3 acceptance pending; Q2 not started
+- [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; Q2 (Torch wheels) implemented 2026-11-12; S3 prefix import (Q3-U) implemented 2026-12-01; AQ-HTTP, AQ-PACKAGES and AQ-S3 acceptance pending
 - [Runtime installations and model adapters](plans/runtime-installations-and-model-adapters/plan.md) — planned; R1 waits on AQ-HTTP acceptance
 - [Download-location reconciliation](plans/download-location-reconciliation/plan.md) — implemented (ADR 0003); composed and artifact evidence pending
 - [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — packaged and Windows/macOS install gates open; the managed-Python license blocker is open

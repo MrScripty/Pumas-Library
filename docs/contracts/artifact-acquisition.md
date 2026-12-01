@@ -1,6 +1,6 @@
 # Artifact acquisition contract
 
-**Status:** Q1 (shared HTTP) and Q3 (S3) are implemented and ship in 0.8.0. Their acceptance gates (AQ-HTTP, AQ-S3) are not yet accepted. Q2 (runtime packages) is implemented after 0.8.0 for the existing Torch installer (see §11); its gate (AQ-PACKAGES) is not accepted.
+**Status:** Q1 (shared HTTP) and Q3 (S3) are implemented and ship in 0.8.0. Their acceptance gates (AQ-HTTP, AQ-S3) are not yet accepted. Q2 (runtime packages) is implemented after 0.8.0 for the existing Torch installer (see §11); its gate (AQ-PACKAGES) is not accepted. After 0.8.0, S3 import of a whole `s3://bucket/prefix` with credential-chain, profile and loopback-MinIO support, parallel ranged transfer and reasoned refusals is implemented and enabled in every release build (§6, Prefix model import); local MinIO and anonymous AWS evidence is recorded, authenticated AWS and a remote non-AWS service are not.
 **Canonical owner:** Pumas acquisition integration.
 **Implementation authority:** [Acquisition plan](../plans/artifact-acquisition/plan.md).
 **Consumer:** [Runtime installation and model-adapter plan](../plans/runtime-installations-and-model-adapters/plan.md), plus the existing model-library and native/package integrations.
@@ -216,6 +216,8 @@ access-key ID, secret and optional session token for a bounded acquisition.
 IDs additionally exclude SigV4 credential-field delimiters `/`, `,`, and `=`.
 Authenticated signing regions use ASCII alphanumerics and hyphens. Invalid
 credentials/configuration fail before I/O with non-sensitive configuration errors.
+(The explicitly selected ambient modes of `S3Reader::connect` are described under
+[Prefix model import](#prefix-model-import-s3bucketprefix); they do not change this constructor.)
 Authentication requires HTTPS regardless of `allow_http`; plaintext literal-IP
 loopback signing fixtures exist only in unit-test builds, never via `test-support`.
 No ambient discovery, persistence, automatic refresh, anonymous fallback, or
@@ -415,6 +417,95 @@ acknowledgement causes observation of the same operation, never automatic replay
 owned records and recorded publication bindings. It cannot recreate physical
 custody, admit retry, reconcile publication or prove that a model is available.
 Cold retry remains unsupported; restart preserves retained work for inspection.
+
+### Prefix model import (`s3://bucket/prefix`)
+
+`PumasApi::import_s3_prefix_model(S3PrefixModelImportRequest, control)` and the
+RPC `start_s3_prefix_import` import the model found under one explicitly
+authorized prefix. They exist alongside the explicit pin/digest contracts
+above; those remain unchanged.
+
+- **Location.** `S3Uri::parse` splits `s3://bucket/prefix`. A prefix without a
+  trailing `/` names a directory, or one exact object when a key equals it.
+  `S3ReaderConfig::aws(region, bucket, timeout)` derives the AWS regional origin
+  (virtual-hosted for dotless buckets, path otherwise). Any other origin
+  (MinIO, Cloudflare R2, Backblaze B2, Wasabi, Ceph RGW) is a custom endpoint
+  with explicit path or virtual-hosted addressing and region (`auto` for R2).
+  A wrong-region refusal on an AWS-derived origin is followed once to the
+  region the store names in `x-amz-bucket-region`; custom endpoints never are.
+- **Authentication.** `S3Reader::connect(config, S3ReaderOptions)` takes one
+  explicit `S3Authentication`: `Anonymous`, `Explicit(S3Credentials)`
+  (request-scoped, never stored), `DefaultChain` (environment, shared
+  config/credentials files including SSO and `credential_process`, web
+  identity, ECS and EC2 instance metadata) or `Profile(name)`. Ambient modes
+  use the maintained `aws-config` providers over Pumas' own reqwest transport
+  (no proxy, no redirects, bounded bodies; the `aws-config` default HTTPS
+  client is excluded), are resolved once before any object request, and are
+  refreshed by the SDK's lazy identity cache for the reader's lifetime. A mode
+  that yields no credentials fails with `CredentialsUnavailable`. Pumas never
+  writes credentials; a saved source refers to a profile, not a secret.
+  Signed plaintext is admitted only to a literal loopback origin (`127.0.0.0/8`,
+  `::1`, `localhost`) with `allow_http`; remote plaintext signing stays refused.
+- **Selection.** One complete, checked ListObjectsV2 pagination (100 keys per
+  page, at most 20,000 objects; a larger prefix is `Incomplete` and asks the
+  caller to narrow it, never a shortened set). The layout is decided from the
+  listed names and the package's own declarations only: a root
+  `model_index.json` with safetensors is diffusers; otherwise safetensors, then
+  ONNX, then GGUF. The caller may name the primary; several GGUF or ONNX
+  candidates without one are refused with that reason. Selected members are the
+  weights (shadowed `fp16`/`bf16`/`fp32`/`fp8` safetensors variants dropped),
+  inert documents (`json`, `txt`, `md`, `model`, `tiktoken`, `vocab`, `merges`)
+  and, for ONNX, the graph's same-stem external data. A Transformers
+  safetensors package is the primary's directory only (nested
+  sentence-transformers modules and serving code are not selected); diffusers
+  components are nested by declaration. Hidden paths and other files
+  (pickles, code, images) are not selected. Well-formed JSON documents that
+  are not objects (for example `modules.json`) are inert auxiliaries to the
+  acquired-package qualifier; a required document must still be an object.
+- **Pinning and integrity.** Every selected object gets a conditional HEAD
+  (If-Match on its listed ETag) that records size, strong ETag and, on a
+  versioned bucket, the current VersionId. Reads always send If-Match; prefix
+  selections check but do not request the VersionId, because public buckets
+  commonly grant `s3:GetObject` without `s3:GetObjectVersion`. A stored
+  whole-object `x-amz-checksum-sha256` (not a composite multipart checksum)
+  becomes declared `s3.checksum.sha256` evidence; otherwise the file's SHA-256
+  is computed at custody and bound into its verified-file receipt. The
+  manifest revision is `s3.prefix_objects.sha256` (a digest of every key,
+  version, ETag and size pin) with Weak strength. The model is published
+  through `ModelImporter::import_acquired_model_custody_verified`, which admits
+  files without a declared digest on that custody digest; the shared
+  acquired-package qualification, unsafe-format and custom-code refusals are
+  unchanged.
+- **Transfer.** Objects larger than one chunk are read as ordered ranged GETs,
+  `S3TransferParallelism` (default 4 × 16 MiB) in flight, each fully received and
+  length-checked before it is written in order, so the memory bound is
+  `connections × chunk_bytes`. Each request is bounded by the reader's request
+  budget (120 s over RPC); the whole file is bounded by the acquisition elapsed
+  budget, which the prefix path derives from the largest selected object: ten
+  minutes plus one second per 256 KiB, with five attempts plus one per GiB. A
+  failed range resumes from the last written byte under the live continuation
+  checkpoint: S3 selections always pin a strong validator, so the shared owner
+  admits continuation for them even when the manifest's own resume rule (Weak
+  revision, no declared digest) would not. A cold restart without a live
+  checkpoint still refuses to continue a partial that has no declared digest.
+- **Refusal reasons.** HTTP status, the store's documented error code and
+  `x-amz-bucket-region` map to `S3ReaderError::Refused(S3RefusalReason)`:
+  `AccessDenied`, `InvalidCredentials`, `SignatureMismatch`, `ClockSkew`,
+  `WrongRegion { region }`, `BucketNotFound`, `Throttled` (retryable) and
+  `CredentialsUnavailable`. NoSuchKey stays `Unavailable` and 412 stays
+  `Changed`. Provider message text is never read or forwarded; RPC failures
+  carry the reason and its corrective action.
+- **RPC.** `start_s3_prefix_import` takes `operation_id`, `uri`, optional
+  `endpoint` (+ required `addressing`), `region`, `allow_loopback_http`,
+  `primary`, `family`, `official_name` and `credentials` as
+  `{"mode":"anonymous"|"default_chain"}`, `{"mode":"profile","profile":…}` or
+  `{"mode":"explicit","access_key_id":…,"secret_access_key":…,"session_token":…}`.
+  It shares the single S3 job slot: observe it with `get_s3_model_bundle_import`,
+  cancel it with `cancel_s3_model_import`, and retry retained work with
+  `retry_s3_model_transfer` (explicit mode needs fresh credentials).
+- **Builds.** `s3` is a default feature of `pumas-rpc`, and the inference-disabled
+  and headless release builds enable it explicitly, so every shipped backend
+  carries S3 import.
 
 [AWS GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) and [Object metadata](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Object.html) provide source semantics. A maintained SDK supplies signing and request mechanics. Pumas owns selected identity, allowed access, acquisition attempts, destination custody and verification.
 

@@ -9298,9 +9298,9 @@
     "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
     "rust/Cargo.lock": "c5e6a3478359717270992f3bba990680b4b02f6bbfb2263bb572556b815ccf1e",
     "rust/Cargo.toml": "6f0e56034a6c826d1cba43d450e1b533b56c53f3892519f26af752400205a5f5",
-    "rust/crates/pumas-app-manager/Cargo.toml": "6e6116d6f5396204cbb6abfed86f804ec4590e0a4935ea8ee9fe842a403a197a",
+    "rust/crates/pumas-app-manager/Cargo.toml": "5289d58c2a9d1aa8df3ddef372d640af8263ee45bc524edccc9685ca58f4cc2b",
     "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs": "6653fe6402c497573201c5a76567a839fe4229bc749c8c0489b61ba62411c8f9",
-    "rust/crates/pumas-core/Cargo.toml": "c125e9e23f29f0b2526d2f6499fef31f7a6ef59b35aeb597eb3a91ff637e339f",
+    "rust/crates/pumas-core/Cargo.toml": "da8d333e5495c237cf69cc46f2dab639ec30f9c7a1681a4bf7fac53813d0eb20",
     "rust/crates/pumas-rpc/Cargo.toml": "2a5c01cc72dcd3fc4d58e650430cb8f0d6c63771eaf06f8064c6611fd23e8fd1",
     "scripts/release/artifact-plan.json": "91350564febd7f8a5181eb2befb5f324773b57431b22b8b2cfbb1decf9a564ed",
     "scripts/release/licenses/managed-python-sources.json": "eabda4e2a25a92cfa8610865e79d11a50836930f53098efe89dd90778c4212ca",
@@ -9308,7 +9308,7 @@
     "scripts/release/licenses/managed-python-supplemental/zlib-ng-2.2.4-LICENSE.md.provenance.json": "3abbd4c93221c44bd33aa7012b5cd12bd1bce0a569768d076e820ee24959c10d",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
-    "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
+    "scripts/release/torch-managed-python-acceptance.py": "0a2afe0e1b335e48b6106dd1fafcc7ef7027979767423503398c0153b5dd7b25"
   },
   "notices_sha256": "93a606ab2f71b033e53af6295564db3a7b135ae52aa6d09d062e292dc2084ecf"
 }

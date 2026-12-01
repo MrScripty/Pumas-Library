@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   damaged install) now says so when it refuses to start or serve, and names
   the repair: remove the version and install it again. A damaged Torch
   version can now be removed even while it is the selected one (a healthy
-  selected version still cannot); afterwards no Torch version is selected,
-  and a reinstall of the same version must be selected again.
+  selected version still cannot). Afterwards your default version is
+  selected if one is installed, otherwise none is, and a reinstall of the
+  removed version must be selected again.
 
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.

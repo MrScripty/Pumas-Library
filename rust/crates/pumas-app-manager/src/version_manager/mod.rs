@@ -1618,8 +1618,9 @@ impl VersionManager {
 
         // The active version stays unless it is a Torch runtime that fails
         // its identity check: it cannot start, removing it is its repair (a
-        // validated runtime is never edited in place), and afterwards no
-        // Torch version is selected until the user selects one again.
+        // validated runtime is never edited in place). Afterwards the
+        // user's default is selected if it is installed, as at startup when
+        // the selected version is invalid; otherwise none is.
         let removing_active = self.state.read().await.get_active_version().as_deref() == Some(tag);
         if removing_active
             && !(self.app_id == AppId::Torch && self.verify_torch_identity(tag).await.is_err())
@@ -6491,6 +6492,32 @@ mod tests {
         assert_eq!(manager.get_active_version().await.unwrap(), None);
         // A reinstall of the same tag is not selected again by a stale marker.
         assert!(!manager.active_version_file().exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn removing_a_damaged_selected_torch_version_falls_back_to_the_users_default() {
+        use std::os::unix::fs::PermissionsExt;
+        let (manager, _root) = create_torch_test_manager().await;
+        register_test_version(&manager, "damaged").await;
+        register_test_version(&manager, "chosen-default").await;
+        assert!(manager
+            .set_default_version(Some("chosen-default"))
+            .await
+            .unwrap());
+        assert!(manager.set_active_version("damaged").await.unwrap());
+        let python =
+            pumas_library::platform::paths::venv_python(&manager.version_path("damaged").unwrap());
+        std::fs::write(&python, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(manager.remove_version("damaged").await.unwrap());
+        // The default is the user's own explicit choice, as at startup when
+        // the selected version is invalid; nothing else is chosen for them.
+        assert_eq!(
+            manager.get_active_version().await.unwrap().as_deref(),
+            Some("chosen-default")
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

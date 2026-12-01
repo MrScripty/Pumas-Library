@@ -3933,7 +3933,12 @@ def exercise_repair(base: str, root: Path, model_id: str) -> dict:
         },
         timeout=120,
     )
-    require(refused.get("loaded") is not True, "damaged runtime does not serve", refused)
+    require(
+        refused.get("loaded") is False
+        and "install it again" in json.dumps(refused.get("load_error")),
+        "damaged runtime does not serve, naming the repair",
+        refused,
+    )
     removed = rpc(base, "remove_version", {"appId": "torch", "tag": TAG}, timeout=300)
     require(removed.get("success") is True, "damaged runtime removal", removed)
     require(not target.exists(), "damaged runtime files removed", str(target))

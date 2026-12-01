@@ -69,8 +69,11 @@ class VersionPathsTests(unittest.TestCase):
         output.mkdir()
         extracted = self.root / "extracted"
         for name, relative in (
-            (f"Pumas.Library-{self.version}.AppImage", "appimage/squashfs-root"),
-            (f"pumas-library-electron_{self.version}_amd64.deb", "deb/opt/Pumas Library"),
+            (
+                f"PumasLibrary_{self.version}_Portable_Linux_x86_64.AppImage",
+                "appimage/squashfs-root",
+            ),
+            (f"PumasLibrary_{self.version}_Setup_Linux_x86_64.deb", "deb/opt/Pumas Library"),
         ):
             (output / name).write_text("synthetic artifact, never executed")
             resources = extracted / relative / "resources"
@@ -86,8 +89,8 @@ class VersionPathsTests(unittest.TestCase):
                 json.loads(path.read_text())["packages"][0]["versionInfo"], self.version
             )
         self.assertEqual(len(list(output.glob("*.spdx.json"))), 2)
-        self.assertTrue((output / f"THIRD-PARTY-NOTICES-{self.version}.txt").is_file())
-        provenance = output / f"pumas-library-{self.version}.provenance.jsonl"
+        self.assertTrue((output / f"PumasLibrary_{self.version}_ThirdPartyNotices.txt").is_file())
+        provenance = output / f"PumasLibrary_{self.version}_Provenance.jsonl"
         self.assertTrue(provenance.is_file())
         self.assertTrue(
             all(

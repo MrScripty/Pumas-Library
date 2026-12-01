@@ -263,11 +263,12 @@ refuses to touch a release that is already published. See
 
 | Claim gap | Implementation owner |
 | --- | --- |
-| RPC DTO/error compatibility, hostile inputs, transport authorization, persistence interruption, and model-index lifecycle | [Rust library and RPC plan](plans/current-standards-remediation-2026-09-03/rust-library-and-rpc/plan.md) |
-| Representative renderer workflows, accessibility interaction, decoded outcomes, cache provenance, and default/library-only behavior | [Frontend and UI plan](plans/current-standards-remediation-2026-09-03/frontend-and-ui/plan.md) |
-| Generated decoder projection, host-language load/call, target runtime support, installer contents/startup, SBOM/provenance, and final release artifacts | [Desktop, release, bindings, and Torch plan](plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/plan.md) |
+| Closed request/response contracts for every RPC method, desktop stream ownership, download teardown and crash recovery | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-01, SF-02, SF-11 |
+| Representative renderer workflows (launcher-root matrix and first frame, default/library-only built entries, startup degradation) | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-08, as calm GUI acceptance |
+| Release SBOM/provenance assets and the release-channel contract | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05, SF-06 |
+| Target runtime support for Torch | [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) |
 
-These gaps remain pending until their focused plans record the required
+These gaps remain pending until their owners record the required
 contract, system, user-workflow, required-real, or release-artifact evidence.
 A lower-fidelity row above cannot close them.
 

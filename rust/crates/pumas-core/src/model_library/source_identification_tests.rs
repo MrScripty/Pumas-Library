@@ -378,7 +378,12 @@ async fn identical_local_copies_map_to_their_own_published_paths() {
         .matched_files
         .into_iter()
         .map(|file| {
-            let local = file.local_path.rsplit('/').nth(1).unwrap().to_string();
+            let local = Path::new(&file.local_path)
+                .parent()
+                .and_then(Path::file_name)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
             (local, file.repo_path)
         })
         .collect::<Vec<_>>();

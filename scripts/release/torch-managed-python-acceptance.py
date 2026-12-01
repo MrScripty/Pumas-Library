@@ -2726,6 +2726,9 @@ def collect_evidence(root: Path, output: Path, result: dict, *, install_succeede
     cpu_failure = root / "restart-cpu-operation-failure.json"
     if cpu_failure.is_file():
         shutil.copyfile(cpu_failure, output / cpu_failure.name)
+    native_tests = root / "native-sidecar-tests.txt"
+    if native_tests.is_file():
+        shutil.copyfile(native_tests, output / native_tests.name)
     install_failure = root / "install-failure-tail.txt"
     if install_failure.is_file():
         shutil.copyfile(install_failure, output / install_failure.name)
@@ -3961,6 +3964,38 @@ def exercise_repair(base: str, root: Path, model_id: str) -> dict:
     }
 
 
+def run_native_sidecar_tests(root: Path) -> dict:
+    """Run torch-server/tests_native in the installed runtime and keep its summary."""
+    runtime = root / "torch-versions" / TAG
+    python = (
+        runtime / "venv" / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else runtime / "venv" / "bin" / "python"
+    )
+    tests = Path(__file__).resolve().parents[2] / "torch-server" / "tests_native"
+    require(python.is_file() and tests.is_dir(), "native sidecar test inputs", str(tests))
+    try:
+        completed = run_bounded_subprocess(
+            [str(python), "-I", "-B", "-m", "unittest", "discover", "-s", str(tests), "-v"],
+            cwd=root,
+            env=backend_environment(root),
+            timeout=900,
+        )
+        returncode = completed.returncode
+        tail = completed.stderr
+    except subprocess.CalledProcessError as error:
+        returncode = error.returncode
+        tail = error.stderr or b""
+    tail = tail.decode("utf-8", errors="replace") if isinstance(tail, bytes) else str(tail)
+    (root / "native-sidecar-tests.txt").write_text(tail, encoding="utf-8")
+    summary = re.search(r"Ran (\d+) tests?", tail)
+    return {
+        "returncode": returncode,
+        "ran": int(summary[1]) if summary else None,
+        "result": tail.strip().splitlines()[-1] if tail.strip() else "",
+    }
+
+
 def gpu_probe_evidence(probe: dict) -> dict:
     """What the installed runtime's probe found about the GPU (CUDA or MPS)."""
     capabilities = probe.get("capabilities", {})
@@ -4198,6 +4233,11 @@ def main() -> None:
         help="profile and serving device (gpu is CUDA on Linux/Windows, MPS on macOS)",
     )
     parser.add_argument(
+        "--native-tests",
+        action="store_true",
+        help="also run torch-server/tests_native in the repaired runtime (recorded, not gating)",
+    )
+    parser.add_argument(
         "--host-driver",
         choices=("auto", "missing", "present", "macos"),
         default="auto",
@@ -4270,10 +4310,12 @@ def main() -> None:
             root / "rpc-repair.log",
             lambda base: exercise_repair(base, root, result["embedder"]["model_id"]),
         )
+        native_tests = run_native_sidecar_tests(root) if args.native_tests else None
         acceptance = {
             "success": True,
             "cleanup_safe": True,
             "device": SETTINGS["device"],
+            **({"native_sidecar_tests": native_tests} if native_tests else {}),
             **result,
             "restart": {"same_launcher_root": True, "shutdown": "graceful", **restart},
             "repair": {"same_launcher_root": True, "shutdown": "graceful", **repair},

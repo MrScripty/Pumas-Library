@@ -21,14 +21,14 @@ import urllib.parse
 MAX_DESCRIPTION = 64 * 1024
 MAX_RPC = 1024 * 1024
 MAX_OPERATION = 32 * 1024 * 1024
-DESCRIPTOR_SCHEMA_SHA256 = "d1f6067180e6d2435d1c79149fd9cbf9aa3fbfa0bee3e6735e44a98aaa4dc343"
+DESCRIPTOR_SCHEMA_SHA256 = "2456710dca6ba03a1c32dfb3110f3de8b4d7654bd146592fca032fb7076eb15d"
 
 # Concrete representations from the pinned producer contract, not model or
 # capability names. A pair describes formats to choose, never payload admission.
 INPUT_MODALITIES = {
     "text": {"messages_text", "text", "text_batch"},
     "image": {"png_base64", "jpeg_base64", "messages_image"},
-    "audio": {"pcm_s16le", "pcm_f32le"},
+    "audio": {"pcm_s16le", "pcm_f32le", "audio_file"},
 }
 OUTPUT_MODALITIES = {
     "text": {"text"}, "embeddings": {"embeddings_float32"},

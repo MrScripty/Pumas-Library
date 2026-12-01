@@ -99,6 +99,11 @@
           "const": "messages_multimodal",
           "description": "Messages whose parts include audio.",
           "type": "string"
+        },
+        {
+          "const": "audio_file",
+          "description": "An audio file (`encoding: \"file\"`) Pumas decodes with the host's\nFFmpeg; WAV needs none.",
+          "type": "string"
         }
       ]
     },

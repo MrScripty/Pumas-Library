@@ -60,8 +60,9 @@ class SpeechModel:
 
 def _supported_device(device: Any) -> str:
     kind = getattr(device, "type", str(device).split(":", 1)[0])
-    if kind not in ("cpu", "cuda"):
-        raise SpeechRuntimeUnsupported("Speech models run on CPU or CUDA")
+    # Managed profiles load on CUDA, or on Metal (MPS) on Apple silicon.
+    if kind not in ("cpu", "cuda", "mps"):
+        raise SpeechRuntimeUnsupported("Speech models run on CPU, CUDA or MPS")
     return kind
 
 

@@ -156,8 +156,8 @@ class ArchitectureTests(unittest.TestCase):
         (self.root / "config.json").write_text("{}")
         with self.assertRaisesRegex(ModelLoadRefusal, "model_type"):
             load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
-        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "CPU or CUDA"):
-            load_speech_model(self.root, "mps", SPEECH_RECOGNITION)
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "CPU, CUDA or MPS"):
+            load_speech_model(self.root, "xpu", SPEECH_RECOGNITION)
 
     def test_recognizers_load_from_local_files_without_repository_code(self):
         self.config("whisper")

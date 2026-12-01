@@ -1,19 +1,13 @@
 # Plan: Rerankers and embedders across llama.cpp, ONNX and PyTorch
 
-**Plan status:** `Verifying` (2026-12-01)
+**Plan status:** `Accepted` (2026-12-01)
 
-**Current phase:** final acceptance. The source for M0–M4 is on `main` (PR #127)
-and this plan's branch adds the acceptance fixes. Every claim except the ONNX
-halves of A4 and A5 is satisfied.
+**Current phase:** none. Every claim is satisfied. The source is on `main`
+(#127), and the acceptance fixes are in #184.
 
-**Next slice:** the ONNX evidence for A4 and A5. Once ONNX Runtime can be
-installed through Pumas again (see Blockers), install it and launch
-`onnx-text-live`. Then run the oracle's `pumas` step for the harrier ONNX and
-bge ONNX packages. Compare the results with the committed references
-(`reports/results/ref-harrier.json` and `ref-bge.json`; procedure in the
-[ledger](execution-ledger.md#procedure)). Retire this plan after that.
+**Next slice:** none.
 
-**Acceptance status:** `blocked`. A4 and A5 cannot run their ONNX half.
+**Acceptance status:** `satisfied`
 
 **Execution ledger:** [execution-ledger.md](execution-ledger.md)
 
@@ -54,8 +48,8 @@ whose reference scores are within that 0.5.
 | A1 | A head derived from the headless Qwen3-Reranker-0.6B Q8_0 GGUF, served by Pumas on llama.cpp, scores the oracle pairs like sentence-transformers on the original safetensors, within the tolerance. | `system` | `required-real` | `automated` | `satisfied` | Ledger 2026-12-01: max \|Δ\| 0.255; the only inversions are pairs 0.15 apart. |
 | A2 | A one-token head derived from the same GGUF matches `LogitScore` with no false token, within the tolerance. zerank-2 with a derived head orders its card pair as the card does and reproduces its logits (5.41 and −4.50) within quantization error. | `system` | `required-real` | `automated` | `satisfied` | Ledger 2026-12-01: max \|Δ\| 0.33 with the scaled head (the unscaled head tied relevant documents). zerank-2 card pair: Q8_0 5.23/−4.46, Q4_K_M 4.42/−4.46. |
 | A3 | Prism-0.8B, bge-reranker-v2-m3 and Qwen3-Reranker-0.6B rerank on Torch through Pumas, matching sentence-transformers on the same package within the tolerance. (Replaces "Prism reproduces its card's 0.98/0.01": the card computes that with the 4B model.) | `system` | `required-real` | `automated` | `satisfied` | Ledger 2026-12-01: bge exact, Prism ≤ 0.11, Qwen ≤ 0.28. |
-| A4 | harrier-oss-v1-270m embeds on llama.cpp (GGUF), ONNX and Torch, each with cosine ≥ 0.99 against sentence-transformers on the same inputs. | `system` | `required-real` | `automated` | `blocked` | GGUF min 0.99965 and Torch min 0.99994 (2026-12-01). ONNX is blocked: no ONNX Runtime can be installed. |
-| A5 | bge-reranker-v2-m3 reranks on llama.cpp (GGUF) and ONNX, within the tolerance of the reference. | `system` | `required-real` | `automated` | `blocked` | GGUF max \|Δ\| 0.49, one inverted pair 0.11 apart (2026-12-01). ONNX is blocked as for A4. |
+| A4 | harrier-oss-v1-270m embeds on llama.cpp (GGUF), ONNX and Torch, each with cosine ≥ 0.99 against sentence-transformers on the same inputs. | `system` | `required-real` | `automated` | `satisfied` | GGUF min 0.99965, Torch min 0.99994, ONNX fp16 on CPU 1.0000 (2026-12-01). |
+| A5 | bge-reranker-v2-m3 reranks on llama.cpp (GGUF) and ONNX, within the tolerance of the reference. | `system` | `required-real` | `automated` | `satisfied` | GGUF max \|Δ\| 0.49, ONNX int8 max 0.42. Inversions only between pairs ≤ 0.11 apart (2026-12-01). |
 | A6 | Every rerank and embedding model in the library either serves or reports a specific reason. | `integration` | `representative` | `automated` | `satisfied` | Ledger 2026-12-01: 18 served; every refusal names its cause. The NVFP4 reason is new on this branch. |
 | A7 | Existing v1 requests and results are unchanged. The model operations, gateway, serving, ONNX and conversion tests pass. New fields and variants are additive. | `contract` | `simulated` | `automated` | `satisfied` | Ledger 2026-12-01. |
 | A8 | The LFM3-1.7B, LFM3-Omni-2B, LFM3-VL-2B, d1-2B and d1-Omni-2B GGUFs are in the library with their projectors, downloaded through Pumas. | `integration` | `required-real` | `manual` | `satisfied` | Ledger 2026-12-01. |
@@ -127,23 +121,15 @@ whose reference scores are within that 0.5.
 | M0 Acquisition | Test models and LFM3/d1 GGUFs in the library through Pumas | `Accepted` (A8) |
 | M1 Derived ranking heads | A1, A2 | `Accepted` |
 | M2 Torch sentence-transformers serving | A3, Torch half of A4 | `Accepted` |
-| M3 ONNX pooling and cross-encoder rerank | ONNX halves of A4 and A5 | `Verifying` (blocked) |
+| M3 ONNX pooling and cross-encoder rerank | ONNX halves of A4 and A5 | `Accepted` |
 | M4 llama.cpp embedder pooling, classification, library sweep | GGUF halves of A4 and A5, A6 | `Accepted` |
-
-The remaining M3 evidence writes only to this plan's ledger and reports.
 
 ## Blockers
 
-- **ONNX Runtime cannot be installed.** `microsoft/onnxruntime` returns 404 on
-  GitHub, so `get_available_versions` for `onnx-runtime` fails and no version
-  is installed. A launch of `onnx-text-live` then refuses with "No ONNX Runtime
-  version is installed and active". Another agent is adding a NuGet/PyPI
-  source to the ONNX Runtime version manager. This plan resumes when that
-  lands.
+- `none`. The ONNX Runtime source blocker was cleared by #186.
 
 ## Re-Plan Triggers
 
-- The ONNX check fails beyond the tolerance.
 - The owner rejects the one-token scale.
 
 ## Follow-ups
@@ -158,3 +144,9 @@ These are outside this plan and have no owner yet:
   include (`model.onnx_data`, `model_q4.onnx_data` and others).
 - The Torch audio refusal still says "reinstall or repair it", but no repair
   operation exists (modality and audio owner).
+- The harrier ONNX fp16 graph gives NaN on CUDA, which is a fault in the
+  model's numbers. Serving now refuses that output with the reason. The
+  fp32 graph is missing from the library copy.
+- After this branch ships, derive the zerank-2 heads again, so they use the
+  scaled layout: the existing Q4_K_M head and the headless Q8_0 downloaded
+  2026-12-01.

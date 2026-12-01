@@ -386,3 +386,69 @@ installed. The ONNX evidence from 2026-11-12 was taken before ONNX moved to a
 host process (ADR 0009) and before `e3808864`, so it does not count as
 acceptance. The coordinator assigned a NuGet/PyPI source for ONNX Runtime to
 another agent.
+
+## ONNX acceptance (2026-12-01, after #186)
+
+#186 made ONNX Runtime installable again: Microsoft's PyPI wheels and CUDA
+feeds, with GitHub as a fallback. The installed 0.8.0 GUI owner still has the
+old behaviour, so this check did not use it. It ran this branch's `pumas-rpc`,
+rebased on `main` at `b6b08a5a` (debug build, through `build-slot.sh`), against
+a scratch launcher root. The real library was never opened as an owner. The
+scripts are `stage.sh`, `setup_scratch.py` and `session.sh` in
+[reports/oracle](reports/oracle/).
+
+1. `stage.sh` copied the needed files read-only from the real library into
+   the scratch library:
+   - harrier ONNX: `config.json`, the tokenizer files, and
+     `onnx/model_fp16.onnx` with its `.onnx_data`;
+   - bge ONNX: `config.json`, the tokenizer files and
+     `onnx/model_int8.onnx`.
+2. Then everything went through Pumas RPC:
+   - `import_model_in_place` for both packages.
+   - `resolve_model_declarations` for harrier, from
+     `microsoft/harrier-oss-v1-270m@31de22b6`: last-token pooling and
+     Normalize.
+   - `get_available_versions` listed 42 builds. `install_version
+     v1.32.0+cpu` installed `onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_x86_64.whl`
+     (sha256 `b224d11c…`).
+   - A CPU `onnx_serve` profile pinned to that version was launched. Each
+     model was served, ran the oracle inputs through
+     `/v1/model-operations`, was unserved, and the profile was stopped. The
+     owner then shut down cleanly.
+3. The precisions were chosen per the ONNX agent's finding:
+   - harrier runs on CPU. Its fp16 graph gives NaN on CUDA, and plain
+     `onnxruntime-gpu` 1.32 does the same. The library copy has no fp32
+     `model.onnx` graph.
+   - bge uses its int8 graph, the only usable one in the library copy.
+
+| Claim | Subject | Result |
+| --- | --- | --- |
+| A4 | harrier ONNX fp16, CPU (Pumas, ONNX Runtime 1.32.0) | cosine 1.0000 on all six inputs (≥ 0.99999 to five places), 640 dimensions |
+| A5 | bge ONNX int8, CPU | max \|Δ\| 0.419. Two inversions, pairs ≤ 0.112 apart |
+
+With this, A4 and A5 are satisfied, and so is every claim in the plan.
+
+**Non-finite embeddings (fixed in `e0aec8fb`).** The ONNX agent saw
+harrier's fp16 NaN reach callers as 502 "The ONNX provider could not
+complete the request". The NaN became `null` in the host's JSON, which the
+parent rejected as malformed. The session now refuses non-finite embeddings
+with a Pumas-authored reason that names the input and suggests the CPU or
+another precision. The gateway shows that reason, still as a 502. Unit tests
+cover the check and the gateway projection. A live CUDA rerun was not done;
+it would need the 2 GB CUDA build of ONNX Runtime.
+
+Checks on the rebased branch:
+
+- `cargo test -p pumas-library --lib -- onnx_runtime`: 65 passed.
+- `cargo test -p pumas-rpc --bin pumas-rpc -- openai_gateway_onnx serving_onnx model_operations serving_torch`: 113 passed.
+- `cargo clippy -p pumas-library -p pumas-rpc --all-targets -- -D warnings`: clean.
+
+## Commits
+
+| Commit | Change |
+| --- | --- |
+| #127 (`7ba04b78`) | M0–M4 source: derived heads, Torch and ONNX text serving, declarations, sweep fixes |
+| `1b19079b` | One-token ranking heads scaled by ¼ (ADR 0006 amendment) |
+| `16197f2f` | Torch text refusals name an existing remedy; quantized packages refused with their method |
+| `e0aec8fb` | ONNX non-finite embeddings refused with the reason |
+| `06c60f0c`, `baf34d7f`, `8c88e8b8` | Plan reconciliation, oracle scripts and references |

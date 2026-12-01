@@ -19,8 +19,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
 
+## [0.8.1] - 2026-12-01
+
+See the [release notes](docs/release-notes-0.8.1.md) for downloads. The
+last two fixes below were already in the 0.8.0 downloads, which were built
+after the 0.8.0 notes were written; they are listed here for the first time.
+
+### Added
+
+- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
+  GitHub API (`api.github.com`) when listing or resolving runtime releases,
+  which lifts the anonymous rate limit. Pumas never stores the token, never
+  logs it, and never passes it to runtimes or other child processes. Without
+  it, requests stay anonymous as before. CI passes the job's short-lived
+  `github.token`, so no credential is committed.
+
+### Changed
+
+- Release assets are named with one scheme again, the `PumasLibrary_` scheme
+  of v0.7.0:
+  `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind
+  is `Headless`, `Setup` or `Portable` and the inference build is the
+  unsuffixed default. Release metadata uses the same prefix
+  (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
+  v0.8.0 mixed four styles (`Pumas.Library-*`, `Pumas.Library.*`,
+  `pumas-library-electron_*`, `pumas-rpc-*`), so scripts that download 0.8.0
+  assets by name need the new names from 0.8.1 on.
+
 ### Fixed
 
+- ONNX Runtime can be installed again. Since 2026-11-17 the
+  `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
+  panel failed with "GitHub API returned 404" and ONNX profiles could not
+  launch. Pumas now lists and installs ONNX Runtime from Microsoft's Python
+  wheels first (`onnxruntime` on PyPI; `onnxruntime-gpu` on PyPI and on
+  Microsoft's `onnxruntime-cuda-12` and `onnxruntime-cuda-13` feeds), and from
+  the GitHub releases only when the package indexes cannot list any. Each wheel
+  is verified against the SHA-256 its index publishes, and only its native
+  libraries (the runtime and its execution providers) and license files are
+  kept, in the same layout as before; no Python is needed. A CUDA build
+  installs the `onnxruntime-gpu` wheel whose metadata names its CUDA
+  libraries. When no source can list releases, the error names each source and
+  why it failed. Builds keep their names (`v1.32.0+cpu`), and versions already
+  installed from GitHub archives keep working without a reinstall.
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.
   Payload proof also ignores the brief staging sibling of an atomic

@@ -69,7 +69,8 @@ jobs:
           command -v pyflakes
           tool_dir="$(mktemp -d)"
           trap 'rm -rf "$tool_dir"' EXIT
-          curl --fail --location --retry 3 \
+          # The pinned SHA-256 below checks the bytes; retry any failed fetch.
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
             https://github.com/rhysd/actionlint/releases/download/v1.7.8/actionlint_1.7.8_linux_amd64.tar.gz \
             --output "$tool_dir/actionlint.tar.gz"
           echo "be92c2652ab7b6d08425428797ceabeb16e31a781c07bc388456b4e592f3e36a  $tool_dir/actionlint.tar.gz" | sha256sum --check
@@ -115,7 +116,8 @@ jobs:
           python -m pip install --require-hashes -r scripts/dev/pip-audit-python.lock
           tool_dir="$RUNNER_TEMP/cargo-deny"
           mkdir -p "$tool_dir"
-          curl --fail --location --retry 3 \
+          # The pinned SHA-256 below checks the bytes; retry any failed fetch.
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
             https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz \
             --output "$tool_dir/cargo-deny.tar.gz"
           echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $tool_dir/cargo-deny.tar.gz" | sha256sum --check
@@ -291,6 +293,8 @@ jobs:
         run: python scripts/release/synthetic_onnx_fixture.py --output-dir "${{ runner.temp }}/native-synthetic-fixture"
       - name: Verify untrained model lifecycle on ONNX Runtime installed by the packaged Pumas
         timeout-minutes: 20
+        env:
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/release/verify-packaged-onnx.py "${{ runner.temp }}/inference-candidate/extracted/${{ matrix.binary }}" "${{ runner.temp }}/native-synthetic-fixture" > "${{ runner.temp }}/inference-candidate/native-synthetic-lifecycle.log"
       - name: Verify required inference archive
         run: node scripts/release/check-artifacts.mjs "${{ runner.temp }}/inference-candidate" headless-inference-${{ matrix.check }}
@@ -359,6 +363,7 @@ jobs:
         timeout-minutes: 20
         env:
           EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail

@@ -98,22 +98,28 @@ class MetadataTests(unittest.TestCase):
                     document["packages"][0]["checksums"][0]["checksumValue"],
                     hashlib.sha256(artifact.read_bytes()).hexdigest(),
                 )
-            provenance = json.loads(next(output.glob("*.provenance.jsonl")).read_text())
+            provenance = json.loads(
+                (output / "PumasLibrary_0.8.0-rc.1_Provenance.jsonl").read_text()
+            )
             self.assertEqual({entry["name"] for entry in provenance["subject"]}, names)
             internal = provenance["predicate"]["buildDefinition"]["internalParameters"]
             self.assertTrue(internal["unsigned"])
             self.assertNotIn("runtime_pins_sha256", internal)
             checksums = dict(
                 line.split("  ", 1)[::-1]
-                for line in (output / "checksums-sha256.txt").read_text().splitlines()
+                for line in (output / "PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt")
+                .read_text()
+                .splitlines()
             )
             self.assertEqual(
-                set(checksums), {p.name for p in output.iterdir()} - {"checksums-sha256.txt"}
+                set(checksums),
+                {p.name for p in output.iterdir()}
+                - {"PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt"},
             )
             self.assertEqual(len(checksums), 35)
             for name, sha in checksums.items():
                 self.assertEqual(sha, hashlib.sha256((output / name).read_bytes()).hexdigest())
-            combined = (output / "THIRD-PARTY-NOTICES-0.8.0-rc.1.txt").read_bytes()
+            combined = (output / "PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt").read_bytes()
             self.assertEqual(
                 combined,
                 b"test-only collected attribution fixture"

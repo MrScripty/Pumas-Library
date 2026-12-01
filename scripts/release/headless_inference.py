@@ -84,6 +84,16 @@ RUSTC_VERSION = re.compile(
 )
 
 
+def archive_filename(version, target):
+    """Return the release archive name the plan declares for one target."""
+    return (
+        PLAN["filename"]
+        .replace("{version}", version)
+        .replace("{platform}", target["platform"])
+        .replace("{format}", target["format"])
+    )
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -411,8 +421,7 @@ def assemble(inputs, build_record, contract, schema, output):
         "files": {},
     }
     require(
-        output.name
-        == f"pumas-rpc-inference-{expected['version']}-{target['id']}.{target['format']}",
+        output.name == archive_filename(expected["version"], target),
         "archive filename/target mismatch",
     )
     with tempfile.TemporaryDirectory(prefix="pumas-inference-stage-") as temporary:

@@ -5,11 +5,11 @@
   "version_line": "0.8",
   "rpc_features_required": ["inference-plugins", "s3"],
   "targets": [
-    {"id": "linux-x86_64", "rust_target": "x86_64-unknown-linux-gnu", "host": "linux", "machine": "x86_64", "format": "tar.gz", "binary": "pumas-rpc", "runner": "ubuntu-24.04", "inference_distribution_qualification": "unavailable"},
-    {"id": "windows-x86_64", "rust_target": "x86_64-pc-windows-msvc", "host": "windows", "machine": "x86_64", "format": "zip", "binary": "pumas-rpc.exe", "runner": "windows-2025", "inference_distribution_qualification": "unavailable"},
-    {"id": "macos-arm64", "rust_target": "aarch64-apple-darwin", "host": "darwin", "machine": "arm64", "format": "tar.gz", "binary": "pumas-rpc", "runner": "macos-15", "inference_distribution_qualification": "unavailable"}
+    {"id": "linux-x86_64", "platform": "Linux_x86_64", "rust_target": "x86_64-unknown-linux-gnu", "host": "linux", "machine": "x86_64", "format": "tar.gz", "binary": "pumas-rpc", "runner": "ubuntu-24.04", "inference_distribution_qualification": "unavailable"},
+    {"id": "windows-x86_64", "platform": "Windows_x86_64", "rust_target": "x86_64-pc-windows-msvc", "host": "windows", "machine": "x86_64", "format": "zip", "binary": "pumas-rpc.exe", "runner": "windows-2025", "inference_distribution_qualification": "unavailable"},
+    {"id": "macos-arm64", "platform": "MacOS_arm64", "rust_target": "aarch64-apple-darwin", "host": "darwin", "machine": "arm64", "format": "tar.gz", "binary": "pumas-rpc", "runner": "macos-15", "inference_distribution_qualification": "unavailable"}
   ],
-  "filename": "pumas-rpc-inference-{version}-{target}.{format}",
+  "filename": "PumasLibrary_{version}_Headless_{platform}.{format}",
   "required_acceptance": ["trusted-source-build-record", "no-bundled-runtime", "exact-archive-extraction", "same-native-host-start-stop", "live-schema-build-feature-modality-handshake", "ambient-runtime-paths-removed", "pumas-installed-runtime", "real-explicitly-provided-model-inference", "current-notice-and-dependency-review"],
   "consumer_cohort": ["Lanternwake", "Tuldok", "Pantograph", "Eidetic", "Chrema"],
   "http_consumers": ["Lanternwake", "Tuldok"],

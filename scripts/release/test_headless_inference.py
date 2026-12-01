@@ -102,7 +102,7 @@ def fixture(root, target="linux-x86_64"):
         "LICENSE.txt": license_file,
         "THIRD-PARTY-NOTICES.txt": notices,
     }
-    output = root / f"pumas-rpc-inference-{expected['version']}-{target}.{definition['format']}"
+    output = root / package.archive_filename(expected["version"], definition)
     return inputs, build, contract, schema, output
 
 
@@ -937,6 +937,22 @@ class OwnerContractTests(unittest.TestCase):
                 self.assertEqual(
                     opener.open.call_args.args[0], "http://127.0.0.1:43210/.well-known/pumas"
                 )
+
+
+class ReleasePlanAgreementTests(unittest.TestCase):
+    def test_archive_names_match_the_release_artifact_plan(self):
+        artifact_plan = json.loads(
+            (package.ROOT / "scripts/release/artifact-plan.json").read_text()
+        )
+        declared = {
+            entry["target"].removeprefix("headless-inference-"): entry["filename"]
+            for entry in artifact_plan["artifacts"]
+            if entry.get("variant") == "headless-inference"
+        }
+        self.assertEqual(set(declared), set(package.TARGETS))
+        for target_id, target in package.TARGETS.items():
+            with self.subTest(target=target_id):
+                self.assertEqual(package.archive_filename("{version}", target), declared[target_id])
 
 
 if __name__ == "__main__":

@@ -66,11 +66,11 @@ def verify(directory, variant="full"):
     version = json.loads((ROOT / "electron/package.json").read_text())["version"]
     inference_disabled = variant == "no-inference"
     if inference_disabled:
-        installer = directory / f"Pumas.Library.Setup.no-inference.{version}.exe"
-        portable = directory / f"Pumas.Library.no-inference.{version}.exe"
+        installer = directory / f"PumasLibrary_{version}_Setup_Windows_x86_64_NoInference.exe"
+        portable = directory / f"PumasLibrary_{version}_Portable_Windows_x86_64_NoInference.exe"
     else:
-        installer = directory / f"Pumas.Library.Setup.{version}.exe"
-        portable = directory / f"Pumas.Library.{version}.exe"
+        installer = directory / f"PumasLibrary_{version}_Setup_Windows_x86_64.exe"
+        portable = directory / f"PumasLibrary_{version}_Portable_Windows_x86_64.exe"
     with tempfile.TemporaryDirectory(prefix="pumas-windows-smoke-") as temporary:
         root = Path(temporary)
         installed = root / "installed"

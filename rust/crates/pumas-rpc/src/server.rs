@@ -341,6 +341,12 @@ pub(crate) async fn start_server_with_startup(
         custody,
         stop,
     } = startup;
+    // No runtime this process launched can be writing yet, so unpublished
+    // generation outputs from an earlier run are disposable.
+    #[cfg(feature = "inference-plugins")]
+    crate::artifacts::ArtifactStore::for_launcher_data(&api.launcher_data_dir())
+        .remove_unpublished()
+        .await;
     #[cfg(feature = "inference-plugins")]
     let gateway_http_client = build_gateway_http_client()?;
     #[cfg(feature = "inference-plugins")]
@@ -478,7 +484,13 @@ pub(crate) async fn start_server_with_startup(
         .route("/v1/completions", post(handle_openai_proxy))
         .route("/v1/embeddings", post(handle_openai_proxy))
         .route("/v1/rerank", post(handle_openai_proxy))
-        .route("/v1/images/generations", post(handle_openai_proxy));
+        .route("/v1/images/generations", post(handle_openai_proxy))
+        .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))
+        .route(
+            "/v1/artifacts/{id}",
+            get(crate::handlers::handle_get_artifact)
+                .delete(crate::handlers::handle_delete_artifact),
+        );
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app

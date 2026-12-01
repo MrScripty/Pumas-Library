@@ -3,6 +3,8 @@
 //! This binary provides a JSON-RPC 2.0 server that wraps the pumas-core library
 //! for communication with the Electron main process.
 
+#[cfg(feature = "inference-plugins")]
+mod artifacts;
 mod catalog_projection;
 mod contract;
 mod discovery;

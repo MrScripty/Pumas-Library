@@ -2916,6 +2916,7 @@ dependencies = [
  "crc32fast",
  "dirs",
  "futures",
+ "hex",
  "hyper",
  "hyper-util",
  "image",
@@ -2928,6 +2929,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tower",
@@ -2937,6 +2939,7 @@ dependencies = [
  "turbojpeg",
  "turbojpeg-sys",
  "url",
+ "uuid",
 ]
 
 [[package]]

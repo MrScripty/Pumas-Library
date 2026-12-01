@@ -303,6 +303,7 @@ pub(super) async fn dispatch_mesh(
         image,
         endpoint: endpoint.as_str().to_owned(),
         pid: owned.pid,
+        process_generation: owned.generation,
         store,
         artifact_id,
         staging,
@@ -397,6 +398,35 @@ async fn finite(
     }
 }
 
+/// How a generation ended, for the restart decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Completed,
+    CallerLeft,
+    Shutdown,
+    Failed,
+}
+
+/// Why the server must restart once a generation ended, if it must. A caller
+/// that left leaves the server computing, so it always restarts. Any other
+/// generation that reached the server, published or failed, can have grown
+/// its memory, so `memory` decides; a process that already stopped and a
+/// shutdown restart nothing.
+fn restart_reason(
+    ended: Ended,
+    runtime_stopped: bool,
+    memory: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match ended {
+        Ended::Shutdown => None,
+        Ended::CallerLeft => {
+            Some("the caller left and trellis.cpp cannot cancel a generation".to_string())
+        }
+        Ended::Completed | Ended::Failed if runtime_stopped => None,
+        Ended::Completed | Ended::Failed => memory(),
+    }
+}
+
 struct Generation {
     state: Arc<AppState>,
     served: ServedModelStatus,
@@ -405,6 +435,9 @@ struct Generation {
     image: Vec<u8>,
     endpoint: String,
     pid: Option<u32>,
+    /// The launch generation of the process the generation runs on; a
+    /// restart applies to that process only.
+    process_generation: u64,
     store: ArtifactStore,
     artifact_id: String,
     staging: PathBuf,
@@ -435,7 +468,7 @@ impl Generation {
             Ok(facts) => self.publish(facts).await,
             Err(failure) => Err(failure),
         };
-        let restart_reason = match published {
+        let ended = match published {
             Ok(result) => {
                 // A caller that left while the mesh was being published never
                 // learns its id, so the artifact is removed instead.
@@ -452,11 +485,11 @@ impl Generation {
                         let _ = self.store.delete(&artifact.id).await;
                     }
                 }
-                self.memory_restart_reason()
+                Ended::Completed
             }
             Err(Failure::CallerLeft) => {
                 self.store.discard(&self.artifact_id).await;
-                Some("the caller left and trellis.cpp cannot cancel a generation".to_string())
+                Ended::CallerLeft
             }
             Err(Failure::Shutdown) => {
                 self.store.discard(&self.artifact_id).await;
@@ -464,7 +497,7 @@ impl Generation {
                     request_id,
                     error: OperationError::new(ErrorCode::TransportLost.into(), true),
                 });
-                None
+                Ended::Shutdown
             }
             Err(Failure::Report(rejection, admitted)) => {
                 self.store.discard(&self.artifact_id).await;
@@ -472,21 +505,30 @@ impl Generation {
                     request_id,
                     error: OperationError::new(rejection, admitted),
                 });
-                None
+                Ended::Failed
             }
         };
-        if let Some(reason) = restart_reason {
+        let runtime_stopped = *self.stopped.borrow();
+        if let Some(reason) =
+            restart_reason(ended, runtime_stopped, || self.memory_restart_reason())
+        {
             tracing::info!(
                 model_id = %self.served.model_id,
                 reason = reason.as_str(),
                 "restarting trellis.cpp"
             );
-            if let Err(error) = serving_trellis::restart(&self.state, &self.served).await {
-                tracing::warn!(
+            match serving_trellis::restart(&self.state, &self.served, self.process_generation).await
+            {
+                Ok(serving_trellis::Restart::Restarted) => {}
+                Ok(serving_trellis::Restart::Superseded) => tracing::info!(
+                    model_id = %self.served.model_id,
+                    "trellis.cpp was stopped or replaced before its restart; not restarted"
+                ),
+                Err(error) => tracing::warn!(
                     model_id = %self.served.model_id,
                     error = error.as_str(),
                     "trellis.cpp did not restart; serve the model again"
-                );
+                ),
             }
         }
         drop(admission);
@@ -822,6 +864,29 @@ mod tests {
                 .code,
             ErrorCode::UnsupportedModality
         );
+    }
+
+    #[test]
+    fn failed_generations_restart_for_memory_unless_the_process_stopped() {
+        let above = || Some("above the limit".to_string());
+        assert_eq!(
+            restart_reason(Ended::Failed, false, above).as_deref(),
+            Some("above the limit")
+        );
+        assert_eq!(
+            restart_reason(Ended::Completed, false, above).as_deref(),
+            Some("above the limit")
+        );
+        assert_eq!(restart_reason(Ended::Failed, false, || None), None);
+        // A stopped process and a shutdown never restart; memory is not read.
+        for ended in [Ended::Failed, Ended::Completed] {
+            assert_eq!(restart_reason(ended, true, || unreachable!()), None);
+        }
+        assert_eq!(
+            restart_reason(Ended::Shutdown, false, || unreachable!()),
+            None
+        );
+        assert!(restart_reason(Ended::CallerLeft, false, || unreachable!()).is_some());
     }
 
     #[test]

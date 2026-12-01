@@ -448,12 +448,19 @@ cancel interface, so:
   otherwise finish the cancelled work. Nothing is published. While it
   restarts, the model is briefly not listed in `/v1/served-models`, and
   requests are refused.
-- **Memory restart.** After each generation Pumas reads the process's
-  resident memory and restarts it when it is above
+- **Memory restart.** After each generation, completed or failed, Pumas
+  reads the process's resident memory and restarts it when it is above
   `PUMAS_TRELLIS_MAX_RSS_BYTES` (a positive whole number of bytes; unset, half
   of the host's physical memory; an invalid value is refused with its reason
   in the log and no limit runs). The runtime's memory was observed to grow
   between identical requests.
+- **A restart never undoes a user's stop.** A restart applies only to the
+  process the generation ran on. If that process was already stopped or
+  replaced (by `stop_runtime_profile`, `unserve_model`, `serve_model` or
+  `launch_runtime_profile`, or by exiting), nothing is restarted. Those calls
+  are ordered with a restart of the same profile: one that arrives while a
+  restart runs waits for it and then applies, so a stop issued during a
+  restart stops the restarted process.
 
 trellis.cpp is a version-managed runtime (`trellis-cpp`): the listing offers
 every build of every current release as `<tag>+cuda` (CUDA 13, compute

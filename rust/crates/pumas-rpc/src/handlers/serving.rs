@@ -69,6 +69,12 @@ pub async fn validate_model_serving_config(
 
 pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: ServeModelParams = parse_params("serve_model", params)?;
+    // Ordered with an automatic trellis.cpp restart of the same profile; the
+    // restart itself serves through `serve_validated` while holding it.
+    let _lifecycle = state
+        .trellis_runtimes
+        .lifecycle(&command.request.config.profile_id)
+        .await;
     serve_validated(state, command.request).await
 }
 
@@ -166,14 +172,39 @@ mod operation_tests;
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
-    let served = state
-        .api
-        .find_served_model(
+    let find = || {
+        state.api.find_served_model(
             &command.request.model_id,
             command.request.provider,
             command.request.profile_id.as_ref(),
         )
-        .await?;
+    };
+    // Ordered with an automatic trellis.cpp restart of the profile, so an
+    // unserve is not undone by a restart that serves the model again. While a
+    // restart runs the model has no served row, so an unserve that names no
+    // profile learns the restart's profile from the restart record.
+    let mut lifecycle = match &command.request.profile_id {
+        Some(profile_id) => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+        None => None,
+    };
+    let restarts_before = state
+        .trellis_runtimes
+        .restarts_of(&command.request.model_id);
+    let mut served = find().await?;
+    if lifecycle.is_none() {
+        let restarts_after = state
+            .trellis_runtimes
+            .restarts_of(&command.request.model_id);
+        let profile_id = served
+            .as_ref()
+            .map(|served| served.profile_id.clone())
+            .or_else(|| restarts_after.restarted_since(&restarts_before).cloned());
+        if let Some(profile_id) = profile_id {
+            lifecycle = Some(state.trellis_runtimes.lifecycle(&profile_id).await);
+            served = find().await?;
+        }
+    }
+    let _lifecycle = lifecycle;
     let Some(served_status) = served else {
         return Ok(serde_json::to_value(UnserveModelResponse {
             success: true,

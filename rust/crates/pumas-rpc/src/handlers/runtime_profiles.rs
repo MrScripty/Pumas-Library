@@ -184,6 +184,8 @@ pub async fn launch_runtime_profile(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let command: LaunchRuntimeProfileParams = parse_params("launch_runtime_profile", params)?;
+    // Ordered with an automatic trellis.cpp restart of the same profile.
+    let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
     let snapshot = state.api.get_runtime_profiles_snapshot().await?;
     let Some(profile) = snapshot
         .snapshot
@@ -402,6 +404,9 @@ pub async fn stop_runtime_profile(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let command: StopRuntimeProfileParams = parse_params("stop_runtime_profile", params)?;
+    // A stop that lands while a trellis.cpp restart runs waits for it and then
+    // stops the restarted process, instead of being undone by the restart.
+    let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
     let stopped = state.api.stop_runtime_profile(command.profile_id).await?;
     Ok(serde_json::json!({ "success": stopped }))
 }

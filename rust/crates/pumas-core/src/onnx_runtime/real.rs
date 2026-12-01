@@ -310,6 +310,7 @@ impl OnnxRuntimeSession {
                 }
             }
         })?;
+        require_finite_embeddings(&embeddings)?;
         let data = embeddings
             .into_iter()
             .enumerate()
@@ -395,6 +396,24 @@ impl OnnxRuntimeSession {
         self.input_names
             .iter()
             .any(|input_name| input_name.as_str() == name)
+    }
+}
+
+/// Refuse embeddings holding NaN or infinity, with the reason. Without this a
+/// non-finite value reached JSON as `null` and the caller saw only a generic
+/// provider failure. An fp16 graph whose activations overflow on one device
+/// (harrier-oss-v1-270m's fp16 export on CUDA) produces them.
+fn require_finite_embeddings(embeddings: &[Vec<f32>]) -> Result<(), OnnxRuntimeError> {
+    match embeddings
+        .iter()
+        .position(|embedding| embedding.iter().any(|value| !value.is_finite()))
+    {
+        None => Ok(()),
+        Some(index) => Err(OnnxRuntimeError::invalid_output(format!(
+            "the model produced a non-finite embedding (NaN or infinity) for input {index}; \
+             its numerics do not hold on this device and precision, so try the CPU or \
+             another precision of the model"
+        ))),
     }
 }
 
@@ -486,5 +505,16 @@ mod activation_tests {
         assert!((activated[0] - 0.5).abs() < 1e-6);
         assert!((activated[1] - 0.880_797).abs() < 1e-5);
         assert!((activated[2] - 0.119_203).abs() < 1e-5);
+    }
+
+    #[test]
+    fn non_finite_embeddings_are_refused_naming_the_input() {
+        assert!(require_finite_embeddings(&[vec![0.1, -0.2], vec![0.3, 0.4]]).is_ok());
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let error = require_finite_embeddings(&[vec![0.1, 0.2], vec![0.3, bad]]).unwrap_err();
+            assert!(error.is_invalid_output());
+            assert!(error.message.contains("non-finite embedding"));
+            assert!(error.message.contains("input 1"));
+        }
     }
 }

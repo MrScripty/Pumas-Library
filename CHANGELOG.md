@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   install lacks, such as the NVFP4 `compressed-tensors` packages, is now
   refused with the method and format it declares. It used to fail with
   "Torch runtime failed to load model; inspect its log".
+- An ONNX embedder whose output holds NaN or infinity now fails with that
+  reason, naming the input and suggesting the CPU or another precision. Such
+  output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
+  It used to surface as "The ONNX provider could not complete the request".
 
 ## [0.8.1] - 2026-12-01
 

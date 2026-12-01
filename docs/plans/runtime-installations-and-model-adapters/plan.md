@@ -10,6 +10,24 @@
 
 **Status review (2026-11-04, v0.8.0):** Still `Planned`; no R1–R5 source exists (no installation identity or adapter registry in `pumas-app-manager` or `pumas-core`). The Torch installer still does not consume the acquisition owner, so Q2/AQ-PACKAGES, the prerequisite for R2, has not started. The v0.8.0 "adapter" badge from model categories is a LoRA/adapter-package classification, not this plan's registered model adapter.
 
+**Status review (2026-12-01, `main` at `b5f31c5c`):** Still `Planned`. R1 stays gated
+on AQ-HTTP, which the [gate record](../artifact-acquisition/reports/dependency-gates.md)
+still lists as not ready. This plan is not in the [0.9.0 scope](../release-0.9.0/plan.md).
+There is still no R1–R5 source: no installation identity and no adapter registry. Two
+statements in the previous review are now out of date. Both changes shipped in 0.8.0:
+
+- Torch installs now consume the shared acquisition owner. Wheels download through it as
+  consumer `runtime.torch` and install `--no-index --require-hashes` from the verified local
+  files (`0f579224`). AQ-PACKAGES is still not accepted.
+- ONNX Runtime is now a downloaded, version-managed runtime. It reuses the llama.cpp
+  native-archive path through the `NativeRuntime` description
+  (`pumas-app-manager/src/version_manager/installer.rs`, `faa8d0e8`;
+  [ADR 0009](../../adr/0009-onnx-runtime-downloaded-runtime.md)).
+
+Before R1 starts, re-check its write set and its "shared installation identity" design
+against these paths. They may already cover part of R1, or constrain it. Re-checking is a
+re-plan trigger, not a reason to start work.
+
 The 2026-10-05 ONNX build correction (Cargo never downloads ONNX Runtime; the SDK is
 loaded dynamically from an explicit path) is independent of this plan and is owned by
 [Development](../../DEVELOPMENT.md) and [ADR 0001](../../adr/0001-onnx-runtime-provider-model.md).

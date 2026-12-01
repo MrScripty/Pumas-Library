@@ -317,16 +317,12 @@ pub fn validate_image_to_text_request(request: &OperationRequest) -> Result<(), 
         )),
     }
 }
-/// Shape checks for artifact generation before any adapter sees it: the
-/// options belong to the capability, sizes are positive, and the prompt has
-/// the parts the capability needs. Image bytes are decoded by the adapter's
-/// projection; the adapter's declared bounds are checked at admission.
+/// Option checks for artifact generation before any adapter sees it: the
+/// options belong to the capability and sizes are positive. Which input
+/// modalities a request may carry is the served model's declaration, checked
+/// at resolution (ADR 0005); how many of each the adapter takes is checked by
+/// the adapter at admission.
 pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rejection> {
-    let parts: Vec<&ContentPart> = match &request.input {
-        OperationInput::Prompt { parts } => parts.iter().collect(),
-        _ => Vec::new(),
-    };
-    let count = |modality: Modality| parts.iter().filter(|p| p.modality() == modality).count();
     match (request.capability, &request.options) {
         (
             Capability::VideoGeneration,
@@ -350,34 +346,9 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                     "video_generation guidance must be a finite number of at least 0",
                 ));
             }
-            match &request.input {
-                OperationInput::Text { .. } => Ok(()),
-                OperationInput::Prompt { .. }
-                    if count(Modality::Text) >= 1
-                        && count(Modality::Image) <= 1
-                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
-                {
-                    Ok(())
-                }
-                _ => Err(Rejection::invalid(
-                    "video_generation takes text, or a prompt of text parts and at most one image part",
-                )),
-            }
+            Ok(())
         }
-        (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => {
-            match &request.input {
-                OperationInput::Image { .. } | OperationInput::Text { .. } => Ok(()),
-                OperationInput::Prompt { .. }
-                    if count(Modality::Image) <= 1
-                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
-                {
-                    Ok(())
-                }
-                _ => Err(Rejection::invalid(
-                    "mesh_generation takes an image, text, or a prompt of text parts and at most one image part",
-                )),
-            }
-        }
+        (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => Ok(()),
         (capability, _) => Err(Rejection::invalid(format!(
             "{} options must be of kind \"{}\"",
             serde_json::to_value(capability)

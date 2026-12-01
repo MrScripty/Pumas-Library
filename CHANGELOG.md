@@ -25,7 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   prompt, and a conditioning image when the installed diffusers has an
   image-to-video pipeline for the package. It reports the pipeline's size and
   frame rules as bounds, accepts optional `steps` and `guidance`, can stream
-  per-step progress, and returns the clip as a generated artifact. Packages
+  per-step progress, and returns the clip as a generated artifact. Generation inputs
+  follow what each model declares: text, an image, or both; a part the model
+  does not declare is refused, naming what it accepts. Packages
   that declare their quantization (SDNQ, bitsandbytes, torchao and others)
   load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
   is encoded with the host's FFmpeg. Generated artifacts are listed,

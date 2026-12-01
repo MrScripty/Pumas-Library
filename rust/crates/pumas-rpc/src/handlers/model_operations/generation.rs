@@ -59,12 +59,21 @@ fn prepare(
     };
     let (prompt, image) = match &request.input {
         OperationInput::Text { text } => (text.clone(), None),
+        OperationInput::Image {
+            encoding,
+            data_base64,
+        } => (String::new(), Some((*encoding, data_base64.clone()))),
         OperationInput::Prompt { parts } => {
             let mut texts = Vec::new();
             let mut image = None;
             for part in parts {
                 match part {
                     ContentPart::Text { text } => texts.push(text.as_str()),
+                    ContentPart::Image { .. } if image.is_some() => {
+                        return Err(Rejection::invalid(
+                            "this video pipeline takes one conditioning image",
+                        ))
+                    }
                     ContentPart::Image {
                         encoding,
                         data_base64,
@@ -85,9 +94,10 @@ fn prepare(
             ))
         }
     };
+    // A diffusers video pipeline's call requires its text prompt.
     if prompt.trim().is_empty() || prompt.chars().count() > MAX_PROMPT_CHARACTERS {
         return Err(Rejection::invalid(format!(
-            "the prompt must be 1-{MAX_PROMPT_CHARACTERS} characters"
+            "this video pipeline needs a text prompt of 1-{MAX_PROMPT_CHARACTERS} characters"
         )));
     }
     if image.is_some() && !facts.accepts_image {

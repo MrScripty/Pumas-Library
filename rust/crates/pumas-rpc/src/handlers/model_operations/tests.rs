@@ -1594,12 +1594,12 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
         ),
         Capability::VideoGeneration => (
             SemanticTask::TextToVideo,
-            vec![InputFormat::Text, InputFormat::Prompt],
+            super::generation_input_formats(),
             vec![OutputFormat::VideoArtifact],
         ),
         Capability::MeshGeneration => (
             SemanticTask::ImageTo3d,
-            vec![InputFormat::PngBase64, InputFormat::JpegBase64],
+            super::generation_input_formats(),
             vec![OutputFormat::MeshArtifact],
         ),
     };

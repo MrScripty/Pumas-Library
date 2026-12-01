@@ -134,8 +134,12 @@ tracks in generated video.
 - **D3, durable generation jobs.** 0.9.0 streams progress over the request and
   cancels on disconnect. Detached jobs that survive the GUI closing are
   deferred.
-- **D4, text-to-3D.** It is a two-operation composition by the caller
-  (`image_generation` then `mesh_generation`), not a Pumas pipeline.
+- **D4, generation inputs: decided** (owner, 2026-12-01): text-to-3D and
+  image-to-3D (and text- or image-to-video) are input modalities each model
+  declares, not separate capabilities or a client-side chain. Generation
+  capabilities accept text, image or a prompt, narrowed by the declaration;
+  undeclared parts are refused naming the declared set. Superseded: the
+  caller-composition proposal.
 - **D5, output encoding.** The sidecar encodes clips with the host's
   `ffmpeg` (the same host tool llama.cpp needs for video input): H.264 MP4
   when the host build has libx264, VP9 WebM otherwise; the result's

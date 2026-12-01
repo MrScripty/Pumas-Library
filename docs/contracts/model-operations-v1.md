@@ -354,6 +354,13 @@ does not install it.
 
 `prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
 text and media parts, for example text and a conditioning image.
+`video_generation` and `mesh_generation` accept `text`, `image` or `prompt`
+input; which modalities a request may carry is the descriptor's
+`input_modalities`, as the serving model declares them. A part in another
+modality is refused with `unsupported_modality` naming that set; how many
+parts of each kind an adapter takes is checked at admission with the reason
+(a diffusers video pipeline needs a text prompt and takes at most one
+conditioning image; trellis.cpp takes exactly one image).
 `video_generation` and `mesh_generation` return their output as an artifact
 in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,

@@ -961,14 +961,14 @@ async fn describe(
                 // Generation adapters declare their own bounds when loaded.
                 Capability::VideoGeneration => (
                     SemanticTask::TextToVideo,
-                    vec![InputFormat::Text, InputFormat::Prompt],
+                    generation_input_formats(),
                     vec![OutputFormat::VideoArtifact],
                     None,
                     video_generation_bounds(video_facts.as_ref()),
                 ),
                 Capability::MeshGeneration => (
                     SemanticTask::ImageTo3d,
-                    vec![InputFormat::PngBase64, InputFormat::JpegBase64],
+                    generation_input_formats(),
                     vec![OutputFormat::MeshArtifact],
                     None,
                     if served.provider == RuntimeProviderId::TrellisCpp {
@@ -1314,6 +1314,18 @@ fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
         offset: None,
     }
 }
+/// The input formats artifact generation accepts. Which modalities a request
+/// may carry is the served model's declaration (`input_modalities`), so a
+/// text-to-3D or image-to-video model needs no new capability.
+fn generation_input_formats() -> Vec<InputFormat> {
+    vec![
+        InputFormat::Text,
+        InputFormat::PngBase64,
+        InputFormat::JpegBase64,
+        InputFormat::Prompt,
+    ]
+}
+
 /// Bounds a loaded video pipeline declares: sizes in its dimension multiple,
 /// frame counts of `1 + k * frame_multiple`, and the prompt bound the
 /// adapter enforces. `steps` and `guidance` have no model limit Pumas could

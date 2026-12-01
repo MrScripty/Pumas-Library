@@ -218,9 +218,9 @@ allowlist environment and isolated home/config/cache/registry/current directory
 (no ambient ORT, loader, Pumas, Python or proxy overrides), and drives its
 JSON-RPC/HTTP API: `get_available_versions` for app `onnx-runtime`, then
 `install_version` of the newest stable `+cpu` release with
-`get_installation_progress` polled to completion (this downloads from
-`microsoft/onnxruntime`, so it needs network access and is CI only, never a unit
-test). It pins a managed CPU `onnx_serve` profile to that version through
+`get_installation_progress` polled to completion (this downloads the release
+from its package index, or from `microsoft/onnxruntime` when the indexes cannot
+list it, so it needs network access and is CI only, never a unit test). It pins a managed CPU `onnx_serve` profile to that version through
 `runtime_version`, launches it, and imports, serves, embeds and unloads the
 fixture. The version is resolved at run time; the receipt records which one was
 verified. Windows retains the actual OS directory needed for system DLLs and uses

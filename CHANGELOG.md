@@ -18,6 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- ONNX Runtime can be installed again. Since 2026-11-17 the
+  `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
+  panel failed with "GitHub API returned 404" and ONNX profiles could not
+  launch. Pumas now lists and installs ONNX Runtime from Microsoft's Python
+  wheels first (`onnxruntime` on PyPI; `onnxruntime-gpu` on PyPI and on
+  Microsoft's `onnxruntime-cuda-12` and `onnxruntime-cuda-13` feeds), and from
+  the GitHub releases only when the package indexes cannot list any. Each wheel
+  is verified against the SHA-256 its index publishes, and only its native
+  libraries (the runtime and its execution providers) and license files are
+  kept, in the same layout as before; no Python is needed. A CUDA build
+  installs the `onnxruntime-gpu` wheel whose metadata names its CUDA
+  libraries. When no source can list releases, the error names each source and
+  why it failed. Builds keep their names (`v1.32.0+cpu`), and versions already
+  installed from GitHub archives keep working without a reinstall.
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.
   Payload proof also ignores the brief staging sibling of an atomic

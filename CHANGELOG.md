@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   follows it only when the model's pinned commit, or its weight digests,
   are confirmed in the new repository, and it never changes the recorded
   `repo_id`.
+- A copied import, and the metadata written while a download's auxiliary
+  files are stored, now set `requires_custom_code` and `custom_code_sources`
+  from the stored `config.json` `auto_map` instead of recording `false`.
 
 ## [0.8.0] - 2026-11-13
 

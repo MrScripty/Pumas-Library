@@ -823,6 +823,25 @@ impl ModelImporter {
         metadata.model_type_resolution_source = Some("download-preflight".to_string());
         metadata.model_type_resolution_confidence =
             Some(if model_type == "unknown" { 0.0 } else { 0.65 });
+        // The auxiliary files, config.json among them, are already stored:
+        // record the code its auto_map names now instead of a false flag.
+        let scan_dir = model_dir.to_path_buf();
+        match self
+            .library
+            .run_import_blocking("scan stored companion code", move || {
+                super::companion_files::scan_companions(&scan_dir)
+            })
+            .await?
+        {
+            Ok(inventory) => {
+                super::companion_files::CompanionRecord::custom_code(inventory)
+                    .apply(&mut metadata);
+            }
+            Err(error) => tracing::warn!(
+                "Could not read the code named by {}: {error}",
+                model_dir.join("config.json").display()
+            ),
+        }
         metadata.requires_custom_code.get_or_insert(false);
         metadata.metadata_needs_review = Some(true);
         metadata.review_status = Some("pending".to_string());
@@ -3531,6 +3550,51 @@ mod tests {
             .as_deref()
             .is_some_and(|id| id.contains("__q4_k_m")));
         assert_eq!(metadata.upstream_revision.as_deref(), Some("main"));
+    }
+
+    #[tokio::test]
+    async fn download_metadata_stub_records_the_code_a_stored_config_auto_map_names() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("llm", "acme", "coder");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(
+            model_dir.join("config.json"),
+            br#"{"auto_map":{"AutoModelForCausalLM":"modeling_acme.AcmeForCausalLM"}}"#,
+        )
+        .unwrap();
+        let info = AuxFilesCompleteInfo {
+            download_id: "dl-acme-coder".to_string(),
+            dest_dir: model_dir.clone(),
+            filenames: vec!["model.safetensors".to_string(), "config.json".to_string()],
+            download_request: crate::model_library::DownloadRequest {
+                repo_id: "acme/coder".to_string(),
+                family: "acme".to_string(),
+                official_name: "Coder".to_string(),
+                model_type: Some("llm".to_string()),
+                quant: None,
+                filename: None,
+                filenames: None,
+                pipeline_tag: Some("text-generation".to_string()),
+                bundle_format: None,
+                pipeline_class: None,
+                release_date: None,
+                download_url: None,
+                model_card_json: None,
+                license_status: None,
+            },
+            total_bytes: Some(1024),
+            huggingface_evidence: None,
+        };
+
+        importer.upsert_download_metadata_stub(&info).await.unwrap();
+
+        let metadata = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(metadata.requires_custom_code, Some(true));
+        assert_eq!(
+            metadata.custom_code_sources.as_deref(),
+            Some(&["modeling_acme.py".to_string()][..])
+        );
     }
 
     #[tokio::test]

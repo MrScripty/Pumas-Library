@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
+  or too old is refused before anything downloads, with the reason (the CUDA
+  version the build needs and what the driver supports) and NVIDIA's driver
+  download page. The driver belongs to the operating system: Pumas names it
+  and links it, and never installs it. The refusal is a new `host_driver`
+  reason with a `hostDriver` object on the `preview_torch_runtime` result.
+  On macOS a CUDA build is refused with its reason instead of a generic
+  "invalid selection" error.
+- The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
+  `mps_tensor` capability, with a reason when it is unavailable.
+
 ### Fixed
+
+- A managed Torch profile set to the GPU loads models on Metal (MPS) on
+  macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
+- The Torch launch configuration names the venv's Python at its native place
+  (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
+  persistent sidecar owner no longer has to correct it per platform.
+- A Torch runtime whose installed files changed now says so when it refuses
+  to start or serve, and names the repair: remove the version and install it
+  again.
 
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.

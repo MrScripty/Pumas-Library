@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Exercise a native CPU Torch install through a real, isolated pumas-rpc binary.
+"""Exercise a native Torch install through a real, isolated pumas-rpc binary.
 
-Usage: torch-managed-python-acceptance.py /path/to/pumas-rpc
-This downloads a managed Python and Torch wheels into a disposable launcher root.
+Usage: torch-managed-python-acceptance.py /path/to/pumas-rpc [--build cu130 --device gpu]
+This downloads a managed Python, Torch wheels and a small embedder into a
+disposable launcher root, through three backend sessions on that root:
+
+1. a CUDA selection gets the host-driver answer this host owes (a refusal
+   with the driver's download page and no install attempt where no driver
+   exists); then install from scratch, probe, trial, download the embedder
+   through Pumas and serve it through the Torch sidecar;
+2. restart: the persisted install, profile and interpreter serve again;
+3. repair: a damaged install refuses to start with its repair, and removing
+   and reinstalling it restores serving.
 """
 
 import argparse
@@ -27,6 +36,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import unquote, urlsplit
+import urllib.error
 import urllib.request
 import unittest
 from unittest.mock import patch
@@ -55,6 +65,9 @@ DOWNLOAD_DEADLINE_SECONDS = 300
 RELEASE_OPTIONS_RPC_TIMEOUT_SECONDS = 900
 VERSION_PREFLIGHT_MAX_ATTEMPTS = 3
 VERSION_PREFLIGHT_BUDGET_SECONDS = 1800
+# The selected build and device. CPU on every hosted runner; a local GPU run
+# passes an explicit CUDA build and the GPU device (see --build/--device).
+SETTINGS = {"build": "cpu", "device": "cpu", "host_driver": "auto"}
 
 
 class HTTPSOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -2705,6 +2718,7 @@ def collect_evidence(root: Path, output: Path, result: dict, *, install_succeede
     for source_name, evidence_name in (
         ("rpc.log", "initial-backend-session.txt"),
         ("rpc-restart.log", "restart-backend-session.txt"),
+        ("rpc-repair.log", "repair-backend-session.txt"),
     ):
         log = root / source_name
         if log.is_file():
@@ -3359,14 +3373,14 @@ def request_install_selection(base: str, *, rpc_call=None) -> dict:
     preview_result = rpc_call(
         base,
         "preview_torch_runtime",
-        {"tag": TAG, "build": "cpu", "python": "auto", "adapter": "none"},
+        {"tag": TAG, "build": SETTINGS["build"], "python": "auto", "adapter": "none"},
         timeout=900,
     )
     require(preview_result.get("status") == "ready", "Torch selection", preview_result)
     preview = preview_result["preview"]
     require(
         preview.get("tag") == TAG
-        and preview.get("build") == "cpu"
+        and preview.get("build") == SETTINGS["build"]
         and preview.get("adapter") == "none"
         and preview.get("python") == "auto"
         and preview.get("qualification") == "unverified"
@@ -3409,7 +3423,7 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
     artifacts = resolution.get("artifacts")
     require(
         resolution.get("release") == TAG.removeprefix("v")
-        and resolution.get("build") == "cpu"
+        and resolution.get("build") == SETTINGS["build"]
         and general_install_resolution(resolution)
         and resolution.get("python") == python.removeprefix("python")
         and isinstance(artifacts, list)
@@ -3461,6 +3475,13 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "installed sidecar dependencies",
         probe,
     )
+    if SETTINGS["device"] == "gpu" and sys.platform != "darwin":
+        require(
+            capabilities.get("cuda_tensor", {}).get("status") == "passed",
+            "installed Torch CUDA tensor probe",
+            probe,
+        )
+    state["gpu_probe"] = gpu_probe_evidence(probe)
 
     selected = rpc(base, "switch_version", {"appId": "torch", "tag": TAG})
     require(selected.get("success") is True, "Torch selection", selected)
@@ -3471,7 +3492,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "management_mode": "managed",
         "name": "Native CPU acceptance",
         "enabled": True,
-        "device": {"mode": "cpu"},
+        "device": {"mode": SETTINGS["device"]},
     }
     upserted = rpc(base, "upsert_runtime_profile", {"profile": profile})
     require(upserted.get("success") is True, "managed CPU profile", upserted)
@@ -3500,7 +3521,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
     return {
         "version_preflight": state["version_preflight"],
         "release": TAG,
-        "build": "cpu",
+        "build": SETTINGS["build"],
         "python": selected_python,
         **python_evidence,
         **resolution_evidence,
@@ -3532,7 +3553,7 @@ def exercise_restart(base: str, root: Path, first: dict) -> dict:
         and matching[0].get("provider_mode") == "torch_serve"
         and matching[0].get("management_mode") == "managed"
         and matching[0].get("enabled") is True
-        and matching[0].get("device", {}).get("mode") == "cpu",
+        and matching[0].get("device", {}).get("mode") == SETTINGS["device"],
         "persisted managed CPU profile after restart",
         snapshot,
     )
@@ -3602,6 +3623,487 @@ def exercise_restart(base: str, root: Path, first: dict) -> dict:
         "sidecar_generation": trial["generation"],
         "stop_result": stopped["stopped"],
     }
+
+
+NVIDIA_DRIVER_DOWNLOAD_URL = "https://www.nvidia.com/en-us/drivers/"
+# A CUDA build requested only to observe the host-driver answer; nothing installs.
+DRIVER_CHECK_BUILD = "cu130"
+# A small real embedder, acquired through Pumas. Only its Transformers files
+# are fetched: without sentence-transformers module files the sidecar applies
+# its documented default (mean pooling, normalized), which is this model's
+# own pipeline. See issue XP-8 for why the module files are left out.
+EMBEDDER_REQUEST = {
+    "repo_id": "sentence-transformers/all-MiniLM-L6-v2",
+    "family": "bert",
+    "official_name": "all-MiniLM-L6-v2",
+    "pipeline_tag": "sentence-similarity",
+    "filenames": [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "vocab.txt",
+    ],
+}
+EMBEDDER_DIMENSIONS = 384
+EMBEDDER_ALIAS = "torch-acceptance-embedder"
+EMBEDDER_SENTENCES = (
+    "A man is playing a guitar.",
+    "Someone plays the guitar on a stage.",
+    "The central bank raised interest rates again.",
+)
+TAMPER_MARKER = "\n# altered by the Torch acceptance repair check\n"
+
+
+def post_json(base: str, path: str, body: dict, timeout: float = 300) -> dict:
+    request = urllib.request.Request(
+        base + path,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with HTTP.open(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read(4096).decode("utf-8", errors="replace")
+        raise RuntimeError(f"POST {path} returned {error.code}: {detail}") from error
+
+
+def installed_runtime_dirs(root: Path) -> list[str]:
+    versions = root / "torch-versions"
+    if not versions.is_dir():
+        return []
+    return sorted(entry.name for entry in versions.iterdir() if not entry.name.startswith("."))
+
+
+def check_host_driver_answer(base: str, root: Path, *, rpc_call=None) -> dict:
+    """Request a CUDA build and require the host-driver answer this host owes.
+
+    Hosts without an NVIDIA driver (every hosted runner) must refuse with the
+    driver named and NVIDIA's download page, before anything is provisioned.
+    macOS refuses every CUDA build with its reason. A host with a working
+    driver admits the selection; its token is left to expire unused.
+    """
+    if rpc_call is None:
+        rpc_call = rpc
+    before = installed_runtime_dirs(root)
+    answer = rpc_call(
+        base,
+        "preview_torch_runtime",
+        {"tag": TAG, "build": DRIVER_CHECK_BUILD, "python": "auto", "adapter": "none"},
+        timeout=120,
+    )
+    expectation = SETTINGS["host_driver"]
+    if expectation == "auto":
+        expectation = "macos" if sys.platform == "darwin" else "missing"
+    if expectation == "macos":
+        require(
+            answer.get("status") == "rejected"
+            and answer.get("reason") == "unsupported"
+            and "macOS" in answer.get("message", "")
+            and "MPS" in answer.get("message", "")
+            and "hostDriver" not in answer,
+            "macOS CUDA refusal with its reason",
+            answer,
+        )
+        observed = "refused_on_macos"
+    elif expectation == "missing":
+        driver = answer.get("hostDriver") or {}
+        message = answer.get("message", "")
+        require(
+            answer.get("status") == "rejected"
+            and answer.get("reason") == "host_driver"
+            and driver.get("vendor") == "nvidia"
+            and driver.get("state") in {"missing", "unreported", "too_old"}
+            and driver.get("build") == DRIVER_CHECK_BUILD
+            and driver.get("downloadUrl") == NVIDIA_DRIVER_DOWNLOAD_URL
+            and NVIDIA_DRIVER_DOWNLOAD_URL in message
+            and "does not install" in message,
+            "host driver refusal with reason and download link",
+            answer,
+        )
+        observed = "refused_host_driver"
+    else:
+        require(
+            answer.get("status") == "ready"
+            and answer.get("preview", {}).get("build") == DRIVER_CHECK_BUILD,
+            "CUDA selection admitted by a working host driver",
+            answer,
+        )
+        observed = "admitted"
+    # A refusal is not an install attempt: no Python, no runtime, no task.
+    if observed != "admitted":
+        progress = rpc_call(base, "get_installation_progress", {"appId": "torch"})
+        require(
+            not (root / "launcher-data" / "managed-python").exists()
+            and installed_runtime_dirs(root) == before
+            and not (isinstance(progress, dict) and progress.get("tag")),
+            "no install attempt after a refused CUDA selection",
+            {"runtimes": installed_runtime_dirs(root), "progress": progress},
+        )
+    return {
+        "build": DRIVER_CHECK_BUILD,
+        "outcome": observed,
+        "reason": answer.get("reason"),
+        "state": (answer.get("hostDriver") or {}).get("state"),
+        "download_url": (answer.get("hostDriver") or {}).get("downloadUrl"),
+        "message": answer.get("message"),
+    }
+
+
+def acquire_embedder(base: str, *, rpc_call=None, deadline_seconds: int = 900) -> dict:
+    """Download the small embedder through Pumas into the isolated library."""
+    if rpc_call is None:
+        rpc_call = rpc
+    started = rpc_call(base, "start_model_download_from_hf", EMBEDDER_REQUEST)
+    require(
+        started.get("success") is True and isinstance(started.get("download_id"), str),
+        "embedder download start",
+        started,
+    )
+    deadline = time.monotonic() + deadline_seconds
+    model_id = None
+    status = {}
+    while time.monotonic() < deadline:
+        status = rpc_call(
+            base, "get_model_download_status", {"download_id": started["download_id"]}
+        )
+        model_id = status.get("libraryModelId") or model_id
+        if status.get("status") in {"completed", "error", "cancelled"}:
+            break
+        time.sleep(2)
+    require(
+        status.get("status") == "completed" and isinstance(model_id, str),
+        "embedder download through Pumas",
+        status,
+    )
+    models = rpc_call(base, "get_models").get("models", {})
+    record = models.get(model_id, {})
+    require(
+        record.get("modelType") == "embedding"
+        and record.get("artifact", {}).get("state") == "complete"
+        and record.get("integrity", {}).get("state") == "clean",
+        "embedder library record",
+        record,
+    )
+    return {
+        "model_id": model_id,
+        "repo_id": EMBEDDER_REQUEST["repo_id"],
+        "size_bytes": record.get("sizeBytes"),
+    }
+
+
+def cosine(left: list, right: list) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm = (sum(a * a for a in left) * sum(b * b for b in right)) ** 0.5
+    return dot / norm
+
+
+def serve_and_embed(base: str, model_id: str, *, rpc_call=None, post=None) -> dict:
+    """Serve the embedder through the Torch sidecar, embed, check meaning, unload."""
+    if rpc_call is None:
+        rpc_call = rpc
+    if post is None:
+        post = post_json
+    config = {
+        "provider": "torch",
+        "profile_id": PROFILE_ID,
+        "device_mode": SETTINGS["device"],
+        "keep_loaded": True,
+        "model_alias": EMBEDDER_ALIAS,
+    }
+    loaded = rpc_call(
+        base, "serve_model", {"request": {"model_id": model_id, "config": config}}, timeout=300
+    )
+    require(loaded.get("loaded") is True, "embedder served by the Torch sidecar", loaded)
+    try:
+        response = post(
+            base,
+            "/v1/embeddings",
+            {"model": EMBEDDER_ALIAS, "input": list(EMBEDDER_SENTENCES)},
+        )
+        vectors = [item.get("embedding") for item in response.get("data", [])]
+        require(
+            len(vectors) == len(EMBEDDER_SENTENCES)
+            and all(
+                isinstance(vector, list)
+                and len(vector) == EMBEDDER_DIMENSIONS
+                and all(
+                    type(x) in (int, float) and x == x and abs(x) != float("inf") for x in vector
+                )
+                for vector in vectors
+            ),
+            "finite embeddings of the declared width",
+            {"count": len(vectors), "widths": [len(v or []) for v in vectors]},
+        )
+        similar = cosine(vectors[0], vectors[1])
+        unrelated = cosine(vectors[0], vectors[2])
+        norms = [sum(x * x for x in vector) ** 0.5 for vector in vectors]
+        require(
+            similar > unrelated + 0.2 and all(abs(norm - 1.0) < 1e-3 for norm in norms),
+            "embeddings rank the paraphrase above the unrelated sentence",
+            {"similar": similar, "unrelated": unrelated, "norms": norms},
+        )
+    finally:
+        unloaded = rpc_call(
+            base,
+            "unserve_model",
+            {
+                "request": {
+                    "model_id": model_id,
+                    "provider": "torch",
+                    "profile_id": PROFILE_ID,
+                    "model_alias": EMBEDDER_ALIAS,
+                }
+            },
+        )
+    require(unloaded.get("unloaded") is True, "embedder unloaded", unloaded)
+    return {
+        "device_mode": SETTINGS["device"],
+        "dimensions": EMBEDDER_DIMENSIONS,
+        "cosine_paraphrase": round(similar, 4),
+        "cosine_unrelated": round(unrelated, 4),
+        "unloaded": True,
+    }
+
+
+def tamper_installed_runtime(root: Path) -> Path:
+    """Change one installed Torch file, as a damaged install would."""
+    runtime = root / "torch-versions" / TAG / "venv"
+    candidates = sorted(runtime.glob("**/site-packages/torch/version.py"))
+    require(len(candidates) == 1, "installed torch/version.py", [str(p) for p in candidates])
+    target = candidates[0]
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(TAMPER_MARKER)
+    return target
+
+
+def wait_for_reinstall(base: str, root: Path, started_at: float) -> None:
+    """Wait for the new install, not a progress record left by the first one."""
+    resolution = root / "torch-versions" / TAG / "resolution.json"
+    deadline = time.monotonic() + 2700
+    while time.monotonic() < deadline:
+        if resolution.is_file() and resolution.stat().st_mtime >= started_at:
+            wait_for_install(base, root)
+            return
+        progress = rpc(base, "get_installation_progress", {"appId": "torch"})
+        if isinstance(progress, dict) and (
+            progress.get("success") is False or progress.get("error")
+        ):
+            capture_install_failure_log(root, progress)
+            raise RuntimeError(f"Torch reinstall failed: {json.dumps(progress)[:1200]}")
+        time.sleep(2)
+    raise RuntimeError("Torch reinstall timed out")
+
+
+def exercise_repair(base: str, root: Path, model_id: str) -> dict:
+    """A damaged runtime refuses to start with its repair; remove and reinstall repairs it."""
+    target = tamper_installed_runtime(root)
+    trial = rpc(base, "trial_torch_runtime", {"tag": TAG, "profileId": PROFILE_ID}, timeout=100)
+    require(
+        trial.get("success") is False
+        and "install it again" in (trial.get("error") or "")
+        and trial.get("generation") is None,
+        "damaged runtime refuses to start, naming the repair",
+        trial,
+    )
+    refused = rpc(
+        base,
+        "serve_model",
+        {
+            "request": {
+                "model_id": model_id,
+                "config": {
+                    "provider": "torch",
+                    "profile_id": PROFILE_ID,
+                    "device_mode": SETTINGS["device"],
+                    "keep_loaded": True,
+                    "model_alias": EMBEDDER_ALIAS,
+                },
+            }
+        },
+        timeout=120,
+    )
+    require(refused.get("loaded") is not True, "damaged runtime does not serve", refused)
+    removed = rpc(base, "remove_version", {"appId": "torch", "tag": TAG}, timeout=300)
+    require(removed.get("success") is True, "damaged runtime removal", removed)
+    require(not target.exists(), "damaged runtime files removed", str(target))
+    started_at = time.time()
+    began = time.monotonic()
+    preview = request_install_selection(base)
+    started = rpc(
+        base,
+        "install_version",
+        {"appId": "torch", "tag": TAG, "previewId": preview["previewId"]},
+    )
+    require(started.get("success") is True, "reinstallation start", started)
+    wait_for_reinstall(base, root, started_at)
+    reinstall_seconds = round(time.monotonic() - began, 1)
+    restored = sorted(
+        (root / "torch-versions" / TAG / "venv").glob("**/site-packages/torch/version.py")
+    )
+    require(
+        len(restored) == 1 and TAMPER_MARKER not in restored[0].read_text(encoding="utf-8"),
+        "reinstalled runtime files",
+        [str(p) for p in restored],
+    )
+    selected = rpc(base, "switch_version", {"appId": "torch", "tag": TAG})
+    require(selected.get("success") is True, "repaired Torch selection", selected)
+    served = serve_and_embed(base, model_id)
+    return {
+        "tampered": "torch/version.py",
+        "trial_refusal": trial.get("error"),
+        "serve_refused": True,
+        "removed": True,
+        "reinstall_seconds": reinstall_seconds,
+        "served_after_repair": served,
+    }
+
+
+def gpu_probe_evidence(probe: dict) -> dict:
+    """What the installed runtime's probe found about the GPU (CUDA or MPS)."""
+    capabilities = probe.get("capabilities", {})
+    environment = probe.get("environment", {})
+    return {
+        "cuda_tensor": capabilities.get("cuda_tensor"),
+        "cuda": environment.get("cuda"),
+        "mps_available": environment.get("mps_available"),
+    }
+
+
+class HostDriverAndServingFixture(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(SETTINGS)
+
+    def tearDown(self):
+        SETTINGS.clear()
+        SETTINGS.update(self.saved)
+
+    def refusal(self):
+        return {
+            "status": "rejected",
+            "reason": "host_driver",
+            "message": "The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but "
+            "no NVIDIA driver is installed. The driver is part of the operating system and "
+            f"Pumas does not install it: install or update it from {NVIDIA_DRIVER_DOWNLOAD_URL}, "
+            "or choose the CPU build.",
+            "hostDriver": {
+                "vendor": "nvidia",
+                "state": "missing",
+                "build": "cu130",
+                "requiredCuda": "13",
+                "driverCuda": None,
+                "downloadUrl": NVIDIA_DRIVER_DOWNLOAD_URL,
+            },
+        }
+
+    def test_a_missing_driver_is_refused_with_its_link_and_nothing_installs(self):
+        SETTINGS["host_driver"] = "missing"
+        answers = {
+            "preview_torch_runtime": self.refusal(),
+            "get_installation_progress": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+        self.assertEqual(evidence["outcome"], "refused_host_driver")
+        self.assertEqual(evidence["download_url"], NVIDIA_DRIVER_DOWNLOAD_URL)
+
+    def test_a_refusal_without_the_download_link_fails(self):
+        SETTINGS["host_driver"] = "missing"
+        answer = self.refusal()
+        answer["message"] = "no driver"
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answer,
+            )
+
+    def test_an_install_task_after_a_refusal_fails(self):
+        SETTINGS["host_driver"] = "missing"
+        answers = {
+            "preview_torch_runtime": self.refusal(),
+            "get_installation_progress": {"tag": TAG, "stage": "download"},
+        }
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+
+    def test_macos_refuses_cuda_with_its_reason(self):
+        SETTINGS["host_driver"] = "macos"
+        answers = {
+            "preview_torch_runtime": {
+                "status": "rejected",
+                "reason": "unsupported",
+                "message": "CUDA builds of Torch are not published for macOS. On Apple silicon, "
+                "Torch runs on the CPU build and uses Metal (MPS), which macOS provides; "
+                "choose the CPU build.",
+            },
+            "get_installation_progress": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+        self.assertEqual(evidence["outcome"], "refused_on_macos")
+
+    def embed(self, vectors):
+        calls = []
+
+        def fake_rpc(_base, method, params=None, timeout=120):
+            calls.append((method, params))
+            return {"serve_model": {"loaded": True}, "unserve_model": {"unloaded": True}}[method]
+
+        def fake_post(_base, path, body):
+            calls.append((path, body))
+            return {"data": [{"embedding": vector} for vector in vectors]}
+
+        return calls, serve_and_embed(
+            "http://backend", "embedding/m", rpc_call=fake_rpc, post=fake_post
+        )
+
+    @staticmethod
+    def unit(index, other=0.0):
+        vector = [0.0] * EMBEDDER_DIMENSIONS
+        vector[index] = (1.0 - other * other) ** 0.5
+        vector[index + 1] = other
+        return vector
+
+    def test_embeddings_must_rank_the_paraphrase_first(self):
+        calls, evidence = self.embed([self.unit(0), self.unit(0, 0.5), self.unit(10)])
+        self.assertGreater(evidence["cosine_paraphrase"], evidence["cosine_unrelated"])
+        self.assertEqual(
+            [call[0] for call in calls], ["serve_model", "/v1/embeddings", "unserve_model"]
+        )
+        self.assertEqual(calls[0][1]["request"]["config"]["provider"], "torch")
+        with self.assertRaises(RuntimeError):
+            self.embed([self.unit(0), self.unit(10), self.unit(0, 0.5)])
+
+    def test_a_failed_embedding_still_unloads(self):
+        calls = []
+
+        def fake_rpc(_base, method, params=None, timeout=120):
+            calls.append(method)
+            return {"serve_model": {"loaded": True}, "unserve_model": {"unloaded": True}}[method]
+
+        with self.assertRaises(RuntimeError):
+            serve_and_embed(
+                "http://backend",
+                "embedding/m",
+                rpc_call=fake_rpc,
+                post=lambda *_args: {"data": [{"embedding": [0.0, 1.0]}]},
+            )
+        self.assertEqual(calls, ["serve_model", "unserve_model"])
 
 
 def stop_backend(process: subprocess.Popen[bytes]) -> None:
@@ -3684,7 +4186,26 @@ def main() -> None:
     parser.add_argument("binary", nargs="?", type=Path)
     parser.add_argument("--evidence-dir", type=Path, help="retain concise acceptance reports")
     parser.add_argument("--self-test", action="store_true", help="run script fixtures")
+    parser.add_argument(
+        "--build",
+        default="cpu",
+        help="Torch build to install: cpu (default) or an explicit CUDA build such as cu130",
+    )
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "gpu", "auto"),
+        default="cpu",
+        help="profile and serving device (gpu is CUDA on Linux/Windows, MPS on macOS)",
+    )
+    parser.add_argument(
+        "--host-driver",
+        choices=("auto", "missing", "present", "macos"),
+        default="auto",
+        help="what this host's NVIDIA driver must answer for a CUDA selection "
+        "(auto: macOS refuses CUDA, other hosts have no driver)",
+    )
     args = parser.parse_args()
+    SETTINGS.update(build=args.build, device=args.device, host_driver=args.host_driver)
     if args.self_test:
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(fixture)
@@ -3698,6 +4219,7 @@ def main() -> None:
                 LauncherRootFinalizationFixture,
                 RestartAcceptanceFixture,
                 FullArchiveLicenseFixture,
+                HostDriverAndServingFixture,
             )
         )
         result = unittest.TestResult()
@@ -3722,20 +4244,39 @@ def main() -> None:
     success_ready = False
     try:
         (root / "tmp").mkdir()
-        result = run_backend_session(
-            binary, root, root / "rpc.log", lambda base: exercise(base, root, state)
-        )
-        restart = run_backend_session(
+
+        def first_session(base: str) -> dict:
+            host_driver = check_host_driver_answer(base, root)
+            installed = exercise(base, root, state)
+            embedder = acquire_embedder(base)
+            served = serve_and_embed(base, embedder["model_id"])
+            return {
+                **installed,
+                "host_driver": host_driver,
+                "gpu_probe": state.get("gpu_probe"),
+                "embedder": embedder,
+                "served": served,
+            }
+
+        def restart_session(base: str) -> dict:
+            restarted = exercise_restart(base, root, result)
+            return {**restarted, "served": serve_and_embed(base, result["embedder"]["model_id"])}
+
+        result = run_backend_session(binary, root, root / "rpc.log", first_session)
+        restart = run_backend_session(binary, root, root / "rpc-restart.log", restart_session)
+        repair = run_backend_session(
             binary,
             root,
-            root / "rpc-restart.log",
-            lambda base: exercise_restart(base, root, result),
+            root / "rpc-repair.log",
+            lambda base: exercise_repair(base, root, result["embedder"]["model_id"]),
         )
         acceptance = {
             "success": True,
             "cleanup_safe": True,
+            "device": SETTINGS["device"],
             **result,
             "restart": {"same_launcher_root": True, "shutdown": "graceful", **restart},
+            "repair": {"same_launcher_root": True, "shutdown": "graceful", **repair},
         }
         success_ready = True
     finally:

@@ -1,13 +1,35 @@
-import { Star } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Download,
+  Gpu,
+  Info,
+  Link2,
+  Pause,
+  Play,
+  Split,
+  Star,
+  TriangleAlert,
+  Unlink2,
+} from 'lucide-react';
 import type { ModelDeletionState } from '../hooks/useModelLibraryActions';
 import type { ModelInfo, RelatedModelsState } from '../types/apps';
 import type { ServedModelStatus } from '../types/api-serving';
-import { IconButton, ListItem, ListItemContent } from './ui';
-import { LocalModelMetadataSummary } from './LocalModelMetadataSummary';
-import { LocalModelNameButton } from './LocalModelNameButton';
-import { LocalModelRowActions } from './LocalModelRowActions';
-import { getLocalModelRowState } from './LocalModelRowState';
+import { HoldToDeleteButton, Tooltip } from './ui';
+import { getLocalModelRowState, type LocalModelRowState } from './LocalModelRowState';
 import { RelatedModelsPanel } from './RelatedModelsPanel';
+import { hueStyle } from './calm/EngineGlyph';
+import { KindIcon, Modalities } from './calm/kinds';
+import { formatGb } from './calm/format';
+import type { ReactNode } from 'react';
+
+/** How the library names an engine in a row badge. */
+export interface RowEngineInfo {
+  name: string;
+  iconSrc: string;
+}
 
 interface LocalModelRowProps {
   deletionState?: ModelDeletionState;
@@ -19,10 +41,14 @@ interface LocalModelRowProps {
   isServingUnavailable?: boolean;
   recoveringPartialModelIds?: Set<string>;
   relatedModelsById: Record<string, RelatedModelsState>;
+  /** The engine page whose link toggle this row shows, if any. */
   selectedAppId: string | null;
   servedStatus: ServedModelStatus | null;
   starredModels: Set<string>;
-  onCancelDownload?: (repoId: string) => void;
+  engineInfo: (provider: string) => RowEngineInfo;
+  /** Rendered in place of the run button while the model is loaded. */
+  stopControl?: ReactNode;
+  onCancelDownload?: (downloadKey: string) => void;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onOpenMetadata: (modelId: string, modelName: string) => void;
@@ -36,6 +62,178 @@ interface LocalModelRowProps {
   onToggleStar: (modelId: string) => void;
 }
 
+function Act({
+  label,
+  onClick,
+  children,
+  reveal = false,
+  go = false,
+  disabled = false,
+  pressed,
+  className = '',
+}: {
+  label: string;
+  onClick?: () => void;
+  children: ReactNode;
+  reveal?: boolean;
+  go?: boolean;
+  disabled?: boolean;
+  pressed?: boolean;
+  className?: string;
+}) {
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        className={`act${reveal ? ' reveal' : ''}${go ? ' go' : ''} ${className}`}
+        aria-label={label}
+        aria-pressed={pressed}
+        onClick={onClick}
+        disabled={disabled}
+      >
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
+function placementIcon(row: ServedModelStatus) {
+  if (row.device_mode === 'cpu') return <Cpu className="i xs" aria-hidden="true" />;
+  if (row.device_mode === 'hybrid') return <Split className="i xs" aria-hidden="true" />;
+  return <Gpu className="i xs" aria-hidden="true" />;
+}
+
+function placementText(row: ServedModelStatus): string {
+  switch (row.device_mode) {
+    case 'cpu':
+      return 'CPU';
+    case 'hybrid':
+      return 'GPU and CPU';
+    case 'gpu':
+    case 'specific_device':
+      return 'GPU';
+    default:
+      return 'automatic placement';
+  }
+}
+
+function downloadPercent(rowState: LocalModelRowState): number {
+  return Math.round(rowState.ringDegrees / 3.6);
+}
+
+function RowStatus({
+  model,
+  rowState,
+  servedStatus,
+  isLoading,
+  isServingUnavailable,
+  engineInfo,
+}: {
+  model: ModelInfo;
+  rowState: LocalModelRowState;
+  servedStatus: ServedModelStatus | null;
+  isLoading: boolean;
+  isServingUnavailable: boolean;
+  engineInfo: (provider: string) => RowEngineInfo;
+}) {
+  if (model.provenance === 'activity') {
+    return <span className="note">Download activity · {model.downloadStatus}</span>;
+  }
+  if (rowState.isDownloading) {
+    const percent = downloadPercent(rowState);
+    const label = rowState.isQueued
+      ? 'Queued'
+      : model.downloadStatus === 'error'
+        ? `Failed at ${percent}%`
+        : rowState.isPaused
+          ? `Paused at ${percent}%`
+          : `Downloading, ${percent}%`;
+    return (
+      <div className={`prog${rowState.isPaused || model.downloadStatus === 'error' ? ' paused' : ''}`}>
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} download`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={rowState.isQueued ? undefined : percent}
+          aria-valuetext={label}
+        >
+          <div className="fill" style={{ width: `${percent}%` }} />
+        </div>
+        <span>{rowState.isQueued ? 'Queued' : `${percent}%`}</span>
+      </div>
+    );
+  }
+  if (model.hasIntegrityIssue) {
+    return (
+      <Tooltip content={model.integrityIssueMessage ?? 'A file does not match its record.'}>
+        <span className="warn">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <span className="txt">Damaged file</span>
+        </span>
+      </Tooltip>
+    );
+  }
+  if (rowState.isPartialDownload) {
+    return (
+      <Tooltip content={rowState.partialError ?? 'Some expected files are missing.'}>
+        <span className="warn">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <span className="txt">Partial download</span>
+        </span>
+      </Tooltip>
+    );
+  }
+  if (servedStatus) {
+    const engine = engineInfo(servedStatus.provider);
+    const memory = servedStatus.memory_bytes ? formatGb(servedStatus.memory_bytes) : null;
+    const text = `Loaded in ${engine.name}, ${placementText(servedStatus)}${
+      memory ? `, ${memory}` : ''
+    }${servedStatus.context_size ? `, context ${servedStatus.context_size} tokens` : ''}${
+      servedStatus.endpoint_url ? ` at ${servedStatus.endpoint_url}` : ''
+    }.`;
+    const badge = (
+      <Tooltip content={text}>
+        <span className="badge" style={hueStyle(servedStatus.provider)}>
+          <span className="sr">{text}</span>
+          <span className="e">
+            <img src={engine.iconSrc} alt="" />
+            <span className="pip" />
+          </span>
+          <span className="where">{placementIcon(servedStatus)}</span>
+          <span className="txt" aria-hidden="true">{memory ?? 'Loaded'}</span>
+        </span>
+      </Tooltip>
+    );
+    return isLoading ? (
+      <>
+        {badge}
+        <span className="badge loading">Loading</span>
+      </>
+    ) : (
+      badge
+    );
+  }
+  if (isLoading) {
+    return <span className="badge loading">Loading</span>;
+  }
+  if (isServingUnavailable) {
+    return (
+      <span className="warn">
+        <TriangleAlert className="i sm" aria-hidden="true" />
+        <span className="txt">Unavailable</span>
+      </span>
+    );
+  }
+  return null;
+}
+
+/**
+ * One library model: star, kind, name, format, quantization, size, inputs to
+ * outputs, what it is doing now, and its actions. Secondary actions stay out
+ * of sight until the row is hovered or focused.
+ */
 export function LocalModelRow({
   deletionState,
   downloadErrors,
@@ -49,6 +247,8 @@ export function LocalModelRow({
   selectedAppId,
   servedStatus,
   starredModels,
+  engineInfo,
+  stopControl,
   onCancelDownload,
   onDeleteModel,
   onConvertModel,
@@ -75,102 +275,202 @@ export function LocalModelRow({
     relatedModelsById,
     starredModels,
   });
+  const downloadKey = model.downloadKey ?? model.downloadRepoId;
+  const canConvert =
+    Boolean(onConvertModel) &&
+    !rowState.isPartialDownload &&
+    !model.hasIntegrityIssue &&
+    (model.primaryFormat === 'gguf' || model.primaryFormat === 'safetensors');
+  const format = model.format
+    ? model.format.toLowerCase() === 'safetensors'
+      ? 'Safetensors'
+      : model.format.toUpperCase()
+    : '';
+  const isLoaded = servedStatus?.load_state === 'loaded';
+  const subtitle = [
+    model.repoId?.split('/')[0],
+    model.hasDependencies ? 'with dependencies' : null,
+    model.adapter ? 'adapter' : null,
+    model.wasDequantized ? 'dequantized' : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   return (
-    <ListItem highlighted={rowState.isLinked}>
-      <ListItemContent>
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          {!isReadOnly && <IconButton
-            icon={<Star fill={rowState.isStarred ? 'currentColor' : 'none'} />}
-            tooltip={rowState.isStarred ? 'Unstar' : 'Star'}
+    <li
+      className={`row${isLoaded ? ' is-loaded' : ''}`}
+      style={servedStatus ? hueStyle(servedStatus.provider) : undefined}
+      data-model={model.id}
+    >
+      {isReadOnly ? (
+        <span />
+      ) : (
+        <Tooltip content={rowState.isStarred ? 'Starred' : 'Star'}>
+          <button
+            type="button"
+            className="star"
+            aria-label={`Star ${model.name}`}
+            aria-pressed={rowState.isStarred}
             onClick={() => onToggleStar(model.id)}
             disabled={rowState.isDownloading}
-            size="sm"
-          />}
-          <div className="flex-1 min-w-0">
-            <LocalModelNameButton
-              readOnly={isReadOnly}
-              downloadProgress={model.downloadProgress}
-              modelId={model.id}
-              modelName={model.name}
-              isDownloading={rowState.isDownloading}
-              isPartialDownload={rowState.isPartialDownload}
-              isLinked={rowState.isLinked}
-              wasDequantized={model.wasDequantized}
-              hasIntegrityIssue={Boolean(model.hasIntegrityIssue)}
-              integrityIssueMessage={model.integrityIssueMessage}
-              onOpenMetadata={onOpenMetadata}
-            />
-            {model.provenance === 'activity' ? (
-              <div className="mt-1.5 text-[11px] text-[hsl(var(--text-secondary))]">
-                Download activity · {model.downloadStatus}
-              </div>
-            ) : <LocalModelMetadataSummary
-              adapter={model.adapter}
-              inputModalities={model.inputModalities}
-              outputModalities={model.outputModalities}
-              format={model.format}
-              quant={model.quant}
-              size={model.size}
-              hasDependencies={model.hasDependencies}
-              dependencyCount={model.dependencyCount}
-              partialError={rowState.partialError}
-            />}
-            {!isReadOnly && rowState.downloadError && (
-              <div role="alert" className="mt-1 text-xs text-[hsl(var(--accent-error))]">
-                {model.downloadStatus === 'error' ? 'Download failed: ' : 'Download action failed: '}
-                {rowState.downloadError}
-              </div>
-            )}
-            {!isReadOnly && deletionState?.status === 'error' && (
-              <div role="alert" className="mt-1 text-xs text-[hsl(var(--accent-error))]">
-                Could not delete model: {deletionState.message}
-              </div>
-            )}
-            {!isReadOnly && (servedStatus || isLoading || isServingUnavailable) && (
-              <div className="mt-1 flex items-center gap-1 text-[10px] font-medium uppercase tracking-wide text-[hsl(var(--accent-success))]">
-                {servedStatus && <span className="rounded bg-[hsl(var(--accent-success)/0.14)] px-1.5 py-0.5">
-                  Loaded
-                </span>}
-                {isLoading && <span className="rounded bg-[hsl(var(--accent-success)/0.14)] px-1.5 py-0.5">
-                  Loading
-                </span>}
-                {isServingUnavailable && <span className="rounded bg-[hsl(var(--accent-warning)/0.14)] px-1.5 py-0.5 text-[hsl(var(--accent-warning))]">
-                  Unavailable
-                </span>}
-                <span className="truncate text-[hsl(var(--launcher-text-muted))]">
-                  {servedStatus?.endpoint_url ? ` - ${servedStatus.endpoint_url}` : ''}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-        {!isReadOnly && <LocalModelRowActions
-          isDeleting={deletionState?.status === 'deleting'}
-          model={model}
-          isLoading={isLoading}
-          rowState={rowState}
-          selectedAppId={selectedAppId}
-          servedStatus={servedStatus}
-          onCancelDownload={onCancelDownload}
-          onDeleteModel={onDeleteModel}
-          onConvertModel={onConvertModel}
-          onPauseDownload={onPauseDownload}
-          onRecoverPartialDownload={onRecoverPartialDownload}
-          onResumeDownload={onResumeDownload}
-          onServeModel={onServeModel}
-          onToggleLink={onToggleLink}
-          onToggleRelated={onToggleRelated}
-        />}
-      </ListItemContent>
-      {!isReadOnly && rowState.canShowRelated && rowState.isExpanded && (
-        <RelatedModelsPanel
-          error={rowState.relatedState?.error}
-          relatedModels={rowState.relatedModels}
-          relatedStatus={rowState.relatedStatus}
-          onOpenRelatedUrl={onOpenRelatedUrl}
-        />
+          >
+            <Star className="i sm" aria-hidden="true" />
+          </button>
+        </Tooltip>
       )}
-    </ListItem>
+      <KindIcon category={model.category} />
+      <span className="name">
+        <span className="n1" title={model.name}>{model.name}</span>
+        <span className="n2">{subtitle || ' '}</span>
+      </span>
+      <span className="cell fmt">{format}</span>
+      <span className="cell quant">{model.quant ?? ''}</span>
+      <span className="cell size">{model.size && model.provenance !== 'activity' ? formatGb(model.size) : ''}</span>
+      <Modalities inputs={model.inputModalities ?? []} outputs={model.outputModalities ?? []} />
+      <span className="status">
+        <RowStatus
+          model={model}
+          rowState={rowState}
+          servedStatus={servedStatus}
+          isLoading={isLoading}
+          isServingUnavailable={isServingUnavailable}
+          engineInfo={engineInfo}
+        />
+      </span>
+      {isReadOnly ? (
+        <span />
+      ) : (
+        <div className="actions">
+          {rowState.canShowRelated && (
+            <Act
+              label={rowState.isExpanded ? 'Hide related models' : 'Show related models'}
+              onClick={() => onToggleRelated(model.id)}
+              pressed={rowState.isExpanded}
+              reveal={!rowState.isExpanded}
+            >
+              {rowState.isExpanded ? (
+                <ChevronDown className="i sm" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="i sm" aria-hidden="true" />
+              )}
+            </Act>
+          )}
+          {rowState.isDownloading ? (
+            <>
+              {(rowState.canPause || rowState.canResume) && downloadKey && (
+                <Act
+                  label={rowState.canPause ? 'Pause download' : model.downloadStatus === 'error' ? 'Retry download' : 'Resume download'}
+                  onClick={() =>
+                    rowState.canPause ? onPauseDownload?.(downloadKey) : onResumeDownload?.(downloadKey)
+                  }
+                >
+                  {rowState.canPause ? <Pause className="i sm" aria-hidden="true" /> : <Play className="i sm" aria-hidden="true" />}
+                </Act>
+              )}
+              {onCancelDownload && downloadKey && (
+                <HoldToDeleteButton
+                  className="act"
+                  onDelete={() => onCancelDownload(downloadKey)}
+                  tooltip="Hold to cancel the download"
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <Act label="Details and notes" reveal onClick={() => onOpenMetadata(model.id, model.name)}>
+                <Info className="i sm" aria-hidden="true" />
+              </Act>
+              {selectedAppId && (
+                <Act
+                  label={rowState.isLinked ? `Linked: visible in ${selectedAppId}` : `Not linked: hidden from ${selectedAppId}`}
+                  onClick={() => onToggleLink(model.id)}
+                  pressed={rowState.isLinked}
+                  disabled={rowState.isPartialDownload}
+                  className={rowState.isLinked ? 'on' : ''}
+                >
+                  {rowState.isLinked ? <Link2 className="i sm" aria-hidden="true" /> : <Unlink2 className="i sm" aria-hidden="true" />}
+                </Act>
+              )}
+              {canConvert && !isLoaded && (
+                <Act
+                  label={`Convert to ${model.primaryFormat === 'gguf' ? 'safetensors' : 'GGUF'}`}
+                  reveal
+                  onClick={() => onConvertModel?.(model)}
+                >
+                  <ArrowRightLeft className="i sm" aria-hidden="true" />
+                </Act>
+              )}
+              {onDeleteModel && !isLoaded && (
+                <HoldToDeleteButton
+                  className="act reveal hold"
+                  onDelete={() => onDeleteModel(model.id)}
+                  disabled={deletionState?.status === 'deleting'}
+                  tooltip="Hold to delete"
+                />
+              )}
+              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && (
+                <Act
+                  label={
+                    !rowState.canRecoverPartial || !onRecoverPartialDownload
+                      ? (rowState.partialError ?? 'Partial download')
+                      : rowState.isRecoveringPartial
+                        ? 'Resuming partial download...'
+                        : `Resume partial download (${downloadPercent(rowState)}%)`
+                  }
+                  go
+                  onClick={() => onRecoverPartialDownload?.(model)}
+                  disabled={!rowState.canRecoverPartial || rowState.isRecoveringPartial || !onRecoverPartialDownload}
+                >
+                  <Download className="i sm" aria-hidden="true" />
+                </Act>
+              )}
+              {model.hasIntegrityIssue && (
+                <Act label="See which file is damaged" onClick={() => onOpenMetadata(model.id, model.name)}>
+                  <TriangleAlert className="i sm" aria-hidden="true" />
+                </Act>
+              )}
+              {isLoaded && stopControl ? (
+                stopControl
+              ) : onServeModel ? (
+                <Act
+                  label={
+                    isLoaded ? `${model.name} is running` : isLoading ? `${model.name} is loading` : `Run ${model.name}`
+                  }
+                  go
+                  onClick={() => onServeModel(model)}
+                  disabled={rowState.isPartialDownload}
+                >
+                  <Play className="i sm" aria-hidden="true" />
+                </Act>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
+      {!isReadOnly && rowState.downloadError && (
+        <div role="alert" className="row-extra error">
+          {model.downloadStatus === 'error' ? 'Download failed: ' : 'Download action failed: '}
+          {rowState.downloadError}
+        </div>
+      )}
+      {!isReadOnly && rowState.partialError && !rowState.isDownloading && (
+        <div className="row-extra note">{rowState.partialError}</div>
+      )}
+      {!isReadOnly && deletionState?.status === 'error' && (
+        <div role="alert" className="row-extra error">
+          Could not delete the model: {deletionState.message}
+        </div>
+      )}
+      {!isReadOnly && rowState.canShowRelated && rowState.isExpanded && (
+        <div className="row-extra">
+          <RelatedModelsPanel
+            error={rowState.relatedState?.error}
+            relatedModels={rowState.relatedModels}
+            relatedStatus={rowState.relatedStatus}
+            onOpenRelatedUrl={onOpenRelatedUrl}
+          />
+        </div>
+      )}
+    </li>
   );
 }

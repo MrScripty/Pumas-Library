@@ -1,13 +1,10 @@
 import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ModelManagerProps } from './ModelManager';
-import { TorchPanel } from './app-panels/TorchPanel';
+import { VersionManagementPanel } from './app-panels/VersionManagementPanel';
 import type { AppVersionState } from '../utils/appVersionState';
 import { UNSUPPORTED_VERSION_STATE } from '../utils/appVersionState';
 
-vi.mock('./ModelManager', () => ({ ModelManager: () => null }));
-vi.mock('./app-panels/sections/RuntimeProfileSettingsSection', () => ({ RuntimeProfileSettingsSection: () => null }));
 
 const installedTag = 'v2.9.1';
 const releaseTag = 'v2.10.0';
@@ -19,15 +16,6 @@ const release = {
   prerelease: false,
   totalSize: 1024,
 };
-const modelManagerProps = {
-  libraryLoadStatus: 'ready',
-  excludedModels: new Set(),
-  modelGroups: [],
-  onToggleLink: vi.fn(),
-  onToggleStar: vi.fn(),
-  selectedAppId: 'torch',
-  starredModels: new Set(),
-} as ModelManagerProps;
 
 function Harness({ installVersion, switchVersion, refreshAll }: {
   installVersion: AppVersionState['installVersion'];
@@ -58,15 +46,13 @@ function Harness({ installVersion, switchVersion, refreshAll }: {
       return switched;
     },
   };
-  return <TorchPanel
+  // The engine page hosts the same version panel the Torch panel did.
+  return <VersionManagementPanel
     appDisplayName="Torch"
     versions={versions}
-    showVersionManager={showVersionManager}
-    onShowVersionManager={setShowVersionManager}
+    showManager={showVersionManager}
+    onShowManager={setShowVersionManager}
     diskSpacePercent={0}
-    modelManagerProps={modelManagerProps}
-    isTorchRunning={false}
-    modelGroups={[]}
   />;
 }
 

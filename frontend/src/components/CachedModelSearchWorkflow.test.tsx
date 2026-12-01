@@ -109,11 +109,10 @@ async function search(query: string, kind: string | null, limit: number, hydrate
   return query === 'online-fixture' ? { success: true, models: [{ ...fixture('OnlineFixture'), totalSizeBytes: 1048576 }] } : { success: false, error: 'Owned upstream unavailable' };
 }
 function mount() {
-  render(<ModelManager modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Search Hugging Face models' }));
-  fireEvent.click(screen.getByRole('radio', { name: 'Cached details (offline)' }));
+  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Saved details (offline)' }));
 }
-function query(value: string) { fireEvent.change(screen.getByRole('textbox'), { target: { value } }); }
+function query(value: string) { fireEvent.change(screen.getByRole('searchbox'), { target: { value } }); }
 describe('mounted cached discovery workflow (actual loopback RPC when configured)', () => {
   beforeEach(() => { mocks.search.mockReset().mockImplementation(search); mocks.details.mockReset(); mocks.start.mockReset(); });
   afterEach(cleanup);
@@ -132,7 +131,7 @@ describe('mounted cached discovery workflow (actual loopback RPC when configured
     await waitFor(() => expect(screen.getAllByLabelText('Cached discovery observation')).toHaveLength(1));
     expect(screen.getByText('Beta')).toBeInTheDocument();
     expect(screen.getByText(/^Observed:/).querySelector('time')).toHaveAttribute('datetime');
-    query('online-fixture'); fireEvent.click(screen.getByRole('radio', { name: 'Hugging Face search' }));
+    query('online-fixture'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
     expect(screen.queryByLabelText('Cached discovery observation')).not.toBeInTheDocument();
     await screen.findByText('OnlineFixture');
     expect(screen.queryByLabelText('Cached discovery observation')).not.toBeInTheDocument();
@@ -144,7 +143,7 @@ describe('mounted cached discovery workflow (actual loopback RPC when configured
     mocks.search.mockImplementation(async (...args: Parameters<typeof search>) => { const response = await search(...args); if (args[0] === 'cache:Beta') { entered(); await held; } return response; });
     mount(); query('will-be-cancelled'); query('Beta'); await fetched;
     expect(mocks.search.mock.calls.some(call => call[0] === 'cache:will-be-cancelled')).toBe(false);
-    query('online-fixture'); fireEvent.click(screen.getByRole('radio', { name: 'Hugging Face search' }));
+    query('online-fixture'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
     await screen.findByText('OnlineFixture');
     await act(async () => { deliver(); await held; });
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
@@ -153,10 +152,10 @@ describe('mounted cached discovery workflow (actual loopback RPC when configured
   });
   it('keeps ordinary unavailable search an error until cached discovery is explicitly selected', async () => {
     mount(); await screen.findByText('Beta');
-    query('owned-upstream-unavailable'); fireEvent.click(screen.getByRole('radio', { name: 'Hugging Face search' }));
+    query('owned-upstream-unavailable'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
     await waitFor(() => expect(screen.getByText(/Owned upstream unavailable|Failed to search|error sending request|Hugging Face search failed|A required operation is currently unavailable/i)).toBeInTheDocument());
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
-    query('Beta'); fireEvent.click(screen.getByRole('radio', { name: 'Cached details (offline)' }));
+    query('Beta'); fireEvent.click(screen.getByRole('button', { name: 'Saved details (offline)' }));
     await screen.findByText('Beta'); expect(screen.getByText('Cached observation · stale')).toBeInTheDocument();
   });
 });

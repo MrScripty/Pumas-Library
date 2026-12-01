@@ -3656,7 +3656,7 @@ EMBEDDER_SENTENCES = (
     "Someone plays the guitar on a stage.",
     "The central bank raised interest rates again.",
 )
-TAMPER_MARKER = "\n# altered by the Torch acceptance repair check\n"
+TAMPER_MARKER = "# truncated by the Torch acceptance repair check\n"
 
 
 def post_json(base: str, path: str, body: dict, timeout: float = 300) -> dict:
@@ -3872,13 +3872,16 @@ def serve_and_embed(base: str, model_id: str, *, rpc_call=None, post=None) -> di
 
 
 def tamper_installed_runtime(root: Path) -> Path:
-    """Change one installed Torch file, as a damaged install would."""
+    """Truncate one installed Torch file, as a damaged install would.
+
+    Pumas checks an installed runtime's identity (Torch imports as its
+    resolved version) before it starts; it does not rehash every file.
+    """
     runtime = root / "torch-versions" / TAG / "venv"
     candidates = sorted(runtime.glob("**/site-packages/torch/version.py"))
     require(len(candidates) == 1, "installed torch/version.py", [str(p) for p in candidates])
     target = candidates[0]
-    with target.open("a", encoding="utf-8") as handle:
-        handle.write(TAMPER_MARKER)
+    target.write_text(TAMPER_MARKER, encoding="utf-8")
     return target
 
 
@@ -3947,7 +3950,7 @@ def exercise_repair(base: str, root: Path, model_id: str) -> dict:
         (root / "torch-versions" / TAG / "venv").glob("**/site-packages/torch/version.py")
     )
     require(
-        len(restored) == 1 and TAMPER_MARKER not in restored[0].read_text(encoding="utf-8"),
+        len(restored) == 1 and "__version__" in restored[0].read_text(encoding="utf-8"),
         "reinstalled runtime files",
         [str(p) for p in restored],
     )
@@ -3955,7 +3958,7 @@ def exercise_repair(base: str, root: Path, model_id: str) -> dict:
     require(selected.get("success") is True, "repaired Torch selection", selected)
     served = serve_and_embed(base, model_id)
     return {
-        "tampered": "torch/version.py",
+        "damaged": "torch/version.py truncated",
         "trial_refusal": trial.get("error"),
         "serve_refused": True,
         "removed": True,

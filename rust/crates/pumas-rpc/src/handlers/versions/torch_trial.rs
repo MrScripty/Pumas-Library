@@ -13,10 +13,10 @@ use pumas_library::models::{
 };
 use std::time::Duration;
 
-/// Why an installed Torch runtime will not start, and its repair. The
-/// installed files no longer match the identity recorded at install, and a
-/// validated runtime is never edited in place.
-pub const TORCH_IDENTITY_REPAIR: &str = "Torch runtime identity check failed: its installed files no longer match what was installed. Remove this version and install it again to repair it";
+/// Why an installed Torch runtime will not start, and its repair. Its Torch
+/// no longer imports as the version recorded at install, and a validated
+/// runtime is never edited in place.
+pub const TORCH_IDENTITY_REPAIR: &str = "Torch runtime identity check failed: its Torch no longer imports as the version that was installed. Remove this version and install it again to repair it";
 
 fn failed(
     tag: &str,

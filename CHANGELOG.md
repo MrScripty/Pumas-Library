@@ -27,9 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The Torch launch configuration names the venv's Python at its native place
   (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
   persistent sidecar owner no longer has to correct it per platform.
-- A Torch runtime whose installed files changed now says so when it refuses
-  to start or serve, and names the repair: remove the version and install it
-  again.
+- A Torch runtime whose Torch no longer imports as its installed version (a
+  damaged install) now says so when it refuses to start or serve, and names
+  the repair: remove the version and install it again. A damaged Torch
+  version can now be removed even while it is the selected one (a healthy
+  selected version still cannot); afterwards no Torch version is selected,
+  and a reinstall of the same version must be selected again.
 
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.

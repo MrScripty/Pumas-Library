@@ -1616,15 +1616,21 @@ impl VersionManager {
             }
         }
 
-        // Check if active
+        // The active version stays unless it is a Torch runtime that fails
+        // its identity check: it cannot start, removing it is its repair (a
+        // validated runtime is never edited in place), and afterwards no
+        // Torch version is selected until the user selects one again.
+        let removing_active = self.state.read().await.get_active_version().as_deref() == Some(tag);
+        if removing_active
+            && !(self.app_id == AppId::Torch && self.verify_torch_identity(tag).await.is_err())
         {
-            let state = self.state.read().await;
-            if state.get_active_version().as_deref() == Some(tag) {
-                return Err(PumasError::Other(
-                    "Cannot remove the currently active version".to_string(),
-                ));
-            }
+            return Err(PumasError::Other(
+                "Cannot remove the currently active version; select another version first"
+                    .to_string(),
+            ));
         }
+        let active_marker =
+            removing_active.then(|| active_version_path(&self.launcher_root, self.app_id));
 
         #[cfg(test)]
         if let Some(pause) = &self.removal_pause {
@@ -1652,6 +1658,14 @@ impl VersionManager {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(PumasError::io_with_path(error, &version_path)),
+            }
+            // A reinstall of the same tag must be selected again explicitly.
+            if let Some(marker) = &active_marker {
+                match std::fs::remove_file(marker) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(PumasError::io_with_path(error, marker)),
+                }
             }
             metadata.remove_installed_version(&removed_tag, Some(app_id))
         };
@@ -6455,6 +6469,28 @@ mod tests {
                 .as_deref(),
             Some("keep")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_damaged_active_torch_version_can_be_removed_and_is_no_longer_selected() {
+        use std::os::unix::fs::PermissionsExt;
+        let (manager, _root) = create_torch_test_manager().await;
+        register_test_version(&manager, "damaged").await;
+        assert!(manager.set_active_version("damaged").await.unwrap());
+        // Its Torch no longer imports as the recorded version.
+        let python =
+            pumas_library::platform::paths::venv_python(&manager.version_path("damaged").unwrap());
+        std::fs::write(&python, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(manager.verify_torch_identity("damaged").await.is_err());
+
+        assert!(manager.remove_version("damaged").await.unwrap());
+        assert!(!manager.version_path("damaged").unwrap().exists());
+        assert!(manager.get_installed_versions().await.unwrap().is_empty());
+        assert_eq!(manager.get_active_version().await.unwrap(), None);
+        // A reinstall of the same tag is not selected again by a stale marker.
+        assert!(!manager.active_version_file().exists());
     }
 
     #[tokio::test(flavor = "current_thread")]

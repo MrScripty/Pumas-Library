@@ -1182,7 +1182,10 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
                     "failed"
                 }
             );
-            assert_eq!(result["result"]["retained_work"], true);
+            // A refusal before any acquisition was admitted releases its empty
+            // reservation instead of occupying the S3 job slot.
+            let admitted = !acquisition.store().acquisitions().unwrap().is_empty();
+            assert_eq!(result["result"]["retained_work"], admitted);
             assert!(library.list_models().await.unwrap().is_empty());
             if mode == 3 {
                 assert!(acquisition.store().acquisitions().unwrap().is_empty());

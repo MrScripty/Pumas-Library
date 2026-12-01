@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Third-party notices are generated during each release build from the locked
+  dependency inputs, embedded in every package and archive, and attached to the
+  GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.
+  The repository no longer carries the generated notices and inventories
+  (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
+  when a shipped dependency has no license text or declares a license outside
+  `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+
 ## [0.8.1] - 2026-12-01
 
 See the [release notes](docs/release-notes-0.8.1.md) for downloads. The

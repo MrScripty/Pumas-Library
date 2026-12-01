@@ -46,7 +46,10 @@ Framer Motion, React Aria interactions, and Vitest with Testing Library/jsdom.
   degraded outcome stay visible. The library snapshot stores when it was
   written and a per-library revision. Its rows stay display-only until the
   first load succeeds; later refreshes keep live rows actionable and downgrade
-  them only when the refresh fails.
+  them only when the refresh fails. The snapshot is keyed to the opaque
+  library scope from the launcher-root state. A snapshot from another scope is
+  ignored, and with no scope nothing is read or written. It holds display
+  fields only: no paths, recovery tokens or actions.
 - A failed library load, scan or search, download-list read or runtime-state
   refresh keeps its reason on screen. Disk usage that was never read shows as
   unavailable. None of these fall back to an empty list, an idle status or a
@@ -99,4 +102,4 @@ does not include them. `test:desktop-contract` crosses the real bundled preload 
 [Development](../docs/DEVELOPMENT.md) describes its prerequisites. For
 representative desktop behavior, build and run through the root launcher.
 Open frontend findings are tracked in the
-[frontend and UI issue list](../docs/plans/current-standards-remediation-2026-09-03/frontend-and-ui/issues.md).
+[standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md).

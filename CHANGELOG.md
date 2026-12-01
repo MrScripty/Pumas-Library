@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 See the [release notes](docs/release-notes-0.8.0.md) for upgrade steps,
 downloads and known limitations. This release also includes the fixes from
 the 2026-11-02 audit
-([remediation plan](docs/plans/audit-remediation-2026-11/plan.md)).
+([PR #91](https://github.com/MrScripty/Pumas-Library/pull/91)).
 
 ### Added
 

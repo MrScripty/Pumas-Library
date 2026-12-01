@@ -93318,8 +93318,8 @@ Source: https://www.sqlite.org/
 
 ==============================================================================
 
-Electron 43.8.1 (Desktop runtime; bundled Chromium notices remain adjacent to executable)
-Source: https://github.com/electron/electron/tree/v43.8.1
+Electron 45.3.2 (Desktop runtime; bundled Chromium notices remain adjacent to executable)
+Source: https://github.com/electron/electron/tree/v45.3.2
 Declared license: MIT
 --- LICENSE ---
 Copyright (c) Electron contributors

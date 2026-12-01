@@ -206,6 +206,7 @@ class ArchitectureTests(unittest.TestCase):
             device="cpu",
             dtype="auto",
             trust_remote_code=False,
+            model_kwargs={"use_safetensors": True},
         )
 
     def test_a_missing_runtime_package_is_named(self):

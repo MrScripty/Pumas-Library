@@ -207,6 +207,15 @@ pub(super) async fn rpc(
 ) -> serde_json::Value {
     let response = match operation {
         RpcOperation::Run => match params.get("request") {
+            // A JSON-RPC reply is one JSON value; streamed events need SSE.
+            Some(request) if request.get("stream") == Some(&serde_json::Value::Bool(true)) => {
+                reject(
+                    readable_request_id(request),
+                    Rejection::invalid(
+                        "stream is not available over JSON-RPC; send stream: false, or stream through POST /v1/model-operations",
+                    ),
+                )
+            }
             Some(request) => {
                 let bytes = serde_json::to_vec(request).expect("JSON value is serializable");
                 handle_model_operations(State(state), None, Ok(Bytes::from(bytes))).await

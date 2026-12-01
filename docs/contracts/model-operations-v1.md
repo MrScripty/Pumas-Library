@@ -419,4 +419,6 @@ HTTP status.
 The desktop reaches the same operations over JSON-RPC: `run_model_operation`
 (`{"request": <model operation request>}`), `get_served_models` and
 `get_model_capabilities` (`{"model", "profile"?}`). Each returns the HTTP
-route's JSON body as its result, including the typed error envelope.
+route's JSON body as its result, including the typed error envelope. A JSON-RPC
+reply is one value, so `stream: true` is refused there (`invalid_request`,
+`not_admitted`); stream through `POST /v1/model-operations`.

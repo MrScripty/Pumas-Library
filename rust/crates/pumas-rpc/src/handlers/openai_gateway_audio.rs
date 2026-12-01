@@ -15,7 +15,7 @@ use super::model_operations::{audio, handle_model_operations};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
-    extract::State,
+    extract::{rejection::BytesRejection, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
@@ -43,6 +43,18 @@ fn openai_error(status: StatusCode, code: &str, message: impl Into<String>) -> R
         Json(json!({"error": {"message": message.into(), "type": "pumas_error", "code": code}})),
     )
         .into_response()
+}
+
+/// A body the server could not read (over its size limit, for example),
+/// in the route's OpenAI error shape.
+fn body_rejection(rejection: BytesRejection) -> Response {
+    let status = rejection.status();
+    let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
+        "request_limit"
+    } else {
+        "invalid_request"
+    };
+    openai_error(status, code, rejection.body_text())
 }
 
 fn invalid(message: impl Into<String>) -> Response {
@@ -234,8 +246,12 @@ pub async fn handle_audio_transcriptions(
     State(state): State<Arc<AppState>>,
     disconnect: Option<Extension<RequestDisconnect>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => return body_rejection(rejection),
+    };
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -336,8 +352,12 @@ pub async fn handle_audio_transcriptions(
 pub async fn handle_audio_speech(
     State(state): State<Arc<AppState>>,
     disconnect: Option<Extension<RequestDisconnect>>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => return body_rejection(rejection),
+    };
     let request: Value = match serde_json::from_slice(&body) {
         Ok(value @ Value::Object(_)) => value,
         _ => return invalid("the request body must be a JSON object"),
@@ -465,6 +485,37 @@ mod tests {
             .len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_body_keeps_the_openai_error_shape() {
+        use tower::ServiceExt;
+        // The server's body limit rejects before the route; the route still
+        // answers in its own error shape.
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::post(|body: Result<Bytes, BytesRejection>| async move {
+                    match body {
+                        Ok(_) => StatusCode::OK.into_response(),
+                        Err(rejection) => body_rejection(rejection),
+                    }
+                }),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(4));
+        let response = app
+            .oneshot(
+                axum::http::Request::post("/")
+                    .body(axum::body::Body::from("too large"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "request_limit");
+        assert_eq!(body["error"]["type"], "pumas_error");
     }
 
     #[test]

@@ -181,7 +181,9 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     let response = super::super::openai_gateway_audio::handle_audio_speech(
         State(state.clone()),
         None,
-        Bytes::from(r#"{"model":"speech","input":"hi","response_format":"wav"}"#),
+        Ok(Bytes::from(
+            r#"{"model":"speech","input":"hi","response_format":"wav"}"#,
+        )),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -209,7 +211,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
         let response = super::super::openai_gateway_audio::handle_audio_speech(
             State(state.clone()),
             None,
-            Bytes::from(body),
+            Ok(Bytes::from(body)),
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
@@ -247,7 +249,7 @@ async fn openai_transcription_route_reads_a_wav_upload() {
         State(state.clone()),
         None,
         headers.clone(),
-        Bytes::from(form.clone()),
+        Ok(Bytes::from(form.clone())),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -270,7 +272,7 @@ async fn openai_transcription_route_reads_a_wav_upload() {
         State(state),
         None,
         headers,
-        Bytes::from(compressed),
+        Ok(Bytes::from(compressed)),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -299,6 +301,22 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     assert_eq!(result["result"]["kind"], "audio");
     let refused = rpc(state.clone(), RpcOperation::Run, &json!({})).await;
     assert_eq!(refused["error"]["code"], "invalid_request");
+    // A JSON-RPC reply cannot carry streamed events, so streaming is refused
+    // before any provider sees the request.
+    let mut streamed = speech_request("pcm_f32le");
+    streamed["stream"] = json!(true);
+    let refused = rpc(
+        state.clone(),
+        RpcOperation::Run,
+        &json!({"request": streamed}),
+    )
+    .await;
+    assert_eq!(refused["request_id"], "speak:1");
+    assert_eq!(refused["error"]["outcome"], "not_admitted");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not available over JSON-RPC"));
     let served = rpc(state.clone(), RpcOperation::ServedModels, &json!({})).await;
     assert_eq!(served["models"][0]["model"], "speech");
     let caps = rpc(

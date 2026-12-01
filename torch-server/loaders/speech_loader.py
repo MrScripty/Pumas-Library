@@ -192,6 +192,8 @@ def _load(root: Path, device: Any, kind: str) -> SpeechModel:
             device=str(device),
             dtype="auto",
             trust_remote_code=False,
+            # Load the safetensors weights, never a pickle file beside them.
+            model_kwargs={"use_safetensors": True},
         )
         synthesizer.model.eval()
         return SpeechModel(SPEECH_SYNTHESIS, synthesizer, None)

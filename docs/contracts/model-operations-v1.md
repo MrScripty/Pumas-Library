@@ -107,9 +107,15 @@ The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
 served (model, profile) pair with `model` (the alias to send), `profile`,
 `model_id` (library identifier), `provider`, `load_state`, optional
 `context_tokens`, `profile_required` (the alias is served by more than one
-profile, so requests must name `profile`), `modalities` (see
+profile, so requests must name `profile`), optional `license`, `modalities` (see
 [Modalities](#modalities)), and `capabilities` (the same descriptors as
-below). Consumers select models from this list instead of
+below). `license` is what the library records for the model's files:
+`declared` (the publisher's declaration as recorded, for example `mit`, or
+`other` when the model card states the terms), and `license_file` and
+`model_card_file` (paths inside the model's directory) when the library
+stores them. Pumas downloads weights for its user and does not
+redistribute them; the terms are the publisher's, and the consumer decides
+whether its use complies. Consumers select models from this list instead of
 configuring aliases or profiles by hand. `/v1/models` remains the
 OpenAI-compatible list: each ID appears once, with its `profiles`.
 
@@ -117,7 +123,7 @@ OpenAI-compatible list: each ID appears once, with its `profiles`.
 requires an explicitly selected serving identity. It returns
 `supported_contract_versions`, `model`, `profile`, `max_request_bytes`,
 `max_response_bytes`, `max_stream_event_bytes`, optional `context_tokens`,
-`modalities`, and `capabilities`. Each capability
+optional `license`, `modalities`, and `capabilities`. Each capability
 has `capability`, `semantic_task`, `input_formats`, `output_formats`,
 `input_modalities`, `output_modalities`, `streaming`, `availability`, and
 `option_bounds`. Availability is tagged as
@@ -164,7 +170,8 @@ be given a head by the `gguf_to_ranking_gguf` conversion
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
 documents as the model's reference scorer does. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
-`audio_classification` is reserved and unavailable. Build/protocol identity is reported by
+`audio_classification` is reserved and unavailable. `video_generation` and
+`mesh_generation` are described under [Modalities](#modalities). Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.
 
 For example, a finite text operation is:
@@ -353,7 +360,8 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
 "width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
-`{"kind":"mesh_generation","seed"?}`. An option bound may carry
+`{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
+"uv_unwrap"?,"texture_format"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and
 `offset` when accepted values are `offset + k * multiple_of`. See
 [ADR 0010](../adr/0010-video-and-3d-modalities.md).
@@ -383,8 +391,80 @@ host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
 `capability_unavailable` and the reason. `stream: true` sends `started`,
 `progress` (`phase`, `step`, `total_steps`) per denoising step, then
 `completed` with `result`, or `failed`. A disconnect cancels at the next step
-and nothing is published. `mesh_generation` has no adapter yet and is
-reported unavailable with `unsupported_adapter`.
+and nothing is published.
+
+`mesh_generation` (semantic task `image_to_3d`) is served by trellis.cpp, a
+managed native runtime ([ADR 0010](../adr/0010-video-and-3d-modalities.md)),
+for models recorded with the task `image-to-3d` whose directory holds the
+weight files trellis.cpp loads (the TRELLIS.2 GGUF set: `dinov3`, `birefnet`,
+`ss_flow`, `ss_dec`, `shape_flow_512`, `shape_flow_1024`, `shape_dec`,
+`tex_flow_512`, `tex_flow_1024`, `tex_dec`). Other providers report it
+unavailable with `unsupported_adapter`; a trellis.cpp model without that task
+with `model_task_mismatch`; and a runtime that is not running, does not answer
+`/health`, or lacks a weight file with `runtime_unavailable`. Its input is one
+`image` (PNG or JPEG, within the image bounds; a `prompt` of exactly one image
+part is accepted too). Text is not taken: the model declares none. The
+descriptor's `option_bounds` report `resolution` (512–1536 in multiples of
+512: 512 is the light path, 1024 the cascade, 1536 the high-resolution
+cascade), `seed` and the image bounds. Every option is optional:
+
+- `seed`: omitted, Pumas picks a random seed, sends it, and reports it in the
+  result, so any result can be reproduced.
+- `resolution`: omitted, the runtime's default (1024).
+- `background_removal`: `auto` (default: keep an image's own alpha, otherwise
+  remove the background with the model's matting network), `matting` (always
+  use it) or `threshold` (key out a plain light background).
+- `uv_unwrap`: `atlas` (default; charted atlas) or `box` (six-way projection,
+  faster, looser packing).
+- `texture_format`: `webp` (default; `EXT_texture_webp`) or `png` (readable by
+  every glTF 2.0 viewer).
+
+The result is `{"kind":"mesh","artifact":...,"vertices","faces","seed"}`.
+Before publishing, Pumas checks the GLB: glTF 2.0 container with a matching
+length, a JSON chunk within the 32 MiB JSON bound, asset version 2.x, at
+least one mesh and nonzero faces. `vertices` and `faces` are counted from
+the GLB's own POSITION and index accessors. A GLB larger than the artifact
+store's size limit is refused with `response_limit`. The artifact's `facts`
+also record the resolution, the material, texture and extension counts, and
+the runtime's resident memory after the generation (`runtime_rss_bytes`).
+
+A generation takes minutes (about 5–6 at resolution 1024 on a 24 GB GPU).
+trellis.cpp runs one generation at a time and has no queue, progress or
+cancel interface, so:
+
+- **Requests are serialized.** While one generation (or the restart after
+  one) runs, another request to the same served model is refused before
+  admission with `capability_unavailable`, its message starting `busy`.
+  Retry after it finishes.
+- **Progress comes from the runtime's own output.** With `stream: true`,
+  `progress` events report each pipeline stage (`phase` is the stage name,
+  `step` its number, `total_steps` the runtime's current stage count, which
+  it may raise once, for example from 6 to 7, when the cascade adds a stage),
+  and each flow-sampler step within a stage (`phase` is `<stage> sampling`,
+  `step` of `total_steps`).
+- **Cancellation restarts the runtime.** When the caller disconnects, Pumas
+  closes the request and restarts the trellis.cpp process (SIGTERM, then
+  SIGKILL after the process owner's grace), because the runtime would
+  otherwise finish the cancelled work. Nothing is published. While it
+  restarts, the model is briefly not listed in `/v1/served-models`, and
+  requests are refused.
+- **Memory restart.** After each generation Pumas reads the process's
+  resident memory and restarts it when it is above
+  `PUMAS_TRELLIS_MAX_RSS_BYTES` (a positive whole number of bytes; unset, half
+  of the host's physical memory; an invalid value is refused with its reason
+  in the log and no limit runs). The runtime's memory was observed to grow
+  between identical requests.
+
+trellis.cpp is a version-managed runtime (`trellis-cpp`): the listing offers
+every build of every current release as `<tag>+cuda` (CUDA 13, compute
+capability 7.5 and newer), `+cuda12` (Pascal/Volta), `+vulkan` and `+rocm`,
+with the build that fits the host's GPU first and marked recommended. There
+is no macOS build; on macOS serving is refused with that reason. A CUDA build
+bundles its CUDA runtime; serving refuses a host whose NVIDIA driver is
+missing or does not support that CUDA major version, naming the official
+driver download (the driver is the operating system's; Pumas does not install
+it). Managed trellis.cpp processes are qualified on Linux; on other platforms
+the process owner refuses to launch them.
 
 Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
 lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,

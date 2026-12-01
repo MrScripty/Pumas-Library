@@ -1,8 +1,18 @@
-# Pumas Library v0.8.1
+# Pumas Library v0.8.2
 
-Pumas Library 0.8.1 is a fix release for 0.8.0. It changes no API and needs
+Pumas Library 0.8.2 is a fix release for 0.8.0. It changes no API and needs
 no library upgrade: install it over 0.8.0. The download files are renamed
 back to v0.7.0's single scheme; see [Downloads](#downloads).
+
+There is no 0.8.1 release. Its tag was built, but the build's dependency scan
+refused a vulnerable `url` crate, so no downloads were produced. 0.8.2 is that
+release with `url` updated.
+
+## Security
+
+- `url` is updated to 2.5.9. Earlier versions overflow the stack in
+  `Url::origin()` on nested `blob:` URLs (RUSTSEC-2026-0592), which aborts the
+  process.
 
 ## Fixes
 
@@ -49,18 +59,18 @@ assets by name, update the names.
 
 | Use | Linux x86_64 | Windows x86_64 | macOS ARM64 |
 | --- | --- | --- | --- |
-| Desktop app | `PumasLibrary_0.8.1_Portable_Linux_x86_64.AppImage`, `PumasLibrary_0.8.1_Setup_Linux_x86_64.deb` | `PumasLibrary_0.8.1_Setup_Windows_x86_64.exe` (installer), `PumasLibrary_0.8.1_Portable_Windows_x86_64.exe` | `PumasLibrary_0.8.1_Setup_MacOS_arm64.dmg` |
-| Desktop app, no inference | `PumasLibrary_0.8.1_Portable_Linux_x86_64_NoInference.AppImage`, `PumasLibrary_0.8.1_Setup_Linux_x86_64_NoInference.deb` | `PumasLibrary_0.8.1_Setup_Windows_x86_64_NoInference.exe`, `PumasLibrary_0.8.1_Portable_Windows_x86_64_NoInference.exe` | `PumasLibrary_0.8.1_Setup_MacOS_arm64_NoInference.dmg` |
-| Headless server | `PumasLibrary_0.8.1_Headless_Linux_x86_64.tar.gz` | `PumasLibrary_0.8.1_Headless_Windows_x86_64.zip` | `PumasLibrary_0.8.1_Headless_MacOS_arm64.tar.gz` |
-| Headless server, no inference | `PumasLibrary_0.8.1_Headless_Linux_x86_64_NoInference.tar.gz` | `PumasLibrary_0.8.1_Headless_Windows_x86_64_NoInference.zip` | `PumasLibrary_0.8.1_Headless_MacOS_arm64_NoInference.tar.gz` |
+| Desktop app | `PumasLibrary_0.8.2_Portable_Linux_x86_64.AppImage`, `PumasLibrary_0.8.2_Setup_Linux_x86_64.deb` | `PumasLibrary_0.8.2_Setup_Windows_x86_64.exe` (installer), `PumasLibrary_0.8.2_Portable_Windows_x86_64.exe` | `PumasLibrary_0.8.2_Setup_MacOS_arm64.dmg` |
+| Desktop app, no inference | `PumasLibrary_0.8.2_Portable_Linux_x86_64_NoInference.AppImage`, `PumasLibrary_0.8.2_Setup_Linux_x86_64_NoInference.deb` | `PumasLibrary_0.8.2_Setup_Windows_x86_64_NoInference.exe`, `PumasLibrary_0.8.2_Portable_Windows_x86_64_NoInference.exe` | `PumasLibrary_0.8.2_Setup_MacOS_arm64_NoInference.dmg` |
+| Headless server | `PumasLibrary_0.8.2_Headless_Linux_x86_64.tar.gz` | `PumasLibrary_0.8.2_Headless_Windows_x86_64.zip` | `PumasLibrary_0.8.2_Headless_MacOS_arm64.tar.gz` |
+| Headless server, no inference | `PumasLibrary_0.8.2_Headless_Linux_x86_64_NoInference.tar.gz` | `PumasLibrary_0.8.2_Headless_Windows_x86_64_NoInference.zip` | `PumasLibrary_0.8.2_Headless_MacOS_arm64_NoInference.tar.gz` |
 
 "Inference" builds include the inference plugins. No build includes a
 runtime: llama.cpp, ONNX Runtime and Torch are downloaded through the app or
 the RPC API. The full and no-inference installers (`.deb`, Windows setup,
 `.dmg`) share a product name, so install only one of them per machine.
-`PumasLibrary_0.8.1_Checksums_SHA256.txt` lists the SHA-256 of every other
-file; `PumasLibrary_0.8.1_ThirdPartyNotices.txt`,
-`PumasLibrary_0.8.1_Provenance.jsonl`, `LICENSE.txt` and one `.spdx.json`
+`PumasLibrary_0.8.2_Checksums_SHA256.txt` lists the SHA-256 of every other
+file; `PumasLibrary_0.8.2_ThirdPartyNotices.txt`,
+`PumasLibrary_0.8.2_Provenance.jsonl`, `LICENSE.txt` and one `.spdx.json`
 inventory per download accompany the release.
 
 ## Known limitations

@@ -19,11 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
 
-## [0.8.1] - 2026-12-01
+## [0.8.2] - 2026-12-01
 
-See the [release notes](docs/release-notes-0.8.1.md) for downloads. The
-last two fixes below were already in the 0.8.0 downloads, which were built
-after the 0.8.0 notes were written; they are listed here for the first time.
+See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1
+was tagged but never released: its build's dependency scan refused `url`
+2.5.8 (see Security), so no downloads were produced. 0.8.2 contains
+everything listed for it. The raw-device and Windows Torch fixes below were
+already in the 0.8.0 downloads, which were built after the 0.8.0 notes were
+written; they are listed here for the first time.
 
 ### Added
 
@@ -44,7 +47,7 @@ after the 0.8.0 notes were written; they are listed here for the first time.
   (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
   v0.8.0 mixed four styles (`Pumas.Library-*`, `Pumas.Library.*`,
   `pumas-library-electron_*`, `pumas-rpc-*`), so scripts that download 0.8.0
-  assets by name need the new names from 0.8.1 on.
+  assets by name need the new names from 0.8.2 on.
 
 ### Fixed
 
@@ -87,13 +90,28 @@ after the 0.8.0 notes were written; they are listed here for the first time.
   writes paths with the native `\` separator, as torchvision's Windows wheel
   does, and the second row pip appends for such a file with `/`. Parent and
   absolute paths, and any other duplicate, are still refused.
+- On Windows, stopping a runtime recorded by an earlier Pumas no longer
+  refuses a process that has already exited. Windows can still list an
+  exited process while something holds a handle to it; Pumas now checks the
+  process object's exit state before treating it as running.
+- A copied model whose folder was moved or edited by hand no longer makes
+  Pumas report an incomplete shutdown. The background check the file watcher
+  starts still refuses to adopt a publication it cannot verify and logs it;
+  that refusal is no longer counted as a failed task.
+
+### Security
+
+- `url` is updated to 2.5.9. Version 2.5.8 overflows the stack in
+  `Url::origin()` on nested `blob:` URLs (RUSTSEC-2026-0592,
+  GHSA-hrj5-67jp-wqp9), which aborts the process. It reached Pumas through
+  `reqwest` and the S3 client.
 
 ## [0.8.0] - 2026-11-13
 
 See the [release notes](docs/release-notes-0.8.0.md) for upgrade steps,
 downloads and known limitations. This release also includes the fixes from
 the 2026-11-02 audit
-([remediation plan](docs/plans/audit-remediation-2026-11/plan.md)).
+([PR #91](https://github.com/MrScripty/Pumas-Library/pull/91)).
 
 ### Added
 

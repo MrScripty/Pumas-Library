@@ -22,9 +22,9 @@ inputs. HTTP readiness does not grant model or runtime readiness.
 
 ## Distribution support
 
-The accepted [release/host decision](../plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/reports/release-and-host-contract-decision.md)
-selects immutable Rust source consumers and removes unsupported host-binding
-publication. Releases add headless RPC archives (see [Releasing](../../RELEASING.md))
+Rust consumers use Pumas from source at an immutable Git revision. No crate
+archive or host-binding bundle is published (see [Releasing](../../RELEASING.md)
+and [Native bindings](../native-bindings.md)). Releases add headless RPC archives (see [Releasing](../../RELEASING.md))
 that consume the shared discovery/build contracts; they do not admit a Python SDK. Existing native generator scripts and their older
 experimental documentation are inventory, not an accepted support tuple.
 

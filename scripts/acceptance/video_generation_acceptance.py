@@ -227,9 +227,20 @@ def main():
         emit("cancelled", events=[name for name, _ in partial],
              artifacts_before=len(before["artifacts"]), artifacts_after=len(after["artifacts"]))
         require(len(after["artifacts"]) == len(before["artifacts"]), "A6 nothing published", after)
-        status, _, body = request(base, "/v1/model-operations", operation(width, height, frames, fps, seed=14))
-        require(status == 200, "A6 next request", json.loads(body))
-        emit("after_cancel", status=status)
+        # The cancelled worker stops at its next denoising step and holds the
+        # device until then; the runtime refuses new work as busy meanwhile.
+        cancelled_at = time.monotonic()
+        while True:
+            status, _, body = request(base, "/v1/model-operations",
+                                      operation(width, height, frames, fps, seed=14))
+            reply = json.loads(body)
+            busy = status == 503 and "busy" in reply.get("error", {}).get("message", "")
+            if not busy or time.monotonic() - cancelled_at > 600:
+                break
+            emit("busy_after_cancel", seconds=round(time.monotonic() - cancelled_at, 1))
+            time.sleep(10)
+        require(status == 200, "A6 next request", reply)
+        emit("after_cancel", status=status, seconds=round(time.monotonic() - cancelled_at, 1))
 
         status, _, _ = request(base, f"/v1/artifacts/{artifact['id']}", method="DELETE")
         status_again, _, missing = request(base, f"/v1/artifacts/{artifact['id']}")

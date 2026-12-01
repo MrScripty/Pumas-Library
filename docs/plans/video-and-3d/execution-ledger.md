@@ -77,3 +77,20 @@
     and generation tests pass.
   - **D2, 3D:** the owner chose TRELLIS.2. S5 is held until the
     coordinator's CuMesh findings arrive.
+- **S4b, LTX-2.3 live (2026-12-01), #188:**
+  - The generic adapter now:
+    - imports declared quantization backends (`c8cae467`);
+    - builds the image-to-video sibling;
+    - accepts `steps` and `guidance`;
+    - accepts components from diffusers' pipeline packages (`fdcb6067`);
+    - reports a missing call-time package by name (`fdcb6067`).
+  - `sdnq` and `av` were added to the Torch image package set (`c8cae467`, `fdcb6067`).
+  - Runtime installed through Pumas on an isolated root.
+  - A4, A5 and A6 passed on LTX-2.3 SDNQ int4:
+    - text-to-video: 768x512, 121 frames, 24 fps, 172 s;
+    - image-conditioned: 144 s, frame 0 is the conditioning image;
+    - cancel then busy for under 10 s, then the next request succeeded.
+  - VRAM peaked at about 18.8 GB.
+  - Report: [s4b-ltx-video-generation.md](reports/s4b-ltx-video-generation.md).
+  - Finding (library owner): the LTX package was filed under `audio/` despite
+    the `video` request, because its repository tags it `text-to-audio`.

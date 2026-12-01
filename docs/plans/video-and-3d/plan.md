@@ -2,11 +2,11 @@
 
 **Plan status:** `Active`
 
-**Current phase:** S4, Torch video generation, live qualification (2026-12-01)
+**Current phase:** S5 held; S4b accepted live (2026-12-01)
 
-**Next slice:** S4b: declared quantization (SDNQ) and image-to-video in the generic adapter, then live A4–A6 on LTX-2.3 SDNQ int4 (download running through Pumas).
+**Next slice:** S5: TRELLIS.2 through a managed trellis.cpp runtime, designed from the coordinator's feasibility findings (held until they arrive).
 
-**Acceptance status:** `partial` (A1–A3 and A8 satisfied; A4 and A6 shown on a random-weight pipeline)
+**Acceptance status:** `partial` (A1–A6 and A8 satisfied; A7 3D pending S5; A9 by CI)
 
 **Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
 on [ADR 0005](../../adr/0005-modality-primitives.md), whose
@@ -69,9 +69,9 @@ Notes:
 | A1 | `GET /v1/served-models` reports `video` in the modalities of a loaded Qwen3-VL GGUF with its projector, and `chat_generation` accepts `video`. With `ffmpeg` absent from the runtime's `PATH`, `video` is reported unavailable with that reason. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
 | A2 | Qwen3-VL-2B answers a question about a synthetic clip (a red square moving left to right, made with ffmpeg's `lavfi` sources) through `/v1/model-operations`: it names the colour and the direction. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
 | A3 | A video part sent to a text-only or image-only model is refused with `unsupported_modality` naming the declared set. A clip whose bytes do not match its declared container is refused with `invalid_request`. | `contract` | `simulated` | `automated` | `satisfied` | `video_tests.rs`; live container case in the [S2 report](reports/s2-video-llama-cpp.md) |
-| A4 | LTX-2.3 (SDNQ int4) generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `partial`: system path shown on a random-weight WanPipeline; Wan2.2 pending its download | [S4 report](reports/s4-video-generation.md) |
-| A5 | LTX-2.3 generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `pending` | pending |
-| A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `partial`: shown on the random-weight pipeline | [S4 report](reports/s4-video-generation.md) |
+| A4 | LTX-2.3 (SDNQ int4) generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
+| A5 | LTX-2.3 generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
+| A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
 | A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `pending` | pending |
 | A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `satisfied` | `artifacts.rs` tests; live read and delete in the [S4 report](reports/s4-video-generation.md) |
 | A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `pending` | pending |
@@ -111,7 +111,7 @@ tracks in generated video.
 | S2 | llama.cpp video: chat encoder packs `input_video`; readiness from the loaded session plus `ffmpeg`/`ffprobe` detection; Live A1–A2 | `model_operations/parts.rs`, `runtime_modalities.rs`, `scripts/acceptance/video_llama_cpp_acceptance.py` | Unit tests, live GPU session | Done (#182) |
 | S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Implemented (#188) |
 | S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `TorchClient` methods, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Implemented (#188); live pending |
-| S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Active |
+| S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Accepted (#188) |
 | S5 | Image-to-3D: TRELLIS.2 through a managed native runtime (trellis.cpp) provider adapter, GLB validation into the artifact store. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
 | S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
 

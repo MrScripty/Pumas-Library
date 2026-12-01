@@ -545,7 +545,7 @@ async fn audio_output_semantics_are_validated_before_runtime_admission() {
 
 /// A Torch sidecar stub serving one ready Cohere slot. Each transcription
 /// request body is recorded and answered with the next scripted reply.
-async fn spawn_torch_audio_stub(
+pub(super) async fn spawn_torch_audio_stub(
     replies: Vec<(u16, &'static str)>,
 ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -574,7 +574,7 @@ async fn spawn_torch_audio_stub(
         .route(
             "/api/slots",
             get(move || async move {
-                json_reply(200, r#"{"slots":[{"slot_id":"asr","model_name":"audio/cohere/speech","model_path":"/fixture","device":"cpu","state":"ready","model_type":"cohere-asr"}]}"#)
+                json_reply(200, r#"{"slots":[{"slot_id":"asr","model_name":"audio/cohere/speech","model_path":"/fixture","device":"cpu","state":"ready","model_type":"speech-recognition"}]}"#)
             }),
         )
         .route(
@@ -595,9 +595,12 @@ async fn spawn_torch_audio_stub(
     (endpoint, seen)
 }
 
-const SPEECH_MODEL: &str = "audio/cohere/speech";
+pub(super) const SPEECH_MODEL: &str = "audio/cohere/speech";
 
-async fn torch_audio_state(endpoint: &str, model_type: &str) -> (TempDir, Arc<AppState>) {
+pub(super) async fn torch_audio_state(
+    endpoint: &str,
+    model_type: &str,
+) -> (TempDir, Arc<AppState>) {
     let root = TempDir::new().unwrap();
     let state = Arc::new(crate::handlers::test_support::build_test_app_state(root.path()).await);
     let profile = RuntimeProfileId::parse("torch-audio").unwrap();
@@ -661,7 +664,7 @@ async fn torch_audio_state(endpoint: &str, model_type: &str) -> (TempDir, Arc<Ap
     (root, state)
 }
 
-fn audio_request() -> Value {
+pub(super) fn audio_request() -> Value {
     json!({"contract_version":1,"request_id":"audio-request-17","model":"speech","capability":"audio_transcription","input":{"kind":"audio","encoding":"pcm_s16le","sample_rate_hz":16000,"channels":1,"sample_count":1,"data_base64":"AAA="},"output":"text","options":{"kind":"audio","language":"de"}})
 }
 
@@ -1501,13 +1504,19 @@ async fn modality_facade_ambiguity_and_unsupported_pairs_have_no_provider_effect
         assert_eq!(error["error"]["code"], "unsupported_modality");
         assert_eq!(error["error"]["outcome"], "not_admitted");
     }
+    // Speech output is a capability now; a text model reports why it cannot.
     let mut value = modality_request();
     value["output"] = json!("pcm_s16le");
     let response = operation(state.clone(), value).await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        json_body(response).await["error"]["code"],
-        "unsupported_modality"
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = json_body(response).await;
+    assert_eq!(error["error"]["code"], "capability_unavailable");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("speech_generation: model_task_mismatch"),
+        "{error}"
     );
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
 }
@@ -1592,6 +1601,11 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
             vec![InputFormat::Rerank],
             vec![OutputFormat::RelevanceScores],
         ),
+        Capability::SpeechGeneration => (
+            SemanticTask::TextToSpeech,
+            vec![InputFormat::Text],
+            vec![OutputFormat::PcmS16le, OutputFormat::PcmF32le],
+        ),
     };
     let (accepts, produces) = super::protocol_modalities(capability);
     CapabilityDescriptor {
@@ -1610,6 +1624,7 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
             }
         },
         option_bounds: vec![],
+        voices: vec![],
     }
 }
 #[test]
@@ -2021,10 +2036,14 @@ async fn rejections_explain_the_problem_and_echo_a_readable_request_id() {
     audio["options"] = json!({"kind":"audio"});
     let body = json_body(operation(state, audio).await).await;
     assert_eq!(body["error"]["code"], "capability_unavailable");
-    assert!(body["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("unsupported_adapter"));
+    // A text-generation model on llama.cpp does not take audio.
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("audio_transcription: model_task_mismatch"),
+        "{body}"
+    );
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
 }
 

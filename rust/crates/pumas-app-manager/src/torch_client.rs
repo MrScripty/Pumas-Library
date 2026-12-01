@@ -65,6 +65,15 @@ pub const TORCH_IMAGE_GENERATION_CAPABILITY: &str = "image_generation";
 /// Capability advertised by Torch sidecars that serve audio transcription.
 pub const TORCH_AUDIO_TRANSCRIPTION_CAPABILITY: &str = "audio_transcription";
 
+/// Capability advertised by Torch sidecars that synthesize speech.
+pub const TORCH_SPEECH_GENERATION_CAPABILITY: &str = "speech_generation";
+
+/// Sidecar model type of a slot loaded to transcribe speech.
+pub const TORCH_SPEECH_RECOGNITION_MODEL_TYPE: &str = "speech-recognition";
+
+/// Sidecar model type of a slot loaded to synthesize speech.
+pub const TORCH_SPEECH_SYNTHESIS_MODEL_TYPE: &str = "speech-synthesis";
+
 /// Capability advertised by Torch sidecars that can load text embedders.
 pub const TORCH_TEXT_EMBEDDING_CAPABILITY: &str = "text_embedding";
 
@@ -83,6 +92,10 @@ const MAX_TEXT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Upper bound for a sidecar transcription response body.
 const MAX_TRANSCRIPTION_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Upper bound for a sidecar speech response body, the model operations
+/// response bound.
+const MAX_SPEECH_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Upper bound for a sidecar image-generation response body (12 MiB gateway JSON).
 const MAX_IMAGE_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
@@ -744,6 +757,39 @@ fn decode_transcription(
     })
 }
 
+/// Speech returned by the sidecar's private synthesis operation: float PCM at
+/// the model's own sample rate, in the typed audio primitive's shape.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TorchSpeech {
+    /// Always `pcm_f32le`.
+    pub encoding: String,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    /// Frames per channel.
+    pub sample_count: u64,
+    pub data_base64: String,
+}
+
+fn decode_speech(body: &[u8]) -> std::result::Result<TorchSpeech, TorchOperationError> {
+    let parsed = serde_json::from_slice::<TorchSpeech>(body)
+        .map_err(|_| TorchOperationError::InvalidBackendResult)?;
+    let declared = parsed
+        .sample_count
+        .checked_mul(u64::from(parsed.channels) * 4)
+        .ok_or(TorchOperationError::InvalidBackendResult)?;
+    // The byte count must match the declared frames; the caller decodes and
+    // checks the samples themselves.
+    if parsed.encoding != "pcm_f32le"
+        || !matches!(parsed.channels, 1 | 2)
+        || parsed.sample_count == 0
+        || (parsed.data_base64.len() as u64) != declared.div_ceil(3) * 4
+    {
+        return Err(TorchOperationError::InvalidBackendResult);
+    }
+    Ok(parsed)
+}
+
 /// Private sidecar success body for image generation.
 #[derive(Debug, Deserialize)]
 struct ImageSuccessBody {
@@ -1206,6 +1252,44 @@ impl TorchClient {
             return Err(decode_operation_error(status, &bytes));
         }
         decode_transcription(&bytes)
+    }
+
+    /// Synthesize speech for `text` through the sidecar's private speech
+    /// operation. Like transcription the transport is connection-bounded but
+    /// duration-unbounded, and dropping the future asks the sidecar to stop.
+    pub async fn synthesize_speech(
+        &self,
+        model_id: &str,
+        text: &str,
+        voice: Option<&str>,
+    ) -> std::result::Result<TorchSpeech, TorchOperationError> {
+        let url = format!("{}/api/audio/speech", self.base_url);
+        debug!("Torch speech synthesis for model '{}' at {}", model_id, url);
+        let mut body = serde_json::json!({"model_id": model_id, "text": text});
+        if let Some(voice) = voice {
+            body["voice"] = voice.into();
+        }
+        let response = self
+            .image_client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| TorchOperationError::Transport)?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| TorchOperationError::Transport)?;
+            if bytes.len().saturating_add(chunk.len()) > MAX_SPEECH_RESPONSE_BYTES {
+                return Err(TorchOperationError::InvalidBackendResult);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            return Err(decode_operation_error(status, &bytes));
+        }
+        decode_speech(&bytes)
     }
 
     /// Embed texts with a loaded text embedder. The result is the sidecar's
@@ -2236,6 +2320,31 @@ mod tests {
             decode_operation_error(reqwest::StatusCode::UNPROCESSABLE_ENTITY, b"{}"),
             TorchOperationError::BackendFailure
         );
+    }
+
+    #[test]
+    fn speech_results_must_be_float_pcm_of_their_declared_length() {
+        // Two mono float frames are 8 bytes: 12 base64 characters.
+        let good = br#"{"encoding":"pcm_f32le","sample_rate_hz":24000,"channels":1,"sample_count":2,"data_base64":"AAAAAAAAgD8="}"#;
+        let speech = decode_speech(good).unwrap();
+        assert_eq!(
+            (speech.sample_rate_hz, speech.channels, speech.sample_count),
+            (24000, 1, 2)
+        );
+        for bad in [
+            // Wrong encoding, frame count, channel count, or an extra field.
+            r#"{"encoding":"pcm_s16le","sample_rate_hz":24000,"channels":1,"sample_count":2,"data_base64":"AAAAAAAAgD8="}"#,
+            r#"{"encoding":"pcm_f32le","sample_rate_hz":24000,"channels":1,"sample_count":3,"data_base64":"AAAAAAAAgD8="}"#,
+            r#"{"encoding":"pcm_f32le","sample_rate_hz":24000,"channels":3,"sample_count":2,"data_base64":"AAAAAAAAgD8="}"#,
+            r#"{"encoding":"pcm_f32le","sample_rate_hz":24000,"channels":1,"sample_count":0,"data_base64":""}"#,
+            r#"{"encoding":"pcm_f32le","sample_rate_hz":24000,"channels":1,"sample_count":2,"data_base64":"AAAAAAAAgD8=","path":"/x"}"#,
+        ] {
+            assert_eq!(
+                decode_speech(bad.as_bytes()),
+                Err(TorchOperationError::InvalidBackendResult),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 """Model loaders for the Torch inference server.
 
-Supports standard HuggingFace models, DLLM, and Sherry formats.
+Supports standard HuggingFace models, DLLM, Sherry formats, text encoders and
+speech models (recognition and synthesis).
 """
 
 import json
@@ -30,10 +31,14 @@ def load_model(
     if model_type is None:
         model_type = _detect_model_type(path)
 
-    if model_type == "cohere-asr":
-        from .cohere_asr_loader import load_cohere_asr
+    from .speech_loader import SPEECH_TASKS, load_speech_model
 
-        return load_cohere_asr(path, device)
+    if model_type in SPEECH_TASKS:
+        # Pumas names the task the model's record declares; the loader checks
+        # that the package's architecture implements it.
+        loaded = load_speech_model(path, device, model_type)
+        # The slot reports the task the model was loaded for.
+        return loaded, None, loaded.task
 
     from .text_encoder_loader import TEXT_ENCODER_TYPES, load_text_encoder
 
@@ -136,9 +141,6 @@ def _detect_model_type(path: Path) -> str:
 
             architectures = config.get("architectures", [])
             model_type_field = config.get("model_type", "")
-
-            if model_type_field == "cohere_asr":
-                return "cohere-asr"
 
             # Check for DLLM markers
             if any("dllm" in arch.lower() for arch in architectures):

@@ -26,6 +26,9 @@ pub enum Capability {
     /// Relevance of each document to a query, scored by a reranker
     /// (llama.cpp `/v1/rerank`).
     Rerank,
+    /// Spoken audio for a text, from a model that declares speech output
+    /// (llama.cpp `/tts`, or a Torch text-to-waveform model).
+    SpeechGeneration,
 }
 impl Capability {
     pub fn path(self) -> Option<&'static str> {
@@ -36,7 +39,9 @@ impl Capability {
             Self::Decision => "/v1/systemone",
             Self::Rerank => "/v1/rerank",
             Self::ImageGeneration => "/v1/images/generations",
-            Self::AudioTranscription | Self::AudioClassification => return None,
+            Self::AudioTranscription | Self::AudioClassification | Self::SpeechGeneration => {
+                return None
+            }
         })
     }
     pub fn text_generation(self) -> bool {
@@ -222,7 +227,7 @@ pub struct AudioClip {
     pub data_base64: String,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioEncoding {
     PcmS16le,
@@ -253,6 +258,10 @@ pub enum OutputFormat {
     Labels,
     Decisions,
     RelevanceScores,
+    /// The audio primitive with 16-bit signed little-endian samples.
+    PcmS16le,
+    /// The audio primitive with 32-bit float little-endian samples.
+    PcmF32le,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,8 +297,16 @@ pub enum OperationOptions {
         #[serde(default)]
         top_n: Option<usize>,
     },
+    /// Speech generation. `voice` is one of the voices the capability
+    /// descriptor lists; the runtime's default voice when omitted.
+    Speech {
+        #[serde(default)]
+        voice: Option<String>,
+    },
 }
-/// Languages the Cohere ASR transcription adapter accepts.
+/// Transcription languages, as the `language` option names them. A model
+/// whose processor or generator takes a language receives it; others
+/// transcribe as they were trained.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -345,6 +362,16 @@ pub enum OperationResult {
         /// Prompt tokens evaluated across all query-document pairs, when reported.
         #[serde(skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
+    },
+    /// The audio primitive: raw little-endian PCM in the requested encoding,
+    /// at the model's own sample rate.
+    Audio {
+        encoding: AudioEncoding,
+        sample_rate_hz: u32,
+        channels: u16,
+        /// Frames per channel.
+        sample_count: u64,
+        data_base64: String,
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -605,6 +632,10 @@ pub struct CapabilityDescriptor {
     pub streaming: bool,
     pub availability: Availability,
     pub option_bounds: Vec<OptionBound>,
+    /// Named voices the runtime offers for `speech_generation`, when it
+    /// reports any; `options.voice` must be one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<String>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +651,7 @@ pub enum SemanticTask {
     MultimodalEmbedding,
     Decision,
     Rerank,
+    TextToSpeech,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -676,7 +708,7 @@ impl AvailabilityReason {
     }
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AvailabilityReason {
     UnsupportedAdapter,
@@ -831,6 +863,7 @@ mod image_to_text_schema_tests {
                 json!("multimodal_embedding"),
                 json!("decision"),
                 json!("rerank"),
+                json!("speech_generation"),
             ],
             "new capabilities are appended; consumers ignore ones they do not use"
         );

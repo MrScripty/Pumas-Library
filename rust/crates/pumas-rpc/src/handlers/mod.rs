@@ -13,6 +13,8 @@ mod ollama;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway;
 #[cfg(feature = "inference-plugins")]
+mod openai_gateway_audio;
+#[cfg(feature = "inference-plugins")]
 mod openai_gateway_images;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_onnx;
@@ -87,6 +89,8 @@ const MODEL_LIBRARY_UPDATE_STREAM_LIMIT: usize = 250;
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
+#[cfg(feature = "inference-plugins")]
+pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -495,6 +499,30 @@ pub async fn handle_rpc(State(state): State<Arc<AppState>>, body: Bytes) -> impl
         );
     }
     let method = request.command.method().to_string();
+
+    // Typed model operations over JSON-RPC: the same request and response
+    // envelopes as `POST /v1/model-operations` and `GET /v1/served-models`.
+    #[cfg(feature = "inference-plugins")]
+    if let RpcCommand::Legacy {
+        method: name,
+        params,
+    } = &request.command
+    {
+        if let Some(operation) = model_operations::rpc_operation(name) {
+            let state = state.clone();
+            let params = params.clone();
+            return execute_rpc_call(
+                id,
+                &method,
+                Box::pin(async move {
+                    Ok(RpcOutcome::Legacy(
+                        model_operations::rpc(state, operation, &params).await,
+                    ))
+                }),
+            )
+            .await;
+        }
+    }
 
     execute_rpc_call(
         id,

@@ -79,7 +79,8 @@ generation failed. Control codes: `slot_limit_reached`, `slot_limit_conflict`,
 library refusal), `out_of_memory`, `cancelled` and `internal_error`.
 
 `/api/load` accepts `model_type` only from the implemented set
-(`text-generation`, `dllm`, `sherry`, `cohere-asr`, `nunchaku-z-image-turbo`,
+(`text-generation`, `dllm`, `sherry`, `speech-recognition`, `speech-synthesis`,
+`speech`, `nunchaku-z-image-turbo`,
 `flux2-klein-9b-kv-fp8`); omitting it detects a text type from `config.json`.
 `pipeline_path` is required by, and only accepted with, an image adapter, and
 `vae_path` only with Klein. `model_path`, `pipeline_path` and `vae_path` are

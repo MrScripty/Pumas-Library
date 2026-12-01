@@ -350,6 +350,15 @@ fn input_audio_part(clip: &AudioClip, budget: &mut Budget) -> Result<Value, Reje
     )
 }
 
+/// One validated PCM clip as a WAV file, for a runtime route that takes an
+/// uploaded recording (llama.cpp `/v1/audio/transcriptions`).
+pub(super) fn wav_file(clip: &AudioClip) -> Result<Vec<u8>, Rejection> {
+    let encoded = wav_base64(clip, &mut Budget::default())?;
+    STANDARD
+        .decode(encoded)
+        .map_err(|_| Rejection::invalid("audio could not be wrapped as WAV"))
+}
+
 /// Validate a PCM clip against its declared format and wrap it as WAV.
 fn wav_base64(clip: &AudioClip, budget: &mut Budget) -> Result<String, Rejection> {
     let (format_tag, bits): (u16, u16) = match clip.encoding {

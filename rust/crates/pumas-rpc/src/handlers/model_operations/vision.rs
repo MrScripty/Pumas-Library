@@ -40,6 +40,35 @@ async fn supported_mode(
         .map(|profile| profile.provider_mode)
 }
 
+/// The selected llama.cpp session is current and can speak now: the model
+/// declares audio output and its loaded session lists voices.
+pub(in crate::handlers) async fn speech_ready(
+    state: &AppState,
+    served: &ServedModelStatus,
+) -> bool {
+    let current = || async {
+        let mode = supported_mode(state, served).await?;
+        openai_gateway::generation_session_stop(state, served)
+            .await
+            .ok()
+            .map(|_| mode)
+    };
+    let Some(mode) = current().await else {
+        return false;
+    };
+    let observation = super::runtime_modalities::observe(
+        state,
+        served,
+        super::runtime_modalities::Hints {
+            media_task: true,
+            projector: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    observation.speech_live && current().await == Some(mode)
+}
+
 /// The selected llama.cpp session is current and reports every non-text
 /// input in `media` ready now.
 pub(in crate::handlers) async fn media_ready(

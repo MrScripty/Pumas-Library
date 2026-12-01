@@ -1,6 +1,9 @@
 use super::types::*;
 use serde_json::{json, Value};
 
+/// Bound on a requested voice name; runtimes report voices as short labels.
+const MAX_VOICE_BYTES: usize = 128;
+
 /// Closed typed admission precedes every provider-facing effect.
 pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> {
     if request.contract_version != CONTRACT_VERSION {
@@ -228,6 +231,32 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 "language": language.map_or_else(|| json!("en"), |language| json!(language)),
             }));
         }
+        (
+            Capability::SpeechGeneration,
+            OperationInput::Text { text },
+            OperationOptions::Speech { voice },
+            OutputFormat::PcmS16le | OutputFormat::PcmF32le,
+        ) => {
+            if text.trim().is_empty() {
+                return Err(Rejection::invalid("input.text must not be blank"));
+            }
+            if let Some(voice) = voice {
+                if voice.is_empty()
+                    || voice.len() > MAX_VOICE_BYTES
+                    || voice.trim() != voice
+                    || voice.chars().any(char::is_control)
+                {
+                    return Err(Rejection::invalid(format!(
+                        "options.voice must be a voice name of 1-{MAX_VOICE_BYTES} bytes \
+                         without surrounding whitespace or control characters; the \
+                         capability descriptor lists the voices"
+                    )));
+                }
+            }
+            // The speech adapter owns the provider request; this is its
+            // validated input.
+            return Ok(json!({"input": text, "voice": voice}));
+        }
         (Capability::TextGeneration, OperationInput::Text { .. }, _, OutputFormat::Text) => {
             return Err(Rejection::invalid("input.text must not be blank"));
         }
@@ -356,6 +385,7 @@ fn options_kind(options: &OperationOptions) -> &'static str {
         OperationOptions::Audio { .. } => "audio",
         OperationOptions::Decision { .. } => "decision",
         OperationOptions::Rerank { .. } => "rerank",
+        OperationOptions::Speech { .. } => "speech",
     }
 }
 pub fn valid_model(value: &str) -> bool {

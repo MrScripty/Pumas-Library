@@ -123,8 +123,8 @@ const SIDECAR_FILES: &[(&str, &str)] = &[
         include_str!("../../../../../torch-server/loaders/__init__.py"),
     ),
     (
-        "loaders/cohere_asr_loader.py",
-        include_str!("../../../../../torch-server/loaders/cohere_asr_loader.py"),
+        "loaders/speech_loader.py",
+        include_str!("../../../../../torch-server/loaders/speech_loader.py"),
     ),
     (
         "loaders/dllm_loader.py",

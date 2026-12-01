@@ -1,0 +1,432 @@
+"""Speech recognition and synthesis with synthetic Transformers classes.
+
+No model weights are loaded here; these tests pin the loader's task check
+against Transformers' own architecture mappings, local-only loading,
+request validation, cancellation, finish reasons and the audio it returns.
+"""
+
+import base64
+import contextlib
+import json
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from loaders.speech_loader import (  # noqa: E402
+    MAX_AUDIO_SAMPLES,
+    MAX_NEW_TOKENS,
+    MAX_TEXT_BYTES,
+    SPEECH_ANY,
+    SPEECH_RECOGNITION,
+    SPEECH_SYNTHESIS,
+    SpeechCancelled,
+    SpeechModel,
+    SpeechRuntimeUnsupported,
+    architecture_task,
+    load_speech_model,
+    synthesize,
+    transcribe,
+)
+from validation import ModelLoadRefusal  # noqa: E402
+
+EOS = 3
+MAPPINGS = ({"whisper", "cohere_asr", "seamless_m4t"}, {"wav2vec2"}, {"vits", "seamless_m4t"})
+
+
+class Inputs(dict):
+    def __init__(self, **kwargs):
+        super().__init__(kwargs)
+        self.setdefault("audio_chunk_index", [(0, None)])
+        self.setdefault("input_features", np.zeros((1, 2, 1), dtype=np.float32))
+
+    def to(self, *args, **kwargs):
+        return self
+
+
+class StoppingCriteria:
+    pass
+
+
+fake_transformers = types.ModuleType("transformers")
+fake_transformers.StoppingCriteria = StoppingCriteria
+fake_transformers.StoppingCriteriaList = list
+fake_torch = types.SimpleNamespace(
+    inference_mode=contextlib.nullcontext,
+    cuda=types.SimpleNamespace(synchronize=Mock()),
+)
+
+
+def fake_model(sequence, device="cpu", language_in_generate=False):
+    model = types.SimpleNamespace()
+    model.device = types.SimpleNamespace(type=device)
+    model.dtype = "float32"
+    model.config = types.SimpleNamespace()
+    model.generation_config = types.SimpleNamespace(eos_token_id=EOS)
+    generate = Mock(return_value=np.array([sequence]))
+
+    def forward(input_features=None, attention_mask=None, decoder_input_ids=None):
+        raise AssertionError("seq2seq models generate")
+
+    if language_in_generate:
+
+        def generate_with_language(language=None, **kwargs):
+            return generate(language=language, **kwargs)
+
+        model.generate = generate_with_language
+    else:
+
+        def generate_plain(**kwargs):
+            return generate(**kwargs)
+
+        model.generate = generate_plain
+    model.calls = generate
+    model.forward = forward
+    return model
+
+
+class Processor:
+    """A processor whose ``__call__`` may declare a ``language`` parameter."""
+
+    def __init__(self, text="hello world", inputs=None):
+        self.text = text
+        self.calls = []
+        self.inputs = inputs or Inputs()
+
+    def batch_decode(self, output, skip_special_tokens):
+        return [f" {self.text} "]
+
+
+class LanguageProcessor(Processor):
+    def __call__(self, audio, sampling_rate, return_tensors, language):
+        self.calls.append({"language": language, "sampling_rate": sampling_rate})
+        return self.inputs
+
+
+class PlainProcessor(Processor):
+    def __call__(self, audio, sampling_rate, return_tensors):
+        self.calls.append({"sampling_rate": sampling_rate})
+        return self.inputs
+
+
+def recognizer(model, processor, limit=MAX_NEW_TOKENS):
+    return SpeechModel(SPEECH_RECOGNITION, model, processor, limit)
+
+
+class ArchitectureTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("loaders.speech_loader._mappings", return_value=MAPPINGS))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "model.safetensors").write_bytes(b"weights")
+
+    def config(self, model_type):
+        (self.root / "config.json").write_text(json.dumps({"model_type": model_type}))
+
+    def test_task_comes_from_the_transformers_mappings(self):
+        self.assertEqual(architecture_task("whisper", SPEECH_RECOGNITION), "seq2seq")
+        self.assertEqual(architecture_task("wav2vec2", SPEECH_RECOGNITION), "ctc")
+        self.assertEqual(architecture_task("vits", SPEECH_SYNTHESIS), "waveform")
+        # An architecture that does both does the task the record declares.
+        self.assertEqual(architecture_task("seamless_m4t", SPEECH_SYNTHESIS), "waveform")
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "text-to-waveform.*'whisper'"):
+            architecture_task("whisper", SPEECH_SYNTHESIS)
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "speech recognition.*'vits'"):
+            architecture_task("vits", SPEECH_RECOGNITION)
+
+    def test_an_unstated_task_is_the_one_the_architecture_implements(self):
+        self.assertEqual(architecture_task("whisper", SPEECH_ANY), "seq2seq")
+        self.assertEqual(architecture_task("wav2vec2", SPEECH_ANY), "ctc")
+        self.assertEqual(architecture_task("vits", SPEECH_ANY), "waveform")
+        with self.assertRaisesRegex(ModelLoadRefusal, "both transcribes and speaks"):
+            architecture_task("seamless_m4t", SPEECH_ANY)
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "no speech architecture"):
+            architecture_task("llama", SPEECH_ANY)
+
+    def test_package_refusals_are_caller_safe_reasons(self):
+        self.config("whisper")
+        (self.root / "model.safetensors").unlink()
+        with self.assertRaisesRegex(ModelLoadRefusal, "safetensors"):
+            load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        (self.root / "config.json").write_text("{}")
+        with self.assertRaisesRegex(ModelLoadRefusal, "model_type"):
+            load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "CPU or CUDA"):
+            load_speech_model(self.root, "mps", SPEECH_RECOGNITION)
+
+    def test_recognizers_load_from_local_files_without_repository_code(self):
+        self.config("whisper")
+        processor_class, seq2seq, ctc = Mock(), Mock(), Mock()
+        model = seq2seq.from_pretrained.return_value
+        model.config = types.SimpleNamespace(max_target_positions=448)
+        module = types.ModuleType("transformers")
+        module.AutoProcessor = processor_class
+        module.AutoModelForSpeechSeq2Seq = seq2seq
+        module.AutoModelForCTC = ctc
+        with patch.dict(sys.modules, {"transformers": module}):
+            loaded = load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        self.assertEqual(loaded.task, SPEECH_RECOGNITION)
+        # The model's declared decoder positions lower Pumas' bound.
+        self.assertEqual(loaded.max_new_tokens, 448 - 32)
+        processor_class.from_pretrained.assert_called_once_with(
+            str(self.root), local_files_only=True, trust_remote_code=False
+        )
+        seq2seq.from_pretrained.assert_called_once_with(
+            str(self.root),
+            local_files_only=True,
+            trust_remote_code=False,
+            use_safetensors=True,
+            dtype="auto",
+            device_map="cpu",
+        )
+        ctc.from_pretrained.assert_not_called()
+        model.eval.assert_called_once()
+
+        self.config("wav2vec2")
+        with patch.dict(sys.modules, {"transformers": module}):
+            loaded = load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        self.assertIsNone(loaded.max_new_tokens)
+        ctc.from_pretrained.assert_called_once()
+
+    def test_synthesizers_load_through_the_text_to_audio_pipeline(self):
+        self.config("vits")
+        module = types.ModuleType("transformers")
+        module.pipeline = Mock()
+        with patch.dict(sys.modules, {"transformers": module}):
+            loaded = load_speech_model(self.root, "cpu", SPEECH_SYNTHESIS)
+        self.assertEqual(loaded.task, SPEECH_SYNTHESIS)
+        module.pipeline.assert_called_once_with(
+            "text-to-audio",
+            model=str(self.root),
+            device="cpu",
+            dtype="auto",
+            trust_remote_code=False,
+        )
+
+    def test_a_missing_runtime_package_is_named(self):
+        self.config("cohere_asr")
+        module = types.ModuleType("transformers")
+
+        class AutoProcessor:
+            @staticmethod
+            def from_pretrained(*args, **kwargs):
+                raise ImportError("requires librosa", name="librosa")
+
+        module.AutoProcessor = AutoProcessor
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        with patch.dict(sys.modules, {"transformers": module}):
+            with self.assertRaisesRegex(SpeechRuntimeUnsupported, "needs librosa.*reinstall"):
+                load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+
+        # Transformers' own requirement errors name the package only in text
+        # (observed live with Cohere ASR on a runtime without librosa).
+        def unnamed(*args, **kwargs):
+            raise ImportError(
+                "CohereAsrFeatureExtractor requires the librosa library. But that was not "
+                "found in your environment at /private/path"
+            )
+
+        AutoProcessor.from_pretrained = staticmethod(unnamed)
+        with patch.dict(sys.modules, {"transformers": module}):
+            with self.assertRaises(SpeechRuntimeUnsupported) as refused:
+                load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        self.assertIn("needs librosa", str(refused.exception))
+        self.assertNotIn("/private/path", str(refused.exception))
+
+
+class TranscriptionTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.dict(sys.modules, {"torch": fake_torch, "transformers": fake_transformers})
+        )
+        self.pcm = np.zeros(1600, dtype="<i2").tobytes()
+
+    def test_language_goes_to_the_processor_that_declares_it(self):
+        model, processor = fake_model([0, 7, 8, EOS]), LanguageProcessor()
+        self.assertEqual(
+            transcribe(recognizer(model, processor), self.pcm, "en", threading.Event()),
+            ("hello world", "stop"),
+        )
+        kwargs = model.calls.call_args.kwargs
+        # Processor metadata the model's forward pass does not take is dropped.
+        self.assertNotIn("audio_chunk_index", kwargs)
+        self.assertNotIn("language", kwargs)
+        self.assertEqual(kwargs["max_new_tokens"], MAX_NEW_TOKENS)
+        self.assertEqual(processor.calls, [{"language": "en", "sampling_rate": 16000}])
+
+    def test_language_goes_to_generate_when_the_processor_has_none(self):
+        model = fake_model([0, 7, EOS], language_in_generate=True)
+        transcribe(recognizer(model, PlainProcessor()), self.pcm, "de", threading.Event())
+        self.assertEqual(model.calls.call_args.kwargs["language"], "de")
+        # A model that takes no language transcribes as trained.
+        model = fake_model([0, 7, EOS])
+        transcribe(recognizer(model, PlainProcessor()), self.pcm, "de", threading.Event())
+        self.assertNotIn("language", model.calls.call_args.kwargs)
+
+    def test_ending_before_the_bound_is_stop_even_without_a_returned_eos(self):
+        # Whisper's generate strips the end-of-sequence token it stopped on.
+        model = fake_model([0, 7, 8])
+        result = transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", threading.Event())
+        self.assertEqual(result[1], "stop")
+
+    def test_reports_length_when_the_token_bound_is_reached(self):
+        model = fake_model([0, *([7] * 40)])
+        result = transcribe(
+            recognizer(model, PlainProcessor(), 40), self.pcm, "en", threading.Event()
+        )
+        self.assertEqual(result[1], "length")
+        self.assertEqual(model.calls.call_args.kwargs["max_new_tokens"], 40)
+        model = fake_model([0, *([7] * (MAX_NEW_TOKENS - 1)), EOS])
+        self.assertEqual(
+            transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", threading.Event())[1],
+            "length",
+        )
+        # The decoder prompt is not generated output.
+        processor = PlainProcessor(inputs=Inputs(decoder_input_ids=np.array([[0, 5, 6]])))
+        model = fake_model([0, 5, 6, *([7] * (MAX_NEW_TOKENS - 2)), EOS])
+        self.assertEqual(
+            transcribe(recognizer(model, processor), self.pcm, "en", threading.Event())[1], "stop"
+        )
+
+    def test_ctc_models_decode_in_one_pass(self):
+        logits = Mock()
+        logits.argmax.return_value = "ids"
+
+        class CTCModel:
+            device = types.SimpleNamespace(type="cpu")
+            dtype = "float32"
+
+            def forward(self, input_features=None):
+                raise AssertionError("called through __call__")
+
+            def __call__(self, **inputs):
+                self.inputs = inputs
+                return types.SimpleNamespace(logits=logits)
+
+        model = CTCModel()
+        loaded = SpeechModel(SPEECH_RECOGNITION, model, PlainProcessor(), None)
+        self.assertEqual(
+            transcribe(loaded, self.pcm, "en", threading.Event()), ("hello world", "stop")
+        )
+        logits.argmax.assert_called_once_with(dim=-1)
+        self.assertEqual(set(model.inputs), {"input_features"})
+
+    def test_cuda_work_is_synchronized_when_generation_fails_or_is_cancelled(self):
+        for failing in (True, False):
+            fake_torch.cuda.synchronize.reset_mock()
+            cancel = threading.Event()
+            model = fake_model([0, EOS], device="cuda")
+            if failing:
+                model.calls.side_effect = RuntimeError("kernel failure")
+            else:
+                model.calls.side_effect = lambda **_: cancel.set() or np.array([[0, EOS]])
+            with self.assertRaises(RuntimeError if failing else SpeechCancelled):
+                transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", cancel)
+            fake_torch.cuda.synchronize.assert_called_once()
+        # A synchronize failure never replaces the original error.
+        fake_torch.cuda.synchronize.side_effect = RuntimeError("sync")
+        try:
+            model = fake_model([0, EOS], device="cuda")
+            model.calls.side_effect = ValueError("original")
+            with self.assertRaisesRegex(ValueError, "original"):
+                transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", threading.Event())
+        finally:
+            fake_torch.cuda.synchronize.side_effect = None
+
+    def test_invalid_audio_language_and_task_are_refused_before_the_processor(self):
+        processor = PlainProcessor()
+        loaded = recognizer(fake_model([0, EOS]), processor)
+        for pcm in (b"", b"\x00", b"\x00" * (MAX_AUDIO_SAMPLES * 2 + 2), "text"):
+            with self.subTest(pcm=type(pcm)), self.assertRaises(ValueError):
+                transcribe(loaded, pcm, "en", threading.Event())
+        with self.assertRaisesRegex(ValueError, "language must be one of"):
+            transcribe(loaded, self.pcm, "xx", threading.Event())
+        synthesis = SpeechModel(SPEECH_SYNTHESIS, Mock(), None)
+        with self.assertRaisesRegex(ValueError, "does not support audio transcription"):
+            transcribe(synthesis, self.pcm, "en", threading.Event())
+        self.assertEqual(processor.calls, [])
+
+    def test_cancellation_before_generation_discards_the_result(self):
+        cancel = threading.Event()
+        cancel.set()
+        processor = PlainProcessor()
+        with self.assertRaises(SpeechCancelled):
+            transcribe(recognizer(fake_model([0, EOS]), processor), self.pcm, "en", cancel)
+        self.assertEqual(processor.calls, [])
+
+    def test_oversized_text_is_refused(self):
+        processor = PlainProcessor("x" * (MAX_TEXT_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            transcribe(
+                recognizer(fake_model([0, EOS]), processor), self.pcm, "en", threading.Event()
+            )
+
+
+class SynthesisTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.dict(sys.modules, {"torch": fake_torch, "transformers": fake_transformers})
+        )
+
+    def synthesizer(self, audio, rate=16000, generates=False):
+        pipeline = Mock(return_value={"audio": audio, "sampling_rate": rate})
+        pipeline.device = types.SimpleNamespace(type="cpu")
+        pipeline.model = types.SimpleNamespace(can_generate=lambda: generates)
+        return SpeechModel(SPEECH_SYNTHESIS, pipeline, None)
+
+    def decode(self, result):
+        return np.frombuffer(base64.b64decode(result["data_base64"]), dtype="<f4")
+
+    def test_returns_float_pcm_at_the_model_sample_rate(self):
+        loaded = self.synthesizer(np.array([[0.5, -2.0, 0.25]], dtype=np.float32), rate=22050)
+        result = synthesize(loaded, "hello", threading.Event())
+        self.assertEqual(
+            {
+                key: result[key]
+                for key in ("encoding", "sample_rate_hz", "channels", "sample_count")
+            },
+            {"encoding": "pcm_f32le", "sample_rate_hz": 22050, "channels": 1, "sample_count": 3},
+        )
+        # Samples are clipped into [-1, 1].
+        self.assertEqual(self.decode(result).tolist(), [0.5, -1.0, 0.25])
+        loaded.model.assert_called_once_with("hello")
+
+    def test_stereo_is_interleaved_by_frame(self):
+        audio = np.array([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32)
+        result = synthesize(self.synthesizer(audio), "hi", threading.Event())
+        self.assertEqual(result["channels"], 2)
+        self.assertEqual(result["sample_count"], 2)
+        np.testing.assert_allclose(self.decode(result), [0.1, 0.3, 0.2, 0.4], rtol=1e-6)
+
+    def test_generative_models_receive_a_cancellation_criterion(self):
+        loaded = self.synthesizer(np.zeros(4, dtype=np.float32), generates=True)
+        synthesize(loaded, "hi", threading.Event())
+        options = loaded.model.call_args.kwargs["generate_kwargs"]
+        self.assertEqual(len(options["stopping_criteria"]), 1)
+
+    def test_unusable_outputs_and_inputs_are_refused(self):
+        cases = (
+            (self.synthesizer(np.zeros(4, dtype=np.float32), rate=None), "sample rate"),
+            (self.synthesizer(np.array([np.nan], dtype=np.float32)), "non-finite"),
+            (self.synthesizer(np.zeros((3, 3, 3), dtype=np.float32)), "shape"),
+        )
+        for loaded, reason in cases:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                synthesize(loaded, "hi", threading.Event())
+        with self.assertRaisesRegex(ValueError, "blank"):
+            synthesize(self.synthesizer(np.zeros(4)), "  ", threading.Event())
+        with self.assertRaisesRegex(ValueError, "does not generate speech"):
+            synthesize(recognizer(Mock(), Mock()), "hi", threading.Event())
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(SpeechCancelled):
+            synthesize(self.synthesizer(np.zeros(4)), "hi", cancel)
+
+
+if __name__ == "__main__":
+    unittest.main()

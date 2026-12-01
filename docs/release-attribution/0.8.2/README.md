@@ -1,4 +1,4 @@
-# 0.8.1 attribution
+# 0.8.2 attribution
 
 Generate this default-profile inventory from the combined candidate source with
 `python3 scripts/release/generate-notices.py`. The generator reads the locked
@@ -14,5 +14,5 @@ upstream archives omit come from separately labelled, hash-checked supplemental
 texts in `scripts/release/licenses/managed-python-supplemental/`. These records establish attribution inputs,
 not native execution, signing, model quality or permission to publish a release.
 
-An S3-enabled build must use the [S3 profile](../0.8.1-s3/README.md).
+An S3-enabled build must use the [S3 profile](../0.8.2-s3/README.md).
 Regenerate both profiles after changes to dependency or version manifests.

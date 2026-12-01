@@ -2,7 +2,7 @@ use super::*;
 use crate::api::hf::tests::recovery_api_fixture;
 use crate::models::{DownloadStatus, SourceMatchKind};
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -36,43 +36,93 @@ fn git_blob_oid(bytes: &[u8]) -> String {
     hex::encode(sha1::Digest::finalize(hasher))
 }
 
-/// A loopback Hub that publishes one GGUF repository and counts how often
-/// its weights are transferred.
-struct FixtureHub {
-    url: String,
-    weight_transfers: Arc<AtomicUsize>,
+/// One file a fixture repository publishes.
+#[derive(Clone)]
+struct HubFile {
+    path: String,
+    bytes: Vec<u8>,
+    lfs: bool,
 }
 
+fn hub_file(path: &str, bytes: &[u8], lfs: bool) -> HubFile {
+    HubFile {
+        path: path.to_string(),
+        bytes: bytes.to_vec(),
+        lfs,
+    }
+}
+
+/// A loopback Hub that publishes one repository and counts how often each
+/// of its files is transferred.
+struct FixtureHub {
+    url: String,
+    transfers: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+}
+
+impl FixtureHub {
+    fn transfers(&self, path: &str) -> usize {
+        self.transfers
+            .lock()
+            .unwrap()
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// The GGUF repository most tests use: one weight file and a README.
 async fn fixture_hub() -> FixtureHub {
+    fixture_hub_with(
+        REPO,
+        "text-generation",
+        vec![
+            hub_file(WEIGHTS, &weights(), true),
+            hub_file("README.md", README, false),
+        ],
+    )
+    .await
+}
+
+async fn fixture_hub_with(repo: &str, pipeline_tag: &str, files: Vec<HubFile>) -> FixtureHub {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let weight_transfers = Arc::new(AtomicUsize::new(0));
-    let counter = weight_transfers.clone();
-    let weights = weights();
-    let sha = hex::encode(Sha256::digest(&weights));
+    let transfers = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let counter = transfers.clone();
+    let repo = repo.to_string();
     let model_info = serde_json::json!({
-        "modelId": REPO,
+        "modelId": repo,
         "sha": COMMIT,
-        "pipeline_tag": "text-generation",
-        "tags": ["gguf", "license:apache-2.0"],
-        "siblings": [{"rfilename": WEIGHTS}, {"rfilename": "README.md"}],
+        "pipeline_tag": pipeline_tag,
+        "tags": ["license:apache-2.0"],
+        "siblings": files.iter().map(|file| serde_json::json!({"rfilename": file.path})).collect::<Vec<_>>(),
         "cardData": {"license": "apache-2.0"},
     })
     .to_string();
-    let tree = serde_json::json!([
-        {"type": "file", "path": WEIGHTS, "size": weights.len(),
-         "oid": "f".repeat(40), "lfs": {"oid": sha, "size": weights.len()}},
-        {"type": "file", "path": "README.md", "size": README.len(),
-         "oid": git_blob_oid(README)},
-    ])
+    let tree = serde_json::Value::Array(
+        files
+            .iter()
+            .map(|file| {
+                if file.lfs {
+                    serde_json::json!({"type": "file", "path": file.path, "size": file.bytes.len(),
+                        "oid": "f".repeat(40),
+                        "lfs": {"oid": hex::encode(Sha256::digest(&file.bytes)), "size": file.bytes.len()}})
+                } else {
+                    serde_json::json!({"type": "file", "path": file.path, "size": file.bytes.len(),
+                        "oid": git_blob_oid(&file.bytes)})
+                }
+            })
+            .collect(),
+    )
     .to_string();
+    let files = Arc::new(files);
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            let (model_info, tree, weights, counter) = (
+            let (model_info, tree, files, counter, repo) = (
                 model_info.clone(),
                 tree.clone(),
-                weights.clone(),
+                files.clone(),
                 counter.clone(),
+                repo.clone(),
             );
             tokio::spawn(async move {
                 let mut request = Vec::new();
@@ -86,26 +136,32 @@ async fn fixture_hub() -> FixtureHub {
                 let request = String::from_utf8_lossy(&request).to_string();
                 let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
                 let head = request.starts_with("HEAD ");
+                let resolve = format!("/{repo}/resolve/{COMMIT}/");
                 let (status, content_type, body): (&str, &str, Vec<u8>) =
-                    if path.starts_with(&format!("/api/models/{REPO}/tree/")) {
+                    if path.starts_with(&format!("/api/models/{repo}/tree/")) {
                         ("200 OK", "application/json", tree.into_bytes())
-                    } else if path.starts_with(&format!("/api/models/{REPO}"))
-                        || path.starts_with(&format!("/models/{REPO}"))
+                    } else if path.starts_with(&format!("/api/models/{repo}"))
+                        || path.starts_with(&format!("/models/{repo}"))
                     {
                         ("200 OK", "application/json", model_info.into_bytes())
                     } else if path.starts_with("/models?") || path.starts_with("/api/models?") {
                         (
                             "200 OK",
                             "application/json",
-                            format!(r#"[{{"modelId":"{REPO}"}}]"#).into_bytes(),
+                            format!(r#"[{{"modelId":"{repo}"}}]"#).into_bytes(),
                         )
-                    } else if path == format!("/{REPO}/resolve/{COMMIT}/{WEIGHTS}") {
+                    } else if let Some(file) = path
+                        .strip_prefix(&resolve)
+                        .and_then(|name| files.iter().find(|file| file.path == name))
+                    {
                         if !head {
-                            counter.fetch_add(1, Ordering::SeqCst);
+                            *counter
+                                .lock()
+                                .unwrap()
+                                .entry(file.path.clone())
+                                .or_insert(0) += 1;
                         }
-                        ("200 OK", "application/octet-stream", weights)
-                    } else if path == format!("/{REPO}/resolve/{COMMIT}/README.md") {
-                        ("200 OK", "text/markdown", README.to_vec())
+                        ("200 OK", "application/octet-stream", file.bytes.clone())
                     } else {
                         ("404 Not Found", "text/plain", Vec::new())
                     };
@@ -121,10 +177,7 @@ async fn fixture_hub() -> FixtureHub {
             });
         }
     });
-    FixtureHub {
-        url,
-        weight_transfers,
-    }
+    FixtureHub { url, transfers }
 }
 
 async fn wait_for_model(api: &PumasApi, download_id: &str, model_id: &str) -> serde_json::Value {
@@ -170,6 +223,15 @@ fn comparable(mut value: serde_json::Value) -> serde_json::Value {
     for volatile in ["added_date", "updated_date"] {
         object.remove(volatile);
     }
+    // Absolute paths name each test's own library root.
+    for rooted in ["entry_path", "source_path"] {
+        if let Some(serde_json::Value::String(path)) = object.get(rooted) {
+            let relative = path
+                .split_once("/shared-resources/models/")
+                .map(|(_, relative)| relative.to_string());
+            object.insert(rooted.into(), serde_json::json!(relative));
+        }
+    }
     // When each side observed the Hub, not what it observed.
     if let Some(evidence) = object
         .get_mut("huggingface_evidence")
@@ -209,7 +271,7 @@ async fn import_of_published_bytes_equals_a_download_of_them() {
     .await
     .unwrap();
     let downloaded = wait_for_model(&downloader, &download_id, &download_model_id).await;
-    assert_eq!(hub.weight_transfers.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.transfers(WEIGHTS), 1);
 
     // Import the same bytes from an unrelated local file name.
     let import_root = tempfile::TempDir::new().unwrap();
@@ -223,6 +285,7 @@ async fn import_of_published_bytes_equals_a_download_of_them() {
         .plan_model_import(vec![ModelImportPlanItem {
             path: local.clone(),
             repo_id: None,
+            paths: Vec::new(),
         }])
         .await
         .unwrap()
@@ -255,6 +318,7 @@ async fn import_of_published_bytes_equals_a_download_of_them() {
             repo_id: REPO.into(),
             revision: Some(COMMIT.into()),
             fetch_missing: false,
+            paths: Vec::new(),
         })
         .await
         .unwrap_err();
@@ -267,6 +331,7 @@ async fn import_of_published_bytes_equals_a_download_of_them() {
             repo_id: REPO.into(),
             revision: Some(COMMIT.into()),
             fetch_missing: true,
+            paths: Vec::new(),
         })
         .await
         .unwrap();
@@ -274,7 +339,7 @@ async fn import_of_published_bytes_equals_a_download_of_them() {
     assert_eq!(started.fetched_files, vec!["README.md".to_string()]);
     let imported = wait_for_model(&importer, &started.download_id, &started.model_id).await;
     // The weights came from disk; only the companion was fetched.
-    assert_eq!(hub.weight_transfers.load(Ordering::SeqCst), 1);
+    assert_eq!(hub.transfers(WEIGHTS), 1);
     assert!(
         std::path::Path::new(&local).exists(),
         "the source is copied, never moved"
@@ -319,6 +384,7 @@ async fn a_source_whose_bytes_differ_is_refused_without_effects() {
         .plan_model_import(vec![ModelImportPlanItem {
             path: local.display().to_string(),
             repo_id: Some(REPO.into()),
+            paths: Vec::new(),
         }])
         .await
         .unwrap()
@@ -341,6 +407,7 @@ async fn a_source_whose_bytes_differ_is_refused_without_effects() {
             repo_id: REPO.into(),
             revision: None,
             fetch_missing: true,
+            paths: Vec::new(),
         })
         .await
         .unwrap_err();
@@ -357,7 +424,7 @@ async fn a_source_whose_bytes_differ_is_refused_without_effects() {
         .list_downloads()
         .await
         .is_empty());
-    assert_eq!(hub.weight_transfers.load(Ordering::SeqCst), 0);
+    assert_eq!(hub.transfers(WEIGHTS), 0);
     api.shutdown_downloads().await.unwrap();
 }
 
@@ -443,8 +510,355 @@ async fn refetch_without_repo_id_identifies_by_bytes_not_by_model_id() {
     );
     assert_eq!(repaired.pending_online_lookup, Some(false));
     assert!(dir.join("renamed_model.gguf").exists());
-    assert_eq!(hub.weight_transfers.load(Ordering::SeqCst), 0);
+    assert_eq!(hub.transfers(WEIGHTS), 0);
     api.shutdown_downloads().await.unwrap();
+}
+
+/// A minimal safetensors file with one F32 tensor named `name`.
+fn safetensors(name: &str, value: f32) -> Vec<u8> {
+    let header = format!(
+        r#"{{"__metadata__":{{"format":"pt"}},"{name}":{{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}}}"#
+    );
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    bytes.extend_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+/// Import `local_files` (written under a fresh directory) and download
+/// `repo` with the request the plan chose; return both records and the hub.
+async fn import_and_download_directory(
+    hub: &FixtureHub,
+    local_files: &[(&str, Vec<u8>)],
+) -> (ModelImportPlan, serde_json::Value, serde_json::Value) {
+    let source_dir = tempfile::TempDir::new().unwrap();
+    for (path, bytes) in local_files {
+        let target = source_dir.path().join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+    let import_root = tempfile::TempDir::new().unwrap();
+    let importer = recovery_api_fixture(import_root.path(), Some(hub.url.clone())).await;
+    let path = source_dir.path().display().to_string();
+    let plan = importer
+        .plan_model_import(vec![ModelImportPlanItem {
+            path: path.clone(),
+            repo_id: None,
+            paths: Vec::new(),
+        }])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        plan.identification.status,
+        SourceIdentificationStatus::Confirmed,
+        "{plan:#?}"
+    );
+    let package = plan.package.clone().expect("a confirmed source is planned");
+    let refused = importer
+        .start_source_import(SourceImportRequest {
+            path: path.clone(),
+            repo_id: package.repo_id.clone(),
+            revision: Some(package.revision.clone()),
+            fetch_missing: false,
+            paths: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    for missing in &package.missing_files {
+        assert!(refused.to_string().contains(missing.as_str()), "{refused}");
+    }
+    let started = importer
+        .start_source_import(SourceImportRequest {
+            path,
+            repo_id: package.repo_id.clone(),
+            revision: Some(package.revision.clone()),
+            fetch_missing: true,
+            paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let imported = wait_for_model(&importer, &started.download_id, &started.model_id).await;
+    importer.shutdown_downloads().await.unwrap();
+
+    let download_root = tempfile::TempDir::new().unwrap();
+    let downloader = recovery_api_fixture(download_root.path(), Some(hub.url.clone())).await;
+    let primary = downloader.try_primary().unwrap();
+    let request = source_download_request(&package.repo_id, &package.requested_files);
+    let prepared = PumasApi::prepare_hf_download_owned_at_revision(
+        primary.model_library.clone(),
+        primary.hf_client.clone().unwrap(),
+        &request,
+        DownloadRevision::from_commit(COMMIT).unwrap(),
+    )
+    .await
+    .unwrap();
+    let model_id = prepared.model_ref().model_id.clone();
+    assert_eq!(model_id, package.model_id);
+    let download_id = PumasApi::start_prepared_hf_download_owned(
+        primary.model_library.clone(),
+        primary.hf_client.clone().unwrap(),
+        prepared,
+        None,
+    )
+    .await
+    .unwrap();
+    let downloaded = wait_for_model(&downloader, &download_id, &model_id).await;
+    downloader.shutdown_downloads().await.unwrap();
+    (plan, comparable(imported), comparable(downloaded))
+}
+
+fn planned_state(
+    plan: &ModelImportPlan,
+    path: &str,
+) -> (PlannedPackageFileState, Option<PlannedFileVerification>) {
+    let file = plan
+        .package
+        .as_ref()
+        .unwrap()
+        .files
+        .iter()
+        .find(|file| file.repo_path == path)
+        .unwrap_or_else(|| panic!("{path} is not planned: {plan:#?}"));
+    (file.state, file.verification)
+}
+
+/// A sharded safetensors directory imports through the download: shards
+/// match by SHA-256, the index and config by Git blob id, and only the
+/// README the copy lacks is fetched.
+#[tokio::test]
+async fn sharded_directory_import_equals_a_download() {
+    let first = safetensors("a", 1.0);
+    let second = safetensors("b", 2.0);
+    let index = br#"{"metadata":{"total_size":8},"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#.to_vec();
+    let config = br#"{"architectures":["LlamaForCausalLM"],"model_type":"llama"}"#.to_vec();
+    let hub = fixture_hub_with(
+        "acme/sharded",
+        "text-generation",
+        vec![
+            hub_file("model-00001-of-00002.safetensors", &first, true),
+            hub_file("model-00002-of-00002.safetensors", &second, true),
+            hub_file("model.safetensors.index.json", &index, false),
+            hub_file("config.json", &config, false),
+            hub_file("README.md", README, false),
+        ],
+    )
+    .await;
+
+    let (plan, imported, downloaded) = import_and_download_directory(
+        &hub,
+        &[
+            ("model-00001-of-00002.safetensors", first.clone()),
+            ("model-00002-of-00002.safetensors", second.clone()),
+            ("model.safetensors.index.json", index.clone()),
+            ("config.json", config.clone()),
+        ],
+    )
+    .await;
+
+    use PlannedFileVerification::{GitBlobOid, LfsSha256};
+    use PlannedPackageFileState::{Local, Missing};
+    assert_eq!(
+        planned_state(&plan, "model-00001-of-00002.safetensors"),
+        (Local, Some(LfsSha256))
+    );
+    assert_eq!(
+        planned_state(&plan, "model.safetensors.index.json"),
+        (Local, Some(GitBlobOid))
+    );
+    assert_eq!(
+        planned_state(&plan, "config.json"),
+        (Local, Some(GitBlobOid))
+    );
+    assert_eq!(planned_state(&plan, "README.md"), (Missing, None));
+    let package = plan.package.as_ref().unwrap();
+    assert_eq!(package.missing_files, vec!["README.md".to_string()]);
+    assert_eq!(
+        package.requested_files,
+        vec![
+            "model-00001-of-00002.safetensors".to_string(),
+            "model-00002-of-00002.safetensors".to_string()
+        ]
+    );
+    // Local bytes were reused: only the download side transferred them.
+    assert_eq!(hub.transfers("model-00001-of-00002.safetensors"), 1);
+    assert_eq!(hub.transfers("model.safetensors.index.json"), 1);
+    assert_eq!(hub.transfers("config.json"), 1);
+    assert_eq!(hub.transfers("README.md"), 2);
+    assert_eq!(imported, downloaded);
+}
+
+/// A sharded set given as loose files plans and imports as one model.
+#[tokio::test]
+async fn loose_shard_files_plan_as_one_model() {
+    let first = safetensors("a", 1.0);
+    let second = safetensors("b", 2.0);
+    let index = br#"{"metadata":{"total_size":8},"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#.to_vec();
+    let hub = fixture_hub_with(
+        "acme/sharded",
+        "text-generation",
+        vec![
+            hub_file("model-00001-of-00002.safetensors", &first, true),
+            hub_file("model-00002-of-00002.safetensors", &second, true),
+            hub_file("model.safetensors.index.json", &index, false),
+        ],
+    )
+    .await;
+    let source_dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        source_dir.path().join("model-00001-of-00002.safetensors"),
+        &first,
+    )
+    .unwrap();
+    std::fs::write(
+        source_dir.path().join("model-00002-of-00002.safetensors"),
+        &second,
+    )
+    .unwrap();
+    std::fs::write(
+        source_dir.path().join("unrelated.gguf"),
+        b"not part of the set",
+    )
+    .unwrap();
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let shard = |name: &str| source_dir.path().join(name).display().to_string();
+    let plan = api
+        .plan_model_import(vec![ModelImportPlanItem {
+            path: shard("model-00001-of-00002.safetensors"),
+            repo_id: None,
+            paths: vec![
+                shard("model-00001-of-00002.safetensors"),
+                shard("model-00002-of-00002.safetensors"),
+            ],
+        }])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        plan.identification.status,
+        SourceIdentificationStatus::Confirmed,
+        "{plan:#?}"
+    );
+    assert_eq!(plan.identification.local_files.len(), 2);
+    let package = plan.package.unwrap();
+    // The index the shards need is not local, so it is fetched (with consent).
+    assert_eq!(
+        package.missing_files,
+        vec!["model.safetensors.index.json".to_string()]
+    );
+    api.shutdown_downloads().await.unwrap();
+}
+
+/// Some shards match and one does not: reported with reasons, never applied.
+#[tokio::test]
+async fn a_partially_matching_shard_set_needs_confirmation() {
+    let first = safetensors("a", 1.0);
+    let second = safetensors("b", 2.0);
+    let hub = fixture_hub_with(
+        "acme/sharded",
+        "text-generation",
+        vec![
+            hub_file("model-00001-of-00002.safetensors", &first, true),
+            hub_file("model-00002-of-00002.safetensors", &second, true),
+        ],
+    )
+    .await;
+    let source_dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        source_dir.path().join("model-00001-of-00002.safetensors"),
+        &first,
+    )
+    .unwrap();
+    std::fs::write(
+        source_dir.path().join("model-00002-of-00002.safetensors"),
+        safetensors("b", 3.0),
+    )
+    .unwrap();
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let plan = api
+        .plan_model_import(vec![ModelImportPlanItem {
+            path: source_dir.path().display().to_string(),
+            repo_id: Some("acme/sharded".into()),
+            paths: Vec::new(),
+        }])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        plan.identification.status,
+        SourceIdentificationStatus::NeedsConfirmation
+    );
+    assert_eq!(plan.ingest, ImportIngestMode::Copy);
+    let candidate = &plan.identification.candidates[0];
+    assert_eq!(candidate.match_kind, SourceMatchKind::SomeFilesMatch);
+    assert!(candidate.requires_confirmation);
+    assert!(
+        candidate
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("model-00002-of-00002.safetensors")),
+        "{candidate:#?}"
+    );
+    api.shutdown_downloads().await.unwrap();
+}
+
+/// A diffusers package imports through the download as a bundle.
+#[tokio::test]
+async fn diffusers_directory_import_equals_a_download() {
+    let model_index = br#"{"_class_name":"StableDiffusionPipeline","_diffusers_version":"0.30.0","scheduler":["diffusers","EulerDiscreteScheduler"],"unet":["diffusers","UNet2DConditionModel"],"vae":["diffusers","AutoencoderKL"]}"#.to_vec();
+    let unet = safetensors("unet", 1.0);
+    let vae = safetensors("vae", 2.0);
+    let unet_config = br#"{"_class_name":"UNet2DConditionModel"}"#.to_vec();
+    let vae_config = br#"{"_class_name":"AutoencoderKL"}"#.to_vec();
+    let scheduler = br#"{"_class_name":"EulerDiscreteScheduler"}"#.to_vec();
+    let hub = fixture_hub_with(
+        "acme/tiny-diffusers",
+        "text-to-image",
+        vec![
+            hub_file("model_index.json", &model_index, false),
+            hub_file("unet/diffusion_pytorch_model.safetensors", &unet, true),
+            hub_file("unet/config.json", &unet_config, false),
+            hub_file("vae/diffusion_pytorch_model.safetensors", &vae, true),
+            hub_file("vae/config.json", &vae_config, false),
+            hub_file("scheduler/scheduler_config.json", &scheduler, false),
+            hub_file("README.md", README, false),
+        ],
+    )
+    .await;
+
+    let (plan, imported, downloaded) = import_and_download_directory(
+        &hub,
+        &[
+            ("model_index.json", model_index.clone()),
+            ("unet/diffusion_pytorch_model.safetensors", unet.clone()),
+            ("unet/config.json", unet_config.clone()),
+            ("vae/diffusion_pytorch_model.safetensors", vae.clone()),
+            ("vae/config.json", vae_config.clone()),
+            ("scheduler/scheduler_config.json", scheduler.clone()),
+        ],
+    )
+    .await;
+
+    use PlannedPackageFileState::Local;
+    for path in [
+        "model_index.json",
+        "unet/diffusion_pytorch_model.safetensors",
+        "unet/config.json",
+        "vae/config.json",
+        "scheduler/scheduler_config.json",
+    ] {
+        assert_eq!(planned_state(&plan, path).0, Local, "{path}");
+    }
+    assert_eq!(
+        plan.package.as_ref().unwrap().missing_files,
+        vec!["README.md".to_string()]
+    );
+    assert_eq!(hub.transfers("unet/diffusion_pytorch_model.safetensors"), 1);
+    assert_eq!(hub.transfers("unet/config.json"), 1);
+    assert_eq!(imported["model_type"], serde_json::json!("diffusion"));
+    assert_eq!(imported, downloaded);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,6 +931,7 @@ async fn live_import_record_equals_download_record() {
         .plan_model_import(vec![ModelImportPlanItem {
             path: source.clone(),
             repo_id: None,
+            paths: Vec::new(),
         }])
         .await
         .unwrap()
@@ -533,6 +948,7 @@ async fn live_import_record_equals_download_record() {
             repo_id: package.repo_id.clone(),
             revision: Some(package.revision.clone()),
             fetch_missing: true,
+            paths: Vec::new(),
         })
         .await
         .unwrap();
@@ -589,51 +1005,72 @@ async fn live_import_record_equals_download_record() {
 }
 
 #[tokio::test]
-async fn a_local_lfs_companion_is_used_only_when_its_bytes_match() {
+async fn a_local_companion_is_used_only_when_its_bytes_match() {
     let temp = tempfile::TempDir::new().unwrap();
     let card = temp.path().join("README.md");
     std::fs::write(&card, b"card bytes").unwrap();
-    let local = |sha256: Option<String>| crate::models::LocalSourceFile {
-        path: card.display().to_string(),
-        original_name: "README.md".into(),
-        size: 10,
-        sha256,
-        weight: false,
-    };
-    let identification = |file| SourceIdentification {
+    let identification = SourceIdentification {
         status: SourceIdentificationStatus::Confirmed,
         source: None,
         candidates: Vec::new(),
-        local_files: vec![file],
+        local_files: vec![crate::models::LocalSourceFile {
+            path: card.display().to_string(),
+            original_name: "README.md".into(),
+            size: 10,
+            sha256: None,
+            weight: false,
+        }],
         embedded_metadata: Default::default(),
         reasons: Vec::new(),
     };
+    let lfs = |sha256: &str| crate::model_library::SelectedDownloadFile {
+        filename: "README.md".into(),
+        size: Some(10),
+        sha256: Some(sha256.into()),
+    };
     let published = hex::encode(Sha256::digest(b"card bytes"));
-    assert_eq!(
-        verified_local_companion(
-            &identification(local(None)),
-            "README.md",
-            Some(10),
-            Some(&published)
-        )
+    let copy = verified_local_copy(&identification, "README.md", &lfs(&published), None)
         .await
         .unwrap()
-        .as_deref(),
-        Some(card.display().to_string().as_str())
+        .unwrap();
+    assert_eq!(copy.path, card.display().to_string());
+    assert_eq!(copy.verification, PlannedFileVerification::LfsSha256);
+    assert!(
+        verified_local_copy(&identification, "README.md", &lfs(&"0".repeat(64)), None)
+            .await
+            .unwrap()
+            .is_none()
     );
-    let other = "0".repeat(64);
-    assert!(verified_local_companion(
-        &identification(local(None)),
+
+    // A file published outside LFS matches by size and Git blob id, and its
+    // SHA-256 is computed from the matching local bytes.
+    let regular = crate::model_library::SelectedDownloadFile {
+        filename: "README.md".into(),
+        size: None,
+        sha256: None,
+    };
+    let published_blob = crate::model_library::RegularFileInfo {
+        filename: "README.md".into(),
+        size: 10,
+        git_oid: git_blob_oid(b"card bytes"),
+    };
+    let copy = verified_local_copy(
+        &identification,
         "README.md",
-        Some(10),
-        Some(&other)
+        &regular,
+        Some(&published_blob),
     )
     .await
     .unwrap()
-    .is_none());
-    // A file the Hub publishes without a SHA-256 is always fetched.
+    .unwrap();
+    assert_eq!(copy.verification, PlannedFileVerification::GitBlobOid);
+    assert_eq!(copy.sha256, published);
+    let other_blob = crate::model_library::RegularFileInfo {
+        git_oid: git_blob_oid(b"card BYTES"),
+        ..published_blob
+    };
     assert!(
-        verified_local_companion(&identification(local(None)), "README.md", Some(10), None)
+        verified_local_copy(&identification, "README.md", &regular, Some(&other_blob))
             .await
             .unwrap()
             .is_none()

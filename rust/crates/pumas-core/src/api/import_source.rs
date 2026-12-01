@@ -19,8 +19,9 @@ use crate::model_library::source_identification::{
 use crate::model_library::{self, DownloadRequest, HuggingFaceClient, ModelLibrary};
 use crate::models::{
     ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
-    PlannedPackageFile, PlannedPackageFileState, ReidentificationItem, ReidentificationReport,
-    SourceIdentification, SourceIdentificationStatus, SourceImportRequest, SourceImportStarted,
+    PlannedFileVerification, PlannedPackageFile, PlannedPackageFileState, ReidentificationItem,
+    ReidentificationReport, SourceIdentification, SourceIdentificationStatus, SourceImportRequest,
+    SourceImportStarted,
 };
 use crate::PumasApi;
 use std::collections::BTreeMap;
@@ -56,6 +57,38 @@ async fn canonical_import_path(value: &str) -> Result<PathBuf> {
             PumasError::io_with_path(error, trimmed)
         }
     })
+}
+
+/// The local files of one import item: a file, every file below a
+/// directory, or an explicit set of loose files (a shard set).
+async fn import_item_files(path: &Path, paths: &[String]) -> Result<Vec<LocalInputFile>> {
+    if paths.is_empty() {
+        let walk_path = path.to_path_buf();
+        return tokio::task::spawn_blocking(move || collect_local_files(&walk_path))
+            .await
+            .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))?;
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for member in paths {
+        let member = canonical_import_path(member).await?;
+        if !tokio::fs::metadata(&member)
+            .await
+            .map_err(|error| PumasError::io_with_path(error, &member))?
+            .is_file()
+        {
+            return Err(PumasError::InvalidParams {
+                message: format!("{} in paths is not a file", member.display()),
+            });
+        }
+        files.push(LocalInputFile {
+            path: member,
+            original_name: None,
+            known_sha256: None,
+        });
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.dedup_by(|left, right| left.path == right.path);
+    Ok(files)
 }
 
 async fn identify_files(
@@ -101,10 +134,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     let client = hf_client(api)?;
     let library = api.try_primary()?.model_library.clone();
     let path = canonical_import_path(&item.path).await?;
-    let walk_path = path.clone();
-    let files = tokio::task::spawn_blocking(move || collect_local_files(&walk_path))
-        .await
-        .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
+    let files = import_item_files(&path, &item.paths).await?;
     let identification = identify_files(&client, files, item.repo_id.clone()).await?;
     let mut plan = ModelImportPlan {
         path: path.display().to_string(),
@@ -143,10 +173,13 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         field: "revision".into(),
         message: format!("{commit} is not an immutable commit"),
     })?;
+    // The request names the matched weights; a download adds the shard
+    // indexes they need, as it does for a user's selection.
     let requested = source
         .matched_files
         .iter()
         .map(|file| file.repo_path.clone())
+        .filter(|path| !model_library::is_weight_index(path))
         .collect::<Vec<_>>();
     let request = source_download_request(&source.repo_id, &requested);
     let prepared = match PumasApi::prepare_hf_download_owned_at_revision(
@@ -204,35 +237,59 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
             .truncated_files
             .iter()
             .find(|shortfall| shortfall.repo_path == file.filename);
-        let (state, local_path) = if let Some(matched) = matched {
-            (
-                PlannedPackageFileState::Local,
-                Some(matched.local_path.clone()),
-            )
-        } else if let Some(shortfall) = truncated {
-            (
-                PlannedPackageFileState::Truncated,
-                Some(shortfall.local_path.clone()),
-            )
-        } else if let Some(local) = verified_local_companion(
-            &plan.identification,
-            &file.filename,
-            file.size,
-            file.sha256.as_deref(),
-        )
-        .await?
-        {
-            (PlannedPackageFileState::Local, Some(local))
-        } else {
-            (PlannedPackageFileState::Missing, None)
+        let regular = selection
+            .tree()
+            .regular_file_details
+            .iter()
+            .flatten()
+            .find(|published| published.filename == file.filename);
+        let verification_of = |matched: &crate::models::SourceFileMatch| {
+            if matched.git_oid.is_some() {
+                PlannedFileVerification::GitBlobOid
+            } else {
+                PlannedFileVerification::LfsSha256
+            }
         };
-        files.push(PlannedPackageFile {
-            repo_path: file.filename.clone(),
-            size: file.size,
-            sha256: file.sha256.clone(),
-            state,
-            local_path,
-        });
+        let planned = if let Some(matched) = matched {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(Some(matched.size)),
+                sha256: Some(matched.sha256.clone()),
+                state: PlannedPackageFileState::Local,
+                local_path: Some(matched.local_path.clone()),
+                verification: Some(verification_of(matched)),
+            }
+        } else if let Some(shortfall) = truncated {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+                state: PlannedPackageFileState::Truncated,
+                local_path: Some(shortfall.local_path.clone()),
+                verification: None,
+            }
+        } else if let Some(copy) =
+            verified_local_copy(&plan.identification, &file.filename, file, regular).await?
+        {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(regular.map(|published| published.size)),
+                sha256: Some(copy.sha256),
+                state: PlannedPackageFileState::Local,
+                local_path: Some(copy.path),
+                verification: Some(copy.verification),
+            }
+        } else {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(regular.map(|published| published.size)),
+                sha256: file.sha256.clone(),
+                state: PlannedPackageFileState::Missing,
+                local_path: None,
+                verification: None,
+            }
+        };
+        files.push(planned);
     }
     let missing = files
         .iter()
@@ -274,42 +331,75 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     })
 }
 
-/// A local copy of a selected non-weight file whose bytes equal its published
-/// SHA-256 (an LFS companion such as a large card or tokenizer). Files the
-/// Hub publishes without a SHA-256 are fetched: the download verifies them
-/// by transferring them, so a local copy cannot stand in for them.
-async fn verified_local_companion(
+/// A verified local copy of one selected file.
+struct VerifiedLocalCopy {
+    path: String,
+    sha256: String,
+    verification: PlannedFileVerification,
+}
+
+/// A local copy of a selected file that is not one of the matched weights:
+/// a config, tokenizer, card or other companion. An LFS file must equal its
+/// published SHA-256; a file published outside LFS must equal its published
+/// size and Git blob id. The same path is preferred, then the same name.
+async fn verified_local_copy(
     identification: &SourceIdentification,
     repo_path: &str,
-    size: Option<u64>,
-    sha256: Option<&str>,
-) -> Result<Option<String>> {
-    let (Some(size), Some(sha256)) = (size, sha256) else {
-        return Ok(None);
+    selected: &crate::model_library::SelectedDownloadFile,
+    regular: Option<&crate::model_library::RegularFileInfo>,
+) -> Result<Option<VerifiedLocalCopy>> {
+    let expected_size = match (selected.size, regular) {
+        (Some(size), _) => size,
+        (None, Some(published)) => published.size,
+        (None, None) => return Ok(None),
     };
     let name = repo_path.rsplit('/').next().unwrap_or(repo_path);
-    let local = identification.local_files.iter().find(|local| {
-        local.size == size
-            && (local.original_name == repo_path
-                || local
+    let same_size = identification
+        .local_files
+        .iter()
+        .filter(|local| local.size == expected_size)
+        .collect::<Vec<_>>();
+    let ordered = same_size
+        .iter()
+        .filter(|local| local.original_name == repo_path)
+        .chain(same_size.iter().filter(|local| {
+            local.original_name != repo_path
+                && local
                     .original_name
                     .rsplit('/')
                     .next()
-                    .is_some_and(|local_name| local_name.eq_ignore_ascii_case(name)))
-    });
-    let Some(local) = local else {
-        return Ok(None);
-    };
-    let digest = match &local.sha256 {
-        Some(digest) => digest.clone(),
-        None => {
-            crate::model_library::source_identification::local_sha256(Path::new(&local.path), size)
-                .await?
+                    .is_some_and(|local_name| local_name.eq_ignore_ascii_case(name))
+        }));
+    for local in ordered {
+        let path = Path::new(&local.path);
+        if let Some(published) = selected.sha256.as_deref() {
+            let digest = match &local.sha256 {
+                Some(digest) => digest.clone(),
+                None => {
+                    crate::model_library::source_identification::local_sha256(path, expected_size)
+                        .await?
+                }
+            };
+            if digest.eq_ignore_ascii_case(published) {
+                return Ok(Some(VerifiedLocalCopy {
+                    path: local.path.clone(),
+                    sha256: digest,
+                    verification: PlannedFileVerification::LfsSha256,
+                }));
+            }
+        } else if let Some(published) = regular {
+            let (git_oid, sha256) =
+                crate::model_library::source_identification::local_git_digests(path).await?;
+            if git_oid.eq_ignore_ascii_case(&published.git_oid) {
+                return Ok(Some(VerifiedLocalCopy {
+                    path: local.path.clone(),
+                    sha256,
+                    verification: PlannedFileVerification::GitBlobOid,
+                }));
+            }
         }
-    };
-    Ok(digest
-        .eq_ignore_ascii_case(sha256)
-        .then(|| local.path.clone()))
+    }
+    Ok(None)
 }
 
 /// Local weight files of an existing record, by their recorded original
@@ -534,6 +624,7 @@ impl PumasApi {
             &ModelImportPlanItem {
                 path: request.path.clone(),
                 repo_id: Some(request.repo_id.clone()),
+                paths: request.paths.clone(),
             },
         )
         .await?;
@@ -590,6 +681,8 @@ impl PumasApi {
                     repo_path: file.repo_path.clone(),
                     local_path: PathBuf::from(file.local_path.as_ref()?),
                     sha256: file.sha256.clone()?,
+                    size: file.size?,
+                    attested: file.verification == Some(PlannedFileVerification::GitBlobOid),
                 })
             })
             .collect::<Vec<_>>();

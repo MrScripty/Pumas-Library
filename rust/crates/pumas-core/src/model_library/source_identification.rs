@@ -10,7 +10,7 @@
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::naming::extract_base_name;
-use crate::model_library::types::{HfSearchParams, RepoFileTree};
+use crate::model_library::types::{HfSearchParams, RegularFileInfo, RepoFileTree};
 use crate::model_library::HuggingFaceClient;
 use crate::models::{
     LocalSourceFile, SourceCandidate, SourceCandidateOrigin, SourceFileMatch, SourceFileShortfall,
@@ -105,7 +105,13 @@ impl SourceIndex for HuggingFaceClient {
         repo_id: &str,
         revision: &DownloadRevision,
     ) -> Result<RepoFileTree> {
-        self.get_repo_files_at_revision(repo_id, revision).await
+        let tree = self.get_repo_files_at_revision(repo_id, revision).await?;
+        if tree.regular_file_details.is_some() {
+            return Ok(tree);
+        }
+        // Files outside LFS are matched by their Git blob ids, which a tree
+        // cached by an older version does not carry.
+        self.refresh_repo_files_at_revision(repo_id, revision).await
     }
 }
 
@@ -478,6 +484,23 @@ async fn check_candidate(
                     repo_path: published.filename.clone(),
                     size: file.size,
                     sha256: digest,
+                    git_oid: None,
+                });
+                continue;
+            }
+        }
+        // Small weight files (shard indexes) are published outside LFS: they
+        // match by path, size and Git blob id.
+        if let Some(published) = published_regular_file(&tree, file, &candidate.matched_files) {
+            let (git_oid, sha256) = local_git_digests(Path::new(&file.path)).await?;
+            if git_oid.eq_ignore_ascii_case(&published.git_oid) {
+                file.sha256 = Some(sha256.clone());
+                candidate.matched_files.push(SourceFileMatch {
+                    local_path,
+                    repo_path: published.filename.clone(),
+                    size: file.size,
+                    sha256,
+                    git_oid: Some(git_oid),
                 });
                 continue;
             }
@@ -541,6 +564,44 @@ async fn check_candidate(
         candidate,
         unavailable: false,
     })
+}
+
+/// The regular (non-LFS) published file a local file would be: same size,
+/// the same path or else the same name, not already matched.
+fn published_regular_file<'a>(
+    tree: &'a RepoFileTree,
+    file: &LocalSourceFile,
+    matched: &[SourceFileMatch],
+) -> Option<&'a RegularFileInfo> {
+    let unclaimed = tree
+        .regular_file_details
+        .iter()
+        .flatten()
+        .filter(|published| published.size == file.size)
+        .filter(|published| !matched.iter().any(|m| m.repo_path == published.filename))
+        .collect::<Vec<_>>();
+    unclaimed
+        .iter()
+        .find(|published| published.filename == file.original_name)
+        .or_else(|| {
+            unclaimed.iter().find(|published| {
+                basename(&published.filename).eq_ignore_ascii_case(basename(&file.original_name))
+            })
+        })
+        .copied()
+}
+
+/// Git blob id and SHA-256 of a local file, in one blocking task.
+pub(crate) async fn local_git_digests(path: &Path) -> Result<(String, String)> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file =
+            std::fs::File::open(&owned).map_err(|error| PumasError::io_with_path(error, &owned))?;
+        let git_oid = crate::model_library::companion_files::git_blob_oid(file)?;
+        Ok((git_oid, super::compute_sha256(&owned)?))
+    })
+    .await
+    .map_err(|error| PumasError::Other(format!("Local digest task failed: {error}")))?
 }
 
 /// Run the reverse search for one set of local files.

@@ -250,7 +250,7 @@ export interface DesktopBridgeModelAPI {
    * download of that source. Read-only.
    */
   plan_model_import(
-    items: Array<{ path: string; repo_id?: string | null }>
+    items: Array<{ path: string; repo_id?: string | null; paths?: string[] }>
   ): Promise<PlanModelImportResponse>;
 
   /**

@@ -315,6 +315,7 @@ export interface SourceFileMatch {
   repo_path: string;
   size: number;
   sha256: string;
+  git_oid?: string | null;
 }
 
 export interface SourceCandidate {
@@ -355,6 +356,8 @@ export interface PlannedPackageFile {
   sha256?: string | null;
   state: 'local' | 'truncated' | 'missing';
   local_path?: string | null;
+  /** How a local copy was verified: LFS SHA-256 or size and Git blob id. */
+  verification?: 'lfs_sha256' | 'git_blob_oid' | null;
 }
 
 export interface ImportPackagePlan {
@@ -390,6 +393,8 @@ export interface SourceImportRequest {
   repo_id: string;
   revision?: string | null;
   fetch_missing: boolean;
+  /** Loose files that form one model (a shard set). */
+  paths?: string[];
 }
 
 export interface SourceImportStarted {

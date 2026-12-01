@@ -764,13 +764,14 @@ const electronAPI = {
     apiCall('import_external_diffusers_directory', spec),
   classify_model_import_paths: (paths: string[]) =>
     apiCall('classify_model_import_paths', { paths }),
-  plan_model_import: (items: Array<{ path: string; repo_id?: string | null }>) =>
+  plan_model_import: (items: Array<{ path: string; repo_id?: string | null; paths?: string[] }>) =>
     apiCall('plan_model_import', { items }),
   start_source_import: (request: {
     path: string;
     repo_id: string;
     revision?: string | null;
     fetch_missing: boolean;
+    paths?: string[];
   }) => apiCall('start_source_import', request),
   reidentify_imported_models: (modelIds: string[] | null, dryRun: boolean) =>
     apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun }),

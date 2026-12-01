@@ -328,6 +328,12 @@ listing fails with each source and its reason.
   build's install state (amendment 2026-11-12) says whether it installs and
   why not. Tags keep their form (`v1.32.0+cpu`), so installed versions,
   profile pins and active and default versions keep their meaning.
+- **Listing time.** The desktop gives a listing 60 seconds. The CPU index
+  gets 20 of them; one that has not answered fails the source with that
+  reason, which leaves time to ask GitHub. The CUDA indexes are read at the
+  same time and get 10 seconds from the start: one that has not answered adds
+  no builds to that listing (logged), and a slow feed never holds back the
+  CPU builds.
 - **Integrity.** A wheel is downloaded through the shared acquisition owner
   like an archive (resumable, custody, receipts, restart reconciliation) and
   verified against the SHA-256 its index publishes before anything is
@@ -337,7 +343,9 @@ listing fails with each source and its reason.
   requirements come from the same file. It joins the NVIDIA wheels in the one
   acquisition set, and the selection kept with an install attempt records it
   (`requirements.runtime`). A selection kept by an earlier Pumas lacks it and
-  is resolved again.
+  is resolved again. A retry checks that wheel like the NVIDIA wheels it still
+  needs: when its file is gone, the set is resolved again without it, and
+  another wheel of the release takes its place if one exists.
 - **Extraction.** Pumas reads the wheel as a zip file and runs nothing from
   it. It keeps only the native libraries in `onnxruntime/capi/` (the runtime
   library and the execution provider libraries, not the Python extension

@@ -280,6 +280,12 @@ pub(super) async fn resolve_excluding(
             looked.push(format!("{} has no {ORT_GPU_PROJECT}", index.display()));
             continue;
         };
+        // A wheel a kept selection found gone gives way to another of the
+        // release, as NVIDIA's wheels do below.
+        let files: Vec<IndexFile> = files
+            .into_iter()
+            .filter(|file| !skipped_files.contains(&file.filename))
+            .collect();
         let Some(file) = best_wheel(&files, &release_version, platform) else {
             looked.push(format!(
                 "{} has no {ORT_GPU_PROJECT} {release} wheel for {}",
@@ -565,6 +571,10 @@ pub(super) struct VanishedWheel {
 /// answered something else, such as a server error or a different digest
 /// for the same file name, which a retry or the verified download decides.
 ///
+/// The selection's `onnxruntime-gpu` wheel (`requirements.runtime`) is
+/// checked too, on the index its metadata came from; a caller that does not
+/// download it clears it first.
+///
 /// Wheels are checked concurrently, as many at once as a version listing
 /// resolves builds, and index pages come from the shared index cache.
 pub(super) async fn vanished_wheel(
@@ -572,51 +582,60 @@ pub(super) async fn vanished_wheel(
     selection: &CudaWheelSelection,
 ) -> Option<VanishedWheel> {
     use futures::StreamExt;
-    let index = PackageIndex::new(
-        &sources.wheel_index,
-        sources.client().ok()?,
-        sources.cache.clone(),
-    )
-    .ok()?;
+    let client = sources.client().ok()?;
+    let wheel_index =
+        PackageIndex::new(&sources.wheel_index, client.clone(), sources.cache.clone()).ok()?;
+    // The `onnxruntime-gpu` wheel a selection installs is checked on the index
+    // its metadata came from, before NVIDIA's wheels.
+    let mut checked = Vec::new();
+    if let Some(runtime) = &selection.requirements.runtime {
+        let index =
+            PackageIndex::new(&selection.requirements.index, client, sources.cache.clone()).ok()?;
+        checked.push((index, runtime.clone()));
+    }
+    checked.extend(
+        selection
+            .wheels
+            .iter()
+            .map(|wheel| (wheel_index.clone(), wheel.clone())),
+    );
     let mut found: Vec<(usize, VanishedWheel)> =
-        futures::stream::iter(selection.wheels.clone().into_iter().enumerate())
-            .map(|(position, wheel)| {
-                let index = index.clone();
-                async move {
-                    let vanished = |reason: String| {
-                        Some((
-                            position,
-                            VanishedWheel {
-                                filename: wheel.filename.clone(),
-                                reason,
-                            },
+        futures::stream::iter(checked.into_iter().enumerate())
+            .map(|(position, (index, wheel))| async move {
+                let vanished = |reason: String| {
+                    Some((
+                        position,
+                        VanishedWheel {
+                            filename: wheel.filename.clone(),
+                            reason,
+                        },
+                    ))
+                };
+                match index.files(&wheel.project).await {
+                    Ok(None) => {
+                        return vanished(format!(
+                            "{} is no longer on {}: the project answers not found",
+                            wheel.project,
+                            index.display()
                         ))
-                    };
-                    match index.files(&wheel.project).await {
-                        Ok(None) => {
-                            return vanished(format!(
-                                "{} is no longer on {}: the project answers not found",
-                                wheel.project,
-                                index.display()
-                            ))
-                        }
-                        Ok(Some(files))
-                            if !files.iter().any(|file| file.filename == wheel.filename) =>
-                        {
-                            return vanished(format!(
-                                "{} no longer lists {}",
-                                index.display(),
-                                wheel.filename
-                            ))
-                        }
-                        _ => {}
                     }
-                    match index.head_status(&wheel.url).await {
-                        Some(status) if super::python_index::is_not_found(status) => vanished(
-                            format!("{} answers {status} at its file URL", wheel.filename),
-                        ),
-                        _ => None,
+                    Ok(Some(files))
+                        if !files.iter().any(|file| file.filename == wheel.filename) =>
+                    {
+                        return vanished(format!(
+                            "{} no longer lists {}",
+                            index.display(),
+                            wheel.filename
+                        ))
                     }
+                    _ => {}
+                }
+                match index.head_status(&wheel.url).await {
+                    Some(status) if super::python_index::is_not_found(status) => vanished(format!(
+                        "{} answers {status} at its file URL",
+                        wheel.filename
+                    )),
+                    _ => None,
                 }
             })
             .buffer_unordered(super::onnx_cuda_availability::LISTING_CONCURRENCY)

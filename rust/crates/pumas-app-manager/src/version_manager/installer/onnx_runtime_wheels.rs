@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::warn;
 
 /// The Python project of ONNX Runtime's CPU build.
@@ -50,6 +51,25 @@ pub(super) const ORT_CPU_PROJECT: &str = "onnxruntime";
 /// the libraries taken from it.
 pub(super) const SOURCE_RECORD: &str = "onnxruntime-source.json";
 const RECORD_SCHEMA: u32 = 1;
+
+/// How long a listing waits for the package indexes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ListingDeadlines {
+    /// For the CPU build index. The desktop gives a listing 60 seconds; an
+    /// index that has not answered by then leaves time to ask the GitHub
+    /// releases instead.
+    pub(super) runtime_index: Duration,
+    /// For the CUDA build indexes, from the start of the listing. They are
+    /// read while the CPU index is, so a slow feed delays no CPU build.
+    pub(super) cuda_indexes: Duration,
+}
+
+impl ListingDeadlines {
+    pub(super) const LISTING: Self = Self {
+        runtime_index: Duration::from_secs(20),
+        cuda_indexes: Duration::from_secs(10),
+    };
+}
 /// License and notice files kept from the wheel's `onnxruntime/` package.
 const WHEEL_NOTICES: [&str; 3] = ["LICENSE", "ThirdPartyNotices.txt", "Privacy.md"];
 
@@ -90,14 +110,16 @@ pub(crate) async fn list_releases(
         None => failures.push(format!(
             "Python package indexes: Microsoft publishes no ONNX Runtime wheels for {os}-{arch}"
         )),
-        Some(platform) => match list_index_releases(sources, platform).await {
-            Ok(releases) => return Ok(releases),
-            Err(error) => failures.push(format!(
-                "Python package indexes ({}): {}",
-                sources.runtime_index,
-                describe(&error)
-            )),
-        },
+        Some(platform) => {
+            match list_index_releases(sources, platform, ListingDeadlines::LISTING).await {
+                Ok(releases) => return Ok(releases),
+                Err(error) => failures.push(format!(
+                    "Python package indexes ({}): {}",
+                    sources.runtime_index,
+                    describe(&error)
+                )),
+            }
+        }
     }
     warn!(
         "Listing ONNX Runtime from its GitHub releases instead: {}",
@@ -137,19 +159,60 @@ pub(crate) async fn list_releases(
 pub(super) async fn list_index_releases(
     sources: &CudaWheelSources,
     platform: WheelPlatform,
+    deadlines: ListingDeadlines,
 ) -> Result<Vec<GitHubRelease>> {
+    use futures::StreamExt;
+    let started = tokio::time::Instant::now();
     let client = sources.client()?;
     let runtime_index = PackageIndex::new(
         &sources.runtime_index,
         client.clone(),
         sources.cache.clone(),
     )?;
-    let files = runtime_index.files(ORT_CPU_PROJECT).await?.ok_or_else(|| {
-        refused(format!(
-            "{} has no project {ORT_CPU_PROJECT}",
-            runtime_index.display()
-        ))
-    })?;
+    // The CUDA build indexes are optional to a listing: they are read at the
+    // same time as the CPU index, and one that has not answered by the
+    // deadline adds no builds to this listing.
+    let cuda_reads = futures::stream::FuturesUnordered::new();
+    if platform.has_cuda_builds() {
+        let variants = [OnnxRuntimeVariant::Cuda12, OnnxRuntimeVariant::Cuda13];
+        for variant in variants {
+            let Some(major) = variant.cuda_major() else {
+                continue;
+            };
+            for template in &sources.requirement_indexes {
+                let index = PackageIndex::new(
+                    &template.replace("{major}", &major.to_string()),
+                    client.clone(),
+                    sources.cache.clone(),
+                )?;
+                cuda_reads.push(read_gpu_index(cuda_reads.len(), variant, index));
+            }
+        }
+    }
+    let cuda_index_count = cuda_reads.len();
+    let cuda = cuda_reads
+        .take_until(tokio::time::sleep_until(started + deadlines.cuda_indexes))
+        .collect::<Vec<_>>();
+    let cpu = tokio::time::timeout(
+        deadlines.runtime_index,
+        runtime_index.files(ORT_CPU_PROJECT),
+    );
+    let (cpu, mut cuda) = tokio::join!(cpu, cuda);
+    let files = cpu
+        .map_err(|_| PumasError::Network {
+            message: format!(
+                "{} did not answer within {} seconds",
+                runtime_index.display(),
+                deadlines.runtime_index.as_secs()
+            ),
+            cause: None,
+        })??
+        .ok_or_else(|| {
+            refused(format!(
+                "{} has no project {ORT_CPU_PROJECT}",
+                runtime_index.display()
+            ))
+        })?;
     let mut builds = BTreeMap::new();
     add_builds(
         &mut builds,
@@ -166,32 +229,46 @@ pub(super) async fn list_index_releases(
             platform.id()
         )));
     }
-    if platform.has_cuda_builds() {
-        for variant in [OnnxRuntimeVariant::Cuda12, OnnxRuntimeVariant::Cuda13] {
-            let Some(major) = variant.cuda_major() else {
-                continue;
-            };
-            for template in &sources.requirement_indexes {
-                let index = PackageIndex::new(
-                    &template.replace("{major}", &major.to_string()),
-                    client.clone(),
-                    sources.cache.clone(),
-                )?;
-                match index.files(ORT_GPU_PROJECT).await {
-                    Ok(Some(files)) => add_builds(&mut builds, &index, &files, variant, platform),
-                    Ok(None) => {}
-                    // The CPU builds still list; the CUDA builds this index
-                    // would add are missing until it answers.
-                    Err(error) => warn!(
-                        "Could not list {ORT_GPU_PROJECT} on {}: {}",
-                        index.display(),
-                        describe(&error)
-                    ),
-                }
-            }
+    if cuda.len() < cuda_index_count {
+        warn!(
+            "{} of {cuda_index_count} CUDA build indexes did not answer within {} seconds; \
+             their builds are missing from this listing",
+            cuda_index_count - cuda.len(),
+            deadlines.cuda_indexes.as_secs()
+        );
+    }
+    // PyPI before the feed: an earlier index lists a build first.
+    cuda.sort_by_key(|(order, ..)| *order);
+    for (_, variant, index, files) in cuda {
+        match files {
+            Ok(Some(files)) => add_builds(&mut builds, &index, &files, variant, platform),
+            Ok(None) => {}
+            // The CPU builds still list; the CUDA builds this index would add
+            // are missing until it answers.
+            Err(error) => warn!(
+                "Could not list {ORT_GPU_PROJECT} on {}: {}",
+                index.display(),
+                describe(&error)
+            ),
         }
     }
     Ok(builds.into_values().collect())
+}
+
+type GpuIndexRead = (
+    usize,
+    OnnxRuntimeVariant,
+    PackageIndex,
+    Result<Option<Vec<IndexFile>>>,
+);
+
+async fn read_gpu_index(
+    order: usize,
+    variant: OnnxRuntimeVariant,
+    index: PackageIndex,
+) -> GpuIndexRead {
+    let files = index.files(ORT_GPU_PROJECT).await;
+    (order, variant, index, files)
 }
 
 type BuildKey = (Reverse<semver::Version>, usize);

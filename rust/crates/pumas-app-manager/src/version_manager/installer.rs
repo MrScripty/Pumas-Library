@@ -2507,7 +2507,20 @@ impl VersionInstaller {
             pending
                 .wheels
                 .retain(|wheel| !live.finished.contains(&wheel.filename));
-            let vanished = if downloaded || pending.wheels.is_empty() {
+            // The `onnxruntime-gpu` wheel is still needed only when this
+            // install downloads it and does not hold it in full yet.
+            if !from_wheel
+                || pending
+                    .requirements
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| live.finished.contains(&runtime.filename))
+            {
+                pending.requirements.runtime = None;
+            }
+            let vanished = if downloaded
+                || (pending.wheels.is_empty() && pending.requirements.runtime.is_none())
+            {
                 None
             } else {
                 // A retry keeps its selection unless a wheel it still needs

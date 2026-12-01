@@ -7,7 +7,10 @@
 
 use super::super::onnx_runtime_wheels;
 use super::*;
+use onnx_runtime_wheels::ListingDeadlines;
 use pumas_library::onnx_runtime_distribution as distribution;
+
+const LISTING: ListingDeadlines = ListingDeadlines::LISTING;
 
 /// The runtime library's file name inside a wheel for `platform`.
 fn main_library(platform: WheelPlatform, version: &str) -> String {
@@ -136,7 +139,7 @@ async fn the_indexes_list_each_compatible_build_with_its_wheel() {
         vec![gpu_entry(platform, "1.29.0", CUDA12_EXTRAS)],
     );
 
-    let listed = onnx_runtime_wheels::list_index_releases(&sources(&server), platform)
+    let listed = onnx_runtime_wheels::list_index_releases(&sources(&server), platform, LISTING)
         .await
         .unwrap();
     let tags: Vec<&str> = listed
@@ -175,14 +178,155 @@ async fn the_indexes_list_each_compatible_build_with_its_wheel() {
         .ends_with("/feed12/simple/"));
 
     // A platform without CUDA builds lists only what the CPU index has.
-    let none =
-        onnx_runtime_wheels::list_index_releases(&sources(&server), WheelPlatform::MacosArm64)
-            .await
-            .unwrap_err()
-            .to_string();
+    let none = onnx_runtime_wheels::list_index_releases(
+        &sources(&server),
+        WheelPlatform::MacosArm64,
+        LISTING,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(
         none.contains("lists no final onnxruntime 1.24 or newer wheel for macos-arm64"),
         "{none}"
+    );
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+#[tokio::test]
+async fn a_cuda_index_that_does_not_answer_holds_back_no_cpu_build() {
+    let server = FixtureServer::start().await;
+    let platform = WheelPlatform::LinuxX64;
+    publish(
+        &server,
+        "/runtime/simple",
+        "onnxruntime",
+        vec![cpu_entry(platform, "1.32.0")],
+    );
+    publish(
+        &server,
+        "/pypi/simple",
+        "onnxruntime-gpu",
+        vec![gpu_entry(platform, "1.32.0", CUDA13_EXTRAS)],
+    );
+    publish(
+        &server,
+        "/feed12/simple",
+        "onnxruntime-gpu",
+        vec![gpu_entry(platform, "1.29.0", CUDA12_EXTRAS)],
+    );
+    let stalled = "/feed12/simple/onnxruntime-gpu/";
+    server.stall(stalled);
+    let deadlines = ListingDeadlines {
+        runtime_index: std::time::Duration::from_secs(60),
+        cuda_indexes: std::time::Duration::from_millis(500),
+    };
+    let started = std::time::Instant::now();
+    let listed = onnx_runtime_wheels::list_index_releases(&sources(&server), platform, deadlines)
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the listing waited {:?} for a CUDA index",
+        started.elapsed()
+    );
+    let tags: Vec<&str> = listed
+        .iter()
+        .map(|release| release.tag_name.as_str())
+        .collect();
+    assert_eq!(
+        tags,
+        ["v1.32.0+cpu", "v1.32.0+cuda12", "v1.32.0+cuda13"],
+        "the feed that did not answer adds no build; every other build lists"
+    );
+    server.release(stalled);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+#[tokio::test]
+async fn a_cpu_index_that_does_not_answer_fails_the_source_with_the_reason() {
+    let server = FixtureServer::start().await;
+    let platform = WheelPlatform::LinuxX64;
+    publish(
+        &server,
+        "/runtime/simple",
+        "onnxruntime",
+        vec![cpu_entry(platform, "1.32.0")],
+    );
+    let stalled = "/runtime/simple/onnxruntime/";
+    server.stall(stalled);
+    let deadlines = ListingDeadlines {
+        runtime_index: std::time::Duration::from_millis(500),
+        cuda_indexes: std::time::Duration::from_millis(500),
+    };
+    let error = onnx_runtime_wheels::list_index_releases(&sources(&server), platform, deadlines)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("did not answer within"), "{error}");
+    server.release(stalled);
+}
+
+#[tokio::test]
+async fn a_kept_selection_whose_gpu_wheel_is_gone_gives_way_to_another() {
+    let server = FixtureServer::start().await;
+    let platform = WheelPlatform::LinuxX64;
+    let other = format!(
+        "onnxruntime_gpu-{RELEASE}-cp313-cp313-{}.whl",
+        platform_tag(platform)
+    );
+    publish(
+        &server,
+        "/pypi/simple",
+        "onnxruntime-gpu",
+        vec![
+            gpu_entry(platform, RELEASE, CUDA12_EXTRAS),
+            IndexEntry::wheel(
+                &other,
+                runtime_wheel(platform, RELEASE, &["shared", "cuda"]),
+                CUDA12_EXTRAS,
+            ),
+        ],
+    );
+    publish_cuda12_closure(&server, platform, 64);
+    let sources = sources(&server);
+    let tag = "v1.24.2+cuda12";
+    let selection = onnx_cuda::resolve(&sources, tag, &release(), 12, platform)
+        .await
+        .unwrap();
+    let chosen = selection.requirements.runtime.clone().unwrap();
+    assert_eq!(onnx_cuda::vanished_wheel(&sources, &selection).await, None);
+
+    // The chosen wheel's file is withdrawn.
+    server.unroute(&format!("/files/pypi/simple/{}", chosen.filename));
+    sources.cache.refresh();
+    let gone = onnx_cuda::vanished_wheel(&sources, &selection)
+        .await
+        .expect("the withdrawn onnxruntime-gpu wheel is found gone");
+    assert_eq!(gone.filename, chosen.filename);
+
+    let again = onnx_cuda::resolve_excluding(
+        &sources,
+        tag,
+        &release(),
+        12,
+        platform,
+        &std::collections::BTreeSet::from([chosen.filename.clone()]),
+    )
+    .await
+    .unwrap();
+    let replacement = again.requirements.runtime.unwrap();
+    assert_ne!(replacement.filename, chosen.filename);
+    assert!(
+        [gpu_wheel_name(platform, RELEASE), other].contains(&replacement.filename),
+        "{}",
+        replacement.filename
     );
 }
 

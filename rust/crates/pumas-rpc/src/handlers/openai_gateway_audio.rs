@@ -7,19 +7,20 @@
 //! `POST /v1/model-operations`, and its typed result or error is projected
 //! back into the OpenAI shape. Nothing here talks to a runtime.
 //!
-//! Audio crosses these routes as WAV (16-bit or float PCM): the transcription
-//! route reads the uploaded file into the audio primitive and the speech
-//! route answers the primitive as a WAV file. Other containers and response
-//! formats are refused with the supported ones named.
-use super::model_operations::{audio, handle_model_operations};
+//! An uploaded recording goes to the typed operation as an audio file, which
+//! Pumas decodes with the host's FFmpeg (WAV needs none). A speech result is
+//! answered as WAV or raw PCM without FFmpeg, or encoded into MP3, Opus,
+//! FLAC or AAC with it.
+use super::model_operations::{audio, ffmpeg, handle_model_operations};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
     extract::{
-        rejection::{BytesRejection, JsonRejection},
+        multipart::{Multipart, MultipartRejection},
+        rejection::JsonRejection,
         State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Extension, Json,
 };
@@ -32,13 +33,14 @@ use std::sync::{
 
 /// Bound on the typed operation response this projection reads back.
 const MAX_OPERATION_RESPONSE_BYTES: usize = 48 * 1024 * 1024;
-/// Bounds on a form field's headers and on the number of fields.
-const MAX_PART_HEADER_BYTES: usize = 4 * 1024;
-const MAX_FORM_FIELDS: usize = 16;
 /// Transcription languages the `language` option names.
 const LANGUAGES: &[&str] = &[
     "en", "de", "fr", "it", "es", "pt", "el", "nl", "pl", "vi", "zh", "ar", "ja", "ko",
 ];
+/// The sample rate and channel count of a raw `pcm` speech answer, which
+/// carries no header of its own.
+const SAMPLE_RATE_HEADER: &str = "x-pumas-sample-rate";
+const CHANNELS_HEADER: &str = "x-pumas-channels";
 
 fn openai_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
@@ -70,7 +72,7 @@ fn request_id(route: &str) -> String {
 }
 
 /// Run one typed operation and return its typed `result`, or the OpenAI
-/// projection of its typed error (same status, code and reason).
+/// projection of its typed error (same status, code, outcome and reason).
 async fn run_operation(
     state: Arc<AppState>,
     disconnect: Option<Extension<RequestDisconnect>>,
@@ -101,177 +103,62 @@ async fn run_operation(
     let error = &value["error"];
     let code = error["code"].as_str().unwrap_or("provider_failure");
     let message = error["message"].as_str().unwrap_or("the operation failed");
-    let mut response = openai_error(status, code, message);
-    if let Some(outcome) = error["outcome"].as_str() {
-        // Whether the provider may have run the operation (`unknown`) or
-        // certainly did not (`not_admitted`).
-        let body = json!({"error": {"message": message, "type": "pumas_error", "code": code, "outcome": outcome}});
-        response = (status, Json(body)).into_response();
-    }
-    Err(response)
+    // `outcome` says whether the provider may have run the operation
+    // (`unknown`) or certainly did not (`not_admitted`).
+    let body = json!({"error": {"message": message, "type": "pumas_error", "code": code,
+        "outcome": error["outcome"]}});
+    Err((status, Json(body)).into_response())
 }
 
-/// One `multipart/form-data` field.
-#[derive(Debug, PartialEq)]
-struct FormField {
-    name: String,
-    filename: Option<String>,
-    value: Vec<u8>,
+fn utf8(name: &str, value: &[u8]) -> Result<String, String> {
+    std::str::from_utf8(value)
+        .map(|text| text.trim().to_owned())
+        .map_err(|_| format!("the form field \"{name}\" is not UTF-8 text"))
 }
 
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack
-        .get(from..)?
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|at| at + from)
-}
-
-/// The `boundary` parameter of a `multipart/form-data` content type.
-fn form_boundary(content_type: &str) -> Option<String> {
-    let mut parts = content_type.split(';');
-    if !parts
-        .next()?
-        .trim()
-        .eq_ignore_ascii_case("multipart/form-data")
-    {
-        return None;
-    }
-    parts.find_map(|parameter| {
-        let (key, value) = parameter.split_once('=')?;
-        if !key.trim().eq_ignore_ascii_case("boundary") {
-            return None;
-        }
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|value| value.strip_suffix('"'))
-            .unwrap_or(value);
-        // RFC 2046: 1-70 characters.
-        (!value.is_empty() && value.len() <= 70 && !value.contains(['"', '\r', '\n']))
-            .then(|| value.to_owned())
-    })
-}
-
-/// A `name="..."` parameter of a Content-Disposition header.
-fn disposition_parameter(disposition: &str, name: &str) -> Option<String> {
-    disposition.split(';').skip(1).find_map(|parameter| {
-        let (key, value) = parameter.split_once('=')?;
-        if !key.trim().eq_ignore_ascii_case(name) {
-            return None;
-        }
-        let value = value.trim();
-        Some(
-            value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .unwrap_or(value)
-                .to_owned(),
-        )
-    })
-}
-
-/// Read a `multipart/form-data` body: plain fields and files, each once.
-/// Nested multipart, transfer encodings and unnamed parts are refused.
-fn parse_form(content_type: &str, body: &[u8]) -> Result<Vec<FormField>, String> {
-    let boundary = form_boundary(content_type)
-        .ok_or("the request must be multipart/form-data with a boundary")?;
-    let delimiter = format!("--{boundary}");
-    let mut at = find(body, delimiter.as_bytes(), 0).ok_or("the form has no fields")?;
-    let mut fields: Vec<FormField> = Vec::new();
-    loop {
-        at += delimiter.len();
-        if body.get(at..at + 2) == Some(b"--") {
-            break;
-        }
-        if body.get(at..at + 2) != Some(b"\r\n") {
-            return Err("a form delimiter is not followed by a line break".into());
-        }
-        at += 2;
-        let headers_end = find(body, b"\r\n\r\n", at)
-            .filter(|end| end - at <= MAX_PART_HEADER_BYTES)
-            .ok_or("a form field's headers are missing or too long")?;
-        let headers = std::str::from_utf8(&body[at..headers_end])
-            .map_err(|_| "a form field's headers are not UTF-8")?;
-        let mut name = None;
-        let mut filename = None;
-        for line in headers.split("\r\n") {
-            let (key, value) = line
-                .split_once(':')
-                .ok_or("a form field header is malformed")?;
-            let key = key.trim();
-            if key.eq_ignore_ascii_case("content-disposition") {
-                if !value.trim().to_ascii_lowercase().starts_with("form-data") {
-                    return Err("a form field is not form-data".into());
-                }
-                name = disposition_parameter(value, "name");
-                filename = disposition_parameter(value, "filename");
-            } else if key.eq_ignore_ascii_case("content-transfer-encoding") {
-                return Err("form fields with a transfer encoding are not supported".into());
-            } else if key.eq_ignore_ascii_case("content-type")
-                && value.trim().to_ascii_lowercase().starts_with("multipart/")
-            {
-                return Err("nested multipart fields are not supported".into());
-            }
-        }
-        let name = name
-            .filter(|name| !name.is_empty())
-            .ok_or("a form field has no name")?;
-        let start = headers_end + 4;
-        let end = find(body, format!("\r\n{delimiter}").as_bytes(), start)
-            .ok_or("the form is not terminated by its boundary")?;
-        if fields.iter().any(|field| field.name == name) {
-            return Err(format!("the form field \"{name}\" appears more than once"));
-        }
-        if fields.len() == MAX_FORM_FIELDS {
-            return Err(format!("the form has more than {MAX_FORM_FIELDS} fields"));
-        }
-        fields.push(FormField {
-            name,
-            filename,
-            value: body[start..end].to_vec(),
-        });
-        at = end + 2;
-    }
-    Ok(fields)
-}
-
-fn text_field(field: &FormField) -> Result<&str, String> {
-    std::str::from_utf8(&field.value)
-        .map(str::trim)
-        .map_err(|_| format!("the form field \"{}\" is not UTF-8 text", field.name))
-}
-
-/// `POST /v1/audio/transcriptions`: `file` (WAV), `model`, optional
-/// `language` and `response_format` (`json` or `text`).
+/// `POST /v1/audio/transcriptions`: `file` (any format the host's FFmpeg
+/// decodes; WAV needs none), `model`, optional `language` and
+/// `response_format` (`json` or `text`).
 pub async fn handle_audio_transcriptions(
     State(state): State<Arc<AppState>>,
     disconnect: Option<Extension<RequestDisconnect>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    form: Result<Multipart, MultipartRejection>,
 ) -> Response {
-    let body = match body {
-        Ok(body) => body,
+    let mut form = match form {
+        Ok(form) => form,
         Err(rejection) => return body_rejection(rejection.status(), rejection.body_text()),
-    };
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let fields = match parse_form(content_type, &body) {
-        Ok(fields) => fields,
-        Err(reason) => return invalid(reason),
     };
     let mut file = None;
     let mut model = None;
     let mut language = None;
-    let mut as_text = false;
-    for field in &fields {
-        match field.name.as_str() {
-            "file" => file = Some(field),
-            "model" => model = Some(text_field(field)),
-            "language" => match text_field(field) {
-                Ok(code) if LANGUAGES.contains(&code) => language = Some(code.to_owned()),
+    let mut as_text = None;
+    loop {
+        let field = match form.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => return body_rejection(error.status(), error.body_text()),
+        };
+        let name = field.name().unwrap_or_default().to_owned();
+        if !matches!(
+            name.as_str(),
+            "file" | "model" | "language" | "response_format"
+        ) {
+            return invalid(format!(
+                "the form field \"{name}\" is not supported; send file, model, and optionally language and response_format"
+            ));
+        }
+        let value = match field.bytes().await {
+            Ok(value) => value,
+            Err(error) => return body_rejection(error.status(), error.body_text()),
+        };
+        let seen = match name.as_str() {
+            "file" => file.replace(value).is_some(),
+            "model" => match utf8(&name, &value) {
+                Ok(text) => model.replace(text).is_some(),
+                Err(reason) => return invalid(reason),
+            },
+            "language" => match utf8(&name, &value) {
+                Ok(code) if LANGUAGES.contains(&code.as_str()) => language.replace(code).is_some(),
                 Ok(code) => {
                     return invalid(format!(
                         "language \"{code}\" is not supported; use one of: {}",
@@ -280,40 +167,26 @@ pub async fn handle_audio_transcriptions(
                 }
                 Err(reason) => return invalid(reason),
             },
-            "response_format" => match text_field(field) {
-                Ok("json") => as_text = false,
-                Ok("text") => as_text = true,
+            _ => match utf8(&name, &value).as_deref() {
+                Ok("json") => as_text.replace(false).is_some(),
+                Ok("text") => as_text.replace(true).is_some(),
                 Ok(other) => {
                     return invalid(format!(
                         "response_format \"{other}\" is not supported; use json or text"
                     ))
                 }
-                Err(reason) => return invalid(reason),
+                Err(_) => return invalid("response_format must be UTF-8 text"),
             },
-            other => {
-                return invalid(format!(
-                    "the form field \"{other}\" is not supported; send file, model, and optionally language and response_format"
-                ))
-            }
+        };
+        if seen {
+            return invalid(format!("the form field \"{name}\" appears more than once"));
         }
     }
-    let model = match model {
-        Some(Ok(model)) if !model.is_empty() => model.to_owned(),
-        Some(Err(reason)) => return invalid(reason),
-        _ => return invalid("the form must include a model field naming a served model"),
+    let Some(model) = model.filter(|model| !model.is_empty()) else {
+        return invalid("the form must include a model field naming a served model");
     };
-    let Some(file) = file else {
+    let Some(file) = file.filter(|file| !file.is_empty()) else {
         return invalid("the form must include the recording as a file field");
-    };
-    let pcm = match audio::read_wav(&file.value) {
-        Ok(pcm) => pcm,
-        Err(reason) => {
-            return openai_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "unsupported_media",
-                format!("{reason}; send a WAV file of 16-bit or 32-bit float PCM"),
-            )
-        }
     };
     let mut options = json!({"kind": "audio"});
     if let Some(language) = language {
@@ -324,21 +197,15 @@ pub async fn handle_audio_transcriptions(
         "request_id": request_id("transcription"),
         "model": model,
         "capability": "audio_transcription",
-        "input": {
-            "kind": "audio",
-            "encoding": pcm.encoding,
-            "sample_rate_hz": pcm.sample_rate_hz,
-            "channels": pcm.channels,
-            "sample_count": pcm.frames(),
-            "data_base64": STANDARD.encode(&pcm.data),
-        },
+        // The typed operation decodes the file (any FFmpeg format).
+        "input": {"kind": "audio", "encoding": "file", "data_base64": STANDARD.encode(&file)},
         "output": "text",
         "options": options,
     });
     match run_operation(state, disconnect, operation).await {
         Ok(result) => {
             let text = result["text"].as_str().unwrap_or_default().to_owned();
-            if as_text {
+            if as_text == Some(true) {
                 ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
             } else {
                 Json(json!({"text": text})).into_response()
@@ -348,9 +215,18 @@ pub async fn handle_audio_transcriptions(
     }
 }
 
-/// `POST /v1/audio/speech`: JSON with `model`, `input` and optional `voice`
-/// (one the model's descriptor lists), `response_format` (`wav`) and
-/// `speed` (`1`). Answers a WAV file of 16-bit PCM at the model's rate.
+/// How a speech answer is packaged.
+enum SpeechFormat {
+    Wav,
+    /// Raw 16-bit little-endian PCM; its rate and channels are headers.
+    Pcm,
+    Encoded(ffmpeg::SpeechContainer),
+}
+
+/// `POST /v1/audio/speech`: a JSON object with `model`, `input` and optional
+/// `voice` (one the model's descriptor lists), `response_format` (`wav`, the
+/// default, or `pcm` without FFmpeg; `mp3`, `opus`, `flac` or `aac` with it)
+/// and `speed` (`1`). The audio is at the model's own sample rate.
 pub async fn handle_audio_speech(
     State(state): State<Arc<AppState>>,
     disconnect: Option<Extension<RequestDisconnect>>,
@@ -378,15 +254,19 @@ pub async fn handle_audio_speech(
     let Some(input) = request["input"].as_str() else {
         return invalid("input must be the text to speak");
     };
-    match request.get("response_format").map(|format| format.as_str()) {
-        None | Some(Some("wav")) => {}
-        Some(Some(other)) => {
-            return invalid(format!(
-                "response_format \"{other}\" is not supported; use wav"
-            ))
-        }
+    let format = match request.get("response_format").map(Value::as_str) {
+        None | Some(Some("wav")) => SpeechFormat::Wav,
+        Some(Some("pcm")) => SpeechFormat::Pcm,
+        Some(Some(other)) => match ffmpeg::SpeechContainer::parse(other) {
+            Some(container) => SpeechFormat::Encoded(container),
+            None => {
+                return invalid(format!(
+                    "response_format \"{other}\" is not supported; use wav, pcm, mp3, opus, flac or aac"
+                ))
+            }
+        },
         Some(None) => return invalid("response_format must be a string"),
-    }
+    };
     match request.get("speed") {
         None => {}
         Some(speed) if speed.as_f64() == Some(1.0) => {}
@@ -413,79 +293,59 @@ pub async fn handle_audio_speech(
     };
     let pcm = (|| {
         Some(audio::Pcm {
-            encoding: serde_json::from_value(result.get("encoding")?.clone()).ok()?,
+            encoding: audio::SampleFormat::of(
+                serde_json::from_value(result.get("encoding")?.clone()).ok()?,
+            )?,
             sample_rate_hz: u32::try_from(result["sample_rate_hz"].as_u64()?).ok()?,
             channels: u16::try_from(result["channels"].as_u64()?).ok()?,
             data: STANDARD.decode(result["data_base64"].as_str()?).ok()?,
         })
     })();
-    match pcm {
-        Some(pcm) => (
+    let Some(pcm) = pcm else {
+        return openai_error(
+            StatusCode::BAD_GATEWAY,
+            "invalid_provider_result",
+            "the speech result is not readable audio",
+        );
+    };
+    match format {
+        SpeechFormat::Wav => (
             [(header::CONTENT_TYPE, "audio/wav")],
             audio::write_wav(&pcm),
         )
             .into_response(),
-        None => openai_error(
-            StatusCode::BAD_GATEWAY,
-            "invalid_provider_result",
-            "the speech result is not readable audio",
-        ),
+        SpeechFormat::Pcm => {
+            let mut response = ([(header::CONTENT_TYPE, "audio/pcm")], pcm.data).into_response();
+            let headers = response.headers_mut();
+            headers.insert(
+                HeaderName::from_static(SAMPLE_RATE_HEADER),
+                HeaderValue::from(pcm.sample_rate_hz),
+            );
+            headers.insert(
+                HeaderName::from_static(CHANNELS_HEADER),
+                HeaderValue::from(pcm.channels),
+            );
+            response
+        }
+        SpeechFormat::Encoded(container) => match ffmpeg::encode(&pcm, container).await {
+            Ok(file) => ([(header::CONTENT_TYPE, container.content_type())], file).into_response(),
+            Err(ffmpeg::ConversionError::Unavailable(reason)) => openai_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "capability_unavailable",
+                reason,
+            ),
+            // The speech was generated; only its packaging failed.
+            Err(ffmpeg::ConversionError::Invalid(reason)) => {
+                openai_error(StatusCode::BAD_GATEWAY, "provider_failure", reason)
+            }
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn form(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
-        let mut body = b"preamble\r\n".to_vec();
-        for (name, filename, value) in parts {
-            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-            match filename {
-                Some(filename) => body.extend_from_slice(format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes()),
-                None => body.extend_from_slice(format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes()),
-            }
-            body.extend_from_slice(value);
-            body.extend_from_slice(b"\r\n");
-        }
-        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-        body
-    }
-
-    #[test]
-    fn form_fields_and_files_are_read_exactly() {
-        let wav = b"RIFF\r\n--not-the-boundary\r\n\x00\xff";
-        let body = form(
-            "xyz",
-            &[("model", None, b"lfm"), ("file", Some("a.wav"), wav)],
-        );
-        let fields = parse_form("multipart/form-data; boundary=xyz", &body).unwrap();
-        assert_eq!(
-            fields,
-            vec![
-                FormField {
-                    name: "model".into(),
-                    filename: None,
-                    value: b"lfm".to_vec()
-                },
-                FormField {
-                    name: "file".into(),
-                    filename: Some("a.wav".into()),
-                    value: wav.to_vec()
-                },
-            ]
-        );
-        // A quoted boundary parameter is accepted.
-        assert_eq!(
-            parse_form(
-                "multipart/form-data; charset=utf-8; boundary=\"xyz\"",
-                &body
-            )
-            .unwrap()
-            .len(),
-            2
-        );
-    }
+    use axum::extract::rejection::BytesRejection;
 
     #[tokio::test]
     async fn an_oversized_body_keeps_the_openai_error_shape() {
@@ -516,31 +376,5 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "request_limit");
         assert_eq!(body["error"]["type"], "pumas_error");
-    }
-
-    #[test]
-    fn malformed_forms_are_refused_with_reasons() {
-        let good = form("b", &[("model", None, b"m")]);
-        let duplicate = form("b", &[("model", None, b"m"), ("model", None, b"n")]);
-        let unterminated = good[..good.len() - 7].to_vec();
-        for (content_type, body, reason) in [
-            ("application/json", good.clone(), "multipart/form-data"),
-            ("multipart/form-data", good.clone(), "multipart/form-data"),
-            ("multipart/form-data; boundary=b", duplicate, "more than once"),
-            ("multipart/form-data; boundary=b", unterminated, "not terminated"),
-            (
-                "multipart/form-data; boundary=b",
-                b"--b\r\nContent-Disposition: form-data\r\n\r\nx\r\n--b--".to_vec(),
-                "no name",
-            ),
-            (
-                "multipart/form-data; boundary=b",
-                b"--b\r\nContent-Disposition: form-data; name=\"f\"\r\nContent-Transfer-Encoding: base64\r\n\r\nx\r\n--b--".to_vec(),
-                "transfer encoding",
-            ),
-        ] {
-            let error = parse_form(content_type, &body).unwrap_err();
-            assert!(error.contains(reason), "{error} lacks {reason}");
-        }
     }
 }

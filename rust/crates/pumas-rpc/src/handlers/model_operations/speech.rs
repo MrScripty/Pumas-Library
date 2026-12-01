@@ -209,10 +209,10 @@ fn input_clip(request: &OperationRequest) -> Option<AudioClip> {
     }
 }
 
-fn output_encoding(request: &OperationRequest) -> AudioEncoding {
+fn output_encoding(request: &OperationRequest) -> audio::SampleFormat {
     match request.output {
-        OutputFormat::PcmF32le => AudioEncoding::PcmF32le,
-        _ => AudioEncoding::PcmS16le,
+        OutputFormat::PcmF32le => audio::SampleFormat::F32le,
+        _ => audio::SampleFormat::S16le,
     }
 }
 
@@ -539,11 +539,30 @@ async fn torch_speech(
     let run = async {
         let client = torch_client(&state, served, TorchWork::Speech).await?;
         let text = body["input"].as_str().unwrap_or_default().to_owned();
-        let voice = body["voice"].as_str().map(str::to_owned);
+        // A voice is one of the speakers the package declares; the sidecar
+        // receives the speaker id it maps to.
+        let speaker_id = match body["voice"].as_str() {
+            Some(voice) => Some(
+                torch_voices(&state, &served.model_id)
+                    .await
+                    .into_iter()
+                    .find(|declared| declared.label == voice)
+                    .and_then(|declared| declared.value.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        Failure::NotAdmitted(
+                            StatusCode::BAD_REQUEST,
+                            Rejection::invalid(format!(
+                                "options.voice \"{voice}\" is not a speaker this model declares"
+                            )),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         let speech = torch_call(
             &state,
             disconnect,
-            client.synthesize_speech(&served.model_id, &text, voice.as_deref()),
+            client.synthesize_speech(&served.model_id, &text, speaker_id),
         )
         .await?;
         let invalid = || Failure::Admitted(ErrorCode::InvalidProviderResult.into());
@@ -551,7 +570,7 @@ async fn torch_speech(
             .decode(&speech.data_base64)
             .map_err(|_| invalid())?;
         let pcm = audio::Pcm {
-            encoding: AudioEncoding::PcmF32le,
+            encoding: audio::SampleFormat::F32le,
             sample_rate_hz: speech.sample_rate_hz,
             channels: speech.channels,
             data,
@@ -572,6 +591,36 @@ async fn torch_speech(
         Ok(result) => success(request, result),
         Err(failure) => failure.response(id),
     }
+}
+
+/// The speakers a Torch speech model's package declares in a speaker-id map
+/// (`id2speaker`, `speaker_id`, ...). Those are the voices the Torch adapter
+/// can select: it passes the speaker id to a model whose forward pass takes
+/// one. Voice files and aliases name runtime-specific embeddings the
+/// Transformers pipeline cannot load, so they are not offered here.
+pub(super) async fn torch_voices(
+    state: &AppState,
+    model_id: &str,
+) -> Vec<pumas_library::model_library::voices::VoiceOption> {
+    use pumas_library::model_library::voices::{declared_voices, VoiceSource};
+    let Ok(descriptor) = state.api.resolve_model_execution_descriptor(model_id).await else {
+        return Vec::new();
+    };
+    let entry = std::path::PathBuf::from(descriptor.entry_path);
+    tokio::task::spawn_blocking(move || {
+        let package = if entry.is_dir() {
+            entry
+        } else {
+            entry.parent()?.to_path_buf()
+        };
+        declared_voices(&package)
+            .filter(|declared| declared.source == VoiceSource::SpeakerMap)
+            .map(|declared| declared.voices)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

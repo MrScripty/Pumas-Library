@@ -198,6 +198,11 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
             let bytes_per_sample = match encoding {
                 AudioEncoding::PcmS16le => 2,
                 AudioEncoding::PcmF32le => 4,
+                AudioEncoding::File => {
+                    return Err(Rejection::invalid(
+                        "audio files are decoded to PCM before they reach a runtime",
+                    ))
+                }
             };
             let declared_bytes = sample_count
                 .checked_mul(u64::from(*channels))

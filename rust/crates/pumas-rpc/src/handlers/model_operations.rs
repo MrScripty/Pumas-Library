@@ -1,6 +1,7 @@
 //! Additive selected-model capabilities and closed typed operations.
 pub(super) mod audio;
 mod decision;
+pub(super) mod ffmpeg;
 mod modality;
 mod parts;
 mod projection;
@@ -359,6 +360,10 @@ pub async fn handle_model_operations(
         }
     };
     let id = Some(request.request_id.clone());
+    let mut request = request;
+    if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
+        return reject(id, rejection);
+    }
     if let Err(rejection) = request.validate() {
         return reject(id, rejection);
     }
@@ -430,7 +435,6 @@ pub async fn handle_model_operations(
             .filter(|modality| *modality != Modality::Text)
             .collect(),
     };
-    let provider_bytes = serde_json::to_vec(&body).expect("closed request is serializable");
     let path = OriginalUri(
         request
             .capability
@@ -446,7 +450,7 @@ pub async fn handle_model_operations(
         state.clone(),
         path,
         disconnect,
-        Bytes::from(provider_bytes),
+        body,
         request.profile.as_deref(),
         Some(&admission),
     );
@@ -583,6 +587,54 @@ async fn prepare_provider_request(
     }
 }
 
+/// Decode every audio file in the request (`encoding: "file"`) into the PCM
+/// primitive with the host's FFmpeg, before validation and before any runtime
+/// sees it; WAV needs no FFmpeg. Without FFmpeg other formats are refused with
+/// the reason naming it.
+async fn decode_audio_files(
+    request: &mut modality::ModalityRequest,
+    state: &AppState,
+    disconnect: Option<&Extension<RequestDisconnect>>,
+) -> Result<(), Rejection> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let files = request.audio_files();
+    if files.len() > parts::MAX_AUDIO_CLIPS {
+        return Err(Rejection::new(
+            ErrorCode::RequestLimit,
+            format!(
+                "the request has {} audio files; the limit is {} audio clips",
+                files.len(),
+                parts::MAX_AUDIO_CLIPS
+            ),
+        ));
+    }
+    for fields in files {
+        let file = STANDARD
+            .decode(fields.data_base64.as_bytes())
+            .map_err(|_| {
+                Rejection::invalid("an audio file's data_base64 is not standard padded base64")
+            })?;
+        let decoded = tokio::select! {
+            biased;
+            () = state.shutdown_request.clone().requested() => return Err(ErrorCode::TransportLost.into()),
+            () = async { match disconnect { Some(Extension(signal)) => signal.clone().disconnected().await, None => std::future::pending().await } } => return Err(ErrorCode::TransportLost.into()),
+            decoded = ffmpeg::decode(&file) => decoded,
+        };
+        let pcm = decoded.map_err(|error| match error {
+            ffmpeg::ConversionError::Unavailable(reason) => {
+                Rejection::new(ErrorCode::CapabilityUnavailable, reason)
+            }
+            ffmpeg::ConversionError::Invalid(reason) => Rejection::invalid(reason),
+        })?;
+        *fields.encoding = pcm.encoding.encoding();
+        *fields.sample_rate_hz = pcm.sample_rate_hz;
+        *fields.channels = pcm.channels;
+        *fields.sample_count = pcm.frames();
+        *fields.data_base64 = STANDARD.encode(&pcm.data);
+    }
+    Ok(())
+}
+
 /// Chat over messages with image or audio parts.
 fn media_chat(request: &OperationRequest) -> bool {
     request.capability == Capability::ChatGeneration
@@ -664,6 +716,12 @@ async fn describe(
             .await
             .map(|(work, _)| work),
         _ => None,
+    };
+    // Speakers a Torch speech model's package declares (ADR 0007).
+    let torch_voices = if torch_work == Some(openai_gateway::TorchWork::Speech) {
+        speech::torch_voices(state, &served.model_id).await
+    } else {
+        Vec::new()
     };
     let speech_task = matches!(task, Some("text-to-speech" | "text-to-audio"));
     let recognition_task = task == Some("automatic-speech-recognition");
@@ -811,7 +869,11 @@ async fn describe(
                 ),
                 Capability::AudioTranscription => (
                     SemanticTask::SpeechToText,
-                    vec![InputFormat::PcmS16le, InputFormat::PcmF32le],
+                    vec![
+                        InputFormat::PcmS16le,
+                        InputFormat::PcmF32le,
+                        InputFormat::AudioFile,
+                    ],
                     vec![OutputFormat::Text],
                     None,
                     // The Torch transcription adapter generates up to its
@@ -980,7 +1042,14 @@ async fn describe(
             }),
             option_bounds,
             voices: if capability == Capability::SpeechGeneration {
-                observation.voices.clone()
+                if torch_work == Some(openai_gateway::TorchWork::Speech) {
+                    torch_voices
+                        .iter()
+                        .map(|voice| voice.label.clone())
+                        .collect()
+                } else {
+                    observation.voices.clone()
+                }
             } else {
                 Vec::new()
             },

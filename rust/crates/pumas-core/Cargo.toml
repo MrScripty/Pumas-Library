@@ -45,6 +45,9 @@ ctrlc = { workspace = true }
 
 # File operations
 tempfile = { workspace = true }
+# Lists a voices archive's entries (model_library::voices); no decompression
+# codec is needed, so none is enabled here. Already in Cargo.lock.
+zip = { version = "9.4", default-features = false }
 walkdir = { workspace = true }
 fs2 = { workspace = true }
 

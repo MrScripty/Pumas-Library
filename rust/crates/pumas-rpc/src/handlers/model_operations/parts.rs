@@ -26,7 +26,7 @@ const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: u64 = 4_194_304;
 const MAX_ALLOC: u64 = 64 * 1024 * 1024;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const MAX_AUDIO_CLIPS: usize = 4;
+pub(super) const MAX_AUDIO_CLIPS: usize = 4;
 const MAX_AUDIO_SECONDS: u64 = 30;
 const MAX_TOTAL_AUDIO_BYTES: usize = 16 * 1024 * 1024;
 const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -364,6 +364,11 @@ fn wav_base64(clip: &AudioClip, budget: &mut Budget) -> Result<String, Rejection
     let (format_tag, bits): (u16, u16) = match clip.encoding {
         AudioEncoding::PcmS16le => (1, 16),
         AudioEncoding::PcmF32le => (3, 32),
+        AudioEncoding::File => {
+            return Err(Rejection::invalid(
+                "audio files are decoded to PCM before they reach a runtime",
+            ))
+        }
     };
     if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&clip.sample_rate_hz) {
         return Err(Rejection::invalid(format!(

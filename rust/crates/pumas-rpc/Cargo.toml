@@ -23,10 +23,11 @@ cap-std = { workspace = true, optional = true }
 same-file = { version = "1.0.6", optional = true }
 
 # Async runtime
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal", "process", "io-util"] }
 
 # HTTP server
-axum = { workspace = true }
+# `multipart` reads the OpenAI-compatible transcription upload (multer).
+axum = { workspace = true, features = ["multipart"] }
 # Own HTTP/1 connection shutdown; these versions already exist in Cargo.lock.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

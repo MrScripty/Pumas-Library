@@ -4,6 +4,15 @@ use crate::network::GitHubAsset;
 
 pub const ENTRY: &str = "bin/basalt";
 
+/// Interpreter of the server environment shipped in the Basalt release
+/// archive; launches run `serve.server` with it.
+pub const SERVER_PYTHON: &str = ".venv/bin/python";
+
+/// Files an installed Basalt version needs before it can serve: the engine
+/// and the interpreter that runs its server. A version missing either is
+/// reported as incomplete instead of failing at launch.
+pub const REQUIRED_FILES: [&str; 2] = [ENTRY, SERVER_PYTHON];
+
 pub const fn available() -> bool {
     cfg!(all(
         feature = "basalt",

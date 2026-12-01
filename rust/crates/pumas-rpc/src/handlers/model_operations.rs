@@ -150,8 +150,15 @@ fn license_of(metadata: &serde_json::Value) -> Option<ModelLicense> {
             .then(|| text(&format!("/{artifact}/path")))
             .flatten()
     };
+    // `license_status` holds a placeholder such as `license_unknown` while the
+    // library has no license; that is not a declared license and must not
+    // hide the model card's.
+    let declared = |pointer: &str| {
+        text(pointer)
+            .filter(|value| !pumas_library::model_library::license_status_unresolved(Some(value)))
+    };
     Some(ModelLicense {
-        declared: text("/license_status").or_else(|| text("/model_card/license"))?,
+        declared: declared("/license_status").or_else(|| declared("/model_card/license"))?,
         license_file: stored("license_artifact"),
         model_card_file: stored("model_card_artifact"),
     })

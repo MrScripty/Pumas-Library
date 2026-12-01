@@ -111,7 +111,9 @@ profile, so requests must name `profile`), optional `license`, `modalities` (see
 [Modalities](#modalities)), and `capabilities` (the same descriptors as
 below). `license` is what the library records for the model's files:
 `declared` (the publisher's declaration as recorded, for example `mit`, or
-`other` when the model card states the terms), and `license_file` and
+`other` when the model card states the terms; a placeholder the library
+records while the license is unknown, such as `license_unknown`, is not a
+declaration, and `license` is omitted when nothing declares one), and `license_file` and
 `model_card_file` (paths inside the model's directory) when the library
 stores them. Pumas downloads weights for its user and does not
 redistribute them; the terms are the publisher's, and the consumer decides

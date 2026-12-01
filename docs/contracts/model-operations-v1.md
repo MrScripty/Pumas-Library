@@ -354,10 +354,31 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
 "width","height","frames","fps"?,"seed"?}`, and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?}`. An option bound may carry
-`multiple_of` when the adapter accepts only multiples of a step. In this
-build no runtime adapter serves either capability, so both are reported
-unavailable with `unsupported_adapter` (see
-[ADR 0010](../adr/0010-video-and-3d-modalities.md)).
+`multiple_of` when the adapter accepts only multiples of a step, and
+`offset` when accepted values are `offset + k * multiple_of`. See
+[ADR 0010](../adr/0010-video-and-3d-modalities.md).
+
+`video_generation` is served by Torch for diffusers video pipeline packages
+(`model_index.json` naming a diffusers pipeline that takes `num_frames`, with
+only diffusers and transformers components; no repository code runs). Its
+descriptor reports the loaded pipeline's declarations: `width` and `height`
+in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`
+and the 4,000-character prompt bound. A model with no declared frame rate
+needs `options.fps`. `input_modalities` includes `image` only when the
+pipeline takes a conditioning image. The sidecar encodes the clip with the
+host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
+`media_type` says which); without it the request is refused with
+`capability_unavailable` and the reason. `stream: true` sends `started`,
+`progress` (`phase`, `step`, `total_steps`) per denoising step, then
+`completed` with `result`, or `failed`. A disconnect cancels at the next step
+and nothing is published. `mesh_generation` has no adapter yet and is
+reported unavailable with `unsupported_adapter`.
+
+Generated artifacts are kept until deleted: `GET /v1/artifacts` lists them
+(`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
+`created_unix`, `facts`, and `total_bytes`), `GET /v1/artifacts/{id}` returns
+the bytes with their media type and an `x-pumas-artifact-sha256` header, and
+`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`).
 
 ## Audio transcription
 

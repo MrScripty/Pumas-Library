@@ -39,6 +39,7 @@ SupportedModelType = Literal[
     "cohere-asr",
     "nunchaku-z-image-turbo",
     "flux2-klein-9b-kv-fp8",
+    "diffusers-video",
     "text-embedding",
     "text-rerank",
 ]

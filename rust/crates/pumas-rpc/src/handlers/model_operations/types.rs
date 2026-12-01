@@ -410,6 +410,26 @@ pub enum OperationResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
     },
+    /// A generated clip, stored as an artifact.
+    Video {
+        artifact: ArtifactRef,
+        width: u32,
+        height: u32,
+        frames: u32,
+        fps: u32,
+        seed: u32,
+    },
+}
+/// A generated file in the Pumas artifact store, fetched with
+/// `GET /v1/artifacts/{id}`.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ArtifactRef {
+    pub id: String,
+    pub media_type: String,
+    pub bytes: u64,
+    /// Lowercase hexadecimal SHA-256 of the bytes.
+    pub sha256: String,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -582,7 +602,19 @@ pub enum StreamEvent {
     },
     Completed {
         request_id: String,
-        finish_reason: FinishReason,
+        /// Present for text generation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        finish_reason: Option<FinishReason>,
+        /// Present for artifact generation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<OperationResult>,
+    },
+    /// Progress of an admitted artifact generation.
+    Progress {
+        request_id: String,
+        phase: String,
+        step: u32,
+        total_steps: u32,
     },
     Failed {
         request_id: String,
@@ -595,6 +627,7 @@ impl StreamEvent {
             Self::Started { .. } => "started",
             Self::Delta { .. } => "delta",
             Self::Completed { .. } => "completed",
+            Self::Progress { .. } => "progress",
             Self::Failed { .. } => "failed",
         }
     }
@@ -762,6 +795,9 @@ pub struct OptionBound {
     /// Accepted values are multiples of this, when the adapter declares one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multiple_of: Option<f64>,
+    /// With `multiple_of`: accepted values are `offset + k * multiple_of`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -801,6 +837,10 @@ pub enum OptionName {
     SampleRate,
     /// Encoded bytes of all video clips in one request.
     TotalVideoBytes,
+    /// Frames of a generated clip.
+    Frames,
+    /// Playback frames per second of a generated clip.
+    Fps,
 }
 
 #[cfg(test)]

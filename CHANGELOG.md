@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+- Video generation through Torch for diffusers video pipeline packages such
+  as Wan2.2-TI2V-5B: `video_generation` takes a prompt (and a conditioning
+  image when the pipeline declares one), reports the pipeline's size and
+  frame rules as bounds, can stream per-step progress, and returns the clip as
+  a generated artifact. Generated artifacts are listed, downloaded and
+  deleted through `/v1/artifacts`. The clip is encoded with the host's FFmpeg.
 
 ### Fixed
 

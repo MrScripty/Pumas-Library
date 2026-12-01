@@ -1373,6 +1373,9 @@ impl TorchClient {
             let chunk = chunk.map_err(|_| TorchOperationError::Transport)?;
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                if end > MAX_VIDEO_EVENT_BYTES {
+                    return Err(TorchOperationError::InvalidBackendResult);
+                }
                 let line: Vec<u8> = pending.drain(..=end).collect();
                 let line = &line[..line.len() - 1];
                 if line.iter().all(u8::is_ascii_whitespace) {
@@ -1877,6 +1880,11 @@ mod tests {
             ),
             (
                 "{\"event\":\"surprise\"}\n",
+                TorchOperationError::InvalidBackendResult,
+            ),
+            // One complete line over the event bound is refused, not decoded.
+            (
+                &*Box::leak(format!("{}\n", " ".repeat(70_000)).into_boxed_str()),
                 TorchOperationError::InvalidBackendResult,
             ),
         ] {

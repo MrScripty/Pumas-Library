@@ -315,6 +315,7 @@ pub(super) async fn dispatch_video(
             wire,
         );
     }
+    let watch = disconnect.as_ref().map(|Extension(signal)| signal.clone());
     let outcome = tokio::select! {
         biased;
         () = state.shutdown_request.clone().requested() => Err(TorchOperationError::Transport),
@@ -329,6 +330,15 @@ pub(super) async fn dispatch_video(
             return error(status, id, rejection, admitted);
         }
     };
+    // A caller that left while the clip was being published never learns its
+    // id, so the artifact is removed instead of kept unreferenced.
+    if let (Ok(OperationResult::Video { artifact, .. }), Some(signal)) = (&result, watch) {
+        use futures::FutureExt as _;
+        if signal.disconnected().now_or_never().is_some() {
+            let _ = store.delete(&artifact.id).await;
+            return error(StatusCode::BAD_GATEWAY, id, ErrorCode::TransportLost, true);
+        }
+    }
     match result {
         Ok(result) => Json(OperationResponse {
             contract_version: CONTRACT_VERSION,
@@ -411,7 +421,17 @@ fn streamed(
                 }
             }
         };
-        let _ = events.send(terminal);
+        // A caller that left while the clip was being published never learns
+        // its id, so the artifact is removed instead of kept unreferenced.
+        if let Err(unsent) = events.send(terminal) {
+            if let StreamEvent::Completed {
+                result: Some(OperationResult::Video { artifact, .. }),
+                ..
+            } = unsent.0
+            {
+                let _ = store.delete(&artifact.id).await;
+            }
+        }
     });
     let body = futures::stream::unfold((received, false), |(mut received, done)| async move {
         if done {

@@ -169,7 +169,7 @@ class MetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             repository, output, _ = self.fixture(Path(temporary))
             (repository / "package.json").write_text('{"version":"0.8.0-rc.1","changed":true}')
-            with self.assertRaisesRegex(ValueError, "attribution inputs changed"):
+            with self.assertRaisesRegex(ValueError, "Stale release attribution: package.json"):
                 metadata.write_metadata(output, "test", {}, repository)
             self.assertFalse(list(output.glob("*.spdx.json")))
 
@@ -184,7 +184,7 @@ class MetadataTests(unittest.TestCase):
                     data = json.loads(inventory.read_text())
                     data["release_version"] = "0.7.0"
                     inventory.write_text(json.dumps(data))
-                with self.assertRaises((ValueError, FileNotFoundError)):
+                with self.assertRaisesRegex(ValueError, "generate-notices.py --features s3"):
                     metadata.write_metadata(output, "test", {}, repository)
                 self.assertFalse(list(output.glob("*.spdx.json")))
 

@@ -50,16 +50,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
     # its digests in provenance instead of committing the generated files.
     inventories, notices = {}, []
     for profile in release_attribution.PROFILES:
-        base = release_attribution.directory(repository, profile)
-        inventory = json.loads((base / release_attribution.INVENTORY).read_text())
-        if inventory.get("release_version") != version:
-            raise ValueError("release attribution was generated for another version")
-        for name, expected in inventory["input_sha256"].items():
-            if digest(repository / name) != expected:
-                raise ValueError("release attribution inputs changed")
-        text = base / release_attribution.NOTICES
-        if digest(text) != inventory["notices_sha256"]:
-            raise ValueError("release attribution text changed")
+        inventory, text = release_attribution.load_current(repository, profile)
         inventories[profile] = inventory
         notices.append(text.read_bytes())
     # No artifact bundles an inference runtime: Pumas downloads ONNX Runtime,

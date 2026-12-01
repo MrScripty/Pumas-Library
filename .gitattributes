@@ -3,6 +3,7 @@
 *.py text eol=lf
 rust/Cargo.lock text eol=lf
 rust/**/Cargo.toml text eol=lf
+rust/deny.toml text eol=lf
 pnpm-lock.yaml text eol=lf
 electron/package.json text eol=lf
 frontend/package.json text eol=lf

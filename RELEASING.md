@@ -206,9 +206,12 @@ the run on a refusal.
 `check-attribution.cjs [--features s3]` checks a generated collection against
 the current checkout: input hashes, release version, the complete Rust closure
 and the managed CPython evidence. A missing, stale or other-version collection
-fails with the command that regenerates it. The Electron `beforePack` hook
-runs it on the default profile, so a desktop package cannot embed stale
-notices.
+fails with the command that regenerates it. `rust/deny.toml` is one of the
+recorded inputs, so a policy change also needs a fresh generation. The
+Electron `beforePack` hook runs it on the default profile, and the headless
+archive and metadata writers apply the same freshness check
+(`release_attribution.load_current`), so no artifact can embed a leftover
+collection from another version or checkout.
 
 ### Hand-maintained inputs
 

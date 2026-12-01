@@ -688,6 +688,7 @@ archive member.
                     "pnpm-lock.yaml",
                     "electron/package.json",
                     "frontend/package.json",
+                    LICENSE_POLICY,
                     *managed_inputs,
                 }
             )

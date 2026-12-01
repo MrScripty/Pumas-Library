@@ -39,7 +39,7 @@ function fixture(t) {
     if (tracked) inputs[name] = hash(data);
   };
   const json = (name, value, tracked = false) => write(name, `${JSON.stringify(value, null, 2)}\n`, tracked);
-  const base = ['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml', 'rust/crates/pumas-app-manager/Cargo.toml', 'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json'];
+  const base = ['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml', 'rust/crates/pumas-app-manager/Cargo.toml', 'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json', 'rust/deny.toml'];
   for (const name of base) write(name, '{}', true);
   json('package.json', { version: '0.7.0' });
   json(planPath, { desktop_targets: targets.map(rust_target => ({ rust_target })) }, true);
@@ -180,7 +180,7 @@ test('attribution survives a Windows-style checkout with original legal bytes', 
   for (const { textPath } of supplemental) {
     assert.deepEqual(fs.readFileSync(path.join(checkout, textPath)), fs.readFileSync(path.join(root, textPath)));
   }
-  assert.equal(Object.keys(inventory.input_sha256).length, 12 + targets.length * 4 + supplemental.length * 2);
+  assert.equal(Object.keys(inventory.input_sha256).length, 13 + targets.length * 4 + supplemental.length * 2);
 });
 
 test('the generator license policy passes its Python unit tests', () => {
@@ -262,6 +262,8 @@ test('checker rejects stale, missing and mismatched CPython evidence', t => {
     assert.equal(run().status, 0);
   };
   rejectChange('rust/Cargo.lock', 'changed', /Stale release attribution/);
+  // A changed license policy needs a fresh gate run, not the old collection.
+  rejectChange('rust/deny.toml', '[licenses]\nallow = []\n', /Stale release attribution: rust\/deny\.toml/);
   rejectChange(planPath, '{}', /Stale release attribution/);
   rejectChange(catalogPath, '{}', /Stale release attribution/);
   rejectChange(paths[targets[0]].reportPath, '{}', /Stale release attribution/);
@@ -436,7 +438,7 @@ test('generator and checker agree on verified supplemental CPython notices', t =
   assert.deepEqual(generated.inventory, data.inventory.managed_python.slice().sort(byTarget));
   const byNotice = (a, b) => `${a.scope}\0${a.name}`.localeCompare(`${b.scope}\0${b.name}`);
   assert.deepEqual(generated.packages.slice().sort(byNotice), data.inventory.packages.slice().sort(byNotice));
-  const base = new Set(['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml', 'rust/crates/pumas-app-manager/Cargo.toml', 'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json']);
+  const base = new Set(['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml', 'rust/crates/pumas-app-manager/Cargo.toml', 'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json', 'rust/deny.toml']);
   assert.deepEqual(generated.inputs, Object.keys(data.inventory.input_sha256).filter(name => !base.has(name)).sort());
   const windows = generated.inventory.find(item => item.target === 'x86_64-pc-windows-msvc');
   assert.deepEqual(windows.supplemental_legal_files.map(item => item.declared_path), ['licenses/LICENSE.zstd.txt']);

@@ -21,14 +21,7 @@ def hash_file(path, algorithm="sha256"):
 
 def write_metadata(directory, extracted):
     version = json.loads((ROOT / "package.json").read_text())["version"]
-    attribution = release_attribution.directory(ROOT)
-    inventory = json.loads((attribution / release_attribution.INVENTORY).read_text())
-    notices = attribution / release_attribution.NOTICES
-    for name, expected in inventory["input_sha256"].items():
-        if hash_file(ROOT / name) != expected:
-            raise ValueError(f"Attribution inputs changed: {name}")
-    if hash_file(notices) != inventory["notices_sha256"]:
-        raise ValueError("Attribution text changed")
+    inventory, notices = release_attribution.load_current(ROOT)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     subjects = []
     for filename, tree in (

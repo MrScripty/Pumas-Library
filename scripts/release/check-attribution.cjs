@@ -29,6 +29,8 @@ const baseInputs = [
   'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml',
   'rust/crates/pumas-app-manager/Cargo.toml',
   'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json',
+  // The license policy the generator enforced; a policy change needs a fresh gate.
+  'rust/deny.toml',
   planPath, catalogPath, pinsPath, mappingPath,
 ];
 

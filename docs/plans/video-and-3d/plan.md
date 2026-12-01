@@ -1,10 +1,10 @@
 # Plan: Video and 3D, end to end
 
-**Plan status:** `Active`
+**Plan status:** `Verifying`
 
-**Current phase:** S5 accepted live (2026-12-01)
+**Current phase:** S6, verification of the merged stack (2026-12-01)
 
-**Next slice:** S6: docs, changelog, release notes; close the plan.
+**Next slice:** S6: A9 on the merged stack (#180, #181, #183, #188, #198 into main, CI green); then close this plan, keeping ADR 0010 and the contracts as the durable record. Release notes for 0.9.0 are written by the release plan from the CHANGELOG `[Unreleased]` entries.
 
 **Acceptance status:** `partial` (A1–A8 satisfied; A9 by CI)
 
@@ -111,7 +111,7 @@ tracks in generated video.
 | S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `TorchClient` methods, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Implemented (#188); live pending |
 | S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Accepted (#188) |
 | S5 | Image-to-3D: TRELLIS.2 through a managed trellis.cpp runtime (version-managed install, `trellis_cpp` provider and serving adapter, `mesh_generation` with progress, cancel by restart, memory restart policy), GLB validation into the artifact store. Live A7 | `pumas-core` `trellis_cpp_distribution`, providers and launch specs; `pumas-app-manager` installer; `pumas-rpc` `serving_trellis`, `trellis_runtime`, `model_operations/mesh*`; desktop contract; `scripts/acceptance/mesh_generation_acceptance.py` | Unit tests, clippy, live GPU | Accepted |
-| S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
+| S6 | Docs, changelog, release notes; close the plan | docs | Review | Active: CHANGELOG entries done; A9 waits on merge |
 
 ## Decisions pending owner
 

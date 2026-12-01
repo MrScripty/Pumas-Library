@@ -137,3 +137,8 @@
     owner qualifies only Torch and ONNX Runtime on other platforms. The
     desktop GUI does not yet project the new provider, its options or the
     `license` field (GUI agent).
+- **S5 (trellis.cpp image-to-3D), #198:** implemented and accepted live (see
+  [s5-trellis-mesh-generation.md](reports/s5-trellis-mesh-generation.md)).
+  Serving is Linux-only for now (the process owner launches only Torch and
+  ONNX Runtime elsewhere); the GUI projection is pending the GUI agent.
+- **S6:** plan moved to `Verifying`; A9 needs the stack merged with CI green.

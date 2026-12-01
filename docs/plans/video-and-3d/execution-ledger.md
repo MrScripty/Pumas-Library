@@ -26,7 +26,7 @@
   - Deviation from the ADR: llama.cpp does not report its sampling rate, so no
     `video_fps` bound is advertised.
   - Report: [s2-video-llama-cpp.md](reports/s2-video-llama-cpp.md).
-- **S3 and S4 (artifact store, Torch video generation), #184:**
+- **S3 and S4 (artifact store, Torch video generation), #188:**
   - Rust: the artifact store and its routes, `TorchClient::{load_video_model,
     generate_video}` with NDJSON progress, the video serving path, the
     `video_generation` descriptor built from slot facts, and dispatch with SSE

@@ -71,7 +71,7 @@
 .calm .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--text); }
 .calm .search input::placeholder { color: var(--text-3); }
 .calm .search kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; color: var(--text-3); }
-.calm .title-status { color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .title-status { flex: 1 1 0; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .title-status.warn { color: var(--warn); }
 .calm .title-status.error { color: var(--error); }
 .calm .title-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }

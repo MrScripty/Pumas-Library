@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelInfo } from './types/apps';
 import type { ServedModelStatus } from './types/api-serving';
 import { getAppRunningState, getLauncherLatestVersion } from './components/AppShellState';
@@ -46,7 +46,21 @@ export default function InferencePluginsApp() {
   const [view, setView] = useState<CalmView>({ kind: 'library' });
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [query, setQuery] = useState('');
-  const [runTarget, setRunTarget] = useState<RunTarget | null>(null);
+  const [runTarget, setRunTargetState] = useState<RunTarget | null>(null);
+  // Focus returns to whatever opened the run panel when it closes.
+  const runTriggerRef = useRef<HTMLElement | null>(null);
+  const setRunTarget = useCallback((next: RunTarget | null) => {
+    if (next) {
+      runTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else {
+      const trigger = runTriggerRef.current;
+      runTriggerRef.current = null;
+      if (trigger?.isConnected) {
+        requestAnimationFrame(() => trigger.focus());
+      }
+    }
+    setRunTargetState(next);
+  }, []);
   const [preview, setPreview] = useState<MemoryPreview | null>(null);
   const [versionManagerOpen, setVersionManagerOpen] = useState<Record<string, boolean>>({});
   const theme = useThemePreference();
@@ -201,7 +215,7 @@ export default function InferencePluginsApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [runTarget]);
+  }, [runTarget, setRunTarget]);
 
   const headerStatus = getHeaderStatusInfo({
     appId: appVersions.appId,

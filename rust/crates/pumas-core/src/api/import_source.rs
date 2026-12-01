@@ -136,6 +136,24 @@ async fn identify_import_path(
     .await
 }
 
+/// Prepare the exact-files download of `files` at `revision`.
+async fn prepare_source_download(
+    library: &Arc<ModelLibrary>,
+    client: &Arc<HuggingFaceClient>,
+    repo_id: &str,
+    files: &[String],
+    revision: &DownloadRevision,
+) -> Result<PreparedIntentDownload> {
+    let request = source_download_request(repo_id, files);
+    PumasApi::prepare_hf_download_owned_at_revision(
+        library.clone(),
+        client.clone(),
+        &request,
+        revision.clone(),
+    )
+    .await
+}
+
 /// The exact-files request a user would have made for these repository files.
 fn source_download_request(repo_id: &str, files: &[String]) -> DownloadRequest {
     let (owner, name) = repo_id.split_once('/').unwrap_or((repo_id, repo_id));
@@ -211,15 +229,52 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         .map(|file| file.repo_path.clone())
         .filter(|path| !model_library::is_weight_index(path))
         .collect::<Vec<_>>();
-    let request = source_download_request(&source.repo_id, &requested);
-    let prepared = match PumasApi::prepare_hf_download_owned_at_revision(
-        library.clone(),
-        client.clone(),
-        &request,
-        revision.clone(),
-    )
-    .await
-    {
+    let mut prepared =
+        prepare_source_download(&library, &client, &source.repo_id, &requested, &revision).await;
+    // A diffusers package needs every pipeline component, including those
+    // without weights (tokenizer, scheduler). The files the local package
+    // holds at the published paths are the selection its user made.
+    if prepared.as_ref().is_ok_and(|prepared| {
+        prepared.request().bundle_format == Some(crate::models::BundleFormat::DiffusersDirectory)
+    }) {
+        match crate::model_library::source_identification::SourceIndex::repository_tree(
+            client.as_ref(),
+            &source.repo_id,
+            &revision,
+        )
+        .await
+        {
+            Ok(tree) => {
+                let published = tree
+                    .lfs_files
+                    .iter()
+                    .map(|file| file.filename.as_str())
+                    .chain(tree.regular_files.iter().map(String::as_str))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let mut package = requested.clone();
+                package.extend(
+                    plan.identification
+                        .local_files
+                        .iter()
+                        .map(|local| local.original_name.clone())
+                        .filter(|name| published.contains(name.as_str()))
+                        .filter(|name| !model_library::is_weight_index(name)),
+                );
+                package.sort();
+                package.dedup();
+                prepared = prepare_source_download(
+                    &library,
+                    &client,
+                    &source.repo_id,
+                    &package,
+                    &revision,
+                )
+                .await;
+            }
+            Err(error) => prepared = Err(error),
+        }
+    }
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             plan.reasons.push(format!(

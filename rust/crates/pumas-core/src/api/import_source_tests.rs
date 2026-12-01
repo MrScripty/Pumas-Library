@@ -810,7 +810,9 @@ async fn a_partially_matching_shard_set_needs_confirmation() {
 /// A diffusers package imports through the download as a bundle.
 #[tokio::test]
 async fn diffusers_directory_import_equals_a_download() {
-    let model_index = br#"{"_class_name":"StableDiffusionPipeline","_diffusers_version":"0.30.0","scheduler":["diffusers","EulerDiscreteScheduler"],"unet":["diffusers","UNet2DConditionModel"],"vae":["diffusers","AutoencoderKL"]}"#.to_vec();
+    let model_index = br#"{"_class_name":"StableDiffusionPipeline","_diffusers_version":"0.30.0","scheduler":["diffusers","EulerDiscreteScheduler"],"tokenizer":["transformers","CLIPTokenizer"],"unet":["diffusers","UNet2DConditionModel"],"vae":["diffusers","AutoencoderKL"]}"#.to_vec();
+    // A component without weights must still be part of the selection.
+    let tokenizer = br#"{"model_max_length":77}"#.to_vec();
     let unet = safetensors("unet", 1.0);
     let vae = safetensors("vae", 2.0);
     let unet_config = br#"{"_class_name":"UNet2DConditionModel"}"#.to_vec();
@@ -826,6 +828,7 @@ async fn diffusers_directory_import_equals_a_download() {
             hub_file("vae/diffusion_pytorch_model.safetensors", &vae, true),
             hub_file("vae/config.json", &vae_config, false),
             hub_file("scheduler/scheduler_config.json", &scheduler, false),
+            hub_file("tokenizer/tokenizer_config.json", &tokenizer, false),
             hub_file("README.md", README, false),
         ],
     )
@@ -840,6 +843,7 @@ async fn diffusers_directory_import_equals_a_download() {
             ("vae/diffusion_pytorch_model.safetensors", vae.clone()),
             ("vae/config.json", vae_config.clone()),
             ("scheduler/scheduler_config.json", scheduler.clone()),
+            ("tokenizer/tokenizer_config.json", tokenizer.clone()),
         ],
     )
     .await;
@@ -851,6 +855,7 @@ async fn diffusers_directory_import_equals_a_download() {
         "unet/config.json",
         "vae/config.json",
         "scheduler/scheduler_config.json",
+        "tokenizer/tokenizer_config.json",
     ] {
         assert_eq!(planned_state(&plan, path).0, Local, "{path}");
     }

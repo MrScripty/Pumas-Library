@@ -732,6 +732,10 @@
       "version": "0.8.1"
     },
     {
+      "name": "multer",
+      "version": "3.1.0"
+    },
+    {
       "name": "native-tls",
       "version": "0.2.18"
     },
@@ -1054,6 +1058,10 @@
     {
       "name": "socket2",
       "version": "0.6.5"
+    },
+    {
+      "name": "spin",
+      "version": "0.9.9"
     },
     {
       "name": "spinning_top",
@@ -4486,6 +4494,19 @@
       ]
     },
     {
+      "name": "multer",
+      "version": "3.1.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/multer/3.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "cfb47b4c5832e5a204d86140ba385e683309e3c82f670e65dfaf491b13c5e2c4"
+        }
+      ]
+    },
+    {
       "name": "native-tls",
       "version": "0.2.18",
       "license_declared": "MIT OR Apache-2.0",
@@ -5831,6 +5852,19 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ]
+    },
+    {
+      "name": "spin",
+      "version": "0.9.9",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/spin/0.9.9/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "6ac8711fb340c62ce0a4ecd463342d3fa0e8e70de697c863a2e1c0c53006003c"
         }
       ]
     },
@@ -8521,12 +8555,12 @@
     "electron/package.json": "faf001a3d976c252e282b85891b8f8ee789f6736338c244f5e5de2ff0bcfa33b",
     "frontend/package.json": "8ea9c21108aeda857d090d04bae7a748896103a5a80f160ee21faccee324b2df",
     "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
-    "rust/Cargo.lock": "487111a1b0de8d5a41eb6dad9261dacf766c695d69142add1fbe5573bde8ab93",
+    "rust/Cargo.lock": "da6945006ac7ccc85fcfd6fee497babd624eb5e973acdc1d42822b806ab35d19",
     "rust/Cargo.toml": "71e9e537a4f80757e8a772f1dc0e066ce588ff7781a4151ccd8f77c166b1faac",
     "rust/crates/pumas-app-manager/Cargo.toml": "5289d58c2a9d1aa8df3ddef372d640af8263ee45bc524edccc9685ca58f4cc2b",
     "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs": "6653fe6402c497573201c5a76567a839fe4229bc749c8c0489b61ba62411c8f9",
-    "rust/crates/pumas-core/Cargo.toml": "da8d333e5495c237cf69cc46f2dab639ec30f9c7a1681a4bf7fac53813d0eb20",
-    "rust/crates/pumas-rpc/Cargo.toml": "2a5c01cc72dcd3fc4d58e650430cb8f0d6c63771eaf06f8064c6611fd23e8fd1",
+    "rust/crates/pumas-core/Cargo.toml": "f3ca50b4499d88575a76570c3ef7e0c363b8c19b1b97af29ea0d89ebce86dd1a",
+    "rust/crates/pumas-rpc/Cargo.toml": "ce3099bdfd24149acf85d3103221a0bff2c3970ccd71d1ce237b5095e268e611",
     "scripts/release/artifact-plan.json": "1304dcd4856b64b4c37ddf052a05e33157ca6a28f00d549f977c00dceb4ff2e3",
     "scripts/release/licenses/managed-python-sources.json": "eabda4e2a25a92cfa8610865e79d11a50836930f53098efe89dd90778c4212ca",
     "scripts/release/licenses/managed-python-supplemental/zlib-ng-2.2.4-LICENSE.md": "6c9f0d975b41afaa34d22f55bb8986ce69e5cb7ad327cb2b28820cd425edf5ee",
@@ -8535,5 +8569,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "8445ae4293b209a72323ad39400075b29f2c9a74d4052c3324fc94053b33e386"
   },
-  "notices_sha256": "6694e6ca0482dbbbda1767af8de03a65e5873aea30aa6ff4595b50d5878273bb"
+  "notices_sha256": "d9c79cee1d54b99f9d07072697adcb97ebed0664767ecf35d346f659484f3bbe"
 }

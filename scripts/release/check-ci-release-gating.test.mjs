@@ -103,7 +103,7 @@ test('no package bundles a runtime; Pumas installs ONNX Runtime at runtime', () 
 });
 
 test('shared quality jobs remain available to pull requests and ordinary pushes', () => {
-  for (const name of ['lint-workflows', 'rust-quality', 'headless', 'build-frontend', 'torch-quality']) {
+  for (const name of ['lint-workflows', 'release-attribution', 'rust-quality', 'headless', 'build-frontend', 'torch-quality']) {
     assert.doesNotMatch(job(name), /^    if:/m, `${name} must not be job-gated to version tags`);
   }
 });
@@ -115,7 +115,7 @@ const reviewGuard = "    if: github.event_name == 'pull_request' || (github.even
 test('review inference candidate is bounded, source-pinned and never publishes a release', () => {
   const review = job('review-inference-linux');
   assert.ok(review.includes(reviewGuard));
-  assert.match(review, /^    needs: lint-workflows$/m);
+  assert.match(review, /^    needs: \[lint-workflows, release-attribution\]$/m);
   assert.match(review, /^    runs-on: ubuntu-24\.04$/m);
   assert.match(review, /^    timeout-minutes: 60$/m);
   assert.match(review, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
@@ -251,6 +251,42 @@ test('release build commands never enable test-support or all-features', () => {
   assert.match(rpc, /^default = \["inference-plugins"\]$/m);
 });
 
+
+test('release attribution is generated once per run, gates every trigger and feeds every artifact', () => {
+  const attribution = job('release-attribution');
+  assert.match(attribution, /^    needs: lint-workflows$/m);
+  assert.doesNotMatch(attribution, /^    if:/m, 'the license gate runs for every trigger');
+  // Same source as its pull request consumer, review-inference-linux.
+  assert.match(attribution, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  assert.match(attribution, /^      - run: pnpm install --frozen-lockfile$/m);
+  assert.match(attribution, /^      - run: cargo fetch --locked --manifest-path rust\/Cargo\.toml$/m);
+  const generate = ['run: python scripts/release/generate-notices.py\n', 'run: python scripts/release/generate-notices.py --features s3\n'];
+  const check = ['run: node scripts/release/check-attribution.cjs\n', 'run: node scripts/release/check-attribution.cjs --features s3\n'];
+  for (const step of [...generate, ...check]) assert.ok(attribution.includes(step), step);
+  const upload = attribution.indexOf('uses: actions/upload-artifact@');
+  assert.ok([...generate, ...check].every(step => attribution.indexOf(step) < upload));
+  assert.match(attribution.slice(upload), /name: release-attribution\n          path: build\/release-attribution\/\n          if-no-files-found: error/);
+
+  // Each job that embeds, checks or publishes notices downloads the generated
+  // collection before its first use; nothing reads a committed copy.
+  const download = 'name: release-attribution\n          path: build/release-attribution\n';
+  for (const [name, use] of [
+    ['headless-rpc', 'make-headless-archive.py'],
+    ['headless-inference', 'headless_inference_ci.py'],
+    ['review-inference-linux', 'headless_inference_ci.py'],
+    ['build-electron', 'electron-builder'],
+    ['build-electron-no-inference', 'electron-builder'],
+    ['windows-release', 'electron-builder'],
+    ['windows-no-inference', 'electron-builder'],
+    ['release-candidate', 'write-release-metadata.py'],
+  ]) {
+    const body = job(name);
+    assert.match(body, /^    needs: \[[^\]]*\brelease-attribution\b[^\]]*\]$/m, name);
+    assert.ok(body.includes(download), `${name} downloads the generated attribution`);
+    assert.ok(body.indexOf(download) < body.indexOf(use), `${name} downloads before ${use}`);
+  }
+  assert.doesNotMatch(workflow, /docs\/release-attribution/);
+});
 
 test('dependency audit is advisory on reviews, blocking on candidates and feeds the release candidate', () => {
   const audit = job('dependency-audit');

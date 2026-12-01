@@ -9,6 +9,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import release_attribution
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -19,10 +21,9 @@ def hash_file(path, algorithm="sha256"):
 
 def write_metadata(directory, extracted):
     version = json.loads((ROOT / "package.json").read_text())["version"]
-    inventory = json.loads(
-        (ROOT / f"docs/release-attribution/{version}/inventory.json").read_text()
-    )
-    notices = ROOT / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt"
+    attribution = release_attribution.directory(ROOT)
+    inventory = json.loads((attribution / release_attribution.INVENTORY).read_text())
+    notices = attribution / release_attribution.NOTICES
     for name, expected in inventory["input_sha256"].items():
         if hash_file(ROOT / name) != expected:
             raise ValueError(f"Attribution inputs changed: {name}")

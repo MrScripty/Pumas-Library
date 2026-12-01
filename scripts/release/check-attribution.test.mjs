@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -14,7 +15,7 @@ const catalogPath = 'scripts/release/licenses/managed-python-sources.json';
 const planPath = 'scripts/release/artifact-plan.json';
 const pinsPath = 'rust/crates/pumas-app-manager/src/version_manager/managed_python.rs';
 const mappingPath = 'scripts/release/torch-managed-python-acceptance.py';
-const directory = 'docs/release-attribution/0.7.0';
+const directory = 'build/release-attribution/default';
 const supplementalDir = 'scripts/release/licenses/managed-python-supplemental';
 const supplementalReason = 'declared_by_python_json_but_absent_from_upstream_full_archive';
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
@@ -124,7 +125,7 @@ function fixture(t) {
     paths[target] = { reportPath, manifestPath, pythonPath, legalPath };
   }
   json(catalogPath, { schema_version: 1, targets: entries }, true);
-  const inventory = { schema_version: 1, input_sha256: inputs, notices_sha256: hash('license text'),
+  const inventory = { schema_version: 1, release_version: '0.7.0', input_sha256: inputs, notices_sha256: hash('license text'),
     packages, managed_python: managed, sources: [{ file: 'source.txt', sha256: hash('upstream') }],
   };
   json(`${directory}/inventory.json`, inventory);
@@ -180,6 +181,46 @@ test('attribution survives a Windows-style checkout with original legal bytes', 
     assert.deepEqual(fs.readFileSync(path.join(checkout, textPath)), fs.readFileSync(path.join(root, textPath)));
   }
   assert.equal(Object.keys(inventory.input_sha256).length, 12 + targets.length * 4 + supplemental.length * 2);
+});
+
+test('the generator license policy passes its Python unit tests', () => {
+  const result = spawnSync(python, ['-m', 'unittest', '-v', 'test_attribution_policy'],
+    { cwd: path.join(source, 'scripts/release'), encoding: 'utf8', timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});
+
+test('checker asks for generation when the collection is missing or for another version', t => {
+  const data = fixture(t);
+  const checker = path.join(data.root, 'scripts/release/check-attribution.cjs');
+  const generated = path.join(data.root, 'build');
+  fs.renameSync(generated, `${generated}.moved`);
+  for (const [args, command] of [[[], 'generate-notices.py$'], [['--features', 's3'], 'generate-notices.py --features s3$']]) {
+    const result = spawnSync(process.execPath, [checker, ...args], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, new RegExp(`has not been generated in .*${command}`, 'm'));
+  }
+  fs.renameSync(`${generated}.moved`, generated);
+  assert.equal(data.run().status, 0);
+  data.inventory.release_version = '0.6.0';
+  data.save();
+  assert.match(data.run().stderr, /generated for 0\.6\.0, not 0\.7\.0; run python3 scripts\/release\/generate-notices\.py/);
+});
+
+test('generated collections live under the ignored build output', () => {
+  const checker = createRequire(import.meta.url)('./check-attribution.cjs');
+  assert.equal(checker.attributionDirectory(), path.join(source, 'build/release-attribution/default'));
+  assert.equal(checker.attributionDirectory(['s3']), path.join(source, 'build/release-attribution/s3'));
+  assert.throws(() => checker.attributionDirectory(['other']), /Unsupported release attribution feature profile/);
+  // The Python packaging and metadata scripts name the same location.
+  const located = spawnSync(python, ['-c', 'import release_attribution as r, sys; print(r.directory(sys.argv[1], "default")); print(r.directory(sys.argv[1], "s3"))', source],
+    { cwd: path.join(source, 'scripts/release'), encoding: 'utf8' });
+  assert.equal(located.status, 0, located.stderr);
+  assert.deepEqual(located.stdout.trim().split(/\r?\n/).map(item => path.resolve(item)),
+    [checker.attributionDirectory(), checker.attributionDirectory(['s3'])]);
+  const ignored = spawnSync('git', ['check-ignore', '--no-index', '-q', 'build/release-attribution/default/THIRD-PARTY-NOTICES.txt'], { cwd: source });
+  assert.equal(ignored.status, 0, 'generated attribution must be ignored by Git');
+  const tracked = spawnSync('git', ['ls-files', '--', 'docs/release-attribution', 'build/release-attribution'], { cwd: source, encoding: 'utf8' });
+  assert.equal(tracked.stdout, '', 'generated attribution must not be committed');
 });
 
 test('S3 notices require the explicit feature profile and complete Rust closure', t => {

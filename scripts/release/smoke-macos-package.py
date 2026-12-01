@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+import release_attribution
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,10 +66,7 @@ def verify(package, variant="full"):
         for bundled, source in [
             ("pumas-rpc", ROOT / "electron/resources/bin/pumas-rpc"),
             ("LICENSE.txt", ROOT / "LICENSE"),
-            (
-                "THIRD-PARTY-NOTICES.txt",
-                ROOT / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt",
-            ),
+            ("THIRD-PARTY-NOTICES.txt", release_attribution.notices(ROOT)),
             ("frontend/index.html", ROOT / "frontend/dist/index.html"),
         ]:
             if digest(resources / bundled) != digest(source):

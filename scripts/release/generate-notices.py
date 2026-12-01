@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Collect exact package license texts; fail rather than invent missing terms."""
+"""Collect exact package license texts; fail rather than invent missing terms.
+
+Release builds run this from the locked dependency inputs. The output is build
+output (never committed): it is embedded in every artifact and attached to the
+release. Generation fails when any dependency has missing or unreadable legal
+text, an undeclared or unparseable license, or a license outside the policy.
+"""
 
 import argparse
 import hashlib
@@ -8,12 +14,19 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENSES = ROOT / "scripts/release/licenses"
 RELEASE_VERSION = json.loads((ROOT / "package.json").read_text())["version"]
-OUTPUT = ROOT / "docs/release-attribution" / RELEASE_VERSION
+# rust/deny.toml owns the accepted license list; adding a license there is the
+# licensing decision for every collected dependency.
+LICENSE_POLICY = "rust/deny.toml"
+# The managed CPython distribution (downloaded by Pumas, never bundled) carries
+# the PSF and CNRI Python licenses, accepted for that distribution only.
+MANAGED_PYTHON_LICENSES = frozenset({"Python-2.0", "CNRI-Python"})
+MANAGED_PYTHON_SCOPE = "Managed Python full-archive notice superset"
 MANAGED_PYTHON_CATALOG = "scripts/release/licenses/managed-python-sources.json"
 ARTIFACT_PLAN = "scripts/release/artifact-plan.json"
 MANAGED_PYTHON_PINS = "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs"
@@ -23,6 +36,13 @@ _SUPPLEMENTAL_SPEC = importlib.util.spec_from_file_location(
 )
 SUPPLEMENTAL = importlib.util.module_from_spec(_SUPPLEMENTAL_SPEC)
 _SUPPLEMENTAL_SPEC.loader.exec_module(SUPPLEMENTAL)
+_LOCATION_SPEC = importlib.util.spec_from_file_location(
+    "release_attribution", Path(__file__).with_name("release_attribution.py")
+)
+LOCATION = importlib.util.module_from_spec(_LOCATION_SPEC)
+_LOCATION_SPEC.loader.exec_module(LOCATION)
+# Ignored by Git; packaging and metadata steps read the same location.
+OUTPUT = LOCATION.directory(ROOT, "default")
 UV_ARM_TARGETS = {
     "LinuxX8664": "x86_64-unknown-linux-gnu",
     "WindowsX8664": "x86_64-pc-windows-msvc",
@@ -36,6 +56,101 @@ def run(*args):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def allowed_licenses(policy_path):
+    with policy_path.open("rb") as stream:
+        allow = tomllib.load(stream).get("licenses", {}).get("allow")
+    if not isinstance(allow, list) or not allow or not all(isinstance(item, str) for item in allow):
+        raise ValueError(f"No [licenses].allow list in {policy_path.name}")
+    return frozenset(allow)
+
+
+def license_satisfied(expression, allowed):
+    """Evaluate a declared SPDX expression against the allowed identifiers.
+
+    Accepts the legacy Cargo "A/B" form as OR and a comma-separated list
+    (PYTHON.json `licenses`) as AND. Returns False for an expression it cannot
+    parse, so an unknown form fails instead of passing.
+    """
+    if not isinstance(expression, str) or not expression.strip():
+        return False
+    text = re.sub(r"\s*/\s*", " OR ", expression.strip())
+    text = re.sub(r"\s*,\s*", " AND ", text)
+    tokens = re.findall(r"\(|\)|[A-Za-z0-9.+-]+|\S", text)
+    position = 0
+    identifier = re.compile(r"[A-Za-z0-9.+-]+")
+    keywords = {"AND", "OR", "WITH"}
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal position
+        token = peek()
+        if token is None or (expected is not None and token != expected):
+            raise ValueError
+        position += 1
+        return token
+
+    def name():
+        token = take()
+        if token in keywords or not identifier.fullmatch(token):
+            raise ValueError
+        return token
+
+    def leaf():
+        if peek() == "(":
+            take("(")
+            value = either()
+            take(")")
+            return value
+        token = name()
+        if peek() == "WITH":
+            take("WITH")
+            token = f"{token} WITH {name()}"
+        return token in allowed
+
+    def both():
+        values = [leaf()]
+        while peek() == "AND":
+            take("AND")
+            values.append(leaf())
+        return all(values)
+
+    def either():
+        values = [both()]
+        while peek() == "OR":
+            take("OR")
+            values.append(both())
+        return any(values)
+
+    try:
+        result = either()
+    except ValueError:
+        return False
+    return result if position == len(tokens) else False
+
+
+def policy_violations(records, texts, allowed):
+    """List every record whose license or legal text the release cannot ship."""
+    problems = []
+    for record in records:
+        identity = f"{record['name']}@{record['version']}"
+        permitted = (
+            allowed | MANAGED_PYTHON_LICENSES
+            if record["scope"].startswith(MANAGED_PYTHON_SCOPE)
+            else allowed
+        )
+        declared = record["license_declared"]
+        if not isinstance(declared, str) or not declared.strip():
+            problems.append(f"{identity}: no declared license")
+        elif not license_satisfied(declared, permitted):
+            problems.append(f"{identity}: license '{declared}' is not allowed by {LICENSE_POLICY}")
+        if not record["texts"]:
+            problems.append(f"{identity}: no license text")
+    problems.extend(texts)
+    return problems
 
 
 def license_files(root):
@@ -344,9 +459,9 @@ def collect(features=()):
         if digest((LICENSES / source["file"]).read_bytes()) != source["sha256"]:
             raise ValueError(f"Changed upstream license: {source['file']}")
 
+    text_problems = []
+
     def add(name, version, license_id, source, root, files, scope):
-        if not files:
-            raise ValueError(f"No authoritative license files for {name}@{version}")
         record = {
             "name": name,
             "version": version,
@@ -360,14 +475,22 @@ def collect(features=()):
             f"Source: {source}",
             f"Declared license: {license_id}",
         ]
-        if license_id and "MPL-2.0" in license_id:
+        if isinstance(license_id, str) and "MPL-2.0" in license_id:
             section.append(
                 "Unmodified covered source is available from the versioned source URL above."
             )
         for file in files:
             data = file.read_bytes()
-            label = str(file.relative_to(root if file.is_relative_to(root) else LICENSES))
-            section.extend([f"--- {label} ---", data.decode("utf-8")])
+            label = file.relative_to(root if file.is_relative_to(root) else LICENSES).as_posix()
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text_problems.append(f"{name}@{version}: {label} is not UTF-8 text")
+                continue
+            if not text.strip():
+                text_problems.append(f"{name}@{version}: {label} is empty")
+                continue
+            section.extend([f"--- {label} ---", text])
             record["texts"].append({"path": label, "sha256": digest(data)})
         records.append(record)
         sections.append("\n".join(section))
@@ -509,6 +632,11 @@ console.log(JSON.stringify([...seen.values()]));
         [electron / "LICENSE"],
         "Desktop runtime; bundled Chromium notices remain adjacent to executable",
     )
+    problems = policy_violations(records, text_problems, allowed_licenses(ROOT / LICENSE_POLICY))
+    if problems:
+        raise ValueError(
+            "Release attribution cannot be generated:\n  " + "\n  ".join(sorted(problems))
+        )
     OUTPUT.mkdir(parents=True, exist_ok=True)
     header = f"""Pumas Library {RELEASE_VERSION} — Third-party notices
 
@@ -530,9 +658,10 @@ archive member.
 
 """
     text = header + ("\n\n" + "=" * 78 + "\n\n").join(sections) + "\n"
-    (OUTPUT / "THIRD-PARTY-NOTICES.txt").write_bytes(text.encode("utf-8"))
+    (OUTPUT / LOCATION.NOTICES).write_bytes(text.encode("utf-8"))
     inventory = {
         "schema_version": 1,
+        "release_version": RELEASE_VERSION,
         "rust_profile": {
             "package": "pumas-rpc",
             "default_features": True,
@@ -565,7 +694,7 @@ archive member.
         },
         "notices_sha256": digest(text.encode()),
     }
-    (OUTPUT / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
+    (OUTPUT / LOCATION.INVENTORY).write_text(json.dumps(inventory, indent=2) + "\n")
     print(f"Collected {len(records)} package notice entries into {OUTPUT}")
 
 
@@ -579,5 +708,5 @@ if __name__ == "__main__":
     if args.output:
         OUTPUT = args.output.resolve()
     elif args.features:
-        OUTPUT = OUTPUT.with_name(OUTPUT.name + "-s3")
+        OUTPUT = LOCATION.directory(ROOT, args.features)
     collect((args.features,) if args.features else ())

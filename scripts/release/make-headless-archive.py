@@ -15,6 +15,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import release_attribution
+
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = json.loads((ROOT / "scripts/release/artifact-plan.json").read_text())
 OS_ARCH = {
@@ -56,11 +58,16 @@ def main() -> None:
         "windows": "headless-windows-archive",
     }[args.os]
     filename = plan_filename(artifact_id, args.version)
-    notices = ROOT / f"docs/release-attribution/{source_version}/THIRD-PARTY-NOTICES.txt"
+    # The default-profile notices generated for this build (a superset of the
+    # inference-disabled closure); the desktop packages embed the same bytes.
+    notices = release_attribution.notices(ROOT)
+    if not notices.is_file() or notices.stat().st_size == 0:
+        raise SystemExit(
+            f"Missing generated notices: {notices}; run python3 scripts/release/generate-notices.py"
+        )
     license_file = ROOT / "LICENSE"
-    for required in (notices, license_file):
-        if not required.is_file() or required.stat().st_size == 0:
-            raise SystemExit(f"Missing release metadata: {required}")
+    if not license_file.is_file() or license_file.stat().st_size == 0:
+        raise SystemExit(f"Missing release metadata: {license_file}")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     # Refuse to mix cohorts: the exact plan filename must not already exist.

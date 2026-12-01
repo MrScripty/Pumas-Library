@@ -1,4 +1,5 @@
-# Attribution hashes must match native checkouts even with core.autocrlf=true.
+# Generated attribution records input hashes that packaging jobs re-check on
+# native checkouts, so these must not change under core.autocrlf=true.
 *.py text eol=lf
 rust/Cargo.lock text eol=lf
 rust/**/Cargo.toml text eol=lf
@@ -15,7 +16,6 @@ docs/plans/torch-cross-platform-runtime-management/reports/managed-python-licens
 # Preserve verbatim third-party legal bytes, including mixed line endings.
 scripts/release/licenses/* -text -whitespace
 scripts/release/licenses/managed-python-supplemental/* -text -whitespace
-docs/release-attribution/**/THIRD-PARTY-NOTICES.txt -text -whitespace
 # Archive-captured CPython metadata and license texts are evidence and must remain verbatim.
 docs/plans/torch-cross-platform-runtime-management/reports/managed-python-license-collection/**/managed-python-licenses/full-archive/** -text -whitespace
 

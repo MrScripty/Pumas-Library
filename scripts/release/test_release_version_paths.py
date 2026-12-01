@@ -23,7 +23,7 @@ class VersionPathsTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.version = "0.8.0-rc.1"
         (self.root / "package.json").write_text(json.dumps({"version": self.version}))
-        self.notices = self.root / "docs/release-attribution" / self.version
+        self.notices = self.root / "build/release-attribution/default"
         self.notices.mkdir(parents=True)
         (self.notices / "THIRD-PARTY-NOTICES.txt").write_text("candidate legal text")
         (self.root / "LICENSE").write_text("project legal text")

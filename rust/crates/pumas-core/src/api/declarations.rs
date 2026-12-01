@@ -379,9 +379,63 @@ pub(super) async fn react_to_library_updates(
         let client = client.clone();
         let scratch = scratch.clone();
         let cancel = cancel.clone();
-        async move { resolve(&library, Some(&client), &scratch, &model_id, None, &cancel).await }
+        async move {
+            let pending_client = client.clone();
+            let pending_model = model_id.clone();
+            wait_for_download_settlement(
+                move || {
+                    let client = pending_client.clone();
+                    let model_id = pending_model.clone();
+                    async move { download_unsettled(&client, &model_id).await }
+                },
+                DOWNLOAD_SETTLEMENT_POLL,
+                DOWNLOAD_SETTLEMENT_LIMIT,
+                &cancel,
+            )
+            .await;
+            resolve(&library, Some(&client), &scratch, &model_id, None, &cancel).await
+        }
     })
     .await
+}
+
+/// How often, and for how long at most, the reactor waits for a download that
+/// still targets a model before recording that model's declarations.
+const DOWNLOAD_SETTLEMENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+const DOWNLOAD_SETTLEMENT_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Whether an unfinished download still targets `model_id`.
+async fn download_unsettled(client: &HuggingFaceClient, model_id: &str) -> bool {
+    use crate::models::DownloadStatus;
+    client.list_downloads().await.iter().any(|download| {
+        download.library_model_id.as_deref() == Some(model_id)
+            && !matches!(
+                download.status,
+                DownloadStatus::Completed | DownloadStatus::Cancelled | DownloadStatus::Error
+            )
+    })
+}
+
+/// Wait while `unsettled` reports a download still finishing the model.
+///
+/// A download publishes its model (clearing `download_incomplete`) before it
+/// validates and settles its completion receipt, and that receipt proves the
+/// model's metadata unchanged since publication. Recording declarations in
+/// that window changes the metadata and fails the download, so the reactor
+/// waits until the download has finished, for at most `limit`.
+async fn wait_for_download_settlement<F, Fut>(
+    unsettled: F,
+    poll: std::time::Duration,
+    limit: std::time::Duration,
+    cancel: &CancellationToken,
+) where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
+    while !cancel.is_cancelled() && unsettled().await && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(poll).await;
+    }
 }
 
 /// Follow the update feed and resolve each model that needs declarations.
@@ -495,6 +549,36 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn declarations_wait_for_the_download_that_publishes_the_model() {
+        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = checks.clone();
+        // The download settles on the third check.
+        wait_for_download_settlement(
+            move || {
+                let counted = counted.clone();
+                async move { counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 }
+            },
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(600),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // A download that never settles delays the model by the limit only.
+        let started = tokio::time::Instant::now();
+        wait_for_download_settlement(
+            || async { true },
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(5),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(started.elapsed() >= std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    }
 
     #[tokio::test]
     async fn the_reactor_resolves_a_download_when_it_completes_not_when_it_starts() {

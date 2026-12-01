@@ -8,6 +8,8 @@ import { REVIEW_ID as vulnerabilityReview, checkVulnerabilityResults } from './d
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const plan = JSON.parse(fs.readFileSync(path.join(root, 'scripts/release/artifact-plan.json')));
 const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).version;
+const checksumsFilename = plan.release_metadata.required
+  .find(entry => entry.id === 'checksums').filename.replaceAll('{version}', version);
 const platforms = { linux: 'linux', win: 'windows', mac: 'macos' };
 // Variant tokens: `<os>` (full GUI+inference), `<os>-no-inference` (GUI without
 // inference plugins), `headless-<os>` (inference-disabled RPC archives).
@@ -93,7 +95,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       for await (const chunk of fs.createReadStream(path.join(output, name))) hash.update(chunk);
       checksums.push(`${hash.digest('hex')}  ${name}`);
     }
-    fs.writeFileSync(path.join(output, 'checksums-sha256.txt'), `${checksums.join('\n')}\n`);
+    fs.writeFileSync(path.join(output, checksumsFilename), `${checksums.join('\n')}\n`);
   }
   console.log(`Verified ${files.length} nonempty installers for ${platform} v${version}`);
 }

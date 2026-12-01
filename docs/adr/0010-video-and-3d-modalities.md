@@ -122,9 +122,10 @@ bound.
   defaults apply.
 - **3D generation needs a model family's package.** Pumas cannot serve an
   image-to-3D model without executing that family's code. The 0.9.0 adapter
-  serves one family through a Torch install extra, like Nunchaku. The owner
-  chose TRELLIS.2; its install route waits on the sm_120 CuMesh findings, and
-  until it lands,
+  serves one family. The owner chose TRELLIS.2, likely through trellis.cpp
+  (a C++/GGML port) as a managed native runtime with its own provider adapter,
+  like llama.cpp, rather than a Torch extra; the design follows its feasibility
+  proof. Until it lands,
   `mesh_generation` is reported unavailable with `unsupported_adapter`.
 - **Text-to-3D is composition.** A caller chains `image_generation` and
   `mesh_generation`. Pumas offers text input for `mesh_generation` only when a

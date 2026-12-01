@@ -112,7 +112,7 @@ tracks in generated video.
 | S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Implemented (#188) |
 | S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `TorchClient` methods, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Implemented (#188); live pending |
 | S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Active |
-| S5 | Image-to-3D: one family adapter as a Torch extra, `POST /api/meshes/generate`, GLB validation. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
+| S5 | Image-to-3D: TRELLIS.2 through a managed native runtime (trellis.cpp) provider adapter, GLB validation into the artifact store. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
 | S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
 
 ## Decisions pending owner
@@ -124,8 +124,12 @@ tracks in generated video.
   Generated artifacts are kept until a caller
   deletes them; Pumas evicts nothing. Alternative: a byte budget the user sets,
   evicting the oldest. Reversible: eviction can be added later.
-- **D2, 3D family package: owner chose TRELLIS.2**, pending research on the
-  sm_120 CuMesh bug. Superseded proposal: TripoSG (MIT, shape only, 8 GB) as a Torch install extra built from
+- **D2, 3D: owner chose TRELLIS.2.** The likely route is trellis.cpp (MIT,
+  a C++/GGML port with prebuilt CUDA binaries and Q8/Q4 GGUFs) as a managed
+  native runtime like llama.cpp or Basalt, with a runtime-provider adapter,
+  instead of a Torch extra. That avoids compiled Python extensions and
+  nvdiffrast. A separate feasibility proof is running; S5 is designed from its
+  server API findings. Superseded proposal: TripoSG (MIT, shape only, 8 GB) as a Torch install extra built from
   its published repository, whose current commit the install records (a record,
   not a pin). TRELLIS.2 (textured) waits for the sm_120 CuMesh fix. If the owner
   declines executing family code, `mesh_generation` stays unavailable with

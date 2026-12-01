@@ -1,6 +1,6 @@
 {
   "name": "@pumas/desktop-contract",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "description": "Generated desktop wire contract types and decoders shared by the Pumas Electron shell and frontend",
   "license": "MIT",

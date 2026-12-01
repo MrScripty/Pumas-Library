@@ -161,8 +161,10 @@ order documents the same way on every runtime but compare in value only
 within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
-`σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
-documents as the model's reference scorer does. `audio_transcription` is offered for
+`σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true / 4)` for a one-token contract, so that
+relevant documents do not saturate float32 and tie; heads derived before
+0.9.0 serve `σ(ℓ_true)`), which orders documents as the model's reference
+scorer does. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
 `audio_classification` is reserved and unavailable. Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.

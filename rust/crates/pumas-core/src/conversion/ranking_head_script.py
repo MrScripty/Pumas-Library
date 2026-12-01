@@ -35,8 +35,19 @@ CHAT_TEMPLATE_OPTIONS = {"add_generation_prompt"}
 # llama.cpp rank-pooling behaviour per architecture. Architectures whose rank
 # pooling applies softmax over the head take a two-row head; the score is then
 # sigmoid(l_true - l_false), monotone in the reference score. A one-token
-# contract uses a zero second row, giving sigmoid(l_true).
+# contract uses a zero second row and a true row scaled by ONE_TOKEN_SCALE,
+# giving sigmoid(l_true / 4).
 HEAD_LAYOUTS = {"qwen3": "softmax-pair", "qwen3vl": "softmax-pair"}
+# llama.cpp computes the softmax in float32, which rounds sigmoid(x) to its
+# largest value below 1 once x exceeds about 16. A raw true-token logit passes
+# that for relevant documents (zerank-2 reaches it), and those documents then
+# tie. Scaling the row by a power of two is exact in F32 and keeps scores
+# distinct up to a logit of about 64; the order is unchanged.
+ONE_TOKEN_SCALE = 0.25
+# Records the factor on the true-token logit, so a reader can recover the
+# logit (4 * logit(score) for a one-token head) and tell this layout from a
+# head derived before the scale existed.
+SCALE_KEY = "pumas.ranking_head.true_logit_scale"
 CLS_OUT = "cls.output.weight"
 REFUSED_EXIT = 3
 
@@ -188,14 +199,14 @@ def head_rows(reader, contract):
             raise Refusal("gguf_invalid", f"Output row {token_id} is not a finite {width}-vector")
         return values
 
-    true_row = row(contract["true_id"])
-    false_row = (
-        row(contract["false_id"])
-        if contract["false_id"] is not None
-        else np.zeros(width, np.float32)
-    )
+    if contract["false_id"] is not None:
+        scale = 1.0
+        true_row, false_row = row(contract["true_id"]), row(contract["false_id"])
+    else:
+        scale = ONE_TOKEN_SCALE
+        true_row, false_row = row(contract["true_id"]) * scale, np.zeros(width, np.float32)
     labels = [contract["true_token"], contract["false_token"] or ""]
-    return arch, np.stack([true_row, false_row]).astype(np.float32), labels
+    return arch, np.stack([true_row, false_row]).astype(np.float32), labels, scale
 
 
 def derive(source, contract_path, output, report_path):
@@ -205,7 +216,7 @@ def derive(source, contract_path, output, report_path):
     contract = load_contract(contract_path)
     template = render_rerank_template(contract)
     reader = gguf.GGUFReader(source, "r")
-    arch, head, labels = head_rows(reader, contract)
+    arch, head, labels, scale = head_rows(reader, contract)
 
     writer = gguf.GGUFWriter(output, arch=arch, endianess=reader.endianess)
     alignment = field_value(reader, gguf.Keys.General.ALIGNMENT)
@@ -216,6 +227,7 @@ def derive(source, contract_path, output, report_path):
         gguf.Keys.Classifier.OUTPUT_LABELS.format(arch=arch),
         gguf.Keys.Tokenizer.CHAT_TEMPLATE + ".rerank",
         gguf.Keys.Tokenizer.CHAT_TEMPLATES,
+        SCALE_KEY,
     }
     names = []
     for field in reader.fields.values():
@@ -241,6 +253,7 @@ def derive(source, contract_path, output, report_path):
     )
     writer.add_pooling_type(gguf.PoolingType.RANK)
     writer.add_classifier_output_labels(labels)
+    writer.add_key_value(SCALE_KEY, scale, gguf.GGUFValueType.FLOAT32)
 
     tensors = list(reader.tensors)
     for tensor in tensors:

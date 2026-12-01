@@ -1,6 +1,8 @@
 # ADR 0006: Ranking heads are derived from the model's scoring contract
 
-Status: Accepted (2026-11-09). Implementation is tracked in the
+Status: Accepted (2026-11-09); amended 2026-12-01 so that a one-token head
+is scaled (see the head layout below). Implemented. Its acceptance evidence
+(A1, A2) is in the
 [rerank and embedding runtimes plan](../plans/rerank-embed-runtimes/plan.md).
 
 Affected boundaries:
@@ -59,10 +61,23 @@ These models publish their scoring as a sentence-transformers
   conversion backend.**
   - For architectures whose rank pooling applies softmax over the head
     (`qwen3`, `qwen3vl` in b12099), the head is two rows:
-    - the true token's row;
+    - the true token's row, multiplied by ¼ when the contract has no false
+      token;
     - the false token's row, or zeros when the contract has no false token.
-  - The served score is then `σ(ℓ_true − ℓ_false)`, which orders documents
-    exactly as the reference score does.
+  - The served score is then `σ(ℓ_true − ℓ_false)`, or `σ(ℓ_true / 4)` for a
+    one-token contract. Both order documents exactly as the reference score
+    does.
+  - The scale exists because llama.cpp computes the softmax in float32, which
+    rounds `σ(x)` to its largest value below 1 once `x` exceeds about 16. A
+    raw true-token logit passes that for relevant documents (zerank-2 reaches
+    16 on ordinary queries, and Qwen3-Reranker's `yes` logit reaches 21), so
+    those documents tied. A power-of-two scale is exact in F32 and keeps
+    scores distinct up to a logit of about 64. Two-token contracts are not
+    scaled: their log-odds stayed within ±12 on every model measured.
+  - The derived GGUF records the factor as
+    `pumas.ranking_head.true_logit_scale` (0.25 or 1.0). A one-token head
+    derived before the amendment has no such key and is unscaled; deriving
+    it again replaces the tied scores.
   - Other architectures are refused with `unsupported` and the reason, until
     llama.cpp supports them. `qwen35` in particular applies `cls_out` in-graph
     as a projection.
@@ -91,6 +106,11 @@ These models publish their scoring as a sentence-transformers
 ## Consequences
 
 - A derived model costs one more copy of the source GGUF on disk.
+- Quantization moves derived scores slightly. Against sentence-transformers
+  on the original weights, Q8_0 heads stayed within 0.33 in logit space and
+  inverted only pairs whose reference scores were within 0.15. zerank-2
+  Q4_K_M reproduces its card's negative pair (−4.46 vs −4.50) but scores its
+  positive pair 1.0 low (4.42 vs 5.41).
 - New causal rerankers that publish a `LogitScore` contract need no Pumas code.
   New llama.cpp architectures need one entry in the backend's head layouts.
 - If llama.cpp gains native support for these heads, the direction can be

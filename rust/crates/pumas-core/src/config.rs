@@ -199,6 +199,9 @@ pub enum AppId {
     LlamaCpp,
     Torch,
     OnnxRuntime,
+    /// trellis.cpp (`trellis-server`), the managed native runtime that serves
+    /// image-to-3D generation (ADR 0010).
+    TrellisCpp,
 }
 
 impl AppId {
@@ -209,6 +212,7 @@ impl AppId {
             AppId::LlamaCpp => "llama-cpp",
             AppId::Torch => "torch",
             AppId::OnnxRuntime => "onnx-runtime",
+            AppId::TrellisCpp => "trellis-cpp",
         }
     }
 
@@ -223,7 +227,10 @@ impl AppId {
     /// Return whether installed versions are publisher-verified native release
     /// archives acquired through the shared acquisition service.
     pub fn uses_native_archive_installer(&self) -> bool {
-        matches!(self, AppId::LlamaCpp | AppId::OnnxRuntime)
+        matches!(
+            self,
+            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::TrellisCpp
+        )
     }
 
     /// Return the GitHub `owner/repo` path for this app's upstream repository.
@@ -233,6 +240,7 @@ impl AppId {
             AppId::LlamaCpp => "ggml-org/llama.cpp",
             AppId::Torch => "pytorch/pytorch",
             AppId::OnnxRuntime => "microsoft/onnxruntime",
+            AppId::TrellisCpp => "pwilkin/trellis.cpp",
         }
     }
 
@@ -243,6 +251,7 @@ impl AppId {
             AppId::LlamaCpp => "llama-cpp-versions",
             AppId::Torch => "torch-versions",
             AppId::OnnxRuntime => "onnx-runtime-versions",
+            AppId::TrellisCpp => "trellis-cpp-versions",
         }
     }
 
@@ -252,7 +261,8 @@ impl AppId {
             AppId::Ollama => 11434,
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
-            AppId::OnnxRuntime => 0,
+            // Managed profiles allocate their ports; no fixed server port.
+            AppId::OnnxRuntime | AppId::TrellisCpp => 0,
         }
     }
 
@@ -262,7 +272,7 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime => "",
+            AppId::OnnxRuntime | AppId::TrellisCpp => "",
         }
     }
 
@@ -274,6 +284,7 @@ impl AppId {
             "llama-cpp" | "llamacpp" | "llama.cpp" => Some(AppId::LlamaCpp),
             "torch" => Some(AppId::Torch),
             "onnx-runtime" | "onnxruntime" | "onnx_runtime" => Some(AppId::OnnxRuntime),
+            "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
             _ => None,
         }
     }
@@ -296,6 +307,7 @@ mod tests {
             AppId::LlamaCpp,
             AppId::Torch,
             AppId::OnnxRuntime,
+            AppId::TrellisCpp,
         ] {
             let s = app_id.as_str();
             let parsed = AppId::from_str(s).expect("Should parse");
@@ -317,6 +329,18 @@ mod tests {
         );
         assert_eq!(AppId::OnnxRuntime.default_port(), 0);
         assert_eq!(AppId::OnnxRuntime.default_base_url(), "");
+    }
+
+    #[test]
+    fn trellis_cpp_is_a_downloaded_native_runtime() {
+        assert!(AppId::TrellisCpp.has_version_manager());
+        assert!(AppId::TrellisCpp.uses_native_archive_installer());
+        assert_eq!(AppId::TrellisCpp.github_repo(), "pwilkin/trellis.cpp");
+        assert_eq!(
+            AppId::TrellisCpp.versions_dir_name(),
+            "trellis-cpp-versions"
+        );
+        assert_eq!(AppId::from_str("trellis.cpp"), Some(AppId::TrellisCpp));
     }
 
     #[test]

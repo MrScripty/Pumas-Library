@@ -3631,10 +3631,8 @@ def exercise_restart(base: str, root: Path, first: dict) -> dict:
 NVIDIA_DRIVER_DOWNLOAD_URL = "https://www.nvidia.com/en-us/drivers/"
 # A CUDA build requested only to observe the host-driver answer; nothing installs.
 DRIVER_CHECK_BUILD = "cu130"
-# A small real embedder, acquired through Pumas. Only its Transformers files
-# are fetched: without sentence-transformers module files the sidecar applies
-# its documented default (mean pooling, normalized), which is this model's
-# own pipeline. See issue XP-8 for why the module files are left out.
+# A small real embedder, acquired through Pumas with its sentence-transformers
+# module files, so serving applies the declarations Pumas records for it.
 EMBEDDER_REQUEST = {
     "repo_id": "sentence-transformers/all-MiniLM-L6-v2",
     "family": "bert",
@@ -3647,6 +3645,10 @@ EMBEDDER_REQUEST = {
         "tokenizer_config.json",
         "special_tokens_map.json",
         "vocab.txt",
+        "modules.json",
+        "sentence_bert_config.json",
+        "config_sentence_transformers.json",
+        "1_Pooling/config.json",
     ],
 }
 EMBEDDER_DIMENSIONS = 384
@@ -4005,8 +4007,8 @@ def gpu_probe_evidence(probe: dict) -> dict:
     environment = probe.get("environment", {})
     return {
         "cuda_tensor": capabilities.get("cuda_tensor"),
-        "cuda": environment.get("cuda"),
-        "mps_available": environment.get("mps_available"),
+        "mps_tensor": capabilities.get("mps_tensor"),
+        "build": environment.get("build"),
     }
 
 

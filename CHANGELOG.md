@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   documents the same way. Heads derived earlier keep the old scale; run
   `gguf_to_ranking_gguf` on the source GGUF again to replace one. Two-token
   heads (Qwen3-Reranker, Prism) are unchanged.
+- When a Torch runtime cannot serve a text embedder or reranker because
+  Transformers does not import, the reason now says to install that Torch
+  version again or select another one. It used to ask for "an adapter that
+  includes Transformers", but Torch installs no longer have adapters. A
+  runtime refused for another reason, such as a protocol mismatch, now
+  reports that reason instead.
+- A Torch embedder or reranker whose weights need a quantization package the
+  install lacks, such as the NVFP4 `compressed-tensors` packages, is now
+  refused with the method and format it declares. It used to fail with
+  "Torch runtime failed to load model; inspect its log".
 
 ## [0.8.1] - 2026-12-01
 

@@ -6,7 +6,7 @@ use super::serving::{
 };
 use crate::server::AppState;
 use pumas_app_manager::torch_client::{
-    ComputeDevice, ImageModelComponents, SlotState, TorchClient,
+    ComputeDevice, ImageModelComponents, SlotState, TorchClient, TorchCompatibilityError,
     TORCH_AUDIO_TRANSCRIPTION_CAPABILITY, TORCH_IMAGE_GENERATION_CAPABILITY,
 };
 use pumas_library::models::{
@@ -466,12 +466,18 @@ async fn serve_torch_text_model(
         Ok(started) => started,
         Err(refusal) => return Ok(refusal),
     };
-    if let Err(error) = client.verify_runtime(kind.capability).await {
-        tracing::warn!(%error, "Selected Torch runtime cannot serve {}", kind.operation);
-        let reason = format!(
-            "Selected Torch runtime cannot serve {}; it needs Transformers and Jinja, which this install does not include. Install a Torch runtime with an adapter that includes Transformers",
+    let incompatible = match client.handshake().await {
+        Ok(handshake) => handshake
+            .check_compatible(kind.capability)
+            .err()
+            .map(|error| text_runtime_refusal(kind.operation, &error)),
+        Err(error) => Some(format!(
+            "Selected Torch runtime cannot serve {}: its handshake failed: {error}",
             kind.operation
-        );
+        )),
+    };
+    if let Some(reason) = incompatible {
+        tracing::warn!(%reason, "Selected Torch runtime cannot serve {}", kind.operation);
         return non_critical_failure_response(
             state,
             fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
@@ -532,6 +538,24 @@ async fn serve_torch_text_model(
         kind.capability,
     )
     .await
+}
+
+/// Why the selected Torch runtime cannot serve a text embedder or reranker.
+///
+/// The sidecar advertises the text capabilities when Transformers and Jinja
+/// import. Every install Pumas makes resolves the text packages with the
+/// other modalities, so an install without them predates that or failed to
+/// import them; the remedy is another install, not a different adapter.
+fn text_runtime_refusal(operation: &str, error: &TorchCompatibilityError) -> String {
+    match error {
+        TorchCompatibilityError::MissingCapability { .. } => format!(
+            "Selected Torch runtime cannot serve {operation}: Transformers and Jinja do not \
+             import in this install. Every Torch install Pumas makes now includes them; remove \
+             this Torch version and install it again, or select another installed Torch version \
+             for the profile"
+        ),
+        other => format!("Selected Torch runtime cannot serve {operation}: {other}"),
+    }
 }
 
 /// Start (or reuse) the profile's managed Torch runtime and wait until it
@@ -938,6 +962,28 @@ pub(super) async fn unserve_torch_model(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_runtime_without_the_text_stack_is_refused_with_an_existing_remedy() {
+        let missing = TorchCompatibilityError::MissingCapability {
+            capability: pumas_app_manager::torch_client::TORCH_RERANK_CAPABILITY,
+        };
+        let reason = text_runtime_refusal("rerank scores", &missing);
+        assert!(reason.contains("Transformers and Jinja do not import"));
+        assert!(reason.contains("install it again"));
+        // Torch installs have no adapter choice any more; the reason must not
+        // send the user looking for one.
+        assert!(!reason.to_lowercase().contains("adapter"));
+
+        // Other incompatibilities keep their own reason.
+        let mismatch = TorchCompatibilityError::ProtocolMismatch {
+            actual: 2,
+            expected: 3,
+        };
+        let reason = text_runtime_refusal("embeddings", &mismatch);
+        assert!(reason.contains("protocol 2 is incompatible"));
+        assert!(!reason.contains("Transformers"));
+    }
 
     #[test]
     fn the_sidecar_receives_each_module_with_its_role() {

@@ -460,7 +460,13 @@ impl S3Imports {
         }
         let credentials = match request.credentials {
             Some(credentials) => {
-                if let Err(error) = credentials.preflight(source_config(&retained.request)) {
+                // Prefix sources may be loopback HTTP; their reader is built by
+                // the same `connect` rules when the retry runs.
+                let preflight = match &retained.entries {
+                    ImportSelection::Prefix(_) => credentials.validate_only(),
+                    _ => credentials.preflight(source_config(&retained.request)),
+                };
+                if let Err(error) = preflight {
                     return Ok(S3ImportOutcome::Rejected { error });
                 }
                 Some(credentials.into_native().map_err(|_| unavailable())?)

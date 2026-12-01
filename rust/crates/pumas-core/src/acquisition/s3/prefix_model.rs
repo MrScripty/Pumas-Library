@@ -94,13 +94,38 @@ fn hidden(path: &str) -> bool {
     path.split('/').any(|part| part.starts_with('.'))
 }
 
-/// `dir/name.fp16.safetensors` -> `dir/name.safetensors` when it is a variant.
-fn variant_default(path: &str) -> Option<String> {
+/// `dir/name.fp16.safetensors` -> (`dir/name.safetensors`, `fp16`) when it is
+/// a precision variant.
+fn variant_parts(path: &str) -> Option<(String, String)> {
     let stem = path.strip_suffix(".safetensors")?;
     let (base, variant) = stem.rsplit_once('.')?;
+    let variant = variant.to_ascii_lowercase();
     SAFETENSORS_VARIANTS
-        .contains(&variant.to_ascii_lowercase().as_str())
-        .then(|| format!("{base}.safetensors"))
+        .contains(&variant.as_str())
+        .then(|| (format!("{base}.safetensors"), variant))
+}
+
+/// One weight per default name: the chosen primary's precision variant when
+/// that component has it, else the default file, else the first variant.
+fn choose_weight_variants<'a>(weights: &[&'a str], primary: Option<&str>) -> Vec<&'a str> {
+    let preferred = primary.and_then(variant_parts).map(|(_, variant)| variant);
+    let mut groups: std::collections::BTreeMap<String, Vec<&'a str>> = Default::default();
+    for path in weights {
+        let key = variant_parts(path).map_or_else(|| (*path).to_owned(), |(default, _)| default);
+        groups.entry(key).or_default().push(path);
+    }
+    groups
+        .into_values()
+        .filter_map(|members| {
+            let variant = |path: &&str| variant_parts(path).map(|(_, v)| v);
+            members
+                .iter()
+                .find(|path| preferred.is_some() && variant(path) == preferred)
+                .or_else(|| members.iter().find(|path| variant(path).is_none()))
+                .or_else(|| members.first())
+                .copied()
+        })
+        .collect()
 }
 
 /// Pure layout decision over logical paths. Returns the layout, the primary
@@ -174,15 +199,8 @@ pub(super) fn plan_layout(
             (primary, selected)
         }
         S3ModelLayout::Safetensors | S3ModelLayout::Diffusers => {
-            // Drop precision variants whose default sibling is also present.
-            let weights: Vec<&str> = safetensors
-                .iter()
-                .copied()
-                .filter(|path| {
-                    variant_default(path).is_none_or(|default| !all.contains(default.as_str()))
-                        || primary == Some(*path)
-                })
-                .collect();
+            // One file per component: a chosen variant replaces its default.
+            let weights = choose_weight_variants(&safetensors, primary);
             let primary = match primary {
                 Some(primary) => primary.to_owned(),
                 None if all.contains("model.safetensors") => "model.safetensors".to_owned(),
@@ -288,7 +306,7 @@ impl S3Reader {
         primary: Option<&str>,
     ) -> Result<S3PrefixModelSelection, S3PrefixError> {
         Self::check_prefix_request(prefix, &MODEL_PREFIX_LIMITS)?;
-        let (objects, _, _) = self.list_checked(prefix, MODEL_PREFIX_LIMITS).await?;
+        let (objects, _, _) = self.list_checked(prefix, MODEL_PREFIX_LIMITS, true).await?;
         let listed = objects.len();
         let mapped: Vec<(String, &S3PrefixObject)> = objects
             .iter()
@@ -549,6 +567,35 @@ mod tests {
                 "vae/diffusion_pytorch_model.fp16.safetensors"
             ]
         );
+    }
+
+    #[test]
+    fn a_chosen_variant_replaces_its_default_across_components() {
+        let paths = [
+            "model_index.json",
+            "unet/diffusion_pytorch_model.fp16.safetensors",
+            "unet/diffusion_pytorch_model.safetensors",
+            "vae/diffusion_pytorch_model.fp16.safetensors",
+            "vae/diffusion_pytorch_model.safetensors",
+        ];
+        let (_, primary, selected) = plan(
+            &paths,
+            Some("unet/diffusion_pytorch_model.fp16.safetensors"),
+        );
+        assert_eq!(primary, "unet/diffusion_pytorch_model.fp16.safetensors");
+        assert_eq!(
+            selected,
+            [
+                "model_index.json",
+                "unet/diffusion_pytorch_model.fp16.safetensors",
+                "vae/diffusion_pytorch_model.fp16.safetensors"
+            ]
+        );
+        let (_, _, selected) = plan(
+            &["model.fp16.safetensors", "model.safetensors"],
+            Some("model.fp16.safetensors"),
+        );
+        assert_eq!(selected, ["model.fp16.safetensors"]);
     }
 
     #[test]

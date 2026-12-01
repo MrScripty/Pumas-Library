@@ -448,12 +448,15 @@ above; those remain unchanged.
   `::1`, `localhost`) with `allow_http`; remote plaintext signing stays refused.
 - **Selection.** One complete, checked ListObjectsV2 pagination (100 keys per
   page, at most 20,000 objects; a larger prefix is `Incomplete` and asks the
-  caller to narrow it, never a shortened set). The layout is decided from the
+  caller to narrow it, never a shortened set). Zero-byte `name/` folder markers
+  that consoles create are skipped here; explicit prefix discovery still
+  refuses them. The layout is decided from the
   listed names and the package's own declarations only: a root
   `model_index.json` with safetensors is diffusers; otherwise safetensors, then
   ONNX, then GGUF. The caller may name the primary; several GGUF or ONNX
   candidates without one are refused with that reason. Selected members are the
-  weights (shadowed `fp16`/`bf16`/`fp32`/`fp8` safetensors variants dropped),
+  weights (one file per component: the chosen primary's `fp16`/`bf16`/`fp32`/`fp8`
+  precision variant where that component has it, else the default file),
   inert documents (`json`, `txt`, `md`, `model`, `tiktoken`, `vocab`, `merges`)
   and, for ONNX, the graph's same-stem external data. A Transformers
   safetensors package is the primary's directory only (nested

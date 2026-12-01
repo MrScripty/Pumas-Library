@@ -133,7 +133,7 @@ impl S3Reader {
         prefix: &str,
         limits: S3PrefixLimits,
     ) -> Result<S3PrefixListing, S3PrefixError> {
-        let (mut objects, pages, xml_bytes) = self.list_checked(prefix, limits).await?;
+        let (mut objects, pages, xml_bytes) = self.list_checked(prefix, limits, false).await?;
         // Do not pin any objects before pagination completes. A failed/incomplete
         // page must not produce a partial immutable selection or a ready handoff.
         for object in &mut objects {
@@ -186,10 +186,13 @@ impl S3Reader {
 
     /// Complete, checked pagination of a raw prefix. Objects carry their
     /// listed size and strong ETag; `version` is empty until a HEAD pins it.
+    /// `skip_folder_markers` drops zero-byte `name/` keys that consoles create
+    /// for folders; explicit discovery keeps refusing them as unsupported keys.
     pub(super) async fn list_checked(
         &self,
         prefix: &str,
         limits: S3PrefixLimits,
+        skip_folder_markers: bool,
     ) -> Result<(Vec<S3PrefixObject>, u32, usize), S3PrefixError> {
         let mut objects = Vec::<S3PrefixObject>::new();
         let mut token = None;
@@ -243,6 +246,13 @@ impl S3Reader {
             }
             for object in output.contents() {
                 let key = object.key().ok_or_else(sdk::protocol_failure)?;
+                if skip_folder_markers
+                    && key.starts_with(prefix)
+                    && key.ends_with('/')
+                    && object.size() == Some(0)
+                {
+                    continue;
+                }
                 let path = Path::parse(key).map_err(|_| sdk::protocol_failure())?;
                 if !key.starts_with(prefix)
                     || key.is_empty()

@@ -623,6 +623,20 @@ pub fn derived_s3_retry_policy(largest_object_bytes: u64) -> AcquisitionRetryPol
     }
 }
 
+/// Reader construction can wait on credential providers (SSO, IMDS, STS);
+/// cancellation drops that lookup instead of waiting for its timeout.
+async fn connect_cancellable(
+    control: &S3ModelImportControl,
+    config: S3ReaderConfig,
+    options: S3ReaderOptions,
+) -> std::result::Result<S3Reader, S3ModelImportError> {
+    tokio::select! {
+        biased;
+        _ = control.wait_for_cancel() => Err(PumasError::DownloadCancelled.into()),
+        reader = S3Reader::connect(config, options) => Ok(reader?),
+    }
+}
+
 fn clone_authentication(authentication: &S3Authentication) -> S3Authentication {
     match authentication {
         S3Authentication::Anonymous => S3Authentication::Anonymous,
@@ -716,7 +730,8 @@ impl PumasApi {
         } = request.source;
         let fallback_auth = clone_authentication(&request.options.authentication);
         let parallelism = request.options.parallelism;
-        let reader = S3Reader::connect(
+        let reader = connect_cancellable(
+            &control,
             S3ReaderConfig {
                 endpoint: endpoint.clone(),
                 region: region.clone(),
@@ -743,7 +758,8 @@ impl PumasApi {
         }))) = &selected
         {
             if request.follow_aws_region && *actual != region {
-                let reader = S3Reader::connect(
+                let reader = connect_cancellable(
+                    &control,
                     S3ReaderConfig::aws(actual, &bucket, operation_timeout),
                     S3ReaderOptions {
                         authentication: fallback_auth,

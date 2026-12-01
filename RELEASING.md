@@ -42,7 +42,10 @@ match source manifests exactly; the manifests identify `0.8.0`.
    against the manifests automatically.
 4. Complete local QA below, push the candidate commit, and create its version
    tag. Inspect every platform result produced for that exact tag.
-5. Review the `release-candidate` workflow artifact. It contains all sixteen
+5. Review the `release-candidate` workflow artifact. After the tag build
+   succeeds, the Draft release workflow attaches the same files to the tag's
+   draft GitHub release. Publishing that draft is the maintainer's decision.
+   The artifact contains all sixteen
    required files selected by [the artifact plan](scripts/release/artifact-plan.json):
    five full desktop installers (GUI with inference plugins), five
    no-inference desktop installers (GUI with an inference-disabled backend),
@@ -50,9 +53,11 @@ match source manifests exactly; the manifests identify `0.8.0`.
    archives for embedding. It also carries
    checksums over those final bytes.
 
-The workflow deliberately assembles **candidates**, with read-only repository
-permissions. It does not create or publish a GitHub release. Publication requires
-all the release acceptance evidence below; green compilation alone is inadequate.
+The Build workflow assembles **candidates** with read-only repository
+permissions. Only the Draft release workflow can write, and it only attaches a
+successful tag build's verified files to that tag's draft release. Nothing in CI
+publishes a release. Publication requires all the release acceptance evidence
+below; green compilation alone is inadequate.
 
 ## Local QA
 
@@ -213,9 +218,9 @@ allowlist environment and isolated home/config/cache/registry/current directory
 (no ambient ORT, loader, Pumas, Python or proxy overrides), and drives its
 JSON-RPC/HTTP API: `get_available_versions` for app `onnx-runtime`, then
 `install_version` of the newest stable `+cpu` release with
-`get_installation_progress` polled to completion (this downloads from
-`microsoft/onnxruntime`, so it needs network access and is CI only, never a unit
-test). It pins a managed CPU `onnx_serve` profile to that version through
+`get_installation_progress` polled to completion (this downloads the release
+from its package index, or from `microsoft/onnxruntime` when the indexes cannot
+list it, so it needs network access and is CI only, never a unit test). It pins a managed CPU `onnx_serve` profile to that version through
 `runtime_version`, launches it, and imports, serves, embeds and unloads the
 fixture. The version is resolved at run time; the receipt records which one was
 verified. Windows retains the actual OS directory needed for system DLLs and uses

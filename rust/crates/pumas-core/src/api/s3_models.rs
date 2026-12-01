@@ -3,8 +3,9 @@
 use crate::{
     acquisition::{
         AcquisitionDemand, AcquisitionHost, AcquisitionRetryPolicy, AcquisitionS3ManifestRequest,
-        AcquisitionWorkspace, HttpAttemptHost, S3ConditionalManifestEntry, S3Credentials,
-        S3ManifestEntry, S3Reader, S3ReaderConfig, S3ReaderError, Sha256Evidence,
+        AcquisitionWorkspace, HttpAttemptHost, S3Authentication, S3ConditionalManifestEntry,
+        S3Credentials, S3ManifestEntry, S3PrefixError, S3Reader, S3ReaderConfig, S3ReaderError,
+        S3ReaderOptions, S3RefusalReason, Sha256Evidence,
     },
     model_library::{ModelImportResult, ModelImportSpec, ModelImporter},
     PumasApi, PumasError,
@@ -575,6 +576,264 @@ impl PumasApi {
                 })
             }
         }
+    }
+}
+
+/// Import the model found under an `s3://bucket/prefix`. The layout (GGUF,
+/// safetensors, diffusers or ONNX) and primary weight file are detected from the
+/// listed names and the package's own declarations unless `primary` names one.
+/// Objects are pinned by strong ETag (and VersionId on versioned buckets) and
+/// read with If-Match; files without a stored SHA-256 checksum are verified by
+/// the SHA-256 computed at custody. Credentials are never persisted.
+pub struct S3PrefixModelImportRequest {
+    pub operation_id: uuid::Uuid,
+    pub source: S3ReaderConfig,
+    pub options: S3ReaderOptions,
+    /// Raw key prefix. Without a trailing `/` it names a directory, or one
+    /// exact object when a key equals it.
+    pub prefix: String,
+    /// Optional logical path (relative to the prefix) of the primary weight.
+    pub primary: Option<String>,
+    pub family: String,
+    pub official_name: String,
+    pub tags: Option<Vec<String>>,
+    pub workspace: AcquisitionWorkspace,
+    /// `None` derives the budget from the largest selected object: ten minutes
+    /// plus one second per 256 KiB, and five attempts plus one per GiB. Each
+    /// attempt resumes from the bytes already written.
+    pub retry: Option<AcquisitionRetryPolicy>,
+    /// When the source was built with [`S3ReaderConfig::aws`], retry selection
+    /// once in the region named by a wrong-region refusal.
+    pub follow_aws_region: bool,
+}
+
+const SELECTION_RETRY: Duration = Duration::from_secs(600);
+
+/// Budget for one selection: generous enough for slow links, bounded so a
+/// stalled transfer still terminates. See [`S3PrefixModelImportRequest::retry`].
+pub fn derived_s3_retry_policy(largest_object_bytes: u64) -> AcquisitionRetryPolicy {
+    const FLOOR_BYTES_PER_SECOND: u64 = 256 * 1024;
+    AcquisitionRetryPolicy {
+        attempts: Some(
+            5_u32.saturating_add(u32::try_from(largest_object_bytes >> 30).unwrap_or(u32::MAX)),
+        ),
+        elapsed: SELECTION_RETRY
+            + Duration::from_secs(largest_object_bytes / FLOOR_BYTES_PER_SECOND),
+        backoff: crate::network::RetryConfig::default(),
+    }
+}
+
+fn clone_authentication(authentication: &S3Authentication) -> S3Authentication {
+    match authentication {
+        S3Authentication::Anonymous => S3Authentication::Anonymous,
+        S3Authentication::Explicit(credentials) => {
+            S3Authentication::Explicit(credentials.duplicate())
+        }
+        S3Authentication::DefaultChain => S3Authentication::DefaultChain,
+        S3Authentication::Profile(name) => S3Authentication::Profile(name.clone()),
+    }
+}
+
+impl PumasApi {
+    /// See [`S3PrefixModelImportRequest`]. Cancellation, finalization, progress
+    /// and receipt-bound publication follow [`PumasApi::import_s3_model`].
+    pub async fn import_s3_prefix_model(
+        &self,
+        request: S3PrefixModelImportRequest,
+        control: S3ModelImportControl,
+    ) -> std::result::Result<ModelImportResult, S3ModelImportError> {
+        match control
+            .0
+            .gate
+            .compare_exchange(PENDING, ACTIVE, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => {}
+            Err(CANCELLED) => return Err(PumasError::DownloadCancelled.into()),
+            Err(_) => {
+                return Err(PumasError::Validation {
+                    field: "s3.model.control".into(),
+                    message: "S3 model control already belongs to an operation".into(),
+                }
+                .into())
+            }
+        }
+        let mut progress = ProgressGuard {
+            control: control.clone(),
+            complete: false,
+        };
+        let consumer = match self.acquisition().open_consumer(CONSUMER) {
+            Ok(consumer) => consumer,
+            Err(error) => {
+                let result = Err(error.into());
+                progress.finish(&result);
+                return result;
+            }
+        };
+        let result = self
+            .import_s3_prefix_model_owned(&consumer, request, control)
+            .await;
+        let result = match consumer.shutdown().await {
+            Ok(()) => result,
+            Err(source) => {
+                let (published_result, operation_error) = match result {
+                    Ok(value) => (Some(value), None),
+                    Err(error) => (None, Some(Box::new(error))),
+                };
+                Err(S3ModelImportError::Drain {
+                    source,
+                    published_result,
+                    operation_error,
+                })
+            }
+        };
+        progress.finish(&result);
+        result
+    }
+
+    async fn import_s3_prefix_model_owned(
+        &self,
+        consumer: &crate::acquisition::AcquisitionConsumer,
+        request: S3PrefixModelImportRequest,
+        control: S3ModelImportControl,
+    ) -> std::result::Result<ModelImportResult, S3ModelImportError> {
+        let demand = AcquisitionDemand {
+            consumer: CONSUMER.into(),
+            operation: request.operation_id.to_string(),
+        };
+        let selection_retry = AcquisitionRetryPolicy {
+            attempts: Some(1),
+            elapsed: SELECTION_RETRY,
+            backoff: crate::network::RetryConfig::default(),
+        };
+        control.phase(S3ModelImportPhase::Selecting);
+        let S3ReaderConfig {
+            endpoint,
+            region,
+            bucket,
+            addressing,
+            allow_http,
+            operation_timeout,
+        } = request.source;
+        let fallback_auth = clone_authentication(&request.options.authentication);
+        let parallelism = request.options.parallelism;
+        let reader = S3Reader::connect(
+            S3ReaderConfig {
+                endpoint: endpoint.clone(),
+                region: region.clone(),
+                bucket: bucket.clone(),
+                addressing,
+                allow_http,
+                operation_timeout,
+            },
+            request.options,
+        )
+        .await?;
+        let mut selected = consumer
+            .resolve_s3_prefix_model(
+                reader,
+                request.prefix.clone(),
+                request.primary.clone(),
+                &demand,
+                &selection_retry,
+                Box::new(Host(control.clone())),
+            )
+            .await?;
+        if let Err(S3PrefixError::Reader(S3ReaderError::Refused(S3RefusalReason::WrongRegion {
+            region: Some(actual),
+        }))) = &selected
+        {
+            if request.follow_aws_region && *actual != region {
+                let reader = S3Reader::connect(
+                    S3ReaderConfig::aws(actual, &bucket, operation_timeout),
+                    S3ReaderOptions {
+                        authentication: fallback_auth,
+                        parallelism,
+                    },
+                )
+                .await?;
+                selected = consumer
+                    .resolve_s3_prefix_model(
+                        reader,
+                        request.prefix.clone(),
+                        request.primary.clone(),
+                        &demand,
+                        &selection_retry,
+                        Box::new(Host(control.clone())),
+                    )
+                    .await?;
+            }
+        }
+        let selected = selected.map_err(|error| match error {
+            S3PrefixError::Reader(error) => S3ModelImportError::Source(error),
+            S3PrefixError::Incomplete(_) => {
+                S3ModelImportError::Source(S3ReaderError::Configuration(
+                    "the prefix holds more objects than one listing may enumerate; narrow the prefix",
+                ))
+            }
+        })?;
+        if control.is_cancelled() {
+            return Err(PumasError::DownloadCancelled.into());
+        }
+        let paths: Vec<&str> = selected
+            .manifest()
+            .files()
+            .iter()
+            .map(|file| file.logical_path())
+            .collect();
+        ModelImporter::validate_acquired_payload_paths(&paths)?;
+        let largest = selected
+            .manifest()
+            .files()
+            .iter()
+            .filter_map(|file| file.expected_size())
+            .max()
+            .unwrap_or(0);
+        let retry = request
+            .retry
+            .unwrap_or_else(|| derived_s3_retry_policy(largest));
+        let spec = ModelImportSpec {
+            path: selected.primary().to_owned(),
+            family: request.family,
+            official_name: request.official_name,
+            repo_id: None,
+            model_type: None,
+            subtype: None,
+            tags: request.tags,
+            security_acknowledged: None,
+        };
+        let selection = selected.into_selection();
+        control.0.bundle_progress.send_modify(|progress| {
+            progress.files_total = selection.manifest().files().len();
+            progress.total_expected_bytes = selection
+                .manifest()
+                .files()
+                .iter()
+                .try_fold(0_u64, |sum, file| sum.checked_add(file.expected_size()?));
+        });
+        control.phase(S3ModelImportPhase::Acquiring);
+        let prepared_spec = spec.clone();
+        let importer = self.primary().model_importer.clone();
+        consumer
+            .acquire_s3_manifest(
+                AcquisitionS3ManifestRequest {
+                    demand,
+                    selection,
+                    workspace: request.workspace,
+                    retry,
+                },
+                Box::new(Host(control.clone())),
+                move |acquired| async move {
+                    control.begin_finalization()?;
+                    Ok((acquired, serde_json::to_value(prepared_spec)?))
+                },
+                move |acquired, receipt| async move {
+                    importer
+                        .import_acquired_model_custody_verified(&acquired, &receipt, &spec)
+                        .await
+                },
+            )
+            .await
+            .map_err(S3ModelImportError::Operation)
     }
 }
 

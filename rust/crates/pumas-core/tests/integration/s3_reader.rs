@@ -1,7 +1,8 @@
 #![cfg(feature = "s3")]
 
 use pumas_library::acquisition::{
-    RevisionStrength, S3Addressing, S3Reader, S3ReaderConfig, S3ReaderError, Sha256Evidence,
+    RevisionStrength, S3Addressing, S3Reader, S3ReaderConfig, S3ReaderError, S3RefusalReason,
+    Sha256Evidence,
 };
 use std::time::Duration;
 use tokio::{
@@ -243,7 +244,11 @@ async fn redirects_and_server_failures_are_not_followed_or_retried() {
     ] {
         let fixture = Fixture::serve(vec![response.into()]).await;
         let reader = S3Reader::new(config(fixture.endpoint.clone(), S3Addressing::Path)).unwrap();
-        assert!(matches!(reader.select(KEY, VERSION, "weights.bin", digest()).await, Err(S3ReaderError::Protocol(_))));
+        // 503 is reported as a throttling reason; neither status is followed or retried.
+        assert!(matches!(
+            reader.select(KEY, VERSION, "weights.bin", digest()).await,
+            Err(S3ReaderError::Protocol(_) | S3ReaderError::Refused(S3RefusalReason::Throttled))
+        ));
         assert_eq!(fixture.finish().await.len(), 1);
     }
 }

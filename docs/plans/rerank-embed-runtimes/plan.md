@@ -9,7 +9,8 @@ halves of A4 and A5 is satisfied.
 **Next slice:** the ONNX evidence for A4 and A5. Once ONNX Runtime can be
 installed through Pumas again (see Blockers), install it and launch
 `onnx-text-live`. Then run the oracle's `pumas` step for the harrier ONNX and
-bge ONNX packages and compare them with the references (procedure in the
+bge ONNX packages. Compare the results with the committed references
+(`reports/results/ref-harrier.json` and `ref-bge.json`; procedure in the
 [ledger](execution-ledger.md#procedure)). Retire this plan after that.
 
 **Acceptance status:** `blocked`. A4 and A5 cannot run their ONNX half.

@@ -1,9 +1,11 @@
 //! Upstream ONNX Runtime distributions that Pumas downloads and manages.
 //!
 //! ONNX Runtime is an external native runtime. The version manager downloads
-//! official `microsoft/onnxruntime` release archives; each managed runtime
-//! profile runs an ONNX host process that loads the library of the version the
-//! profile pins. This module owns the facts both sides share: which releases are
+//! Microsoft's official builds: the native libraries of its Python wheels
+//! (`onnxruntime`, `onnxruntime-gpu`), or the `microsoft/onnxruntime` GitHub
+//! release archives when the package indexes cannot list them. Either way an
+//! installed version has the same layout. Each managed runtime profile runs an
+//! ONNX host process that loads the library of the version the profile pins. This module owns the facts both sides share: which releases are
 //! compatible with the C API that the `ort` binding uses, which build variants
 //! (CPU, CUDA 12, CUDA 13) serve the current platform, which execution provider
 //! a profile's device mode selects, and where the library sits inside an

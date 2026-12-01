@@ -30,7 +30,7 @@ Do not dispatch this merely because a PR is green. Complete native artifact and
 trained-model acceptance before the maintainer's later tag/publication decision.
 The same existing package jobs and final inventory checker serve rehearsals and
 tags; branch rehearsal does not imply a prerelease or final release. A tag must
-match source manifests exactly; the manifests identify `0.8.0`.
+match source manifests exactly; the manifests identify `0.8.2`.
 
 1. Update `CHANGELOG.md` and the version's release notes. Keep an empty
    `Unreleased` section for subsequent changes.
@@ -51,7 +51,10 @@ match source manifests exactly; the manifests identify `0.8.0`.
    no-inference desktop installers (GUI with an inference-disabled backend),
    three headless no-inference RPC archives, and three inference headless RPC
    archives for embedding. It also carries
-   checksums over those final bytes.
+   checksums over those final bytes. "Inference" means the inference plugins
+   (adapter code and the Torch sidecar source) are compiled in. No artifact
+   includes a runtime: llama.cpp, ONNX Runtime and Torch are managed downloads
+   that users install through the Pumas version manager.
 
 The Build workflow assembles **candidates** with read-only repository
 permissions. Only the Draft release workflow can write, and it only attaches a
@@ -69,7 +72,7 @@ failures.
 ```bash
 pnpm install --frozen-lockfile
 npm run check:dependency-ownership
-npm run check:release-versions -- v0.8.0
+npm run check:release-versions -- v0.8.2
 node --test scripts/release/*.test.mjs
 ./scripts/rust/check.sh
 cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
@@ -152,7 +155,7 @@ crate archives and host-binding bundles are not release assets.
 
 ## Attribution and artifact metadata
 
-The checked-in [attribution collection](docs/release-attribution/0.8.0/README.md)
+The checked-in [attribution collection](docs/release-attribution/0.8.2/README.md)
 is embedded in desktop packages. After dependency or manifest changes, run
 `python3 scripts/release/generate-notices.py` and review the source-text inventory.
 CI and Electron beforePack reject missing or stale attribution. Preserve
@@ -218,9 +221,9 @@ allowlist environment and isolated home/config/cache/registry/current directory
 (no ambient ORT, loader, Pumas, Python or proxy overrides), and drives its
 JSON-RPC/HTTP API: `get_available_versions` for app `onnx-runtime`, then
 `install_version` of the newest stable `+cpu` release with
-`get_installation_progress` polled to completion (this downloads from
-`microsoft/onnxruntime`, so it needs network access and is CI only, never a unit
-test). It pins a managed CPU `onnx_serve` profile to that version through
+`get_installation_progress` polled to completion (this downloads the release
+from its package index, or from `microsoft/onnxruntime` when the indexes cannot
+list it, so it needs network access and is CI only, never a unit test). It pins a managed CPU `onnx_serve` profile to that version through
 `runtime_version`, launches it, and imports, serves, embeds and unloads the
 fixture. The version is resolved at run time; the receipt records which one was
 verified. Windows retains the actual OS directory needed for system DLLs and uses
@@ -325,9 +328,12 @@ Before tagging or publishing, satisfy the remaining artifact-plan obligations:
   scanned another commit. See [dependency scans](docs/SECURITY.md#dependency-scans).
 - Verify the final publication inventory. Candidate checksums cover every final
   artifact and metadata file; regenerate them if anything is added or changed.
-- If shipping a Torch runtime, verify its resolved dependencies and real
+- Torch, like llama.cpp and ONNX Runtime, is a managed download and never
+  ships in an artifact. Inference builds carry only the Torch sidecar source,
+  compiled into `pumas-rpc` as part of the inference plugins. Claims about
+  Torch inference need its resolved dependencies and real
   load/inference/control behavior on each claimed device/platform tuple. Unit
-  fakes and source adapters do not qualify a runtime distribution.
+  fakes and source adapters do not qualify them.
 - Real ONNX inference checks require a valid model/tokenizer fixture. A test
   that returns early without that fixture does not prove packaged inference.
 

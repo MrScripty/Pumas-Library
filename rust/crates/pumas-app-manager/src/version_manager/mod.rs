@@ -959,23 +959,32 @@ impl VersionManager {
     // GitHub releases
     // ========================================
 
-    /// Get available releases from GitHub.
+    /// Get the releases available to install: from GitHub, and for ONNX
+    /// Runtime from its package indexes first (see
+    /// `installer::onnx_runtime_wheels`).
     pub async fn get_available_releases(
         &self,
         force_refresh: bool,
     ) -> Result<Vec<pumas_library::network::GitHubRelease>> {
+        if self.app_id == AppId::OnnxRuntime {
+            if force_refresh {
+                self.cuda_availability.refresh();
+            }
+            let mut releases = installer::list_onnx_runtime_releases(
+                self.cuda_availability.sources(),
+                &self.github_client,
+                force_refresh,
+            )
+            .await?;
+            // A CUDA build whose libraries cannot be installed is listed with
+            // the reason, and the builds that install instead.
+            self.cuda_availability.annotate(&mut releases).await;
+            return Ok(releases);
+        }
         let mut releases = self
             .github_client
             .get_releases_for_app_listing(self.app_id, force_refresh)
             .await?;
-        if self.app_id == AppId::OnnxRuntime {
-            // A CUDA build whose libraries cannot be installed is listed with
-            // the reason, and the builds that install instead.
-            if force_refresh {
-                self.cuda_availability.refresh();
-            }
-            self.cuda_availability.annotate(&mut releases).await;
-        }
         if self.app_id == AppId::Torch {
             releases.retain(installer::is_torch_runtime_release);
             for release in &mut releases {

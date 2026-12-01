@@ -8,6 +8,7 @@ mod onnx_cuda;
 mod onnx_cuda_availability;
 #[cfg(test)]
 mod onnx_cuda_tests;
+mod onnx_runtime_wheels;
 mod python_index;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -15,6 +16,7 @@ mod torch_tests;
 mod torch_wheels;
 pub(crate) use onnx_cuda::CudaWheelSources;
 pub(crate) use onnx_cuda_availability::CudaAvailability;
+pub(crate) use onnx_runtime_wheels::list_releases as list_onnx_runtime_releases;
 pub(crate) use torch::is_torch_runtime_release;
 pub(crate) use torch::retry_pending_torch_cleanup;
 #[cfg(test)]
@@ -2363,6 +2365,46 @@ impl VersionInstaller {
         })
     }
 
+    /// The CPU build wheel of an ONNX Runtime `+cpu` tag, read from the index
+    /// as it is now. A cancel or shutdown abandons the index request at once.
+    async fn onnx_runtime_cpu_wheel(&self, tag: &str) -> Result<onnx_cuda::SelectedWheel> {
+        use pumas_library::onnx_runtime_distribution as distribution;
+        if let Some(reason) = distribution::incompatibility_reason(tag) {
+            return Err(PumasError::InstallationFailed { message: reason });
+        }
+        if distribution::OnnxRuntimeVariant::from_tag(tag)
+            != Some(distribution::OnnxRuntimeVariant::Cpu)
+        {
+            return Err(PumasError::InstallationFailed {
+                message: format!(
+                    "ONNX Runtime tag {tag} does not name a build variant (+cpu, +cuda12, +cuda13)"
+                ),
+            });
+        }
+        let release =
+            distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
+                message: format!("ONNX Runtime release {tag} does not have a semantic version"),
+            })?;
+        let platform =
+            python_index::WheelPlatform::host().ok_or_else(|| PumasError::InstallationFailed {
+                message: format!(
+                    "Microsoft publishes no ONNX Runtime wheels for {}-{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            })?;
+        self.cuda.refresh();
+        tokio::select! {
+            wheel = onnx_runtime_wheels::resolve_cpu_wheel(self.cuda.sources(), &release, platform) => wheel,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                Err(Self::cancellation_error())
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                Err(Self::cancellation_error())
+            }
+        }
+    }
+
     /// The unfinished install attempt of `tag`, with its kept CUDA selection,
     /// its retained acquisition record and the files its workspace already
     /// holds in full; `None` when the tag has no live attempt.
@@ -2427,11 +2469,15 @@ impl VersionInstaller {
     /// one of them is not found any more, the set is resolved again without
     /// that file. Without a usable kept selection the current compatible
     /// releases are resolved.
+    ///
+    /// A build installed from its `onnxruntime-gpu` wheel (`from_wheel`) keeps
+    /// a selection only when it names that wheel too.
     async fn onnx_cuda_selection(
         &self,
         runtime: NativeRuntime,
         tag: &str,
         live: Option<&LiveNativeAttempt>,
+        from_wheel: bool,
     ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
         use pumas_library::acquisition::AcquisitionPhase;
         use pumas_library::onnx_runtime_distribution as distribution;
@@ -2443,15 +2489,16 @@ impl VersionInstaller {
         else {
             return Ok(None);
         };
-        let platform =
-            python_index::WheelPlatform::host().ok_or_else(|| PumasError::InstallationFailed {
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
                 message: format!(
                     "ONNX Runtime CUDA builds and NVIDIA's CUDA libraries exist only for Linux \
                      x64 and Windows x64, not {}-{}",
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ),
-            })?;
+            }
+        })?;
         let release =
             distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
                 message: format!("ONNX Runtime release {tag} does not have a semantic version"),
@@ -2462,6 +2509,7 @@ impl VersionInstaller {
             live.selection
                 .as_ref()
                 .filter(|selection| selection.serves(tag, platform, cuda_major))
+                .filter(|selection| !from_wheel || selection.requirements.runtime.is_some())
                 .map(|selection| (live, selection))
         }) {
             let downloaded = live.record.as_ref().is_some_and(|record| {
@@ -2474,7 +2522,20 @@ impl VersionInstaller {
             pending
                 .wheels
                 .retain(|wheel| !live.finished.contains(&wheel.filename));
-            let vanished = if downloaded || pending.wheels.is_empty() {
+            // The `onnxruntime-gpu` wheel is still needed only when this
+            // install downloads it and does not hold it in full yet.
+            if !from_wheel
+                || pending
+                    .requirements
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| live.finished.contains(&runtime.filename))
+            {
+                pending.requirements.runtime = None;
+            }
+            let vanished = if downloaded
+                || (pending.wheels.is_empty() && pending.requirements.runtime.is_none())
+            {
                 None
             } else {
                 // A retry keeps its selection unless a wheel it still needs
@@ -2704,61 +2765,86 @@ impl VersionInstaller {
         Self::validate_native_tag(tag)?;
         info!("Starting {runtime_name} installation for {}", tag);
 
-        let asset = self.select_native_asset(runtime, tag, &release.assets)?;
-        let asset_name = asset.name.clone();
-        let github = self
-            .github_client
-            .as_ref()
-            .ok_or_else(|| PumasError::Config {
-                message: format!(
-                    "{runtime_name} requires the configured shared GitHub asset resolver"
-                ),
-            })?;
-        // GitHub discovery appends a runtime flavor to the upstream release
-        // tag. Resolve the publisher release, while retaining the full local tag.
-        let publisher_tag = release
-            .tag_name
-            .rsplit_once('+')
-            .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
-        let selection = github
-            .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
-            .await
-            .map_err(|error| PumasError::InstallationFailed {
-                message: format!("Could not verify {runtime_name} release asset: {error}"),
-            })?;
-        let selected_file =
-            selection
-                .manifest()
-                .files()
-                .first()
-                .ok_or_else(|| PumasError::InstallationFailed {
-                    message: format!("Verified {runtime_name} release selection has no file"),
-                })?;
-        info!(
-            "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
-            asset_name,
-            selected_file.expected_size().unwrap_or_default()
-        );
-        let download_url = selection.download_url().to_owned();
+        // A listed ONNX Runtime build comes from a package index (a wheel) or
+        // from a GitHub release archive; it is downloaded from that source.
+        let from_wheel =
+            runtime == NativeRuntime::OnnxRuntime && onnx_runtime_wheels::is_wheel_release(release);
 
         // A CUDA build of ONNX Runtime brings its CUDA runtime and cuDNN
-        // libraries: they join the archive in one verified download set.
+        // libraries: they join the runtime in one verified download set.
         let live = if runtime == NativeRuntime::OnnxRuntime {
             self.live_native_attempt(&consumer, tag).await?
         } else {
             None
         };
         let (cuda, replaced) = match self
-            .onnx_cuda_selection(runtime, tag, live.as_ref())
+            .onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
             .await?
         {
             Some((selection, replaced)) => (Some(selection), replaced),
             None => (None, None),
         };
+
+        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if from_wheel {
+            let wheel = match &cuda {
+                Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
+                None => self.onnx_runtime_cpu_wheel(tag).await?,
+            };
+            info!(
+                "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
+                wheel.filename,
+                wheel.size.unwrap_or_default()
+            );
+            (
+                onnx_runtime_wheels::wheel_manifest(&wheel)?,
+                wheel.url.clone(),
+                wheel.filename.clone(),
+                Some(wheel),
+            )
+        } else {
+            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+            let asset_name = asset.name.clone();
+            let github = self
+                .github_client
+                .as_ref()
+                .ok_or_else(|| PumasError::Config {
+                    message: format!(
+                        "{runtime_name} requires the configured shared GitHub asset resolver"
+                    ),
+                })?;
+            // GitHub discovery appends a runtime flavor to the upstream release
+            // tag. Resolve the publisher release, while retaining the full local tag.
+            let publisher_tag = release
+                .tag_name
+                .rsplit_once('+')
+                .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+            let selection = github
+                .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
+                .await
+                .map_err(|error| PumasError::InstallationFailed {
+                    message: format!("Could not verify {runtime_name} release asset: {error}"),
+                })?;
+            let selected_file = selection.manifest().files().first().ok_or_else(|| {
+                PumasError::InstallationFailed {
+                    message: format!("Verified {runtime_name} release selection has no file"),
+                }
+            })?;
+            info!(
+                "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
+                asset_name,
+                selected_file.expected_size().unwrap_or_default()
+            );
+            (
+                selection.manifest().clone(),
+                selection.download_url().to_owned(),
+                asset_name,
+                None,
+            )
+        };
         let (manifest, source_urls) = match &cuda {
-            None => (selection.manifest().clone(), vec![download_url.clone()]),
+            None => (runtime_manifest, vec![download_url.clone()]),
             Some(cuda) => (
-                onnx_cuda::composite_manifest(selection.manifest(), cuda)?,
+                onnx_cuda::composite_manifest(&runtime_manifest, cuda)?,
                 std::iter::once(download_url.clone())
                     .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
                     .collect(),
@@ -3005,6 +3091,7 @@ impl VersionInstaller {
                 let progress_for_prepare = self.progress_tracker.clone();
                 let log_for_prepare = log_path.clone();
                 let shutdown_for_prepare = self.shutdown_flag.clone();
+                let runtime_wheel_for_prepare = runtime_wheel.clone();
                 consumer
                     .acquire_http(
                         request,
@@ -3039,14 +3126,32 @@ impl VersionInstaller {
                                     }
                                     std::fs::create_dir(&stage_for_extract)
                                         .map_err(|error| PumasError::io_with_path(error, &stage_for_extract))?;
-                                    VersionInstaller::extract_native_archive_from(
-                                        runtime,
-                                        archive,
-                                        &stage_for_extract,
-                                        &asset_name,
-                                    )?;
+                                    match &runtime_wheel_for_prepare {
+                                        Some(wheel) => {
+                                            let platform = python_index::WheelPlatform::host()
+                                                .ok_or_else(|| PumasError::InstallationFailed {
+                                                    message: format!(
+                                                        "Microsoft publishes no ONNX Runtime wheels for {}-{}",
+                                                        std::env::consts::OS,
+                                                        std::env::consts::ARCH
+                                                    ),
+                                                })?;
+                                            onnx_runtime_wheels::extract_runtime_wheel(
+                                                archive,
+                                                wheel,
+                                                &stage_for_extract,
+                                                platform,
+                                            )?;
+                                        }
+                                        None => VersionInstaller::extract_native_archive_from(
+                                            runtime,
+                                            archive,
+                                            &stage_for_extract,
+                                            &asset_name,
+                                        )?,
+                                    }
                                     if let Some(cuda) = &cuda_for_prepare {
-                                        let platform = python_index::WheelPlatform::host()
+                                        let platform = python_index::WheelPlatform::cuda_host()
                                             .ok_or_else(|| PumasError::InstallationFailed {
                                                 message: "ONNX Runtime CUDA libraries exist only for Linux x64 and Windows x64".into(),
                                             })?;

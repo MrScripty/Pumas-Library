@@ -55,3 +55,25 @@
     `WanPipeline` as `diffusion`/text-to-image. Downloads with the `text-to-video`
     tag are filed as `video`.
   - Report: [s4-video-generation.md](reports/s4-video-generation.md).
+- **Owner decisions (2026-12-01):**
+  - **Video model:** Wan2.2 is dropped and its partial download cancelled (a
+    1.5 MB metadata stub remains under `video/wan2_2`). Use the latest LTX,
+    quantized.
+  - **Why LTX-2.3, not LTX-2.5:** no quantized LTX-2.5 package loads through
+    diffusers 0.43 by declaration and fits in 24 GB. Its GGUFs fail
+    (diffusers#14145), and its diffusers text encoder exists only in bf16.
+  - **Chosen package:** `OzzyGT/LTX-2.3-Distilled-1.1-sdnq-dynamic-int4`
+    (28 GB). Every component declares SDNQ in its `config.json`, and
+    `LTX2ImageToVideoPipeline` handles image-to-video. The download through
+    Pumas has started. The repository tags itself `text-to-audio`, so the
+    download requests it as `video`/`text-to-video`.
+  - **Misfiled library models:** `Lightricks/LTX-2.3-fp8` and `-nvfp4` sit
+    under `audio/`. This is a library classification issue: reported, not
+    fixed here. Diffusers 0.43 cannot load those single-file checkpoints
+    either.
+  - **D1, retention:** implemented in `e7458861`. Eviction runs by age and
+    size, the limits come from settings with derived defaults, artifacts
+    being streamed hold leases, and every eviction is recorded. 38 artifact
+    and generation tests pass.
+  - **D2, 3D:** the owner chose TRELLIS.2. S5 is held until the
+    coordinator's CuMesh findings arrive.

@@ -339,13 +339,9 @@ test('every checkout drops its credentials; no job pushes', () => {
 test('Python versions come from a version file, never a floating literal', () => {
   assert.doesNotMatch(workflow, /python-version: /);
   const files = new Set([...workflow.matchAll(/python-version-file: (\S+)/g)].map(match => match[1]));
-  assert.deepEqual([...files].sort(), ['.python-version', 'scripts/release/acceptance.python-version']);
-  for (const file of files) {
-    assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /^\d+\.\d+\.\d+\n$/, `${file} pins an exact version`);
-  }
-  // The acceptance tooling needs compression.zstd (CPython 3.14+).
-  assert.match(fs.readFileSync(path.join(root, 'scripts/release/acceptance.python-version'), 'utf8'), /^3\.1[4-9]\./);
-  assert.match(fs.readFileSync(path.join(root, 'scripts/release/torch-managed-python-acceptance.py'), 'utf8'), /sys\.version_info >= \(3, 14\)/);
+  // One repository pin; the acceptance tooling no longer reads CPython archives.
+  assert.deepEqual([...files], ['.python-version']);
+  assert.match(fs.readFileSync(path.join(root, '.python-version'), 'utf8'), /^\d+\.\d+\.\d+\n$/, '.python-version pins an exact version');
 });
 
 test('pushes to main run every gate a pull request runs', () => {

@@ -36,6 +36,12 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # @types/node describes the Node runtime: its major follows
+      # .node-version and the Node bundled by Electron, not the newest
+      # typings. Move it together with the runtime.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   # torch-server/requirements-dev.txt. CI installs the hash lock generated
   # from it, so regenerate requirements-dev.lock with the command in that

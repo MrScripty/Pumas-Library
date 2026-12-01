@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Typed model operations accept video parts in chat messages
+  (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
+  whose runtime declares video input. Pumas checks the clip's container
+  signature and leaves decoding and frame sampling to the runtime. A video
+  part sent to a model without video input is refused, naming what the model
+  accepts. Discovery also lists the new `video_generation` and
+  `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
+  until their runtime adapters land they are reported unavailable with
+  `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+
 ### Fixed
 
 - A copied import no longer reaches the file watcher as an external change,

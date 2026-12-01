@@ -384,6 +384,8 @@ TEXT = (
     "jinja2",
     "sentencepiece",
     "protobuf",
+    # Transformers loads compressed-tensors packages, NVFP4 and FP8, with it.
+    "compressed-tensors",
 )
 # sdnq is the backend of SDNQ-quantized diffusers packages (quant_method
 # "sdnq"); the video adapter imports it before loading such a package. av
@@ -399,6 +401,13 @@ MODALITY_PACKAGES = {
     "audio": (*TEXT, *AUDIO),
 }
 MODALITIES = tuple(MODALITY_PACKAGES)
+# Packages that belong to a general modality but that one platform may lack
+# without taking that modality down: each is requested with its modality, and
+# when no compatible wheel exists only that package is left out, with its
+# reason in `omitted_packages`. The probe reports each one separately.
+# sdnq is the backend of SDNQ-quantized diffusers packages; av (PyAV) is the
+# video I/O diffusers' video pipelines import.
+COMPONENTS = {"sdnq": "image", "av": "image"}
 # Model-family floors, never pins. Cohere ASR's native Transformers support
 # starts at 5.4.0 and needs Torch >=2.4. A floor is skipped where the selected
 # Torch or a verified-version constraint excludes it; the probe then reports
@@ -433,13 +442,22 @@ def applicable_floors(version: str, pins: dict[str, str]) -> dict[str, str]:
 
 
 def modality_requirements(
-    modalities: tuple[str, ...] | list[str], floors: dict[str, str]
+    modalities: tuple[str, ...] | list[str],
+    floors: dict[str, str],
+    omitted_packages: dict[str, str] | None = None,
 ) -> list[str]:
-    """Requirement strings for the resolved modalities, each package once."""
+    """Requirement strings for the resolved modalities, each package once.
+
+    A modality's components come with it unless they were left out.
+    """
+    omitted_packages = omitted_packages or {}
     names = []
     for modality in modalities:
-        for name in MODALITY_PACKAGES[modality]:
-            if name not in names:
+        for name in (
+            *MODALITY_PACKAGES[modality],
+            *(name for name, owner in COMPONENTS.items() if owner == modality),
+        ):
+            if name not in names and name not in omitted_packages:
                 names.append(name)
     return [f"{name}>={floors[name]}" if name in floors else name for name in names]
 
@@ -1187,6 +1205,7 @@ def requirements_from_report(
     extras: tuple[str, ...] = (),
     local_torch: tuple[Path, str] | tuple[Path, str, str] | None = None,
     omitted: dict[str, str] | None = None,
+    omitted_packages: dict[str, str] | None = None,
 ) -> tuple[list[str], dict]:
     """Build the hash lock from pip's report.
 
@@ -1200,6 +1219,13 @@ def requirements_from_report(
     omitted = dict(omitted or {})
     if set(modalities) | set(omitted) != set(MODALITIES) or set(modalities) & set(omitted):
         raise ValueError("Every general modality must be resolved or omitted with a reason")
+    omitted_packages = dict(omitted_packages or {})
+    if any(name not in COMPONENTS or not reason for name, reason in omitted_packages.items()):
+        raise ValueError("Only a modality component can be left out, with its reason")
+    # A component of a modality left out entirely goes with its modality.
+    omitted_packages = {
+        name: reason for name, reason in omitted_packages.items() if COMPONENTS[name] in modalities
+    }
     entries = report.get("install", [])
     if not isinstance(entries, list) or not entries:
         raise ValueError("The pip report contains no resolved artifacts")
@@ -1262,6 +1288,11 @@ def requirements_from_report(
     required = {"torch", *CORE, *extras}
     for modality in modalities:
         required.update(MODALITY_PACKAGES[modality])
+        required.update(
+            name
+            for name, owner in COMPONENTS.items()
+            if owner == modality and name not in omitted_packages
+        )
     missing = required - seen
     if missing:
         raise ValueError(f"Resolution omitted requested packages: {', '.join(sorted(missing))}")
@@ -1271,6 +1302,7 @@ def requirements_from_report(
         "build": build,
         "modalities": [modality for modality in MODALITIES if modality in modalities],
         "omitted_modalities": dict(sorted(omitted.items())),
+        "omitted_packages": dict(sorted(omitted_packages.items())),
         "extras": list(extras),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "interpreter": sys.executable,
@@ -1439,6 +1471,7 @@ def requested_packages(modalities: tuple[str, ...], extras: tuple[str, ...]) -> 
     requested = set(CORE) | set(extras)
     for modality in modalities:
         requested.update(MODALITY_PACKAGES[modality])
+        requested.update(name for name, owner in COMPONENTS.items() if owner == modality)
     return requested
 
 
@@ -1806,13 +1839,14 @@ def resolve_lock(
                 f"torch @ {torch_source}"
                 + (f"#sha256={args.torch_sha256}" if args.torch_sha256 is not None else ""),
                 *CORE,
-                *modality_requirements(selected, floors),
+                *modality_requirements(selected, floors, omitted_packages),
                 *extras,
             ],
         )
 
     modalities = list(MODALITIES)
     omitted = {}
+    omitted_packages: dict[str, str] = {}
     vision_exclusions: list[str] = []
     completed = resolve(modalities)
     while completed.returncode:
@@ -1828,6 +1862,18 @@ def resolve_lock(
         ):
             parser.exit(code, f"{message}\n")
         named = missing_requested_package(completed.stderr, requested)
+        if named in COMPONENTS and named not in omitted_packages:
+            # A component without a wheel here is left out alone; its
+            # modality keeps every other package.
+            reason = f"No compatible binary wheel for {named} matches this Torch build and Python"
+            omitted_packages[named] = reason
+            print(
+                f"Leaving out {named} ({COMPONENTS[named]} support keeps the rest): {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            completed = resolve(modalities)
+            continue
         if named is not None:
             candidates = [
                 [modality for modality in modalities if named in MODALITY_PACKAGES[modality]]
@@ -1909,6 +1955,7 @@ def resolve_lock(
             args.extras,
             local_torch,
             omitted,
+            omitted_packages,
         )
         torch_artifact = next(item for item in resolution["artifacts"] if item["name"] == "torch")
         if torch_artifact["url"] != args.torch_wheel or (

@@ -57,7 +57,10 @@ def report(
     build = version.split("+", 1)[1] if "+" in version else "cpu"
     names = []
     for modality in modalities:
-        for name in resolver.MODALITY_PACKAGES[modality]:
+        for name in (
+            *resolver.MODALITY_PACKAGES[modality],
+            *(name for name, owner in resolver.COMPONENTS.items() if owner == modality),
+        ):
             if name not in names:
                 names.append(name)
     for name in names:
@@ -2127,6 +2130,58 @@ class ResolverTests(unittest.TestCase):
             resolution["omitted_modalities"],
             {"image": "No compatible binary wheel for torchvision"},
         )
+
+    def test_a_component_without_a_wheel_is_left_out_alone_and_its_modality_stays(self):
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            if "av" in command:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: No matching distribution found for av",
+                )
+            fixture = report()
+            fixture["install"] = [
+                item for item in fixture["install"] if item["metadata"]["name"] != "av"
+            ]
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(commands), 2)
+        # The retry keeps the image packages and sdnq; only av is gone.
+        self.assertIn("diffusers", commands[1])
+        self.assertIn("sdnq", commands[1])
+        self.assertNotIn("av", commands[1])
+        self.assertEqual(resolution["modalities"], ["text", "image", "audio"])
+        self.assertEqual(resolution["omitted_modalities"], {})
+        self.assertIn("av", resolution["omitted_packages"]["av"])
+        self.assertIn("sdnq", [item["name"] for item in resolution["artifacts"]])
+
+    def test_only_a_component_can_be_left_out_and_never_silently(self):
+        fixture = report()
+        fixture["install"] = [
+            item for item in fixture["install"] if item["metadata"]["name"] != "sdnq"
+        ]
+        with self.assertRaisesRegex(ValueError, "omitted requested packages: sdnq"):
+            resolver.requirements_from_report(fixture, "2.10.0", "cpu")
+        _, resolution = resolver.requirements_from_report(
+            fixture, "2.10.0", "cpu", omitted_packages={"sdnq": "no wheel here"}
+        )
+        self.assertEqual(resolution["omitted_packages"], {"sdnq": "no wheel here"})
+        with self.assertRaisesRegex(ValueError, "modality component"):
+            resolver.requirements_from_report(
+                report(), "2.10.0", "cpu", omitted_packages={"diffusers": "no"}
+            )
+
+    def test_text_carries_compressed_tensors_for_quantized_packages(self):
+        self.assertIn("compressed-tensors", resolver.TEXT)
+        self.assertIn("compressed-tensors", resolver.modality_requirements(("text",), {}))
 
     def test_a_modality_without_a_compatible_wheel_is_left_out_with_its_reason(self):
         commands = []

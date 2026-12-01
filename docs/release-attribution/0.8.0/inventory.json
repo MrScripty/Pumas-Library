@@ -8533,7 +8533,7 @@
     "scripts/release/licenses/managed-python-supplemental/zlib-ng-2.2.4-LICENSE.md.provenance.json": "3abbd4c93221c44bd33aa7012b5cd12bd1bce0a569768d076e820ee24959c10d",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
-    "scripts/release/torch-managed-python-acceptance.py": "8445ae4293b209a72323ad39400075b29f2c9a74d4052c3324fc94053b33e386"
+    "scripts/release/torch-managed-python-acceptance.py": "01314025f65a6a3292c46cedd72ec935949b797c97e7a176690060d7944ee426"
   },
   "notices_sha256": "267abc55b9a76f12cdde1a09bb0511c6ccda62560befc88c04760298af5d3c48"
 }

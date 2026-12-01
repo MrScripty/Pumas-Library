@@ -42,7 +42,12 @@ TEXT_IMPORTS = (
     "jinja2",
     "sentencepiece",
     "google.protobuf",
+    "compressed_tensors",
 )
+# Modality components (resolve_runtime.COMPONENTS): a package a platform may
+# lack without its modality. Each is reported as its own capability, under the
+# name its users look for, with the resolver's reason when it was left out.
+COMPONENT_CAPABILITIES = {"sdnq": ("sdnq_backend", "sdnq"), "av": ("video_io", "av")}
 MODALITY_IMPORTS = {
     "text": TEXT_IMPORTS,
     "image": (*TEXT_IMPORTS, "torchvision", "diffusers", "accelerate", "peft"),
@@ -65,6 +70,18 @@ def modality_probe(modality: str, omitted: dict) -> dict:
         if result["status"] != "unavailable"
         else "modality packages"
     )
+    return result
+
+
+def component_probe(name: str, module: str, omitted_packages: dict, modality_omitted) -> dict:
+    """Whether a modality component imports, or why the install left it out."""
+    scope = f"{name} package import; no model loaded"
+    if modality_omitted is not None:
+        return {"status": "unavailable", "scope": scope, "reason": str(modality_omitted)}
+    if name in omitted_packages:
+        return {"status": "unavailable", "scope": scope, "reason": str(omitted_packages[name])}
+    result = adapter_import_probe((module,), ())
+    result["scope"] = scope
     return result
 
 
@@ -308,6 +325,11 @@ def probe(runtime: Path, sidecar: Path) -> dict:
     omitted = resolution.get("omitted_modalities", {})
     for modality in MODALITY_IMPORTS:
         capabilities[f"{modality}_modality"] = modality_probe(modality, omitted)
+    omitted_packages = resolution.get("omitted_packages", {})
+    for name, (capability, module) in COMPONENT_CAPABILITIES.items():
+        capabilities[capability] = component_probe(
+            name, module, omitted_packages, omitted.get("image")
+        )
     # Model families every install can serve are probed on every install;
     # an extra is probed only when it was requested.
     capabilities["flux2_klein"] = adapter_import_probe(*ADAPTER_IMPORTS["flux2"])

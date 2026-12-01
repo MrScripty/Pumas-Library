@@ -78,6 +78,10 @@ written; they are listed here for the first time.
   writes paths with the native `\` separator, as torchvision's Windows wheel
   does, and the second row pip appends for such a file with `/`. Parent and
   absolute paths, and any other duplicate, are still refused.
+- On Windows, stopping a runtime recorded by an earlier Pumas no longer
+  refuses a process that has already exited. Windows can still list an
+  exited process while something holds a handle to it; Pumas now checks the
+  process object's exit state before treating it as running.
 
 ### Security
 

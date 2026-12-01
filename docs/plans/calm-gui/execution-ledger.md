@@ -52,3 +52,13 @@
 - Found and fixed during the run: the engine glyph ring collided with
   Tailwind's `ring` utility (renamed), duplicate "All kinds" chip, engine
   header showing Stopped while a model was loaded (CG-I2 mitigation).
+
+## 2026-12-01 — Review and CI follow-up
+
+- Greptile findings (run gating, Auto placement fit, unmeasured GPU memory,
+  narrow search, band segment width, hidden stop failures) fixed in
+  `d1b304c6` with tests; each comment answered on the PR.
+- CI: the desktop contract needed regeneration after a schema doc comment
+  changed (`11984f01`); the real-producer catalog conformance suite was
+  updated for the calm row (`e3c447ff`). Local `test:desktop-contract`
+  65/65; frontend 131 files / 878 tests.

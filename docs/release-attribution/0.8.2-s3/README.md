@@ -1,4 +1,4 @@
-# 0.8.1 S3 attribution
+# 0.8.2 S3 attribution
 
 This profile selects `pumas-rpc` with default inference features plus `s3`, for
 Linux x86_64, macOS arm64 and Windows x86_64. It includes the locked Rust

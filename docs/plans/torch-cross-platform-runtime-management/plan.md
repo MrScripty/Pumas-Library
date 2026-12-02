@@ -54,8 +54,8 @@ installation on Windows/macOS (deferred, see [Deferred](#deferred-with-owner-and
 
 | Pumas target | Rust target and shipped artifact | Torch runtime behavior | Explicit limits |
 | --- | --- | --- | --- |
-| Linux x86_64 | `x86_64-unknown-linux-gnu`; AppImage and deb | CPU, CUDA and ROCm official wheels. `build=auto` tries up to four CUDA channels the installed NVIDIA driver supports, then CPU. An explicit CUDA build the driver cannot run is refused with the driver's download page. | No Linux ARM. ROCm has no host-driver check (see XP-15). |
-| Windows x86_64 | `x86_64-pc-windows-msvc`; NSIS and portable | CPU by default; an explicit CUDA build is admitted only when the NVIDIA driver reports a CUDA version that covers it, and refused with the download page otherwise. | No Windows ARM, ROCm or XPU. `auto` stays CPU (decision pending owner, see below). |
+| Linux x86_64 | `x86_64-unknown-linux-gnu`; AppImage and deb | CPU, CUDA and ROCm official wheels. `build=auto` tries up to four CUDA channels the NVIDIA driver's own CUDA report covers, newest first, then CPU; with no usable driver it plans CPU only and says why, with the download page. An explicit CUDA build the driver cannot run is refused with the driver's download page. | No Linux ARM. ROCm has no host-driver check (see XP-15). |
+| Windows x86_64 | `x86_64-pc-windows-msvc`; NSIS and portable | The same rule as Linux (owner decision 2026-12-01): `build=auto` tries the CUDA channels the driver covers, then CPU, and plans CPU only with the reason and download page when the driver is missing or too old; an explicit CUDA build the driver cannot run is refused. | No Windows ARM, ROCm or XPU. |
 | macOS arm64 | `aarch64-apple-darwin`; arm64 DMG | Native arm64 CPU wheels. Metal (MPS) is a runtime capability reported by the probe (`mps_tensor`) and used when a profile asks for the GPU; it is not a build channel. A CUDA build is refused with its reason. | Intel Mac and Rosetta are unsupported. No CUDA/ROCm. |
 
 The interpreter comes from the pinned uv release's catalog (stable standard
@@ -195,18 +195,20 @@ The plan-hygiene review (PR #179) moved these into this plan:
   a consumer depends on Torch text generation or concurrent serving SLOs.
 - **XP-15 ROCm/AMD driver check** — owner: runtime integration. Trigger: a
   ROCm user report or an AMD test host.
+- **Showing the automatic plan in the desktop.** The preview returns
+  `automatic.cpuOnlyReason` with the driver state and download page, but the
+  current install panel starts installing right away without showing it.
+  Owner: GUI redesign (the calm GUI replaces this panel). Trigger: the calm
+  GUI's Torch install flow. Raised by Greptile on #201.
 - **Serving on MPS** — `mps_tensor` passes on hosted macOS 15 arm64, and a
   GPU profile now loads on MPS there, but the hosted acceptance serves on the
   CPU. Owner: runtime integration. Trigger: the next `torch-native-e2e`
   change; pass `--device gpu` on macOS.
-- **Linux `auto` with the driver report and Windows `auto`** — see XP-7 and
-  decision pending owner 1.
 
 ## Decisions pending owner
 
-1. **Windows `build=auto`** stays CPU. The driver now reports its CUDA
-   support on Windows too, so `auto` could choose CUDA there as on Linux.
-   Reversible; left as is.
+1. *(Decided 2026-12-01: Windows `build=auto` picks CUDA by the Linux
+   rule; implemented in PR #201.)*
 2. **Removing the selected version.** M3 lets a *damaged* selected Torch
    version (its Torch no longer imports as installed) be removed so it can be
    reinstalled; a healthy selected version still cannot be removed.
@@ -235,6 +237,13 @@ The plan-hygiene review (PR #179) moved these into this plan:
   rerank/embed lane, which should review the change.
 - XP-16 and XP-17 (torchvision on the cu130 index; Windows model roots) were
   found by this acceptance and fixed in its write set.
+- PR #201 (owner decisions of 2026-12-01): Windows automatic CUDA,
+  `compressed-tensors` in the text packages, and `sdnq`/`av` as image
+  components left out alone. #184 (rerank) adds a refusal for a missing
+  quantization backend; with `compressed-tensors` installed it no longer
+  triggers for NVFP4/FP8 packages, except on runtimes installed before
+  #201. #188 (video) adds `sdnq`/`av` to `IMAGE`; whichever of #188 and #201
+  lands second keeps them as `COMPONENTS`.
 - PR #174 (Dependabot pip bumps in `torch-server`) and PR #164
   (`transformers>=5.23`) change development inputs only; installs resolve
   current versions, so this plan does not depend on them.
@@ -245,6 +254,7 @@ The plan-hygiene review (PR #179) moved these into this plan:
 - [Issues and dispositions](issues.md)
 - [Hosted three-OS acceptance, 2026-12-01](reports/v2.14.0-hosted-serve-restart-repair-acceptance/README.md)
 - [Local Linux CUDA acceptance, 2026-12-01](reports/v2.14.0-linux-cu130-serve-restart-repair-acceptance/README.md)
+- [Automatic builds, compressed-tensors and image components (PR #201)](reports/v2.14.0-auto-build-and-components-acceptance/README.md)
 - [Official target and wheel research](reports/target-wheel-research.md)
 - [Managed Python provider admission](reports/managed-python-provider.md)
 - Historical acceptance reports under [reports/](reports/) (v2.14.0 CPU RPC,

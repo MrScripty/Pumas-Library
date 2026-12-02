@@ -365,7 +365,8 @@ class InstallSelectionFixture(unittest.TestCase):
             path = runtime / "resolution.json"
             path.write_text(json.dumps(resolution), encoding="utf-8")
             self.assertEqual(
-                installed_resolution_evidence(root, "python3.14"), {"artifact_count": 1}
+                installed_resolution_evidence(root, "python3.14"),
+                {"artifact_count": 1, "installed_build": "cpu", "omitted_packages": {}},
             )
             resolution["artifacts"][0]["sha256"] = "invalid"
             path.write_text(json.dumps(resolution), encoding="utf-8")
@@ -393,7 +394,8 @@ class InstallSelectionFixture(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(
-                installed_resolution_evidence(root, "python3.14"), {"artifact_count": 1}
+                installed_resolution_evidence(root, "python3.14"),
+                {"artifact_count": 1, "installed_build": "cpu", "omitted_packages": {}},
             )
 
     def test_install_failure_log_capture_is_bounded_to_launcher_logs(self):
@@ -2193,7 +2195,50 @@ def request_install_selection(base: str, *, rpc_call=None) -> dict:
         "ready Torch selection",
         preview,
     )
+    if SETTINGS["build"] == "auto":
+        SETTINGS["automatic"] = check_automatic_builds(preview.get("automatic"))
     return preview
+
+
+def check_automatic_builds(automatic) -> dict:
+    """The builds an automatic selection tries must follow this host's driver.
+
+    Without a usable NVIDIA driver (hosted Linux and Windows) only the CPU
+    build is tried, with the reason and NVIDIA's download page; macOS tries
+    the CPU build with its Metal reason; a working driver puts CUDA channels
+    it runs first, then the CPU build.
+    """
+    expectation = SETTINGS["host_driver"]
+    if expectation == "auto":
+        expectation = "macos" if sys.platform == "darwin" else "missing"
+    automatic = automatic if isinstance(automatic, dict) else {}
+    candidates = automatic.get("candidates")
+    reason = automatic.get("cpuOnlyReason") or ""
+    if expectation == "missing":
+        ok = (
+            candidates == ["cpu"]
+            and automatic.get("driverState") in {"missing", "unreported", "too_old"}
+            and automatic.get("downloadUrl") == NVIDIA_DRIVER_DOWNLOAD_URL
+            and NVIDIA_DRIVER_DOWNLOAD_URL in reason
+            and "does not install" in reason
+        )
+    elif expectation == "macos":
+        ok = candidates == ["cpu"] and "MPS" in reason and automatic.get("downloadUrl") is None
+    else:
+        ok = (
+            isinstance(candidates, list)
+            and len(candidates) >= 2
+            and all(build.startswith("cu") for build in candidates[:-1])
+            and candidates[-1] == "cpu"
+            and automatic.get("cpuOnlyReason") is None
+        )
+    require(ok, "automatic build candidates for this host", automatic)
+    return {
+        "candidates": candidates,
+        "cpu_only_reason": automatic.get("cpuOnlyReason"),
+        "driver_state": automatic.get("driverState"),
+        "download_url": automatic.get("downloadUrl"),
+    }
 
 
 GENERAL_MODALITIES = frozenset({"text", "image", "audio"})
@@ -2224,7 +2269,11 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
     artifacts = resolution.get("artifacts")
     require(
         resolution.get("release") == TAG.removeprefix("v")
-        and resolution.get("build") == SETTINGS["build"]
+        and (
+            resolution.get("build") in SETTINGS["automatic"]["candidates"]
+            if SETTINGS["build"] == "auto"
+            else resolution.get("build") == SETTINGS["build"]
+        )
         and general_install_resolution(resolution)
         and resolution.get("python") == python.removeprefix("python")
         and isinstance(artifacts, list)
@@ -2241,7 +2290,11 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
         "installed Torch resolution",
         resolution,
     )
-    return {"artifact_count": len(artifacts)}
+    return {
+        "artifact_count": len(artifacts),
+        "installed_build": resolution["build"],
+        "omitted_packages": resolution.get("omitted_packages", {}),
+    }
 
 
 def exercise(base: str, root: Path, state: dict) -> dict:
@@ -2283,6 +2336,30 @@ def exercise(base: str, root: Path, state: dict) -> dict:
             probe,
         )
     state["gpu_probe"] = gpu_probe_evidence(probe)
+    # Every install carries the text stack, compressed-tensors included; each
+    # image component imports or names why the install left it out.
+    # The text modality's import probe covers compressed_tensors; the lock
+    # records the package itself.
+    locked = json.loads(
+        (root / "torch-versions" / TAG / "resolution.json").read_text(encoding="utf-8")
+    )
+    require(
+        capabilities.get("text_modality", {}).get("status") in {"passed", "inconclusive"}
+        and any(item.get("name") == "compressed-tensors" for item in locked.get("artifacts", [])),
+        "text modality with compressed-tensors",
+        {"text_modality": capabilities.get("text_modality")},
+    )
+    components = {name: capabilities.get(name, {}) for name in ("sdnq_backend", "video_io")}
+    require(
+        all(
+            entry.get("status") in {"passed", "inconclusive"}
+            or (entry.get("status") == "unavailable" and entry.get("reason"))
+            for entry in components.values()
+        ),
+        "image components import or name why they were left out",
+        components,
+    )
+    state["components"] = {name: entry.get("status") for name, entry in components.items()}
 
     selected = rpc(base, "switch_version", {"appId": "torch", "tag": TAG})
     require(selected.get("success") is True, "Torch selection", selected)
@@ -2323,6 +2400,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "version_preflight": state["version_preflight"],
         "release": TAG,
         "build": SETTINGS["build"],
+        **({"automatic": SETTINGS["automatic"]} if "automatic" in SETTINGS else {}),
         "python": selected_python,
         **python_evidence,
         **resolution_evidence,
@@ -2922,6 +3000,36 @@ class HostDriverAndServingFixture(unittest.TestCase):
         vector[index + 1] = other
         return vector
 
+    def test_automatic_builds_follow_the_hosts_driver(self):
+        SETTINGS["host_driver"] = "missing"
+        reason = (
+            "Automatic selection uses the CPU build: no NVIDIA driver is installed. To use an "
+            f"NVIDIA GPU, install or update the driver from {NVIDIA_DRIVER_DOWNLOAD_URL}; it is "
+            "part of the operating system and Pumas does not install it."
+        )
+        cpu = {
+            "candidates": ["cpu"],
+            "cpuOnlyReason": reason,
+            "driverState": "missing",
+            "driverCuda": None,
+            "downloadUrl": NVIDIA_DRIVER_DOWNLOAD_URL,
+        }
+        self.assertEqual(check_automatic_builds(cpu)["candidates"], ["cpu"])
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds({**cpu, "candidates": ["cu130", "cpu"]})
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds({**cpu, "cpuOnlyReason": "CPU"})
+        SETTINGS["host_driver"] = "present"
+        gpu = {"candidates": ["cu134", "cu132", "cu130", "cu129", "cpu"], "cpuOnlyReason": None}
+        self.assertEqual(check_automatic_builds(gpu)["candidates"][0], "cu134")
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds(cpu)
+        SETTINGS["host_driver"] = "macos"
+        mac = {"candidates": ["cpu"], "cpuOnlyReason": "Torch uses Metal (MPS)"}
+        self.assertEqual(check_automatic_builds(mac)["candidates"], ["cpu"])
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds(None)
+
     def test_embeddings_must_rank_the_paraphrase_first(self):
         calls, evidence = self.embed([self.unit(0), self.unit(0, 0.5), self.unit(10)])
         self.assertGreater(evidence["cosine_paraphrase"], evidence["cosine_unrelated"])
@@ -3029,8 +3137,9 @@ def main() -> None:
     parser.add_argument("--self-test", action="store_true", help="run script fixtures")
     parser.add_argument(
         "--build",
-        default="cpu",
-        help="Torch build to install: cpu (default) or an explicit CUDA build such as cu130",
+        default="auto",
+        help="Torch build to install: auto (default; the host driver decides), cpu, or an "
+        "explicit CUDA build such as cu130",
     )
     parser.add_argument(
         "--device",
@@ -3051,7 +3160,6 @@ def main() -> None:
         "(auto: macOS refuses CUDA, other hosts have no driver)",
     )
     args = parser.parse_args()
-    SETTINGS.update(build=args.build, device=args.device, host_driver=args.host_driver)
     if args.self_test:
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(fixture)
@@ -3073,6 +3181,7 @@ def main() -> None:
         return
     if args.binary is None:
         parser.error("a pumas-rpc binary is required")
+    SETTINGS.update(build=args.build, device=args.device, host_driver=args.host_driver)
     binary = args.binary.resolve()
     if binary.is_dir():
         binary /= "pumas-rpc.exe" if os.name == "nt" else "pumas-rpc"
@@ -3098,6 +3207,7 @@ def main() -> None:
                 **installed,
                 "host_driver": host_driver,
                 "gpu_probe": state.get("gpu_probe"),
+                "components": state.get("components"),
                 "embedder": embedder,
                 "served": served,
             }

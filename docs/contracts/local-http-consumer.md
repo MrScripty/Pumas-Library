@@ -109,12 +109,12 @@ distribution/model/feature qualification.
 
 The copied `CapabilityDescriptor` schema is
 `scripts/consumers/contracts/capability-descriptor.schema.json`, exported from
-producer source `c8cae46777b3a930b00ad92bee00b21aa02f3b0b` (tree
-`8ecd9a0727dfca907f226cbd9dd66fb4625af7be`) by the schema export test in the
+producer source `554d21635d45b454883dba1481d10dba72e47d05` (tree
+`0fa9041b24850ee16fa3d4c63c54e2358fcf3efe`) by the schema export test in the
 [Image-to-Text contract](image-to-text-v0.8.md). This pin identifies the schema
 and fixture contract; it does not qualify execution of that producer by this
-example. The copied schema is exactly 9,669 bytes with SHA256
-`98a2c36b28de3509cc07f00d1663bf72924cd839d037a46795a956be4e71216c`.
+example. The copied schema is exactly 10,658 bytes with SHA256
+`f6100a0efe2dd72885c13afb0bc286f4ebe9bd8be65bc501bdd0811ef0a8be5e`.
 The decoder rechecks that hash before use. To move the pin, rerun that export,
 copy `capability-descriptor.schema.json` over the file, and update
 `DESCRIPTOR_SCHEMA_SHA256` and this paragraph together.

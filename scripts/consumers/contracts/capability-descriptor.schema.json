@@ -79,6 +79,11 @@
           "const": "mesh_generation",
           "description": "A 3D mesh (glTF binary) generated from an image, returned as an artifact.",
           "type": "string"
+        },
+        {
+          "const": "speech_generation",
+          "description": "Spoken audio for a text, from a model that declares speech output\n(llama.cpp `/tts`, or a Torch text-to-waveform model).",
+          "type": "string"
         }
       ]
     },
@@ -267,6 +272,11 @@
           "const": "guidance",
           "description": "Guidance scale of a generated clip.",
           "type": "string"
+        },
+        {
+          "const": "resolution",
+          "description": "Geometry resolution of a generated mesh.",
+          "type": "string"
         }
       ]
     },
@@ -292,6 +302,16 @@
           "const": "mesh_artifact",
           "description": "A generated glTF binary mesh, returned as an artifact reference.",
           "type": "string"
+        },
+        {
+          "const": "pcm_s16le",
+          "description": "The audio primitive with 16-bit signed little-endian samples.",
+          "type": "string"
+        },
+        {
+          "const": "pcm_f32le",
+          "description": "The audio primitive with 32-bit float little-endian samples.",
+          "type": "string"
         }
       ]
     },
@@ -308,7 +328,8 @@
         "decision",
         "rerank",
         "text_to_video",
-        "image_to_3d"
+        "image_to_3d",
+        "text_to_speech"
       ],
       "type": "string"
     }

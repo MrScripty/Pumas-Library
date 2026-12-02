@@ -340,7 +340,24 @@ impl ModelLibrary {
                 .map(|row| row.is_some())
                 .unwrap_or(true)
         });
+        // Application links (`ModelMapper`) point at files inside the model's
+        // directory. A move would leave them dangling, so it waits until a
+        // person removes or re-maps them.
+        let linked = if target.is_some() {
+            self.link_registry
+                .read()
+                .await
+                .get_links_for_model(model_id)
+                .await
+                .len()
+        } else {
+            0
+        };
         let blocked_reason = match &plan.action {
+            ReclassificationAction::Relocate { .. } if linked > 0 => Some(format!(
+                "{linked} application link(s) point into this model; remove them \
+                 (get_links_for_model, delete or re-map) before it moves, or they would dangle"
+            )),
             ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some(format!(
                 "{} already exists; the two models need a person to decide which to keep",
                 target.as_deref().unwrap_or_default()

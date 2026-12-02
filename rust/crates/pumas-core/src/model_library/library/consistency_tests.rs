@@ -318,6 +318,46 @@ async fn a_stale_index_row_at_the_target_refuses_the_move_and_keeps_references()
 }
 
 #[tokio::test]
+async fn a_model_with_application_links_is_not_moved_under_them() {
+    let (temp, library) = fixture().await;
+    let id = "audio/ltx-2_3/ltx-sdnq";
+    let dir = add_model(
+        &library,
+        id,
+        &[("model_index.json", LTX2_MODEL_INDEX)],
+        "text-to-audio",
+    )
+    .await;
+    library
+        .link_registry()
+        .read()
+        .await
+        .register(crate::model_library::link_registry::create_link_entry(
+            id,
+            dir.join("model_index.json"),
+            temp.path().join("app/models/model_index.json"),
+            crate::model_library::types::LinkType::Symlink,
+            "comfyui",
+            None,
+        ))
+        .await
+        .unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let refused = report
+        .repairs
+        .iter()
+        .find(|repair| repair.subject == id)
+        .unwrap();
+    assert_eq!(refused.outcome, ConsistencyRepairOutcome::Refused);
+    assert!(refused
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("application link")));
+    assert!(dir.is_dir());
+}
+
+#[tokio::test]
 async fn a_repair_refuses_a_model_that_changed_since_its_check() {
     let (_temp, library) = fixture().await;
     let id = "audio/ltx-2_3/ltx-sdnq";

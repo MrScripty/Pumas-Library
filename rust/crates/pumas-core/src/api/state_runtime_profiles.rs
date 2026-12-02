@@ -291,6 +291,16 @@ async fn prepare_runtime_profile_launch_spec(
                 crate::runtime_profiles::TORCH_MODEL_ROOTS_ENV.to_string(),
                 crate::runtime_profiles::torch_model_roots(&primary.model_library).await?,
             );
+            // Generation outputs go only to the artifact store's staging root.
+            let staging = crate::runtime_profiles::generated_artifacts_dir(
+                &super::state::launcher_root_from_primary(primary).join("launcher-data"),
+            )
+            .join(crate::runtime_profiles::GENERATED_ARTIFACTS_STAGING_DIR_NAME);
+            tokio::fs::create_dir_all(&staging).await?;
+            launch_spec.env_vars.insert(
+                crate::runtime_profiles::TORCH_OUTPUT_ROOT_ENV.to_string(),
+                staging.to_string_lossy().into_owned(),
+            );
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::OllamaServe | RuntimeProfileBinaryLaunchKind::OnnxHost,

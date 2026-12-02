@@ -249,3 +249,126 @@ fn generation_refuses_mismatched_options_and_extra_media() {
     ]});
     assert_eq!(refuse(value), ErrorCode::InvalidRequest);
 }
+
+#[test]
+fn a_declared_but_unusable_video_part_is_refused_with_its_reason() {
+    let chat = descriptor(
+        Capability::ChatGeneration,
+        &[Modality::Text, Modality::Image],
+    );
+    let unavailable = [UnavailableModality {
+        modality: Modality::Video,
+        reason: "video input needs ffprobe on the PATH of the runtime".into(),
+    }];
+    let rejection = request(video_messages("mp4", MP4_HEAD), "text")
+        .resolve_with(&[chat], &unavailable)
+        .unwrap_err();
+    assert_eq!(rejection.code, ErrorCode::CapabilityUnavailable);
+    assert!(
+        rejection.message.contains("needs ffprobe"),
+        "{}",
+        rejection.message
+    );
+}
+
+#[test]
+fn video_sampling_options_are_optional_bounded_and_finite() {
+    let base = json!({
+        "contract_version": 1, "request_id": "video-1", "model": "ltx",
+        "capability": "video_generation",
+        "input": {"kind":"text","text":"a kingfisher"}, "output": "video_artifact",
+        "options": {"kind":"video_generation","width":768,"height":512,"frames":121},
+    });
+    let check = |options: Value| {
+        let mut value = base.clone();
+        value["options"] = options;
+        let request: OperationRequest = serde_json::from_value(value).unwrap();
+        super::projection::validate_generation_request(&request).map(|()| request.options)
+    };
+    // Omitted, both stay unset so the pipeline's own call defaults apply.
+    let omitted = check(base["options"].clone()).unwrap();
+    assert!(matches!(
+        omitted,
+        OperationOptions::VideoGeneration {
+            steps: None,
+            guidance: None,
+            ..
+        }
+    ));
+    let options = check(json!({"kind":"video_generation","width":768,"height":512,
+        "frames":121,"steps":8,"guidance":3.5}))
+    .unwrap();
+    assert!(matches!(
+        options,
+        OperationOptions::VideoGeneration {
+            steps: Some(8),
+            guidance: Some(guidance),
+            ..
+        } if guidance == 3.5
+    ));
+    // Serialization round-trips the additive fields.
+    let value = serde_json::to_value(&options).unwrap();
+    assert_eq!(
+        (&value["steps"], &value["guidance"]),
+        (&json!(8), &json!(3.5))
+    );
+    for (field, bad) in [("steps", json!(0)), ("guidance", json!(-0.5))] {
+        let mut options = base["options"].clone();
+        options[field] = bad;
+        let rejection = check(options).unwrap_err();
+        assert_eq!(rejection.code, ErrorCode::InvalidRequest);
+        assert!(rejection.message.contains(field), "{}", rejection.message);
+    }
+    // JSON cannot carry NaN or infinity; a request built in process can.
+    for guidance in [f64::NAN, f64::INFINITY] {
+        let mut request: OperationRequest = serde_json::from_value(base.clone()).unwrap();
+        if let OperationOptions::VideoGeneration { guidance: slot, .. } = &mut request.options {
+            *slot = Some(guidance);
+        }
+        assert!(super::projection::validate_generation_request(&request).is_err());
+    }
+    // Wrong types and unknown fields are refused by the closed DTO.
+    for options in [
+        json!({"kind":"video_generation","width":768,"height":512,"frames":121,"steps":-1}),
+        json!({"kind":"video_generation","width":768,"height":512,"frames":121,"steps":2.5}),
+        json!({"kind":"video_generation","width":768,"height":512,"frames":121,"guidance":"3"}),
+        json!({"kind":"video_generation","width":768,"height":512,"frames":121,"cfg":3}),
+    ] {
+        let mut value = base.clone();
+        value["options"] = options;
+        assert!(serde_json::from_value::<OperationRequest>(value).is_err());
+    }
+}
+
+#[test]
+fn video_bounds_advertise_steps_and_guidance_without_model_limits() {
+    let facts = pumas_app_manager::torch_client::VideoGenerationFacts {
+        dimension_multiple: 32,
+        frame_multiple: 8,
+        accepts_image: true,
+        default_fps: Some(24),
+        default_frames: None,
+        default_width: Some(768),
+        default_height: Some(512),
+        memory_policy: "model_cpu_offload".into(),
+    };
+    let bounds = serde_json::to_value(super::video_generation_bounds(Some(&facts))).unwrap();
+    let bound = |name: &str| {
+        bounds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|bound| bound["option"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} bound"))
+    };
+    assert_eq!(
+        bound("steps"),
+        json!({"option":"steps","minimum":1.0,"maximum":f64::from(u32::MAX)})
+    );
+    assert_eq!(
+        bound("guidance"),
+        json!({"option":"guidance","minimum":0.0,"maximum":f64::from(u32::MAX)})
+    );
+    assert!(super::video_generation_bounds(None).is_empty());
+}

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `get_runtime_providers` reports each engine's artifact formats, serving
+  tasks, which modes start on the first request, and which serve-request
+  fields each mode accepts per load. New `get_model_run_options` answers,
+  for one library model, which engines can run it (with the refusal reason
+  for the rest) and how much GPU and system memory each placement would add
+  against the memory free now. The estimate covers the weights only and
+  says so.
 - Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
   Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
   its files, and downloads and publishes it into the library (RPC
@@ -31,13 +38,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   whose runtime declares video input. Pumas checks the clip's container
   signature and leaves decoding and frame sampling to the runtime. A video
   part sent to a model without video input is refused, naming what the model
-  accepts. Discovery also lists the new `video_generation` and
+  accepts. llama.cpp serves video for GGUF vision models such as Qwen3-VL,
+  using the host's FFmpeg; when `ffmpeg` or `ffprobe` is missing, video is
+  reported unavailable with that reason. Discovery also lists the new `video_generation` and
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+- Video generation through Torch for diffusers video pipeline packages, for
+  example LTX-2.3 in SDNQ int4 on a 24 GB GPU: `video_generation` takes a
+  prompt, and a conditioning image when the installed diffusers has an
+  image-to-video pipeline for the package. It reports the pipeline's size and
+  frame rules as bounds, accepts optional `steps` and `guidance`, can stream
+  per-step progress, and returns the clip as a generated artifact. Packages
+  that declare their quantization (SDNQ, bitsandbytes, torchao and others)
+  load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
+  is encoded with the host's FFmpeg. Generated artifacts are listed,
+  downloaded and deleted through `/v1/artifacts`, and are evicted by age and
+  total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
+  `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
+  volume and 30 days), with each eviction reported.
+
+### Changed
+
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
 
 ### Fixed
 
+- When a Torch runtime cannot serve a text embedder or reranker because
+  Transformers does not import, the reason now says to install that Torch
+  version again or select another one. It used to ask for "an adapter that
+  includes Transformers", but Torch installs no longer have adapters. A
+  runtime refused for another reason, such as a protocol mismatch, now
+  reports that reason instead.
+- A Torch embedder or reranker whose weights need a quantization package the
+  install lacks, such as the NVFP4 `compressed-tensors` packages, is now
+  refused with the method and format it declares. It used to fail with
+  "Torch runtime failed to load model; inspect its log".
+- An ONNX embedder whose output holds NaN or infinity now fails with that
+  reason, naming the input and suggesting the CPU or another precision. Such
+  output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
+  It used to surface as "The ONNX provider could not complete the request".
 - Large S3 files no longer fail when one download takes longer than about 30
   seconds per attempt; each ranged request now has its own budget.
 - A refused S3 selection, such as a missing bucket, no longer blocks the next

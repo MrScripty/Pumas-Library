@@ -362,6 +362,10 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     GetRuntimeProviders,
     #[cfg(feature = "inference-plugins")]
+    GetModelRunOptions {
+        model_id: String,
+    },
+    #[cfg(feature = "inference-plugins")]
     GetTorchRuntimeOptions,
     #[cfg(feature = "inference-plugins")]
     GetTorchReleaseOptions {
@@ -617,6 +621,8 @@ impl RpcCommand {
             #[cfg(feature = "inference-plugins")]
             Self::GetRuntimeProviders => "get_runtime_providers",
             #[cfg(feature = "inference-plugins")]
+            Self::GetModelRunOptions { .. } => "get_model_run_options",
+            #[cfg(feature = "inference-plugins")]
             Self::GetTorchRuntimeOptions => "get_torch_runtime_options",
             #[cfg(feature = "inference-plugins")]
             Self::GetTorchReleaseOptions { .. } => "get_torch_release_options",
@@ -782,6 +788,8 @@ pub(crate) enum RpcOutcome {
     #[cfg(feature = "inference-plugins")]
     RuntimeProviders(RuntimeProvidersOutcome),
     #[cfg(feature = "inference-plugins")]
+    ModelRunOptions(Box<ModelRunOptionsOutcome>),
+    #[cfg(feature = "inference-plugins")]
     TorchRuntimeOptions(TorchRuntimeOptionsOutcome),
     #[cfg(feature = "inference-plugins")]
     TorchReleaseOptions(TorchReleaseOptionsOutcome),
@@ -913,6 +921,8 @@ impl RpcOutcome {
             Self::InstallVersion(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::RuntimeProviders(value) => serde_json::to_value(value),
+            #[cfg(feature = "inference-plugins")]
+            Self::ModelRunOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::TorchRuntimeOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
@@ -7525,6 +7535,11 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }
         #[cfg(feature = "inference-plugins")]
         "get_runtime_providers" => empty().map(|()| RpcCommand::GetRuntimeProviders),
+        #[cfg(feature = "inference-plugins")]
+        "get_model_run_options" => parse_params::<ModelIdParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::GetModelRunOptions { model_id })
+        }),
         #[cfg(feature = "inference-plugins")]
         "get_torch_runtime_options" => empty().map(|()| RpcCommand::GetTorchRuntimeOptions),
         #[cfg(feature = "inference-plugins")]

@@ -43,8 +43,8 @@ describe('library deletion feedback', () => {
     let resolve!: (value: { success: boolean; error: string }) => void;
     deleteModel.mockReturnValueOnce(new Promise((finish) => { resolve = finish; }));
     render(<LibraryFixture />);
-    const selectedRow = screen.getByText('8.11 GB').closest('.group') as HTMLElement;
-    const otherRow = screen.getByText('7.69 GB').closest('.group') as HTMLElement;
+    const selectedRow = screen.getByText('8.1 GB').closest('.row') as HTMLElement;
+    const otherRow = screen.getByText('7.7 GB').closest('.row') as HTMLElement;
     fireEvent.pointerDown(within(selectedRow).getByRole('button', { name: 'Hold to delete' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(within(selectedRow).getByRole('button', { name: 'Deleting...' })).toBeDisabled();
@@ -62,14 +62,14 @@ describe('library deletion feedback', () => {
         deleteModel.mockResolvedValueOnce({ success: false, error: conflict });
       }
       render(<LibraryFixture />);
-      const size = screen.getByText('8.11 GB');
-      const row = size.closest('.group');
+      const size = screen.getByText('8.1 GB');
+      const row = size.closest('.row');
       expect(row).not.toBeNull();
       fireEvent.pointerDown(within(row as HTMLElement).getByRole('button', { name: 'Hold to delete' }));
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(deleteModel).toHaveBeenCalledExactlyOnceWith(selectedId);
       expect(within(row as HTMLElement).getByRole('alert')).toHaveTextContent(conflict);
-      expect(screen.getByText('7.69 GB')).toBeVisible();
+      expect(screen.getByText('7.7 GB')).toBeVisible();
       expect(screen.getAllByRole('alert')).toHaveLength(1);
       expect(within(row as HTMLElement).getByRole('button', { name: 'Hold to delete' })).toBeEnabled();
       deleteModel.mockResolvedValueOnce({ success: true });

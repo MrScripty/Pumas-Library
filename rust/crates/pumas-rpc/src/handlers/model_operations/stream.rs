@@ -223,7 +223,8 @@ impl Projection {
                 self.terminal = true;
                 return Ok(Some(StreamEvent::Completed {
                     request_id: self.request_id.clone(),
-                    finish_reason: self.finish.ok_or(ErrorCode::InvalidProviderResult)?,
+                    finish_reason: Some(self.finish.ok_or(ErrorCode::InvalidProviderResult)?),
+                    result: None,
                 }));
             }
             match self
@@ -249,7 +250,7 @@ impl Projection {
         }
     }
 }
-fn encode(event: &StreamEvent) -> Bytes {
+pub(super) fn encode(event: &StreamEvent) -> Bytes {
     Bytes::from(format!(
         "event: {}\ndata: {}\n\n",
         event.name(),

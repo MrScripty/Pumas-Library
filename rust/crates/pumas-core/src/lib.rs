@@ -99,7 +99,7 @@ pub use providers::{
     ProviderGatewayAliasPolicy, ProviderInProcessRuntimeTarget, ProviderLaunchKind,
     ProviderManagedLaunchStrategy, ProviderManagedLaunchTarget, ProviderModelIdPolicy,
     ProviderRegistry, ProviderServingAdapterKind, ProviderServingPlacementPolicy,
-    ProviderUnloadBehavior, ServingTask,
+    ProviderUnloadBehavior, ServingRequestControl, ServingTask,
 };
 pub use runtime_profiles::{
     OllamaRuntimeProviderAdapter, OnnxRuntimeProviderAdapter, RuntimeProviderAdapter,

@@ -466,7 +466,15 @@ pub(crate) async fn torch_model_roots(library: &ModelLibrary) -> Result<String> 
 /// A root the platform cannot place in a path list (it contains the list
 /// separator) or that is not Unicode is skipped with a warning; Torch then
 /// refuses models under it with a reason instead of the launch failing.
-fn join_model_roots(mut roots: Vec<PathBuf>) -> Result<String> {
+///
+/// Roots are passed in their ordinary form: Python compares the model path it
+/// resolves (`C:\...`) with each root by components, so a canonical Windows
+/// root (`\\?\C:\...`) would refuse every library model.
+fn join_model_roots(roots: Vec<PathBuf>) -> Result<String> {
+    let mut roots = roots
+        .iter()
+        .map(|root| crate::platform::child_process_path(root))
+        .collect::<Vec<_>>();
     roots.sort();
     roots.dedup();
     let covered = |root: &PathBuf, all: &[PathBuf]| {
@@ -717,6 +725,14 @@ else:\n    raise SystemExit('outside path was accepted')\n";
             std::env::split_paths(&joined).collect::<Vec<_>>(),
             vec![PathBuf::from("/external/a"), PathBuf::from("/library")]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn joined_model_roots_reach_the_sidecar_in_their_ordinary_form() {
+        let joined =
+            join_model_roots(vec![PathBuf::from(r"\\?\C:\Pumas\shared-resources\models")]).unwrap();
+        assert_eq!(joined, r"C:\Pumas\shared-resources\models");
     }
 }
 

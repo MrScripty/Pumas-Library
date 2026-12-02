@@ -217,19 +217,19 @@ pub(super) async fn serve_trellis_model(
 async fn host_driver_refusal(version_dir: &Path) -> Option<String> {
     let version_dir = version_dir.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        use pumas_library::onnx_runtime::cuda_driver;
+        use pumas_library::platform::nvidia_driver;
         let required = trellis::installed_cuda_major(&version_dir)?;
-        let driver = match cuda_driver::probe_driver() {
-            cuda_driver::CudaDriverStatus::Missing => None,
-            cuda_driver::CudaDriverStatus::Supports(version) => Some(version),
+        let driver = match nvidia_driver::probe() {
+            nvidia_driver::NvidiaDriverStatus::Missing => None,
+            nvidia_driver::NvidiaDriverStatus::Supports(version) => Some(version),
             // The driver loaded but did not say; the runtime reports its own
             // failure if it cannot initialize.
-            cuda_driver::CudaDriverStatus::Unreported => return None,
+            nvidia_driver::NvidiaDriverStatus::Unreported => return None,
         };
         trellis::driver_refusal(
             Some(required),
             driver,
-            cuda_driver::NVIDIA_DRIVER_DOWNLOAD_URL,
+            nvidia_driver::NVIDIA_DRIVER_DOWNLOAD_URL,
         )
     })
     .await

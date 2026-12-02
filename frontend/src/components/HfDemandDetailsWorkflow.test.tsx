@@ -101,9 +101,8 @@ function trigger(index: number): HTMLElement {
   return button;
 }
 function mount() {
-  render(<ModelManager modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Search Hugging Face models' }));
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'demand-fixture' } });
+  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'demand-fixture' } });
 }
 function details(name: string, size: number | null = 4096) {
   return { success: true, details: { repoId: `acme/${name}`, downloadOptions: [{ quant: 'Q4_K_M', sizeBytes: size }], totalSizeBytes: size } };

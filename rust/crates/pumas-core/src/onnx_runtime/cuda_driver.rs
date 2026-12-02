@@ -1,109 +1,16 @@
-//! Names the missing piece when the CUDA execution provider cannot initialize,
-//! and reports the host driver's facts to other native runtimes (trellis.cpp).
+//! Names the missing piece when the CUDA execution provider cannot initialize.
 //!
 //! The NVIDIA driver belongs to the operating system, not to a Pumas runtime:
 //! Pumas only detects it here and points at the official download. It never
 //! installs, tracks or removes it. The CUDA runtime and cuDNN libraries are the
 //! ONNX Runtime build's own dependencies: Pumas installs them with each CUDA
 //! version, so when they fail to load the remedy is reinstalling that version.
-#![allow(unsafe_code)]
-
-/// The driver's user-mode library, which every CUDA program loads.
-#[cfg(windows)]
-const DRIVER_LIBRARY: &str = "nvcuda.dll";
-#[cfg(not(windows))]
-const DRIVER_LIBRARY: &str = "libcuda.so.1";
-
-/// NVIDIA's official driver download page.
-pub const NVIDIA_DRIVER_DOWNLOAD_URL: &str = "https://www.nvidia.com/en-us/drivers/";
-
-/// What the host system's NVIDIA driver offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CudaDriverStatus {
-    /// The driver library cannot be loaded: no NVIDIA driver is installed.
-    Missing,
-    /// The driver loaded but did not report the CUDA version it supports.
-    Unreported,
-    /// The newest CUDA version the driver supports, encoded as CUDA does
-    /// (`major * 1000 + minor * 10`, so 12.8 is 12080).
-    Supports(i32),
-}
-
-/// Ask the installed NVIDIA driver which CUDA version it supports.
-pub fn probe_driver() -> CudaDriverStatus {
-    // SAFETY: This loads the system's NVIDIA driver by its fixed name, the
-    // same library the CUDA execution provider loads; it is never a model or
-    // request-supplied path.
-    let Ok(library) = (unsafe { libloading::Library::new(DRIVER_LIBRARY) }) else {
-        return CudaDriverStatus::Missing;
-    };
-    // SAFETY: The CUDA driver API exports `CUresult cuDriverGetVersion(int*)`
-    // with the C ABI. The symbol borrows `library`, which outlives the call.
-    let Ok(get_version) =
-        (unsafe { library.get::<unsafe extern "C" fn(*mut i32) -> i32>(b"cuDriverGetVersion\0") })
-    else {
-        return CudaDriverStatus::Unreported;
-    };
-    let mut version = 0;
-    // SAFETY: cuDriverGetVersion may be called before cuInit and only writes
-    // one int through the valid pointer it is given.
-    let result = unsafe { get_version(&mut version) };
-    if result != 0 || version <= 0 {
-        CudaDriverStatus::Unreported
-    } else {
-        CudaDriverStatus::Supports(version)
-    }
-}
-
-/// The compute capability (`major`, `minor`) of every CUDA device the driver
-/// reports, or `None` when the driver cannot be loaded or initialized.
-pub fn probe_compute_capabilities() -> Option<Vec<(i32, i32)>> {
-    // `CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR` and `_MINOR` from the
-    // CUDA driver API's `CUdevice_attribute` enumeration (cuda.h).
-    const MAJOR: i32 = 75;
-    const MINOR: i32 = 76;
-    // SAFETY: As in `probe_driver`, this loads the system's NVIDIA driver by
-    // its fixed name.
-    let library = unsafe { libloading::Library::new(DRIVER_LIBRARY) }.ok()?;
-    type Init = unsafe extern "C" fn(u32) -> i32;
-    type Count = unsafe extern "C" fn(*mut i32) -> i32;
-    type Device = unsafe extern "C" fn(*mut i32, i32) -> i32;
-    type Attribute = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
-    // SAFETY: These are the CUDA driver API's C ABI entry points
-    // `cuInit(unsigned)`, `cuDeviceGetCount(int*)`, `cuDeviceGet(CUdevice*, int)`
-    // and `cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice)`; each
-    // symbol borrows `library`, which outlives every call below.
-    let (init, count, device, attribute) = unsafe {
-        (
-            library.get::<Init>(b"cuInit\0").ok()?,
-            library.get::<Count>(b"cuDeviceGetCount\0").ok()?,
-            library.get::<Device>(b"cuDeviceGet\0").ok()?,
-            library.get::<Attribute>(b"cuDeviceGetAttribute\0").ok()?,
-        )
-    };
-    // SAFETY: Each call writes only through the valid pointers it is given.
-    unsafe {
-        if init(0) != 0 {
-            return None;
-        }
-        let mut devices = 0;
-        if count(&mut devices) != 0 {
-            return None;
-        }
-        let mut capabilities = Vec::new();
-        for ordinal in 0..devices {
-            let (mut handle, mut major, mut minor) = (0, 0, 0);
-            if device(&mut handle, ordinal) != 0
-                || attribute(&mut major, MAJOR, handle) != 0
-                || attribute(&mut minor, MINOR, handle) != 0
-            {
-                return None;
-            }
-            capabilities.push((major, minor));
-        }
-        Some(capabilities)
-    }
-}
+// The driver probe is shared with the Torch manager; see
+// `crate::platform::nvidia_driver`.
+pub(super) use crate::platform::nvidia_driver::{
+    probe as probe_driver, NvidiaDriverStatus as CudaDriverStatus, DRIVER_LIBRARY,
+    NVIDIA_DRIVER_DOWNLOAD_URL,
+};
 
 /// Where the CUDA runtime and cuDNN libraries of the loaded build come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,8 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Transformers implements, such as Whisper, instead of Cohere ASR only. Which
   task a Torch audio model loads for comes from its recorded task, or from its
   architecture when none is recorded.
-- OpenAI-compatible `POST /v1/audio/transcriptions` (WAV upload) and
-  `POST /v1/audio/speech` (WAV answer), and the JSON-RPC methods
+- Audio in any format the host's FFmpeg reads: every audio input, part or
+  clip may be a file (`encoding: "file"`), such as MP3, Ogg Vorbis or Opus,
+  FLAC or WAV, which Pumas decodes to PCM before any runtime sees it.
+  `/v1/audio/speech` answers `wav` or `pcm` without FFmpeg and `mp3`, `opus`,
+  `flac` or `aac` with it. Without FFmpeg, WAV still works and other formats
+  are refused with a reason naming FFmpeg.
+- Speech voices come from the runtime or the model's own files: llama.cpp's
+  voice list, or a package's `voice_aliases`, `voices` list or file, speaker
+  map or `voices/` directory. Torch multi-speaker models take the speakers
+  they declare. KittenTTS voices are read from the package rather than a list
+  in Pumas; a package that declares none offers only its default voice.
+- OpenAI-compatible `POST /v1/audio/transcriptions` and
+  `POST /v1/audio/speech`, and the JSON-RPC methods
   `run_model_operation`, `get_served_models` and `get_model_capabilities` for
   the desktop. Models that cannot transcribe or speak say why on their
   capability descriptors.
@@ -110,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
+  is now refused with `capability_unavailable` and the reason, instead of
+  `unsupported_modality`.
 - The 0.8.0 explicit S3 imports (`import_s3_model`,
   `import_s3_conditional_model`, `import_s3_conditional_bundle`) and the
   `import_acquired_*` library calls now classify and record a package through
@@ -123,7 +137,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   whose header cannot be read, and a pickle without acknowledgment are still
   refused, each with its reason. A diffusers bundle without a task tag
   records `text-to-image`, as a Hugging Face download does.
-
 - New calm desktop GUI. The window has a title bar with search and the
   Pumas API address, a rail of places and engines (the ring shows whether
   an engine is installed, stopped or running, and its memory share), one
@@ -191,6 +204,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `get_source_lookup_status` shows the progress, and
   `reidentify_imported_models` can retry a model or confirm one of several
   identical repositories (`claims`).
+- Torch transcription no longer needs a model-specific loader, so a Cohere
+  ASR model in a runtime that lacks librosa is refused at load with that
+  reason (reinstall the runtime to add the audio packages) instead of failing
+  without one.
 - When a Torch runtime cannot serve a text embedder or reranker because
   Transformers does not import, the reason now says to install that Torch
   version again or select another one. It used to ask for "an adapter that
@@ -309,16 +326,6 @@ written; they are listed here for the first time.
 
 ### Changed
 
-- A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
-  is now refused with `capability_unavailable` and the reason, instead of
-  `unsupported_modality`.
-
-### Fixed
-
-- Torch transcription no longer needs a model-specific loader, so a Cohere
-  ASR model in a runtime that lacks librosa is refused at load with that
-  reason (reinstall the runtime to add the audio packages) instead of failing
-  without one.
 - Release assets are named with one scheme again, the `PumasLibrary_` scheme
   of v0.7.0:
   `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind

@@ -156,8 +156,8 @@ class ArchitectureTests(unittest.TestCase):
         (self.root / "config.json").write_text("{}")
         with self.assertRaisesRegex(ModelLoadRefusal, "model_type"):
             load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
-        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "CPU or CUDA"):
-            load_speech_model(self.root, "mps", SPEECH_RECOGNITION)
+        with self.assertRaisesRegex(SpeechRuntimeUnsupported, "CPU, CUDA or MPS"):
+            load_speech_model(self.root, "xpu", SPEECH_RECOGNITION)
 
     def test_recognizers_load_from_local_files_without_repository_code(self):
         self.config("whisper")
@@ -385,7 +385,7 @@ class SynthesisTests(unittest.TestCase):
 
     def test_returns_float_pcm_at_the_model_sample_rate(self):
         loaded = self.synthesizer(np.array([[0.5, -2.0, 0.25]], dtype=np.float32), rate=22050)
-        result = synthesize(loaded, "hello", threading.Event())
+        result = synthesize(loaded, "hello", None, threading.Event())
         self.assertEqual(
             {
                 key: result[key]
@@ -397,16 +397,34 @@ class SynthesisTests(unittest.TestCase):
         self.assertEqual(self.decode(result).tolist(), [0.5, -1.0, 0.25])
         loaded.model.assert_called_once_with("hello")
 
+    def test_a_declared_speaker_reaches_a_multi_speaker_forward_pass(self):
+        loaded = self.synthesizer(np.zeros(4, dtype=np.float32))
+
+        def forward(input_ids=None, speaker_id=None):
+            raise AssertionError("called through the pipeline")
+
+        loaded.model.model = types.SimpleNamespace(can_generate=lambda: False, forward=forward)
+        synthesize(loaded, "hi", 3, threading.Event())
+        loaded.model.assert_called_once_with("hi", forward_params={"speaker_id": 3})
+        # A model without speakers refuses one rather than ignoring it.
+        single = self.synthesizer(np.zeros(4, dtype=np.float32))
+        single.model.model = types.SimpleNamespace(
+            can_generate=lambda: False, forward=lambda input_ids=None: None
+        )
+        with self.assertRaisesRegex(ValueError, "takes no speaker id"):
+            synthesize(single, "hi", 3, threading.Event())
+        single.model.assert_not_called()
+
     def test_stereo_is_interleaved_by_frame(self):
         audio = np.array([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32)
-        result = synthesize(self.synthesizer(audio), "hi", threading.Event())
+        result = synthesize(self.synthesizer(audio), "hi", None, threading.Event())
         self.assertEqual(result["channels"], 2)
         self.assertEqual(result["sample_count"], 2)
         np.testing.assert_allclose(self.decode(result), [0.1, 0.3, 0.2, 0.4], rtol=1e-6)
 
     def test_generative_models_receive_a_cancellation_criterion(self):
         loaded = self.synthesizer(np.zeros(4, dtype=np.float32), generates=True)
-        synthesize(loaded, "hi", threading.Event())
+        synthesize(loaded, "hi", None, threading.Event())
         options = loaded.model.call_args.kwargs["generate_kwargs"]
         self.assertEqual(len(options["stopping_criteria"]), 1)
 
@@ -418,15 +436,15 @@ class SynthesisTests(unittest.TestCase):
         )
         for loaded, reason in cases:
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
-                synthesize(loaded, "hi", threading.Event())
+                synthesize(loaded, "hi", None, threading.Event())
         with self.assertRaisesRegex(ValueError, "blank"):
-            synthesize(self.synthesizer(np.zeros(4)), "  ", threading.Event())
+            synthesize(self.synthesizer(np.zeros(4)), "  ", None, threading.Event())
         with self.assertRaisesRegex(ValueError, "does not generate speech"):
-            synthesize(recognizer(Mock(), Mock()), "hi", threading.Event())
+            synthesize(recognizer(Mock(), Mock()), "hi", None, threading.Event())
         cancel = threading.Event()
         cancel.set()
         with self.assertRaises(SpeechCancelled):
-            synthesize(self.synthesizer(np.zeros(4)), "hi", cancel)
+            synthesize(self.synthesizer(np.zeros(4)), "hi", None, cancel)
 
 
 if __name__ == "__main__":

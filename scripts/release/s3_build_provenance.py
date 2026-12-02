@@ -19,7 +19,8 @@ import release_attribution
 
 TARGET = "x86_64-unknown-linux-gnu"
 RPC_FEATURES = ["default", "inference-plugins", "s3"]
-# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe);
+# `voice-archives` with the inference plugins (speech packages' `.npz` voices).
 CORE_FEATURES = [
     "gpu-monitor",
     "hf-client",
@@ -27,6 +28,7 @@ CORE_FEATURES = [
     "onnx-runtime",
     "process-manager",
     "s3",
+    "voice-archives",
 ]
 # The S3 collection generated for this build (never committed).
 ATTRIBUTION = release_attribution.relative_directory("s3").as_posix()

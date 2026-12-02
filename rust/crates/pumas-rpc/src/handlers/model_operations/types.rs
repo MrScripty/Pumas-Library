@@ -96,8 +96,11 @@ pub enum OperationInput {
     },
     Audio {
         encoding: AudioEncoding,
+        #[serde(default)]
         sample_rate_hz: u32,
+        #[serde(default)]
         channels: u16,
+        #[serde(default)]
         sample_count: u64,
         data_base64: String,
     },
@@ -191,8 +194,11 @@ pub enum ContentPart {
     /// The audio primitive: raw PCM with its declared format.
     Audio {
         encoding: AudioEncoding,
+        #[serde(default)]
         sample_rate_hz: u32,
+        #[serde(default)]
         channels: u16,
+        #[serde(default)]
         sample_count: u64,
         data_base64: String,
     },
@@ -265,8 +271,11 @@ pub struct UnavailableModality {
 #[serde(deny_unknown_fields)]
 pub struct AudioClip {
     pub encoding: AudioEncoding,
+    #[serde(default)]
     pub sample_rate_hz: u32,
+    #[serde(default)]
     pub channels: u16,
+    #[serde(default)]
     pub sample_count: u64,
     pub data_base64: String,
 }
@@ -276,6 +285,11 @@ pub struct AudioClip {
 pub enum AudioEncoding {
     PcmS16le,
     PcmF32le,
+    /// Input only: `data_base64` holds an audio file in any format the host's
+    /// FFmpeg decodes (WAV needs none); `sample_rate_hz`, `channels` and
+    /// `sample_count` are omitted. Pumas decodes it to `pcm_s16le` before
+    /// validation, so no runtime receives a file.
+    File,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -891,6 +905,9 @@ pub enum InputFormat {
     Rerank,
     /// Messages whose parts include audio or video.
     MessagesMultimodal,
+    /// An audio file (`encoding: "file"`) Pumas decodes with the host's
+    /// FFmpeg; WAV needs none.
+    AudioFile,
     /// One prompt of text and media parts.
     Prompt,
 }

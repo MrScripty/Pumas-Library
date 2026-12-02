@@ -367,19 +367,6 @@ pub async fn handle_openai_proxy(
     disconnect: Option<Extension<RequestDisconnect>>,
     body_bytes: Bytes,
 ) -> Response {
-    dispatch_openai(state, path, disconnect, body_bytes, None, None).await
-}
-
-/// The typed operation lane shares routing, adapters and transport custody.
-/// Its marker records possible provider execution, never idempotency.
-pub(super) async fn dispatch_openai(
-    state: Arc<AppState>,
-    path: axum::extract::OriginalUri,
-    disconnect: Option<Extension<RequestDisconnect>>,
-    body_bytes: Bytes,
-    profile: Option<&str>,
-    admission: Option<&OperationAdmission<'_>>,
-) -> Response {
     let request_path = path.path();
     let Some(policy) = openai_gateway_policy_for_path(request_path) else {
         return openai_error_response(
@@ -387,7 +374,6 @@ pub(super) async fn dispatch_openai(
             format!("unsupported OpenAI-compatible endpoint: {request_path}"),
         );
     };
-
     if body_bytes.len() > policy.max_request_body_bytes {
         return openai_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -397,15 +383,37 @@ pub(super) async fn dispatch_openai(
             ),
         );
     }
-
-    let mut body: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(body) => body,
-        Err(error) => {
+    // The body is decoded once, at this HTTP boundary, by the JSON extractor
+    // axum's routes use; the lane below receives the decoded value. The
+    // provider's own contract validates the OpenAI fields it proxies.
+    let body = match Json::<Value>::from_bytes(&body_bytes) {
+        Ok(Json(body)) => body,
+        Err(rejection) => {
             return openai_error_response(
                 StatusCode::BAD_REQUEST,
-                format!("request body must be valid JSON: {error}"),
+                format!("request body must be valid JSON: {}", rejection.body_text()),
             );
         }
+    };
+    dispatch_openai(state, path, disconnect, body, None, None).await
+}
+
+/// The typed operation lane shares routing, adapters and transport custody.
+/// Its marker records possible provider execution, never idempotency.
+pub(super) async fn dispatch_openai(
+    state: Arc<AppState>,
+    path: axum::extract::OriginalUri,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    mut body: Value,
+    profile: Option<&str>,
+    admission: Option<&OperationAdmission<'_>>,
+) -> Response {
+    let request_path = path.path();
+    let Some(policy) = openai_gateway_policy_for_path(request_path) else {
+        return openai_error_response(
+            StatusCode::NOT_FOUND,
+            format!("unsupported OpenAI-compatible endpoint: {request_path}"),
+        );
     };
 
     if policy.endpoint == OpenAiGatewayEndpoint::ImagesGenerations {

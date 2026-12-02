@@ -60,8 +60,9 @@ class SpeechModel:
 
 def _supported_device(device: Any) -> str:
     kind = getattr(device, "type", str(device).split(":", 1)[0])
-    if kind not in ("cpu", "cuda"):
-        raise SpeechRuntimeUnsupported("Speech models run on CPU or CUDA")
+    # Managed profiles load on CUDA, or on Metal (MPS) on Apple silicon.
+    if kind not in ("cpu", "cuda", "mps"):
+        raise SpeechRuntimeUnsupported("Speech models run on CPU, CUDA or MPS")
     return kind
 
 
@@ -348,7 +349,7 @@ def transcribe(
     return text, finish_reason
 
 
-def synthesize(loaded: SpeechModel, text: str, cancel: Event) -> dict:
+def synthesize(loaded: SpeechModel, text: str, speaker_id: int | None, cancel: Event) -> dict:
     """Speak ``text``; return the audio primitive as float PCM.
 
     The result is ``{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
@@ -367,9 +368,14 @@ def synthesize(loaded: SpeechModel, text: str, cancel: Event) -> dict:
 
     synthesizer = loaded.model
     device = getattr(synthesizer, "device", None)
+    options = {}
+    if speaker_id is not None:
+        # A multi-speaker model takes the speaker in its forward pass.
+        if type(speaker_id) is not int or not _accepts(synthesizer.model.forward, "speaker_id"):
+            raise ValueError("This model takes no speaker id")
+        options["forward_params"] = {"speaker_id": speaker_id}
     failure = None
     try:
-        options = {}
         if getattr(synthesizer.model, "can_generate", lambda: False)():
             from transformers import StoppingCriteria, StoppingCriteriaList
 

@@ -1378,13 +1378,13 @@ impl TorchClient {
         &self,
         model_id: &str,
         text: &str,
-        voice: Option<&str>,
+        speaker_id: Option<u32>,
     ) -> std::result::Result<TorchSpeech, TorchOperationError> {
         let url = format!("{}/api/audio/speech", self.base_url);
         debug!("Torch speech synthesis for model '{}' at {}", model_id, url);
         let mut body = serde_json::json!({"model_id": model_id, "text": text});
-        if let Some(voice) = voice {
-            body["voice"] = voice.into();
+        if let Some(speaker_id) = speaker_id {
+            body["speaker_id"] = speaker_id.into();
         }
         let response = self
             .image_client

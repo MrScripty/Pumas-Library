@@ -49,6 +49,9 @@ class SpeechRequest(BaseModel):
     model_id: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
     text: str = Field(min_length=1)
     voice: str | None = Field(default=None, min_length=1, max_length=VOICE_MAX_LENGTH)
+    # A speaker the package declares in a speaker-id map; Pumas resolves the
+    # caller's voice name to it.
+    speaker_id: int | None = Field(default=None, ge=0)
 
 
 def failure(status: int, code: str, message: str):
@@ -169,16 +172,18 @@ async def synthesize_speech(payload: SpeechRequest, request: Request):
     if not payload.text.strip():
         raise failure(400, "invalid_request", "text must not be blank")
     if payload.voice is not None:
-        # Transformers' text-to-audio models declare no named voices.
+        # Voices reach Torch as declared speaker ids, never as names.
         raise failure(
             400,
             "invalid_request",
-            "This Torch speech model declares no voices; omit voice",
+            "Torch selects voices by speaker_id; omit voice",
         )
 
     async def run(speech_model):
         from loaders.speech_loader import synthesize
 
-        return await owned_inference(request, synthesize, speech_model, payload.text)
+        return await owned_inference(
+            request, synthesize, speech_model, payload.text, payload.speaker_id
+        )
 
     return await _leased(request, payload.model_id, SPEECH_SYNTHESIS, run)

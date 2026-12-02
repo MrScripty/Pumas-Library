@@ -194,10 +194,45 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     assert_eq!(pcm.sample_rate_hz, 24_000);
     assert_eq!(pcm.data, [0x00, 0x40, 0x00, 0xC0]);
 
+    // Raw PCM carries its rate and channels as headers; no FFmpeg needed.
+    let speak = |format: &str| {
+        let state = state.clone();
+        let body = json!({"model":"speech","input":"hi","response_format":format});
+        async move {
+            super::super::openai_gateway_audio::handle_audio_speech(
+                State(state),
+                None,
+                Ok(Json(body.as_object().unwrap().clone())),
+            )
+            .await
+        }
+    };
+    let response = speak("pcm").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "audio/pcm");
+    assert_eq!(response.headers()["x-pumas-sample-rate"], "24000");
+    assert_eq!(response.headers()["x-pumas-channels"], "1");
+    let raw = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
+    assert_eq!(&raw[..], [0x00, 0x40, 0x00, 0xC0]);
+    if ffmpeg::available() {
+        // Encoded formats go through the host's FFmpeg and decode back.
+        for (format, content_type) in [
+            ("mp3", "audio/mpeg"),
+            ("opus", "audio/ogg"),
+            ("flac", "audio/flac"),
+        ] {
+            let response = speak(format).await;
+            assert_eq!(response.status(), StatusCode::OK, "{format}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
+            let file = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
+            assert!(ffmpeg::decode(&file).await.is_ok(), "{format}");
+        }
+    }
+
     for (body, reason) in [
         (
-            r#"{"model":"speech","input":"hi","response_format":"mp3"}"#,
-            "use wav",
+            r#"{"model":"speech","input":"hi","response_format":"wma"}"#,
+            "use wav, pcm, mp3, opus, flac or aac",
         ),
         (r#"{"model":"speech","input":"hi","speed":1.5}"#, "speed"),
         (
@@ -224,63 +259,172 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     }
 }
 
+async fn post_form(state: Arc<AppState>, form: Vec<u8>) -> Response {
+    use tower::ServiceExt;
+    axum::Router::new()
+        .route(
+            "/v1/audio/transcriptions",
+            axum::routing::post(super::super::openai_gateway_audio::handle_audio_transcriptions),
+        )
+        .with_state(state)
+        .oneshot(
+            axum::http::Request::post("/v1/audio/transcriptions")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                .body(axum::body::Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+fn form(fields: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut form = Vec::new();
+    for (name, value) in fields {
+        let disposition = if *name == "file" {
+            "name=\"file\"; filename=\"clip\"\r\nContent-Type: application/octet-stream".to_owned()
+        } else {
+            format!("name=\"{name}\"")
+        };
+        form.extend_from_slice(
+            format!("--b\r\nContent-Disposition: form-data; {disposition}\r\n\r\n").as_bytes(),
+        );
+        form.extend_from_slice(value);
+        form.extend_from_slice(b"\r\n");
+    }
+    form.extend_from_slice(b"--b--\r\n");
+    form
+}
+
 #[tokio::test]
-async fn openai_transcription_route_reads_a_wav_upload() {
-    let (endpoint, seen) = spawn_torch_audio_stub(vec![(
-        200,
-        r#"{"text":"guten tag","finish_reason":"stop"}"#,
-    )])
+async fn openai_transcription_route_reads_uploads_in_any_ffmpeg_format() {
+    let (endpoint, seen) = spawn_torch_audio_stub(vec![
+        (200, r#"{"text":"guten tag","finish_reason":"stop"}"#),
+        (200, r#"{"text":"from mp3","finish_reason":"stop"}"#),
+    ])
     .await;
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
-    let wav = audio::write_wav(&audio::Pcm {
-        encoding: AudioEncoding::PcmS16le,
+    let pcm = audio::Pcm {
+        encoding: audio::SampleFormat::S16le,
         sample_rate_hz: 16_000,
         channels: 1,
         data: vec![1, 0, 2, 0],
-    });
-    let mut form = b"--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nspeech\r\n--b\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nde\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
-    form.extend_from_slice(&wav);
-    form.extend_from_slice(b"\r\n--b--\r\n");
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        "multipart/form-data; boundary=b".parse().unwrap(),
-    );
-    let response = super::super::openai_gateway_audio::handle_audio_transcriptions(
-        State(state.clone()),
-        None,
-        headers.clone(),
-        Ok(Bytes::from(form.clone())),
+    };
+    let wav = audio::write_wav(&pcm);
+    let response = post_form(
+        state.clone(),
+        form(&[("model", b"speech"), ("language", b"de"), ("file", &wav)]),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await, json!({"text":"guten tag"}));
     let sent = seen.lock().unwrap()[0].clone();
     assert_eq!(sent["language"], "de");
+    // WAV is read without FFmpeg; the runtime receives PCM.
     assert_eq!(
         sent["audio"],
         json!({"encoding":"pcm_s16le","sample_rate_hz":16000,"channels":1,"sample_count":2,"data_base64":STANDARD.encode([1, 0, 2, 0])})
     );
 
-    // A compressed upload is refused with the supported format named.
-    let mp3 = form
-        .windows(4)
-        .position(|window| window == b"RIFF")
-        .unwrap();
-    let mut compressed = form.clone();
-    compressed[mp3..mp3 + 4].copy_from_slice(b"ID3\x04");
-    let response = super::super::openai_gateway_audio::handle_audio_transcriptions(
-        State(state),
-        None,
-        headers,
-        Ok(Bytes::from(compressed)),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert!(json_body(response).await["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("send a WAV file"));
+    // Closed form: unknown and repeated fields are refused before any runtime.
+    for (fields, reason) in [
+        (
+            form(&[("model", b"speech"), ("prompt", b"x"), ("file", &wav)]),
+            "not supported",
+        ),
+        (
+            form(&[("model", b"speech"), ("model", b"speech"), ("file", &wav)]),
+            "more than once",
+        ),
+        (form(&[("model", b"speech")]), "file field"),
+    ] {
+        let response = post_form(state.clone(), fields).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_body(response).await;
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(reason),
+            "{body}"
+        );
+    }
+
+    let garbage = form(&[("model", b"speech"), ("file", b"ID3\x04 not really audio")]);
+    if ffmpeg::available() {
+        // Any FFmpeg format: an MP3 of the same samples is decoded to PCM.
+        let tone = audio::Pcm {
+            data: (0..8_000_i16)
+                .flat_map(|n| (n % 200 * 40).to_le_bytes())
+                .collect(),
+            ..pcm
+        };
+        let mp3 = ffmpeg::encode(&tone, ffmpeg::SpeechContainer::Mp3)
+            .await
+            .unwrap();
+        let response =
+            post_form(state.clone(), form(&[("model", b"speech"), ("file", &mp3)])).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = seen.lock().unwrap()[1].clone();
+        assert_eq!(sent["audio"]["encoding"], "pcm_s16le");
+        assert_eq!(sent["audio"]["channels"], 1);
+        // Data FFmpeg cannot read is refused with its reason, not admitted.
+        let response = post_form(state.clone(), garbage).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["outcome"], "not_admitted");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("FFmpeg could not convert"));
+    } else {
+        let response = post_form(state.clone(), garbage).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = json_body(response).await;
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("install FFmpeg"));
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        if ffmpeg::available() { 2 } else { 1 }
+    );
+}
+
+#[tokio::test]
+async fn typed_audio_files_decode_to_pcm_before_admission() {
+    let (endpoint, seen) =
+        spawn_torch_audio_stub(vec![(200, r#"{"text":"hi","finish_reason":"stop"}"#)]).await;
+    let (_root, state) = torch_audio_state(&endpoint, "audio").await;
+    let wav = audio::write_wav(&audio::Pcm {
+        encoding: audio::SampleFormat::F32le,
+        sample_rate_hz: 22_050,
+        channels: 2,
+        data: [0.5_f32, -0.5, 0.25, -0.25]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect(),
+    });
+    let mut value = audio_request();
+    value["input"] = json!({"kind":"audio","encoding":"file","data_base64":STANDARD.encode(&wav)});
+    let body = json_body(operation(state.clone(), value.clone()).await).await;
+    assert_eq!(body["result"]["text"], "hi", "{body}");
+    assert_eq!(
+        seen.lock().unwrap()[0]["audio"],
+        json!({"encoding":"pcm_f32le","sample_rate_hz":22050,"channels":2,"sample_count":2,
+            "data_base64":STANDARD.encode([0.5_f32, -0.5, 0.25, -0.25].iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>())})
+    );
+
+    // A file field that is not base64, and more files than a request may
+    // carry, are refused before any decoding or runtime.
+    value["input"]["data_base64"] = json!("not base64!");
+    let response = operation(state.clone(), value).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let clip = json!({"encoding":"file","data_base64":STANDARD.encode(&wav)});
+    let decision = json!({"contract_version":1,"request_id":"files:1","model":"speech",
+        "input":{"kind":"decision","state":"s","questions":{"q":{"type":"noul","instructions":"q"}},
+            "audio":[clip, clip, clip, clip, clip]},
+        "output":"decisions"});
+    let response = operation(state, decision).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -294,13 +438,14 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     assert_eq!(rpc_operation("serve_model"), None);
     let result = rpc(
         state.clone(),
+        None,
         RpcOperation::Run,
         &json!({"request": speech_request("pcm_f32le")}),
     )
     .await;
     assert_eq!(result["request_id"], "speak:1");
     assert_eq!(result["result"]["kind"], "audio");
-    let refused = rpc(state.clone(), RpcOperation::Run, &json!({})).await;
+    let refused = rpc(state.clone(), None, RpcOperation::Run, &json!({})).await;
     assert_eq!(refused["error"]["code"], "invalid_request");
     // A JSON-RPC reply cannot carry streamed events, so streaming is refused
     // before any provider sees the request.
@@ -308,6 +453,7 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     streamed["stream"] = json!(true);
     let refused = rpc(
         state.clone(),
+        None,
         RpcOperation::Run,
         &json!({"request": streamed}),
     )
@@ -318,10 +464,11 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
         .as_str()
         .unwrap()
         .contains("not available over JSON-RPC"));
-    let served = rpc(state.clone(), RpcOperation::ServedModels, &json!({})).await;
+    let served = rpc(state.clone(), None, RpcOperation::ServedModels, &json!({})).await;
     assert_eq!(served["models"][0]["model"], "speech");
     let caps = rpc(
         state,
+        None,
         RpcOperation::Capabilities,
         &json!({"model":"speech"}),
     )
@@ -339,9 +486,9 @@ fn observation(
 ) -> runtime_modalities::Observation {
     runtime_modalities::Observation {
         declared: ModalitySet {
+            unavailable: vec![],
             input: input.to_vec(),
             output: output.to_vec(),
-            ..Default::default()
         },
         live: live.iter().copied().collect(),
         observed: true,

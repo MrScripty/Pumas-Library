@@ -326,6 +326,7 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         );
     }
     let mut live: BTreeSet<Modality> = live.into_iter().filter(|m| input.contains(m)).collect();
+    let speech_live = speech_live && output.contains(&Modality::Audio) && !decisions;
     // llama.cpp reports video for a model whose projector supports it, but
     // decodes clips by running ffmpeg and ffprobe; without them every clip
     // fails with a generic load error. Report the reason instead.
@@ -339,7 +340,6 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
             });
         }
     }
-    let speech_live = speech_live && output.contains(&Modality::Audio) && !decisions;
     Observation {
         declared: ModalitySet {
             unavailable,
@@ -362,44 +362,8 @@ fn missing_video_tools() -> Option<String> {
     missing_tools(std::env::var_os("PATH").as_deref(), &["ffmpeg", "ffprobe"])
 }
 
-/// A regular file the runtime can execute (on Unix, with an execute bit).
-fn executable(path: &std::path::Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
-}
-
 fn missing_tools(path: Option<&std::ffi::OsStr>, tools: &[&str]) -> Option<String> {
-    let directories: Vec<_> = path
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect();
-    let missing: Vec<&str> = tools
-        .iter()
-        .copied()
-        .filter(|tool| {
-            let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-            !directories
-                .iter()
-                .any(|directory| executable(&directory.join(&file)))
-        })
-        .collect();
-    (!missing.is_empty()).then(|| {
-        format!(
-            "video input needs {} on the PATH of the runtime; install FFmpeg on this host",
-            missing.join(" and ")
-        )
-    })
+    super::ffmpeg::missing_tools(path, tools, "video input")
 }
 
 /// The provider endpoint base, when it can carry appended API paths.

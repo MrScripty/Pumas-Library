@@ -161,7 +161,7 @@ class SpeechRouteTests(unittest.TestCase):
     def test_synthesizes_with_the_leased_model(self):
         audio = {"encoding": "pcm_f32le", "sample_rate_hz": 16000, "channels": 1}
 
-        def fake_synthesize(model, text, cancel):
+        def fake_synthesize(model, text, speaker_id, cancel):
             return {**audio, "model": model, "text": text}
 
         LEASED.clear()

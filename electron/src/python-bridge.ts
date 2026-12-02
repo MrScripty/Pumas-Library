@@ -76,6 +76,10 @@ export function rpcRequestTimeoutMs(method: string): number {
     || method === 'preview_torch_runtime'
     || method === 'find_torch_alternatives') return 900_000;
   if (method === 'trial_torch_runtime') return 90_000;
+  // A typed model operation runs as long as its generation or transcription
+  // does; the backend ends it when this socket closes, so the deadline only
+  // bounds an abandoned call.
+  if (method === 'run_model_operation') return 900_000;
   return 60_000;
 }
 

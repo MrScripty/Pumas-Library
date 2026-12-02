@@ -111,6 +111,11 @@
           "type": "string"
         },
         {
+          "const": "audio_file",
+          "description": "An audio file (`encoding: \"file\"`) Pumas decodes with the host's\nFFmpeg; WAV needs none.",
+          "type": "string"
+        },
+        {
           "const": "prompt",
           "description": "One prompt of text and media parts.",
           "type": "string"

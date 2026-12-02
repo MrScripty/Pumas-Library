@@ -65,6 +65,7 @@ mod task_signature;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod types;
+pub mod voices;
 mod watcher;
 
 pub(crate) use artifact_identity::versioned_architecture_family_from_text;

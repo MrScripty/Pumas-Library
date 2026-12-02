@@ -177,9 +177,12 @@ below; `invalid_request` carries a reason naming the field.
 ## Private speech endpoint
 
 `POST /api/audio/speech` accepts `{"model_id": "...", "text": "...",
-"voice": null}`. The slot must be a `speech-synthesis` slot. Transformers'
-text-to-audio models declare no named voices, so a `voice` is refused with
-`invalid_request`. The result is the audio primitive as float PCM at the
+"speaker_id": null}`. The slot must be a `speech-synthesis` slot.
+`speaker_id` is a speaker the package declares in a speaker map; Pumas
+resolves the caller's voice name to it, and the sidecar passes it to a model
+whose forward pass takes `speaker_id` (a model without one refuses it with
+`invalid_request`). A `voice` name is refused: voices reach Torch only as
+declared speaker ids. The result is the audio primitive as float PCM at the
 model's own rate: `{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
 "sample_count", "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB
 of samples so the typed response fits its 32 MiB bound.

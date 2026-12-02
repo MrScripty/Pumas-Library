@@ -156,6 +156,21 @@ written; they are listed here for the first time.
   "invalid selection" error.
 - The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
   `mps_tensor` capability, with a reason when it is unavailable.
+- Automatic Torch installs on Windows now use an NVIDIA GPU, as on Linux.
+  They try the CUDA builds the installed driver supports, newest first, then
+  the CPU build. When the driver is missing or too old, only the CPU build is
+  tried, and the selection says why and links NVIDIA's driver download. The
+  `preview_torch_runtime` result for `build: "auto"` lists the builds it will
+  try (`preview.automatic`).
+- Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
+  compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
+  A Torch runtime installed before this change still refuses such a model,
+  and the reason now says to install that Torch version again to add it.
+- When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
+  is left out, with its reason, and Torch image support keeps everything
+  else. Before, a missing image package left out all image support. The
+  runtime probe reports each of these packages separately (`sdnq_backend`,
+  `video_io`).
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never

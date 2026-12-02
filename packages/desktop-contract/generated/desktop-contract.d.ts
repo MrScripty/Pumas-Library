@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 5b45f4a865f69c6a4ca06798b2719ffb7b5cf60a5a6a1629bb8e7f8bc3618d25. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 8a28edee717b40f1aa334d587e6ca2b0e47c1baf973f2788530a7e364e18c7cf. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -258,12 +258,13 @@ export type TorchReleaseDriverStatus = { "amd": TorchDriverAvailability; "nvidia
 export type TorchReleaseOptionsOutcome = { "checkedChannels": ReadonlyArray<string>; "combinations": ReadonlyArray<TorchReleaseCombination>; "completeScan": boolean; "detectedGpuVendors": ReadonlyArray<TorchGpuVendor>; "driverStatus": TorchReleaseDriverStatus; "issues": ReadonlyArray<string>; "recommendationNote": string | null; "recommended": (TorchReleaseRecommendation) | (null); "status": TorchReleaseOptionsStatus; "tag": string };
 export type TorchReleaseOptionsStatus = "matches" | "none" | "inconclusive";
 export type TorchReleaseRecommendation = { "build": string; "python": string };
+export type TorchRuntimeAutomaticBuilds = { "candidates": ReadonlyArray<string>; "cpuOnlyReason": string | null; "downloadUrl": string | null; "driverCuda": string | null; "driverState": (TorchRuntimeHostDriverState) | (null) };
 export type TorchRuntimeCapability = { "name": string; "reason": string | null; "status": TorchRuntimeCapabilityStatus };
 export type TorchRuntimeCapabilityStatus = "available" | "unavailable" | "unknown";
 export type TorchRuntimeHostDriver = { "build": string; "downloadUrl": string; "driverCuda": string | null; "requiredCuda": string; "state": TorchRuntimeHostDriverState; "vendor": TorchGpuVendor };
 export type TorchRuntimeHostDriverState = "missing" | "unreported" | "too_old";
 export type TorchRuntimeOptionsOutcome = { "adapterRequirements": ReadonlyArray<TorchAdapterRequirement>; "adapters": ReadonlyArray<string>; "builds": ReadonlyArray<string>; "defaultAdapter": string; "defaultBuild": string; "extras": ReadonlyArray<string>; "installed": ReadonlyArray<TorchInstalledRuntime>; "modalities": ReadonlyArray<string>; "pythons": ReadonlyArray<TorchPythonChoice>; "verified": ReadonlyArray<TorchVerifiedRuntime> };
-export type TorchRuntimePreview = { "adapter": string; "artifacts": ReadonlyArray<TorchRuntimePreviewArtifact>; "build": string; "expiresInSeconds": number; "extras": ReadonlyArray<string>; "previewId": string; "python": string; "qualification": TorchRuntimePreviewQualification; "tag": string };
+export type TorchRuntimePreview = { "adapter": string; "artifacts": ReadonlyArray<TorchRuntimePreviewArtifact>; "automatic"?: (TorchRuntimeAutomaticBuilds) | (null); "build": string; "expiresInSeconds": number; "extras": ReadonlyArray<string>; "previewId": string; "python": string; "qualification": TorchRuntimePreviewQualification; "tag": string };
 export type TorchRuntimePreviewArtifact = { "name": string; "sha256": string; "url": string; "version": string };
 export type TorchRuntimePreviewOutcome = ({ "preview": TorchRuntimePreview; "status": "ready" }) | ({ "hostDriver"?: (TorchRuntimeHostDriver) | (null); "message": string; "reason": TorchRuntimePreviewRejectionReason; "status": "rejected" });
 export type TorchRuntimePreviewQualification = "qualified" | "unverified";
@@ -420,6 +421,7 @@ export declare function decodeTorchReleaseDriverStatus(input: unknown): DecodeOu
 export declare function decodeTorchReleaseOptionsOutcome(input: unknown): DecodeOutcome<TorchReleaseOptionsOutcome>;
 export declare function decodeTorchReleaseOptionsStatus(input: unknown): DecodeOutcome<TorchReleaseOptionsStatus>;
 export declare function decodeTorchReleaseRecommendation(input: unknown): DecodeOutcome<TorchReleaseRecommendation>;
+export declare function decodeTorchRuntimeAutomaticBuilds(input: unknown): DecodeOutcome<TorchRuntimeAutomaticBuilds>;
 export declare function decodeTorchRuntimeHostDriver(input: unknown): DecodeOutcome<TorchRuntimeHostDriver>;
 export declare function decodeTorchRuntimeHostDriverState(input: unknown): DecodeOutcome<TorchRuntimeHostDriverState>;
 export declare function decodeTorchRuntimeOptionsOutcome(input: unknown): DecodeOutcome<TorchRuntimeOptionsOutcome>;

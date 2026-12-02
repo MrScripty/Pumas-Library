@@ -50,10 +50,20 @@ class QuantizationCheckTests(unittest.TestCase):
             loader.check_quantization(self.package, self.from_dict_raising(missing))
         reason = str(refused.exception)
         self.assertIn("'compressed-tensors' (nvfp4-pack-quantized)", reason)
-        self.assertIn("does not include the package", reason)
+        # compressed-tensors is carried by every install now: only an older
+        # runtime lacks it, and reinstalling adds it.
+        self.assertIn("install this Torch version again", reason)
         # The library's own text, which can carry paths, stays out of the reason.
         self.assertNotIn("/some/resolved/path", reason)
         self.assertEqual(self.seen, [NVFP4])
+
+    def test_a_backend_installs_do_not_carry_is_refused_as_missing(self):
+        self.write_config({"quant_method": "bitsandbytes"})
+        with self.assertRaises(ModelLoadRefusal) as refused:
+            loader.check_quantization(
+                self.package, self.from_dict_raising(ImportError("bitsandbytes missing"))
+            )
+        self.assertIn("does not include the package", str(refused.exception))
 
     def test_an_unknown_method_is_refused_as_unsupported(self):
         self.write_config({"quant_method": "future-quant"})

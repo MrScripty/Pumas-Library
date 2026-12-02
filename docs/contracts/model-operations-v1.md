@@ -162,7 +162,9 @@ within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
-documents as the model's reference scorer does. `audio_transcription` is offered for
+documents as the model's reference scorer does. llama.cpp computes that in
+float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
 `audio_classification` is reserved and unavailable. Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.
@@ -213,7 +215,9 @@ truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
 [ADR 0007](../adr/0007-model-declarations.md)); a model with none recorded is
-mean-pooled and L2-normalized. A served ONNX model computes either embeddings
+mean-pooled and L2-normalized. Embeddings holding NaN or infinity, such as an fp16 graph whose
+activations overflow on one device, are refused with that reason instead of
+being returned. A served ONNX model computes either embeddings
 or rerank scores, chosen from its record when it is served, and the other
 capability is unavailable. ONNX rerank scores are the cross-encoder's raw
 logits; its descriptor reports the document (`input_count`), character and

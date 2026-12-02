@@ -241,10 +241,14 @@ impl ModelImporter {
             &normalize_name(&spec.official_name),
         );
         // Preflight the whole filename mapping before a stage is created.
+        // File names and layout inside a package are part of its format
+        // (`model.safetensors.index.json`, `tokenizer/...`, shard names), so a
+        // directory is copied exactly as it is; only a lone file's name is
+        // normalized.
         let plan = match if let Some(input) = acquired {
             CopyPlan::verified_set(input.files)
         } else {
-            CopyPlan::open(&source_path, diffusers)
+            CopyPlan::open(&source_path, diffusers || source_metadata.is_dir())
         } {
             Err(PumasError::Validation { message, .. }) => {
                 return Ok(refused(spec, &message, security_tier))

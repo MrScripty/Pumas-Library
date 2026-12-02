@@ -37,7 +37,7 @@ impl Fixture {
             .unwrap();
         let source = temp.path().join("source");
         std::fs::create_dir(&source).unwrap();
-        std::fs::write(source.join("Model.onnx"), b"synthetic ONNX payload").unwrap();
+        std::fs::write(source.join("model.onnx"), b"synthetic ONNX payload").unwrap();
         let spec = ModelImportSpec {
             path: source.display().to_string(),
             family: "fixture".into(),
@@ -108,7 +108,7 @@ async fn copied_import_ownerless_refuses_before_staging() {
 #[tokio::test]
 async fn copied_import_success_keeps_final_identity_source_permissions_and_index() {
     let fixture = Fixture::new().await;
-    let source = Path::new(&fixture.spec.path).join("Model.onnx");
+    let source = Path::new(&fixture.spec.path).join("model.onnx");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -160,7 +160,9 @@ async fn copied_import_collision_refusals_do_not_poison_shutdown() {
         let fixture = Fixture::new().await;
         let source = Path::new(&fixture.spec.path);
         std::fs::write(source.join("Model A.onnx"), b"one").unwrap();
-        std::fs::write(source.join("Model_A.onnx"), b"two").unwrap();
+        // The importer authors metadata.json; a payload file of that name is
+        // refused before any stage exists.
+        std::fs::write(source.join("metadata.json"), b"two").unwrap();
         let result = if progress {
             let (tx, _rx) = mpsc::channel(1);
             fixture
@@ -172,11 +174,11 @@ async fn copied_import_collision_refusals_do_not_poison_shutdown() {
         }
         .unwrap();
         assert!(!result.success);
-        assert!(result.error.unwrap().contains("normalized import filename"));
+        assert!(result.error.unwrap().contains("reserved import metadata"));
         assert!(fixture.stages().is_empty());
         assert!(!fixture.target().exists());
         assert_eq!(std::fs::read(source.join("Model A.onnx")).unwrap(), b"one");
-        assert_eq!(std::fs::read(source.join("Model_A.onnx")).unwrap(), b"two");
+        assert_eq!(std::fs::read(source.join("metadata.json")).unwrap(), b"two");
         fixture.tasks.shutdown_owned().await.unwrap();
     }
 }
@@ -185,7 +187,7 @@ async fn copied_import_collision_refusals_do_not_poison_shutdown() {
 async fn copied_import_partial_copy_collision_removes_only_workspace() {
     for progress in [false, true] {
         let mut fixture = Fixture::new().await;
-        std::fs::write(Path::new(&fixture.spec.path).join("Z.onnx"), b"second").unwrap();
+        std::fs::write(Path::new(&fixture.spec.path).join("z.onnx"), b"second").unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         fixture.importer.import_hook = Some(Arc::new(move |boundary, stage| {
             if boundary == ImportBoundary::FileCopied && calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -211,7 +213,7 @@ async fn copied_import_partial_copy_collision_removes_only_workspace() {
         assert!(fixture.stages().is_empty());
         assert!(!fixture.target().exists());
         assert_eq!(
-            std::fs::read(Path::new(&fixture.spec.path).join("Z.onnx")).unwrap(),
+            std::fs::read(Path::new(&fixture.spec.path).join("z.onnx")).unwrap(),
             b"second"
         );
         fixture.tasks.shutdown_owned().await.unwrap();
@@ -630,7 +632,7 @@ async fn copied_import_payload_and_metadata_mutations_retain_unknown_workspace()
         assert_eq!(fixture.library.model_count().unwrap(), 0);
         assert_eq!(fixture.library.model_dirs().count(), 0);
         assert_eq!(
-            std::fs::read(Path::new(&fixture.spec.path).join("Model.onnx")).unwrap(),
+            std::fs::read(Path::new(&fixture.spec.path).join("model.onnx")).unwrap(),
             b"synthetic ONNX payload"
         );
         assert!(fixture.tasks.shutdown_owned().await.is_err());
@@ -667,7 +669,7 @@ async fn copied_import_target_ancestor_replacement_keeps_sentinel() {
 async fn copied_import_source_symlink_is_refused_without_writes() {
     let fixture = Fixture::new().await;
     let source = Path::new(&fixture.spec.path);
-    std::os::unix::fs::symlink("Model.onnx", source.join("Alias.onnx")).unwrap();
+    std::os::unix::fs::symlink("model.onnx", source.join("Alias.onnx")).unwrap();
     assert!(
         !fixture
             .importer
@@ -678,7 +680,7 @@ async fn copied_import_source_symlink_is_refused_without_writes() {
     );
     assert!(fixture.stages().is_empty());
     assert_eq!(
-        std::fs::read(source.join("Model.onnx")).unwrap(),
+        std::fs::read(source.join("model.onnx")).unwrap(),
         b"synthetic ONNX payload"
     );
     fixture.tasks.shutdown_owned().await.unwrap();
@@ -717,7 +719,7 @@ async fn copied_import_preparation_panic_settles_workspace_and_is_owner_visible(
 #[tokio::test]
 async fn copied_import_actual_copy_failure_after_partial_copy_cleans_stage() {
     let mut fixture = Fixture::new().await;
-    let second = Path::new(&fixture.spec.path).join("Z.onnx");
+    let second = Path::new(&fixture.spec.path).join("z.onnx");
     std::fs::write(&second, b"second source").unwrap();
     fixture.importer.import_hook = Some(Arc::new(move |boundary, _| {
         if boundary == ImportBoundary::FileCopied {
@@ -729,7 +731,7 @@ async fn copied_import_actual_copy_failure_after_partial_copy_cleans_stage() {
     assert!(fixture.stages().is_empty());
     assert!(!fixture.target().exists());
     assert_eq!(
-        std::fs::read(Path::new(&fixture.spec.path).join("Model.onnx")).unwrap(),
+        std::fs::read(Path::new(&fixture.spec.path).join("model.onnx")).unwrap(),
         b"synthetic ONNX payload"
     );
     assert!(fixture.tasks.shutdown_owned().await.is_err());
@@ -799,7 +801,7 @@ async fn copied_import_native_case_and_unicode_alias_oracle() {
 #[tokio::test]
 async fn copied_import_windows_readonly_payload_keeps_source_and_published_attribute() {
     let fixture = Fixture::new().await;
-    let source = Path::new(&fixture.spec.path).join("Model.onnx");
+    let source = Path::new(&fixture.spec.path).join("model.onnx");
     let mut permissions = std::fs::metadata(&source).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&source, permissions).unwrap();
@@ -827,7 +829,7 @@ async fn copied_import_windows_locked_readonly_cleanup_is_retained_and_reported(
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
     let mut fixture = Fixture::new().await;
-    let source = Path::new(&fixture.spec.path).join("Model.onnx");
+    let source = Path::new(&fixture.spec.path).join("model.onnx");
     let original_bytes = std::fs::read(&source).unwrap();
     let mut permissions = std::fs::metadata(&source).unwrap().permissions();
     permissions.set_readonly(true);
@@ -1416,4 +1418,57 @@ async fn copied_import_permission_finalization_failure_retains_pending_payload()
         &fixture.library.index().get(&id).unwrap().unwrap().metadata
     ));
     assert!(fixture.tasks.shutdown_owned().await.is_err());
+}
+
+/// A sharded Transformers package keeps every file name and its layout:
+/// the shard index names the shards, and tokenizer files are found by name.
+#[tokio::test]
+async fn copied_directory_import_keeps_package_file_names_and_layout() {
+    let fixture = Fixture::new().await;
+    let source = Path::new(&fixture.spec.path);
+    // The fixture's ONNX file stays the largest weight, so it is the primary.
+    std::fs::write(source.join("model.onnx"), vec![7_u8; 4096]).unwrap();
+    let package = [
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+        "model.safetensors.index.json",
+        "config.json",
+        "tokenizer/tokenizer_config.json",
+        "tokenizer/Special Tokens.json",
+        "Qwen3-Embedding.Q8_0.gguf",
+    ];
+    for name in package {
+        let path = source.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, name.as_bytes()).unwrap();
+    }
+    let result = fixture.importer.import(&fixture.spec).await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    let target = fixture.target();
+    assert!(target.join("model.onnx").exists());
+    for name in package {
+        assert_eq!(
+            std::fs::read(target.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name} must keep its exact name and place"
+        );
+    }
+    assert!(!target.join("model_safetensors_index.json").exists());
+    let metadata: crate::models::ModelMetadata =
+        serde_json::from_slice(&std::fs::read(target.join("metadata.json")).unwrap()).unwrap();
+    let mut recorded = metadata
+        .files
+        .unwrap()
+        .into_iter()
+        .map(|file| (file.name, file.original_name))
+        .collect::<Vec<_>>();
+    recorded.sort();
+    let mut expected = package
+        .iter()
+        .chain(["model.onnx"].iter())
+        .map(|name| (name.to_string(), Some(name.to_string())))
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(recorded, expected);
+    fixture.tasks.shutdown_owned().await.unwrap();
 }

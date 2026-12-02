@@ -560,6 +560,48 @@ mod tests {
     }
 
     #[test]
+    fn the_pipeline_takes_one_conditioning_image_and_needs_text() {
+        let image = || ContentPart::Image {
+            encoding: ImageEncoding::Png,
+            data_base64: "AA==".into(),
+        };
+        // A second image is refused rather than replacing the first.
+        let two_images = OperationInput::Prompt {
+            parts: vec![
+                ContentPart::Text {
+                    text: "blend".into(),
+                },
+                image(),
+                image(),
+            ],
+        };
+        let refused = prepare(&request(two_images, 49, Some(16)), &facts(true, None))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(
+            refused.message.contains("one conditioning image"),
+            "{}",
+            refused.message
+        );
+        // Image input alone is admitted by the grammar, but the pipeline's
+        // call needs its text prompt.
+        let image_only = OperationInput::Image {
+            encoding: ImageEncoding::Png,
+            data_base64: "AA==".into(),
+        };
+        let refused = prepare(&request(image_only, 49, Some(16)), &facts(true, None))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(
+            refused.message.contains("needs a text prompt"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
     fn failures_keep_their_admission_and_reason() {
         let (status, rejection, admitted) = failure(TorchOperationError::Unavailable(
             "ffmpeg is not on PATH".into(),

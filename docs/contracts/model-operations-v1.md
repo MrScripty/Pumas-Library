@@ -215,8 +215,8 @@ Capability inputs and outputs:
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
 | `audio_transcription` | `audio` | `text` | `audio` (optional) |
 | `speech_generation` | `text` | `pcm_s16le` or `pcm_f32le` | `speech` (optional) |
-| `video_generation` | `text`, or `prompt` with text and image parts where declared | `video_artifact` | `video_generation` |
-| `mesh_generation` | `image` | `mesh_artifact` | `mesh_generation` (optional) |
+| `video_generation` | `text`, `image`, or `prompt` with text and image parts, limited to the model's declared `input_modalities` (see [Modalities](#modalities)) | `video_artifact` | `video_generation` |
+| `mesh_generation` | `text`, `image`, or `prompt` with text and image parts, limited to the model's declared `input_modalities` (see [Modalities](#modalities)) | `mesh_artifact` | `mesh_generation` (optional) |
 
 Limits come from the serving runtime, not from Pumas. Each descriptor's
 `option_bounds` reports them: `max_tokens` is bounded by the served context

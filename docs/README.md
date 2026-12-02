@@ -82,7 +82,7 @@ gate the next minor release. These plans hold open acceptance gates:
 - [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; AQ-HTTP and AQ-S3 acceptance pending; Q2 not started
 - [Runtime installations and model adapters](plans/runtime-installations-and-model-adapters/plan.md) — planned; R1 waits on AQ-HTTP acceptance; not in 0.9.0 scope
 - [Download-location reconciliation](plans/download-location-reconciliation/plan.md) — shipped in 0.8.0 (ADR 0003); verifying; the C1 watcher probe and C6 process-interruption probe are pending
-- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — packaged and Windows/macOS install gates open; the managed-Python license blocker is open
+- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — accepted with PR #189: install, serve, restart, repair and host-driver refusal on Linux (CPU and CUDA), Windows and macOS; the managed-Python license gap is closed; packaged Windows/macOS desktop install (X7) deferred
 - [Hugging Face discovery cache readiness](plans/hf-discovery-cache/readiness.md) — deferred checklist for the shared cache
 
 An implementation invocation must name the exact focused `plan.md` and an

@@ -91,6 +91,14 @@ const SIDECAR_FILES: &[(&str, &str)] = &[
         include_str!("../../../../../torch-server/audio_api.py"),
     ),
     (
+        "video_api.py",
+        include_str!("../../../../../torch-server/video_api.py"),
+    ),
+    (
+        "video_generation.py",
+        include_str!("../../../../../torch-server/video_generation.py"),
+    ),
+    (
         "model_manager.py",
         include_str!("../../../../../torch-server/model_manager.py"),
     ),

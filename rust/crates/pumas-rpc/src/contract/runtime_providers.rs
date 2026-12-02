@@ -5,7 +5,11 @@
 //! provider registry. Adding a provider or a field is additive.
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
-use pumas_library::{ProviderBehavior, ProviderRegistry};
+use pumas_library::serving::ModelRunOptions;
+use pumas_library::{
+    ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingRequestControl,
+    ServingTask,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,6 +36,24 @@ pub(crate) struct RuntimeProviderDescriptor {
     device_modes: Vec<RuntimeDeviceMode>,
     supports_managed_profiles: bool,
     supports_external_profiles: bool,
+    /// Primary artifact formats this provider executes.
+    artifact_formats: Vec<ExecutableArtifactFormat>,
+    /// Tasks this provider serves.
+    serving_tasks: Vec<ServingTask>,
+    /// Provider modes whose managed profiles start themselves on the first
+    /// serve request.
+    launch_on_serve_modes: Vec<RuntimeProviderMode>,
+    /// For each provider mode, the serve-request fields that may differ from
+    /// the selected profile. Every other placement field must be left unset.
+    request_controls: Vec<ProviderModeRequestControls>,
+}
+
+/// The serve-request fields one provider mode accepts per load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ProviderModeRequestControls {
+    provider_mode: RuntimeProviderMode,
+    controls: Vec<ServingRequestControl>,
 }
 
 impl RuntimeProviderDescriptor {
@@ -44,6 +66,40 @@ impl RuntimeProviderDescriptor {
             device_modes: behavior.device_modes.clone(),
             supports_managed_profiles: behavior.supports_managed_profiles,
             supports_external_profiles: behavior.supports_external_profiles,
+            artifact_formats: behavior.local_artifact_formats.clone(),
+            serving_tasks: behavior.serving_tasks.clone(),
+            launch_on_serve_modes: behavior
+                .provider_modes
+                .iter()
+                .copied()
+                .filter(|mode| behavior.supports_launch_on_serve(*mode))
+                .collect(),
+            request_controls: behavior
+                .provider_modes
+                .iter()
+                .map(|mode| ProviderModeRequestControls {
+                    provider_mode: *mode,
+                    controls: behavior.serving_placement_policy.request_controls(*mode),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What a client may offer before running one library model: every
+/// registered provider with its verdict and placements' memory fit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelRunOptionsOutcome {
+    success: bool,
+    options: ModelRunOptions,
+}
+
+impl ModelRunOptionsOutcome {
+    pub(crate) fn new(options: ModelRunOptions) -> Self {
+        Self {
+            success: true,
+            options,
         }
     }
 }
@@ -81,7 +137,34 @@ pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Valu
             &ProviderRegistry::from_behaviors([]),
             |_| true,
         ),
+        "model_run_options": ModelRunOptionsOutcome::new(run_options_fixture(&registry, true)),
+        "model_run_options_unsampled": ModelRunOptionsOutcome::new(
+            run_options_fixture(&registry, false),
+        ),
     }))
+}
+
+#[cfg(feature = "export-contract")]
+fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOptions {
+    use pumas_library::serving::{plan_model_run_options, FreeMemoryObservation, RunOptionFacts};
+    const GIB: u64 = 1 << 30;
+    let some = |bytes: u64| sampled.then_some(bytes);
+    plan_model_run_options(
+        &RunOptionFacts {
+            model_id: "llm/qwen/qwen3-8b".into(),
+            primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
+            reranker_without_ranking_head: false,
+            package_bytes: Some(5 * GIB),
+            trained_context_tokens: sampled.then_some(32_768),
+            memory: FreeMemoryObservation {
+                ram_free_bytes: some(40 * GIB),
+                ram_total_bytes: some(64 * GIB),
+                vram_free_bytes: some(20 * GIB),
+                vram_total_bytes: some(24 * GIB),
+            },
+        },
+        registry,
+    )
 }
 
 #[cfg(test)]
@@ -114,7 +197,24 @@ mod tests {
                 "device_modes": ["auto", "cpu", "gpu"],
                 "supports_managed_profiles": true,
                 "supports_external_profiles": false,
+                "artifact_formats": ["onnx"],
+                "serving_tasks": ["embedding", "reranking"],
+                "launch_on_serve_modes": [],
+                "request_controls": [{"provider_mode": "onnx_serve", "controls": []}],
             })
+        );
+        let llama = &providers[1];
+        assert_eq!(
+            llama["launch_on_serve_modes"],
+            serde_json::json!(["llama_cpp_router", "llama_cpp_dedicated"])
+        );
+        assert_eq!(
+            llama["request_controls"],
+            serde_json::json!([
+                {"provider_mode": "llama_cpp_router", "controls": ["context_size"]},
+                {"provider_mode": "llama_cpp_dedicated",
+                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size"]},
+            ])
         );
         assert_eq!(providers[1]["app_id"], "llama-cpp");
         assert_eq!(providers[1]["version_managed"], false);

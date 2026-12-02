@@ -18,6 +18,10 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     device_modes: ['auto', 'cpu', 'gpu', 'hybrid'],
     supports_managed_profiles: true,
     supports_external_profiles: true,
+    artifact_formats: ['gguf'],
+    serving_tasks: ['chat', 'completion', 'embedding'],
+    launch_on_serve_modes: [],
+    request_controls: [{ provider_mode: 'ollama_serve', controls: [] }],
   },
   {
     provider: 'llama_cpp',
@@ -27,6 +31,16 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     device_modes: ['auto', 'cpu', 'gpu', 'specific_device'],
     supports_managed_profiles: true,
     supports_external_profiles: true,
+    artifact_formats: ['gguf'],
+    serving_tasks: ['chat', 'completion', 'embedding', 'reranking', 'image_to_text', 'decision'],
+    launch_on_serve_modes: ['llama_cpp_router', 'llama_cpp_dedicated'],
+    request_controls: [
+      { provider_mode: 'llama_cpp_router', controls: ['context_size'] },
+      {
+        provider_mode: 'llama_cpp_dedicated',
+        controls: ['device_mode', 'device_id', 'gpu_layers', 'tensor_split', 'context_size'],
+      },
+    ],
   },
   {
     provider: 'onnx_runtime',
@@ -36,6 +50,10 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     device_modes: ['auto', 'cpu', 'gpu'],
     supports_managed_profiles: true,
     supports_external_profiles: false,
+    artifact_formats: ['onnx'],
+    serving_tasks: ['embedding', 'reranking'],
+    launch_on_serve_modes: [],
+    request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
   },
   {
     provider: 'torch',
@@ -45,6 +63,10 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     device_modes: ['gpu', 'hybrid'],
     supports_managed_profiles: true,
     supports_external_profiles: false,
+    artifact_formats: ['safetensors'],
+    serving_tasks: ['image_generation', 'embedding', 'reranking'],
+    launch_on_serve_modes: ['torch_serve'],
+    request_controls: [{ provider_mode: 'torch_serve', controls: [] }],
   },
 ];
 

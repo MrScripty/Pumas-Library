@@ -8,7 +8,15 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diffusers.models.transformers.transformer_z_image import ZImageTransformer2DModel
-from nunchaku_compat import PumasNunchakuZImageTransformer
+
+try:
+    from nunchaku_compat import PumasNunchakuZImageTransformer
+except ModuleNotFoundError as error:
+    # Nunchaku is the one optional extra; a runtime installed without it
+    # has no boundary to check. Any other missing module is a failure.
+    if error.name != "nunchaku":
+        raise
+    raise unittest.SkipTest("Nunchaku is an optional extra this runtime did not install")
 
 
 class NativeNunchakuBoundaryTests(unittest.TestCase):

@@ -9,6 +9,7 @@ use crate::models::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutableArtifactFormat {
     Safetensors,
@@ -34,6 +35,7 @@ impl ExecutableArtifactFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ServingTask {
     ImageGeneration,
@@ -127,6 +129,41 @@ pub enum ProviderServingAdapterKind {
 pub enum ProviderServingPlacementPolicy {
     ProfileOnly,
     LlamaCppRuntime,
+}
+
+/// A field of a serve request that may differ from the selected runtime
+/// profile. Fields not listed for a mode must be left unset (or Auto for the
+/// device mode); serving validation refuses them with `unsupported_placement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ServingRequestControl {
+    DeviceMode,
+    DeviceId,
+    GpuLayers,
+    TensorSplit,
+    ContextSize,
+}
+
+impl ProviderServingPlacementPolicy {
+    /// Request fields a serve request may set for a profile in `provider_mode`.
+    /// `serving::placement` enforces the same table.
+    pub fn request_controls(
+        self,
+        provider_mode: RuntimeProviderMode,
+    ) -> Vec<ServingRequestControl> {
+        match (self, provider_mode) {
+            (Self::LlamaCppRuntime, RuntimeProviderMode::LlamaCppDedicated) => vec![
+                ServingRequestControl::DeviceMode,
+                ServingRequestControl::DeviceId,
+                ServingRequestControl::GpuLayers,
+                ServingRequestControl::TensorSplit,
+                ServingRequestControl::ContextSize,
+            ],
+            (Self::LlamaCppRuntime, _) => vec![ServingRequestControl::ContextSize],
+            (Self::ProfileOnly, _) => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

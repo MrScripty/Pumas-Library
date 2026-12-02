@@ -37,12 +37,6 @@ export default defineConfig(({ mode }) => {
             ? './src/components/ModelRuntimeRouteEditor.tsx'
             : './src/components/LibraryOnlyRuntimeRouteEditor.tsx'
         ),
-        '@runtime-model-serve-action': path.resolve(
-          __dirname,
-          enableInferencePlugins
-            ? './src/components/RuntimeModelServeAction.tsx'
-            : './src/components/LibraryOnlyRuntimeModelServeAction.tsx'
-        ),
         '@': path.resolve(__dirname, './src'),
       },
     },

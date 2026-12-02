@@ -934,7 +934,9 @@ fn download_completion_info(state: &DownloadState) -> Option<DownloadCompletionI
             filename: state
                 .files
                 .iter()
-                .max_by_key(|file| file.size.unwrap_or(0))
+                .max_by_key(|file| {
+                    crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+                })
                 .map(|file| file.filename.clone())
                 .unwrap_or_else(|| state.filename.clone()),
             filenames: state
@@ -1059,7 +1061,9 @@ impl PreparedDownloadTask {
         let verified_primary_sha256 = files
             .iter()
             .filter(|file| file.size.is_some())
-            .max_by_key(|file| file.size.unwrap_or(0))
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
             .and_then(|file| file.sha256.as_deref());
         let mut states = self.downloads.write().await;
         let state = current_worker_state(
@@ -2643,7 +2647,8 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         library_model_id: state
             .destination
             .as_ref()
-            .map(|destination| destination.capability().library_model_id()),
+            .map(|destination| destination.capability().library_model_id())
+            .or_else(|| state.published_model_id.clone()),
         repo_id: Some(state.repo_id.clone()),
         selected_artifact_id: selected_artifact_id_for_state(state),
         model_name: state
@@ -4142,7 +4147,9 @@ impl HuggingFaceClient {
             let known_sha256 = files
                 .iter()
                 .filter(|file| file.size.is_some())
-                .max_by_key(|file| file.size.unwrap_or(0))
+                .max_by_key(|file| {
+                    crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+                })
                 .and_then(|file| file.sha256.clone());
             let mut huggingface_evidence = remote_evidence.clone();
             if let Some(ref mut evidence) = huggingface_evidence {
@@ -4228,6 +4235,7 @@ impl HuggingFaceClient {
                 ambient_authority_blocked: false,
                 admission: None,
                 revoked_snapshot: None,
+                published_model_id: None,
                 destination: Some(DownloadDestination::Managed(destination.clone())),
                 filename: first_filename,
                 files: files.clone(),
@@ -5502,7 +5510,11 @@ impl HuggingFaceClient {
             state.progress = 1.0;
             state.files_completed = files.len();
             state.task_registered = false;
-            state.destination = None;
+            // Completion releases the destination; the model it published
+            // stays named on the completed download.
+            if let Some(destination) = state.destination.take() {
+                state.published_model_id = Some(destination.capability().library_model_id());
+            }
             state.lifecycle_failure_unverified = false;
         }
         drop(destination_guard.take());
@@ -5912,6 +5924,25 @@ impl HuggingFaceClient {
         Ok(true)
     }
 
+    /// The library relocated `old_model_id` to `new_model_id`: completed
+    /// downloads that published it now name the new identity.
+    pub(crate) async fn note_model_relocated(&self, old_model_id: &str, new_model_id: &str) {
+        let changed = {
+            let mut downloads = self.downloads.write().await;
+            let mut changed = false;
+            for state in downloads.values_mut() {
+                if state.published_model_id.as_deref() == Some(old_model_id) {
+                    state.published_model_id = Some(new_model_id.to_string());
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.publish_download_snapshot().await;
+        }
+    }
+
     /// List all downloads (active, paused, completed, etc.).
     pub async fn list_downloads(&self) -> Vec<ModelDownloadProgress> {
         self.reconcile_download_reads().await;
@@ -6083,7 +6114,9 @@ impl HuggingFaceClient {
         };
         let known_sha256 = files
             .iter()
-            .max_by_key(|file| file.size.unwrap_or(0))
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
             .and_then(|file| file.sha256.clone());
 
         let launch_plan = {
@@ -6515,6 +6548,7 @@ impl HuggingFaceClient {
                             ambient_authority_blocked: true,
                             admission: None,
                             revoked_snapshot: None,
+                            published_model_id: None,
                             destination: Some(DownloadDestination::Recovery(
                                 verified.destination.clone(),
                             )),
@@ -10165,6 +10199,7 @@ mod tests {
             ambient_authority_blocked: false,
             admission: None,
             revoked_snapshot: None,
+            published_model_id: None,
             destination: Some(DownloadDestination::Recovery(verified.destination.clone())),
             filename: verified.files[0].clone(),
             files,
@@ -10224,6 +10259,48 @@ mod tests {
         assert!(
             progress_from_state(&state).library_model_id.is_none(),
             "ambient path and repository labels cannot invent association"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_download_keeps_naming_its_model_across_a_relocation() {
+        let temp = TempDir::new().unwrap();
+        let verified =
+            verified_recovery(temp.path(), "different-publisher/model", &["weights.gguf"]);
+        let mut state = recovery_test_state(
+            &verified,
+            "completed-download",
+            DownloadStatus::Completed,
+            false,
+        );
+        // Completion releases the destination and keeps the model it published.
+        let destination = state.destination.take().unwrap();
+        state.published_model_id = Some(destination.capability().library_model_id());
+        assert_eq!(
+            progress_from_state(&state).library_model_id.as_deref(),
+            Some("llm/acme/model")
+        );
+
+        let client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
+        client
+            .downloads
+            .write()
+            .await
+            .insert("completed-download".into(), state);
+        client
+            .note_model_relocated("llm/other/model", "video/other/model")
+            .await;
+        assert_eq!(
+            client.list_downloads().await[0].library_model_id.as_deref(),
+            Some("llm/acme/model"),
+            "a relocation of another model changes nothing"
+        );
+        client
+            .note_model_relocated("llm/acme/model", "llm/fixture/model")
+            .await;
+        assert_eq!(
+            client.list_downloads().await[0].library_model_id.as_deref(),
+            Some("llm/fixture/model")
         );
     }
 
@@ -20398,6 +20475,7 @@ mod tests {
                 ambient_authority_blocked: false,
                 admission: None,
                 revoked_snapshot: None,
+                published_model_id: None,
                 destination: Some(DownloadDestination::Managed(held.clone())),
                 filename: "weights-1.gguf".to_string(),
                 files: vec![FileToDownload {
@@ -20486,6 +20564,7 @@ mod tests {
                 ambient_authority_blocked: false,
                 admission: None,
                 revoked_snapshot: None,
+                published_model_id: None,
                 destination: Some(DownloadDestination::Managed(held.clone())),
                 filename: "other.gguf".to_string(),
                 files: vec![FileToDownload {
@@ -21506,6 +21585,7 @@ mod tests {
                     ambient_authority_blocked: false,
                     admission: None,
                     revoked_snapshot: None,
+                    published_model_id: None,
                     destination: None,
                     filename: "model.safetensors".to_string(),
                     files: vec![FileToDownload {
@@ -21587,6 +21667,7 @@ mod tests {
                     ambient_authority_blocked: false,
                     admission: None,
                     revoked_snapshot: None,
+                    published_model_id: None,
                     destination: None,
                     filename: "config.json".to_string(),
                     files: vec![
@@ -21672,6 +21753,7 @@ mod tests {
                     ambient_authority_blocked: false,
                     admission: None,
                     revoked_snapshot: None,
+                    published_model_id: None,
                     destination: None,
                     filename: "config.json".to_string(),
                     files: vec![
@@ -21782,6 +21864,7 @@ mod tests {
                     ambient_authority_blocked: false,
                     admission: Some(super::super::types::AdmittedDownload { attempt_id }),
                     revoked_snapshot: None,
+                    published_model_id: None,
                     destination: Some(super::super::types::DownloadDestination::Managed(
                         crate::model_library::download_recovery::DownloadDestinationRoot::open(
                             tmp.path(),
@@ -22435,6 +22518,7 @@ mod tests {
                     ambient_authority_blocked: false,
                     admission: None,
                     revoked_snapshot: None,
+                    published_model_id: None,
                     destination: Some(DownloadDestination::Managed(destination)),
                     filename: "model.safetensors".to_string(),
                     files: vec![FileToDownload {

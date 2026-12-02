@@ -141,19 +141,21 @@ fn validate_index(index_path: &str, bytes: &[u8], selected: &BTreeSet<&str>) -> 
 fn validate_diffusers_index(bytes: &[u8], selected: &BTreeSet<&str>) -> Result<()> {
     use crate::model_library::external_assets::{
         is_diffusers_component_entry, is_optional_component_marker,
-        is_supported_text_to_image_pipeline, normalized_component_relative_path,
+        is_supported_diffusers_pipeline, normalized_component_relative_path,
     };
     let index: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| invalid("Invalid Diffusers model_index.json"))?;
     let fields = index
         .as_object()
         .ok_or_else(|| invalid("Invalid Diffusers model_index.json"))?;
-    let class = fields
+    fields
         .get("_class_name")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| invalid("Diffusers model index requires a pipeline class"))?;
-    if !is_supported_text_to_image_pipeline(class.trim()) {
-        return Err(invalid("Unsupported Diffusers pipeline class"));
+    if !is_supported_diffusers_pipeline(&index) {
+        return Err(invalid(
+            "Diffusers pipeline classes name no video, image or audio output",
+        ));
     }
     for (name, value) in fields {
         if name.starts_with('_')

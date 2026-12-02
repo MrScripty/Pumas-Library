@@ -496,15 +496,22 @@ a separate source model.
 `ModelType` records what a model is used for: `llm`, `vlm`, `reranker`,
 `decision`, `diffusion`, `video`, `embedding`, `audio`, `vision` or `unknown`
 (`ModelType::ALL` is the single list metadata validation and RPC admission use).
-It is library metadata: it groups models for display and never decides a
-model's folder or ID. Re-detection (`reclassify_model`, `reclassify_all_models`)
+It is library metadata: it groups models for display, and re-detecting it
+never changes a model's folder or ID. Re-detection (`reclassify_model`, `reclassify_all_models`)
 moves a model only when its family changes. Inputs and outputs beyond the
 primary use are recorded as `input_modalities`/`output_modalities`.
 
 Detection uses the library's SQLite rule tables, which opening a library
 updates in place. File facts and architectures outrank task tags (for example
-a GGUF decision head makes a `decision` model), and a disagreeing task tag
-requests review rather than overruling them. `set_model_category(model_id,
+a GGUF decision head makes a `decision` model, and a diffusers package's
+`model_index.json` classes make a `video`, `diffusion` or `audio` model), and
+a disagreeing task tag requests review rather than overruling them. Every
+acquisition files a new model under the category its record states. Existing
+disagreements are reported by `check_library_consistency` and placed by an
+explicit `repair_library_consistency` (see the
+[contract](../../../docs/contracts/library-consistency-v1.md)); a move keeps
+the index rows, runtime routes and completed downloads that name the model
+and removes the directories it empties. `set_model_category(model_id,
 Some(category))` records a person's choice, which every later re-detection
 keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 

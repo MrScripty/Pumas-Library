@@ -486,6 +486,10 @@ pub struct ModelMetadata {
     /// HuggingFace repository ID (e.g. "TheBloke/Llama-2-7B-GGUF").
     #[serde(default)]
     pub repo_id: Option<String>,
+    /// Earlier IDs of `repo_id`: names the Hub redirected to it after the
+    /// publisher renamed or moved the repository, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id_aliases: Option<Vec<String>>,
     /// Upstream publisher or organization segment from the repository ID.
     #[serde(default)]
     pub publisher: Option<String>,
@@ -805,8 +809,10 @@ pub enum DownloadStatus {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModelDownloadProgress {
     pub download_id: String,
-    /// Exact root-relative catalog ID from the bound download destination.
-    /// Absent when this activity has no retained library association.
+    /// Exact root-relative catalog ID from the bound download destination; for
+    /// a completed download, the model it published, following the model when
+    /// the library relocates it. Absent when this activity has no retained
+    /// library association.
     #[serde(default)]
     pub library_model_id: Option<String>,
     #[serde(default)]

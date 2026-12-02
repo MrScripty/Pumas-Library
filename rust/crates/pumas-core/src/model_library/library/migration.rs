@@ -1742,6 +1742,13 @@ impl ModelLibrary {
                         return Err(PumasError::Other("Conversion metadata index changed during migration; newer state preserved".into()));
                     }
                 }
+                // The move is published; parents it emptied go while the
+                // claims are held. A failure leaves only an empty directory.
+                if let Err(error) = source.remove_empty_parents() {
+                    tracing::warn!(
+                        "Migrated {old_model_id}, but its emptied parent directories stay: {error}"
+                    );
+                }
                 metadata_mutation.finish_success()?;
                 mutation.finish_success()?;
                 Ok::<_, PumasError>(PlannedMigrationOutcome::Moved)
@@ -1749,12 +1756,16 @@ impl ModelLibrary {
             .await;
 
         match outcome {
-            Ok(Ok(PlannedMigrationOutcome::Moved)) => Ok(MigrationExecutionItem {
-                model_id: planned.model_id.clone(),
-                target_model_id: planned.target_model_id.clone(),
-                action: "moved".to_string(),
-                error: None,
-            }),
+            Ok(Ok(PlannedMigrationOutcome::Moved)) => {
+                self.notify_model_relocated(&planned.model_id, &planned.target_model_id)
+                    .await;
+                Ok(MigrationExecutionItem {
+                    model_id: planned.model_id.clone(),
+                    target_model_id: planned.target_model_id.clone(),
+                    action: "moved".to_string(),
+                    error: None,
+                })
+            }
             Ok(Ok(PlannedMigrationOutcome::BlockedPublication(error))) => {
                 Ok(MigrationExecutionItem {
                     model_id: planned.model_id.clone(),

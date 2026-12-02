@@ -49,8 +49,9 @@ pub enum CompanionBackfillReason {
     /// The recorded repository was renamed or moved, and the model's identity
     /// (its pinned commit, or its weight digests) cannot be confirmed in the
     /// repository it moved to. `moved_to` names that repository. When the
-    /// identity is confirmed, the backfill proceeds and only `moved_to` is
-    /// set. The backfill never changes the recorded `repo_id`.
+    /// identity is confirmed, the backfill proceeds, `moved_to` is set, and
+    /// the record follows the move: `repo_id` names the new repository and
+    /// the old ID is kept in `repo_id_aliases`.
     RepositoryMoved,
     /// The recorded repository does not exist on the Hub, or it is private
     /// and not visible with the configured token.

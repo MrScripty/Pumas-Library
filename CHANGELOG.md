@@ -143,6 +143,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   else. Before, a missing image package left out all image support. The
   runtime probe reports each of these packages separately (`sdnq_backend`,
   `video_io`).
+- Library consistency check: the JSON-RPC methods `check_library_consistency`
+  and `repair_library_consistency` (`{"dry_run": true|false}`, required)
+  report models stored under a category their record or files do not state,
+  empty directories, index rows without a model and completed downloads that
+  name no model. The repair moves each misfiled model through the
+  reclassification path and removes empty directories; a dry run only
+  reports the plan. See the
+  [library consistency contract](docs/contracts/library-consistency-v1.md).
 - Try a running model in the desktop: the run panel of a served model offers
   what its capability descriptors declare, with their inputs and options.
   Speech to text takes an audio file in any format the host's FFmpeg reads
@@ -220,6 +228,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A diffusers package is classified from its own `model_index.json`: what
+  its pipeline and component classes generate (video, images or audio)
+  outranks its repository's task tag. LTX-2.3 packages tagged `text-to-audio`
+  were filed under `audio/` and served as speech; Wan packages imported from a
+  folder were recorded as text-to-image. Downloads read the repository's
+  `model_index.json` before choosing where to put the files, and imports file
+  the package under the category its record states. Image-conditioned
+  pipelines record `image-to-video` or `image-to-image`.
+- A package that ships its weights both in a safe format and as a pickle
+  (for example `model.safetensors` beside a slightly larger
+  `pytorch_model.bin` in a full Transformers repository) is recorded with the
+  safe file as its primary, so engines no longer refuse it. Imports,
+  downloads and S3 finalization pick the primary file the same way: a safe
+  format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
+  the largest.
+- A model placed from a staged download (an S3 prefix, for example) is filed
+  under the category its record states: without a hint, a GGUF went to
+  `unknown/` while its record said `llm`.
+- Moving a model to a new family no longer leaves its old family directory
+  behind empty, keeps the index rows that name it (metadata overlays and
+  history, dependency bindings, link exclusions) instead of dropping them, and
+  updates the runtime routes and completed downloads that name it. A
+  completed download now names the model it published (`libraryModelId`)
+  instead of `null`.
 - Confirming a candidate source with `reidentify_imported_models` (a written,
   non-dry run) no longer overflows the RPC thread's stack and stops the
   backend in debug builds.
@@ -347,8 +379,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
   `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
   follows it only when the model's pinned commit, or its weight digests,
-  are confirmed in the new repository, and it never changes the recorded
-  `repo_id`.
+  are confirmed in the new repository. It then records the move: `repo_id`
+  (and a download URL or publisher that named the old repository) names the
+  new repository and the old ID is kept in `repo_id_aliases`, also when no
+  companion file is missing.
 - A companion backfill no longer skips models as `model_busy` because a
   short library change, such as a reconcile, held the library at the
   moment of placement. Placement now waits for the library within the

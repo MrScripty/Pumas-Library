@@ -23,6 +23,7 @@ import { TorchInstallPreview } from './TorchInstallPreview';
 import { TorchRuntimeProbePanel } from './TorchRuntimeProbePanel';
 import { api } from '../api/adapter';
 import type { TorchInstalledConfig, TorchVerifiedRuntime } from '../types/torch-install';
+import type { ListingRefreshFailure } from '../types/versions';
 import {
   getErrorMessage,
   getStickyFailure,
@@ -56,6 +57,10 @@ interface InstallDialogProps {
   isRateLimited?: boolean;
   /** Seconds until rate limit resets (if known) */
   rateLimitRetryAfter?: number | null;
+  /** Why the listed versions are the cached ones, when refreshing them failed */
+  listingRefreshFailure?: ListingRefreshFailure | null;
+  /** Why no versions could be listed */
+  listingError?: string | null;
 }
 
 export function InstallDialog({
@@ -76,6 +81,8 @@ export function InstallDialog({
   appId,
   isRateLimited = false,
   rateLimitRetryAfter,
+  listingRefreshFailure = null,
+  listingError = null,
 }: InstallDialogProps) {
   logger.debug('Component rendered', { isOpen, availableVersionsCount: availableVersions.length, displayMode });
 
@@ -290,6 +297,8 @@ export function InstallDialog({
         isRateLimited={isRateLimited}
         progress={progress}
         rateLimitRetryAfter={rateLimitRetryAfter}
+        listingRefreshFailure={listingRefreshFailure}
+        listingError={listingError}
         showCompletedItems={showCompletedItems}
         showProgressDetails={showProgressDetails}
         stickyFailedLogPath={stickyFailure.log}

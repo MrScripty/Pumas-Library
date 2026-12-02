@@ -371,7 +371,8 @@ async fn the_listing_uses_the_indexes_while_github_is_gone() {
         false,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .releases;
     assert!(listed
         .iter()
         .any(|release| release.tag_name == "v1.32.0+cpu"

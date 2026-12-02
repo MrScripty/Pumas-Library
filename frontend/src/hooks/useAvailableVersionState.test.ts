@@ -34,6 +34,7 @@ describe('useAvailableVersionState', () => {
     isApiAvailableMock.mockReturnValue(true);
     getAvailableVersionsMock.mockResolvedValue({
       success: true,
+      refresh_failure: null,
       versions: [
         {
           tagName: 'v1.2.3',
@@ -139,6 +140,7 @@ describe('useAvailableVersionState', () => {
   it('preserves exact producer strings and maps nullable presentation fields', async () => {
     getAvailableVersionsMock.mockResolvedValue({
       success: true,
+      refresh_failure: null,
       versions: [
         {
           tagName: ' v0.8.0 λ ',
@@ -220,6 +222,59 @@ describe('useAvailableVersionState', () => {
     expect(getAvailableVersionsMock).toHaveBeenCalledTimes(2);
   });
 
+  it('reloads a stale listing with the reason once its background refresh fails, and only once', async () => {
+    const stale = { has_cache: true, is_valid: false, is_fetching: false, age_seconds: 7200, last_fetched: '2026-11-30T12:00:00Z', releases_count: 1, refresh_error: null };
+    const failed = { ...stale, refresh_error: 'Network error: GitHub stopped sending the ollama/ollama release list (page 1) for 30 seconds' };
+    const { result } = renderHook(() => useAvailableVersionState({
+      isEnabled: true,
+      resolvedAppId: 'ollama',
+      trackAvailableVersions: true,
+    }));
+    getGithubCacheStatusMock.mockReset();
+    getGithubCacheStatusMock.mockResolvedValueOnce(stale).mockResolvedValue(failed);
+    await act(async () => {
+      await result.current.fetchAvailableVersions(false);
+    });
+    expect(result.current.listingRefreshFailure).toBeNull();
+    const listing = await getAvailableVersionsMock.mock.results[0]?.value as Record<string, unknown>;
+    getAvailableVersionsMock.mockResolvedValue({
+      ...listing,
+      refresh_failure: { reason: failed.refresh_error, cached_at: stale.last_fetched },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(getAvailableVersionsMock).toHaveBeenCalledTimes(2);
+    expect(result.current.listingRefreshFailure).toEqual({
+      reason: failed.refresh_error,
+      cachedAt: '2026-11-30T12:00:00Z',
+    });
+    expect(result.current.availableVersions).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(getAvailableVersionsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the reason no versions could be listed until a listing succeeds', async () => {
+    const { result } = renderHook(() => useAvailableVersionState({
+      isEnabled: true,
+      resolvedAppId: 'ollama',
+      trackAvailableVersions: false,
+    }));
+    const listing = await getAvailableVersionsMock() as Record<string, unknown>;
+    getAvailableVersionsMock.mockRejectedValueOnce(new Error('GitHub stopped sending the release list for 30 seconds'));
+    await act(async () => {
+      await expect(result.current.fetchAvailableVersions(true)).rejects.toThrow('stopped sending');
+    });
+    expect(result.current.listingError).toBe('GitHub stopped sending the release list for 30 seconds');
+    getAvailableVersionsMock.mockResolvedValueOnce(listing);
+    await act(async () => {
+      await result.current.fetchAvailableVersions(false);
+    });
+    expect(result.current.listingError).toBeNull();
+  });
+
   it('does not reload a listing served from a valid cache', async () => {
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
@@ -253,16 +308,19 @@ describe('useAvailableVersionState', () => {
     getAvailableVersionsMock
       .mockResolvedValueOnce({
         success: true,
+        refresh_failure: null,
         availability_pending: true,
         versions: [{ ...cudaRelease, installAvailability: 'checking' }],
       })
       .mockResolvedValueOnce({
         success: true,
+        refresh_failure: null,
         availability_pending: true,
         versions: [{ ...cudaRelease, installAvailability: 'checking' }],
       })
       .mockResolvedValueOnce({
         success: true,
+        refresh_failure: null,
         availability_pending: false,
         versions: [{ ...cudaRelease, installAvailability: 'available' }],
       });

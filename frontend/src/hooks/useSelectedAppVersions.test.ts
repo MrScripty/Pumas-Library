@@ -53,6 +53,8 @@ function createVersions(overrides: Partial<UseVersionsResult> = {}): UseVersions
     openActiveInstall: vi.fn(),
     openPath: vi.fn(),
     rateLimitRetryAfter: null,
+    listingRefreshFailure: null,
+    listingError: null,
     refreshAll: vi.fn(),
     refreshAvailableVersions: vi.fn(),
     removeVersion: vi.fn(),

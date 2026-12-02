@@ -976,11 +976,20 @@ impl VersionManager {
         &self,
         force_refresh: bool,
     ) -> Result<Vec<pumas_library::network::GitHubRelease>> {
+        Ok(self.get_release_listing(force_refresh).await?.releases)
+    }
+
+    /// The releases available to install, and why the listing is the cached
+    /// one when refreshing it failed.
+    pub async fn get_release_listing(
+        &self,
+        force_refresh: bool,
+    ) -> Result<pumas_library::network::ReleaseListing> {
         if self.app_id == AppId::OnnxRuntime {
             if force_refresh {
                 self.cuda_availability.refresh();
             }
-            let mut releases = installer::list_onnx_runtime_releases(
+            let mut listing = installer::list_onnx_runtime_releases(
                 self.cuda_availability.sources(),
                 &self.github_client,
                 force_refresh,
@@ -988,23 +997,24 @@ impl VersionManager {
             .await?;
             // A CUDA build whose libraries cannot be installed is listed with
             // the reason, and the builds that install instead.
-            self.cuda_availability.annotate(&mut releases).await;
-            return Ok(releases);
+            self.cuda_availability.annotate(&mut listing.releases).await;
+            return Ok(listing);
         }
-        let mut releases = self
+        let mut listing = self
             .github_client
-            .get_releases_for_app_listing(self.app_id, force_refresh)
+            .release_listing_for_app(self.app_id, force_refresh)
             .await?;
+        let releases = &mut listing.releases;
         if self.app_id == AppId::Torch {
             releases.retain(installer::is_torch_runtime_release);
-            for release in &mut releases {
+            for release in releases.iter_mut() {
                 // GitHub's archive is PyTorch source, not the managed wheel recipe.
                 release.archive_size = None;
                 release.total_size = None;
                 release.dependencies_size = None;
             }
         }
-        Ok(releases)
+        Ok(listing)
     }
 
     /// Get a specific release by tag.

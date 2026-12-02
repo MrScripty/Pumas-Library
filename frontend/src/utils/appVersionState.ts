@@ -22,6 +22,8 @@ export const UNSUPPORTED_VERSION_STATE: AppVersionState = {
   error: null,
   isRateLimited: false,
   rateLimitRetryAfter: null,
+  listingRefreshFailure: null,
+  listingError: null,
   installingTag: null,
   installationProgress: null,
   defaultVersion: null,

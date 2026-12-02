@@ -25,7 +25,9 @@ pub use circuit_breaker::{
     CircuitBreaker, CircuitBreakerConfig, CircuitBreakerStats, CircuitState,
 };
 pub use client::{HttpClient, RateLimitState};
-pub use github::{GitHubAsset, GitHubClient, GitHubRelease, ReleasesCache};
+pub use github::{
+    GitHubAsset, GitHubClient, GitHubRelease, ReleaseListing, ReleaseRefreshFailure, ReleasesCache,
+};
 pub use manager::{ConnectivityConfig, ConnectivityState, NetworkManager, NetworkStatus};
 pub use retry::{retry_async, RetryConfig, RetryStats};
 pub use web_source::{CacheStrategy, DynWebSource, WebSource, WebSourceId};

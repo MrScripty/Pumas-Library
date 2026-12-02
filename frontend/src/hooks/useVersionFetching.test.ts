@@ -66,6 +66,7 @@ const cacheStatus: CacheStatus = {
   age_seconds: null,
   last_fetched: null,
   releases_count: null,
+  refresh_error: null,
 };
 
 const versionStatus: VersionStatus = {

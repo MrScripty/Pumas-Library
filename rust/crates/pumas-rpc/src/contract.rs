@@ -2782,6 +2782,9 @@ pub(crate) struct GithubCacheStatusSnapshot {
     age_seconds: Option<u64>,
     last_fetched: Option<String>,
     releases_count: Option<u32>,
+    /// Why the latest refresh from GitHub failed; null once one succeeds.
+    /// A listing after a failed refresh is the cached one, with this reason.
+    refresh_error: Option<String>,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -2809,6 +2812,7 @@ impl GithubCacheStatusOutcome {
             age_seconds: status.age_seconds,
             last_fetched: status.last_fetched,
             releases_count: status.releases_count,
+            refresh_error: status.refresh_error,
         }))
     }
     pub(crate) fn no_manager() -> Self {
@@ -2833,6 +2837,7 @@ mod github_cache_status_tests {
                 age_seconds: populated.then_some(MAX_JS_SAFE_INTEGER),
                 last_fetched: populated.then(|| " Exact timestamp λ ".into()),
                 releases_count: populated.then_some(u32::MAX),
+                refresh_error: populated.then(|| " Exact reason λ ".into()),
             };
             assert_eq!(
                 serde_json::to_value(GithubCacheStatusOutcome::snapshot(snapshot).unwrap())
@@ -2840,6 +2845,7 @@ mod github_cache_status_tests {
                 serde_json::json!({
                     "has_cache":populated,"is_valid":!populated,"is_fetching":true,
                     "age_seconds":populated.then_some(MAX_JS_SAFE_INTEGER),"last_fetched":populated.then_some(" Exact timestamp λ "),"releases_count":populated.then_some(u32::MAX),
+                    "refresh_error":populated.then_some(" Exact reason λ "),
                 })
             );
         }
@@ -2858,6 +2864,7 @@ mod github_cache_status_tests {
                 age_seconds: Some(MAX_JS_SAFE_INTEGER + 1),
                 last_fetched: None,
                 releases_count: Some(0),
+                refresh_error: None,
             })
             .is_err()
         );
@@ -2883,6 +2890,20 @@ pub(crate) struct AvailableVersionsSuccess {
     /// versions again for the result; each listing waits for running checks
     /// for a while before it answers.
     availability_pending: bool,
+    /// Set when refreshing the listing from GitHub failed: `versions` is
+    /// then the cached listing. Null when the listing is current.
+    refresh_failure: Option<AvailableVersionsRefreshFailure>,
+}
+
+/// Why a version listing is the cached one.
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct AvailableVersionsRefreshFailure {
+    /// Why refreshing from GitHub failed.
+    reason: String,
+    /// When the cached listing was fetched (RFC 3339), if known.
+    cached_at: Option<String>,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -2899,6 +2920,13 @@ pub(crate) struct AvailableVersionsRateLimited {
 impl AvailableVersionsOutcome {
     pub(crate) fn available(
         versions: Vec<pumas_library::models::VersionReleaseInfo>,
+    ) -> Result<Self, PumasError> {
+        Self::listing(versions, None)
+    }
+    /// A listing, and why it is the cached one when its refresh failed.
+    pub(crate) fn listing(
+        versions: Vec<pumas_library::models::VersionReleaseInfo>,
+        refresh_failure: Option<pumas_library::network::ReleaseRefreshFailure>,
     ) -> Result<Self, PumasError> {
         if versions.iter().any(|version| {
             [
@@ -2924,6 +2952,10 @@ impl AvailableVersionsOutcome {
             success: true,
             versions,
             availability_pending,
+            refresh_failure: refresh_failure.map(|failure| AvailableVersionsRefreshFailure {
+                reason: failure.reason,
+                cached_at: failure.cached_at,
+            }),
         }))
     }
     pub(crate) fn rate_limited(retry_after_secs: Option<u64>) -> Result<Self, PumasError> {
@@ -2988,15 +3020,26 @@ mod available_versions_tests {
     #[test]
     fn available_versions_preserve_core_fields_nulls_and_rate_limit_shape() {
         let versions = available_versions_fixture();
-        let expected =
-            serde_json::json!({"success":true,"versions":versions,"availability_pending":false});
+        let expected = serde_json::json!({"success":true,"versions":versions,"availability_pending":false,"refresh_failure":null});
         assert_eq!(
             serde_json::to_value(AvailableVersionsOutcome::available(versions).unwrap()).unwrap(),
             expected
         );
         assert_eq!(
             serde_json::to_value(AvailableVersionsOutcome::available(vec![]).unwrap()).unwrap(),
-            serde_json::json!({"success":true,"versions":[],"availability_pending":false})
+            serde_json::json!({"success":true,"versions":[],"availability_pending":false,"refresh_failure":null})
+        );
+        let cached = AvailableVersionsOutcome::listing(
+            vec![],
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: " Exact reason λ ".into(),
+                cached_at: Some("2026-09-08T00:00:00Z".into()),
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(cached).unwrap()["refresh_failure"],
+            serde_json::json!({"reason":" Exact reason λ ","cached_at":"2026-09-08T00:00:00Z"})
         );
         for retry in [None, Some(0), Some(MAX_JS_SAFE_INTEGER)] {
             assert_eq!(

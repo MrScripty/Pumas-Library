@@ -215,6 +215,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
+  the ONNX Runtime fallback, and the launcher's update check) no longer fail
+  on a slow connection. A request used to be abandoned after 15 seconds
+  however much of it had arrived, so the 3 MB Torch list showed "No versions
+  available". Now a request gives up only when GitHub stops sending for 30
+  seconds (or a connection takes 15 seconds), and a page that stalls is
+  requested again. Pages are fetched gzip-compressed, about a third of their
+  size. When a refresh fails, the saved list stays on screen with the reason;
+  `get_available_versions` reports it in `refresh_failure` (with `cached_at`)
+  and `get_github_cache_status` in `refresh_error`. After a failed
+  background refresh, listings show the saved list without asking GitHub
+  again until the cache's hour is up or the user refreshes. With no saved list, the page says why the list could
+  not be fetched instead of suggesting filters. The Torch list's two-minute
+  limit is gone, and the desktop waits as long as GitHub keeps sending.
 - Confirming a candidate source with `reidentify_imported_models` (a written,
   non-dry run) no longer overflows the RPC thread's stack and stops the
   backend in debug builds.

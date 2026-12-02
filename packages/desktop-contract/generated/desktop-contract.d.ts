@@ -1,9 +1,10 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 6d976869ac7810ed599372087c55382718d651838f03edbfe3e0764fe6b82597. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c91ec626465936f766fdf8d6d7eb53b194ba2207253ad554b5820beed2777ade. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
 export type AvailableVersionsRateLimited = { "error": string; "rate_limited": true; "retry_after_secs": number | null; "success": false };
-export type AvailableVersionsSuccess = { "availability_pending": boolean; "success": true; "versions": ReadonlyArray<VersionReleaseInfo> };
+export type AvailableVersionsRefreshFailure = { "cached_at": string | null; "reason": string };
+export type AvailableVersionsSuccess = { "availability_pending": boolean; "refresh_failure": (AvailableVersionsRefreshFailure) | (null); "success": true; "versions": ReadonlyArray<VersionReleaseInfo> };
 export type BackendStatus = { "backend": (QuantBackend); "name": string; "ready": boolean };
 export type BackendStatusOutcome = { "backends": ReadonlyArray<BackendStatus>; "success": true };
 export type BundleComponentManifestEntry = { "class_name": string | null; "name": string; "relative_path": string; "source_library": string | null; "state": BundleComponentState };
@@ -67,7 +68,7 @@ export type GetTorchReleaseOptionsParams = { "tag": string };
 export type GetTorchRuntimeProbeParams = { "tag": string };
 export type GithubCacheStatusNoManager = { "has_cache": false; "is_fetching": false; "is_valid": false };
 export type GithubCacheStatusOutcome = (GithubCacheStatusSnapshot) | (GithubCacheStatusNoManager);
-export type GithubCacheStatusSnapshot = { "age_seconds": number | null; "has_cache": boolean; "is_fetching": boolean; "is_valid": boolean; "last_fetched": string | null; "releases_count": number | null };
+export type GithubCacheStatusSnapshot = { "age_seconds": number | null; "has_cache": boolean; "is_fetching": boolean; "is_valid": boolean; "last_fetched": string | null; "refresh_error": string | null; "releases_count": number | null };
 export type GpuResources = { "memory": number; "memory_total": number; "temp"?: number | null; "usage": number };
 export type HfDownloadDetails = { "downloadOptions": ReadonlyArray<DownloadOption>; "repoId": string; "totalSizeBytes": number | null };
 export type HfDownloadDetailsFailure = { "error": string; "success": false };

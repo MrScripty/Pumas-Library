@@ -708,7 +708,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(hook.result.current.cacheStatus).toEqual(response);
       expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
-      for (const key of ['github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_no_manager', 'github_cache_status_populated']) {
+      for (const key of ['github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_refresh_failed', 'github_cache_status_no_manager', 'github_cache_status_populated']) {
         response = fixture[key];
         await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
         expect(hook.result.current.cacheStatus).toEqual(response);
@@ -716,7 +716,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       response = { has_cache: 'bad', is_valid: false, is_fetching: false };
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(hook.result.current.cacheStatus).toEqual(fixture['github_cache_status_populated']);
-      expect(requests.filter(request => request.method === 'get_github_cache_status')).toHaveLength(6);
+      expect(requests.filter(request => request.method === 'get_github_cache_status')).toHaveLength(7);
     } finally {
       unmount?.();
       vi.useRealTimers();
@@ -737,6 +737,14 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       if (!isFixtureRecord(version)) throw new ValidationError('Invalid release', 'producer-fixtures');
       return { ...version, body: version['body'] ?? undefined, installing: version['installing'] ?? false };
     }));
+    response = fixture['available_versions_cached'];
+    await act(async () => { await result.current.fetchAvailableVersions(false); });
+    if (!isFixtureRecord(response) || !isFixtureRecord(response['refresh_failure'])) throw new ValidationError('Missing cached listing', 'producer-fixtures');
+    expect(result.current.availableVersions).toEqual(initial);
+    expect(result.current.listingRefreshFailure).toEqual({
+      reason: response['refresh_failure']['reason'],
+      cachedAt: response['refresh_failure']['cached_at'],
+    });
     for (const key of ['available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
       response = fixture[key];
       await act(async () => { await result.current.fetchAvailableVersions(false); });
@@ -753,7 +761,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(result.current.availableVersions).toEqual([]);
     expect(result.current.isRateLimited).toBe(false);
     expect(result.current.rateLimitRetryAfter).toBeNull();
-    expect(requests.filter(request => request.method === 'get_available_versions')).toHaveLength(5);
+    expect(requests.filter(request => request.method === 'get_available_versions')).toHaveLength(6);
   });
 
   it.each(['malformed', 'wrong-model', 'transport', 'missing'] as const)('preserves notes draft on %s save response without retry', async (kind) => {

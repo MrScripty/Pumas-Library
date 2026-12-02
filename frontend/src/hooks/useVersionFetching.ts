@@ -7,7 +7,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { api, isAPIAvailable } from '../api/adapter';
-import type { VersionRelease, VersionStatus, CacheStatus } from '../types/versions';
+import type { VersionRelease, VersionStatus, CacheStatus, ListingRefreshFailure } from '../types/versions';
 import { getLogger } from '../utils/logger';
 import { APIError } from '../errors';
 import { useAvailableVersionState } from './useAvailableVersionState';
@@ -34,6 +34,10 @@ interface UseVersionFetchingResult {
   isRateLimited: boolean;
   /** Seconds until rate limit resets (if known) */
   rateLimitRetryAfter: number | null;
+  /** Why the listed versions are the cached ones, when refreshing them failed */
+  listingRefreshFailure: ListingRefreshFailure | null;
+  /** Why no versions could be listed */
+  listingError: string | null;
   fetchInstalledVersions: () => Promise<void>;
   fetchActiveVersion: () => Promise<void>;
   fetchAvailableVersions: (forceRefresh?: boolean) => Promise<void>;
@@ -62,6 +66,8 @@ export function useVersionFetching({
     cacheStatus,
     fetchAvailableVersions,
     isRateLimited,
+    listingError,
+    listingRefreshFailure,
     rateLimitRetryAfter,
   } = useAvailableVersionState({
     isEnabled,
@@ -275,6 +281,8 @@ export function useVersionFetching({
     error,
     isRateLimited,
     rateLimitRetryAfter,
+    listingRefreshFailure,
+    listingError,
     fetchInstalledVersions,
     fetchActiveVersion,
     fetchAvailableVersions,

@@ -69,6 +69,12 @@ impl NetworkConfig {
     pub const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
     pub const DOWNLOAD_TEMP_SUFFIX: &'static str = ".part";
     pub const GITHUB_API_BASE: &'static str = "https://api.github.com";
+    /// How long connecting to the GitHub API may take.
+    pub const GITHUB_API_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+    /// How long a GitHub API response may go without sending a byte before
+    /// the request counts as stalled. It is not a deadline on the response:
+    /// a release listing that keeps arriving on a slow connection finishes.
+    pub const GITHUB_API_STALL_TIMEOUT: Duration = Duration::from_secs(30);
     pub const GITHUB_RELEASES_PER_PAGE: u32 = 100;
     /// Maximum GitHub release pages fetched for interactive version selection.
     ///

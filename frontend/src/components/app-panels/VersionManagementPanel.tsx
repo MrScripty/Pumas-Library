@@ -136,6 +136,8 @@ export function VersionManagementPanel({
             appId={versions.appId ?? undefined}
             isRateLimited={versions.isRateLimited}
             rateLimitRetryAfter={versions.rateLimitRetryAfter}
+            listingRefreshFailure={versions.listingRefreshFailure}
+            listingError={versions.listingError}
           />
         </div>
       </div>

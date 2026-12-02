@@ -371,7 +371,7 @@ test('model run options decode producer verdicts and placements and reject malfo
 });
 
 test('cache-status decoding preserves actual full and compact snapshots without partial mixtures', () => {
-  for (const key of ['github_cache_status_populated', 'github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_no_manager']) {
+  for (const key of ['github_cache_status_populated', 'github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_refresh_failed', 'github_cache_status_no_manager']) {
     const result = contract.decodeGithubCacheStatusOutcome(fixtures[key]);
     assert.equal(result.status, 'valid', key);
     assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);
@@ -387,7 +387,7 @@ test('cache-status decoding preserves actual full and compact snapshots without 
 });
 
 test('available-version decoding preserves actual camelCase/null facts and rejects invented or unsafe shapes', () => {
-  for (const key of ['available_versions', 'available_versions_empty', 'available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
+  for (const key of ['available_versions', 'available_versions_empty', 'available_versions_cached', 'available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
     const result = contract.decodeAvailableVersionsOutcome(fixtures[key]);
     assert.equal(result.status, 'valid', key);
     assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);

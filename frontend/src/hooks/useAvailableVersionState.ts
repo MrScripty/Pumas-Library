@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isAPIAvailable } from '../api/adapter';
 import { APIError } from '../errors';
-import type { CacheStatus, VersionRelease } from '../types/versions';
+import type { CacheStatus, ListingRefreshFailure, VersionRelease } from '../types/versions';
 import { getLogger } from '../utils/logger';
 import { useCurrentAppGuard } from './useCurrentAppGuard';
 
@@ -26,6 +26,10 @@ export function useAvailableVersionState({
   });
   const [isRateLimited, setIsRateLimited] = useState(false);
   const [rateLimitRetryAfter, setRateLimitRetryAfter] = useState<number | null>(null);
+  // The backend lists the cached versions, with the reason, when refreshing
+  // them failed; and gives a reason when there is no list at all.
+  const [listingRefreshFailure, setListingRefreshFailure] = useState<ListingRefreshFailure | null>(null);
+  const [listingError, setListingError] = useState<string | null>(null);
   const isCurrentApp = useCurrentAppGuard(resolvedAppId);
 
   const followupRefreshRef = useRef<NodeJS.Timeout | null>(null);
@@ -48,6 +52,8 @@ export function useAvailableVersionState({
     });
     setIsRateLimited(false);
     setRateLimitRetryAfter(null);
+    setListingRefreshFailure(null);
+    setListingError(null);
   }, [resolvedAppId, isEnabled, trackAvailableVersions]);
 
   const fetchAvailableVersions = useCallback(async (forceRefresh: boolean = false) => {
@@ -70,7 +76,13 @@ export function useAvailableVersionState({
       // A listing for a previously selected app never replaces this one.
       if (!isCurrentApp(resolvedAppId)) return;
       if (result.success) {
-        listingMayBeStaleRef.current = before !== null && !before.is_valid;
+        const refreshFailure = result.refresh_failure;
+        // A listing whose refresh failed says so; there is nothing to wait for.
+        listingMayBeStaleRef.current = before !== null && !before.is_valid && refreshFailure === null;
+        setListingRefreshFailure(refreshFailure === null
+          ? null
+          : { reason: refreshFailure.reason, cachedAt: refreshFailure.cached_at });
+        setListingError(null);
         const mapped = result.versions.map((version) => ({
           ...version,
           body: version.body ?? undefined,
@@ -103,6 +115,9 @@ export function useAvailableVersionState({
         setRateLimitRetryAfter(result.retry_after_secs);
       }
     } catch (error) {
+      if (isCurrentApp(resolvedAppId)) {
+        setListingError(error instanceof Error ? error.message : String(error));
+      }
       if (error instanceof APIError) {
         logger.error('API error fetching available versions', {
           error: error.message,
@@ -139,8 +154,10 @@ export function useAvailableVersionState({
         if (stopped) return;
         setCacheStatus(status);
         // Reload a stale listing once its background refresh has completed,
-        // however briefly the refresh was visible to this poll.
-        if (listingMayBeStaleRef.current && status.is_valid && !status.is_fetching) {
+        // however briefly the refresh was visible to this poll: with the new
+        // versions, or with the reason the refresh failed.
+        const refreshFailed = 'refresh_error' in status && status.refresh_error !== null;
+        if (listingMayBeStaleRef.current && (status.is_valid || refreshFailed) && !status.is_fetching) {
           listingMayBeStaleRef.current = false;
           void fetchAvailableVersionsRef.current(false).catch(() => {
             // fetchAvailableVersions logs its own failures.
@@ -193,6 +210,8 @@ export function useAvailableVersionState({
     cacheStatus,
     fetchAvailableVersions,
     isRateLimited,
+    listingError,
+    listingRefreshFailure,
     rateLimitRetryAfter,
   };
 }

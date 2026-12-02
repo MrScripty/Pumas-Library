@@ -14,13 +14,17 @@ pub async fn get_available_versions(
 
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         // Handle rate limit errors specially to return structured response
-        match vm.get_available_releases(force_refresh).await {
-            Ok(releases) => {
-                let versions: Vec<pumas_library::models::VersionReleaseInfo> = releases
+        match vm.get_release_listing(force_refresh).await {
+            Ok(listing) => {
+                let versions: Vec<pumas_library::models::VersionReleaseInfo> = listing
+                    .releases
                     .into_iter()
                     .map(pumas_library::models::VersionReleaseInfo::from)
                     .collect();
-                crate::contract::AvailableVersionsOutcome::available(versions)
+                crate::contract::AvailableVersionsOutcome::listing(
+                    versions,
+                    listing.refresh_failure,
+                )
             }
             Err(pumas_library::PumasError::RateLimited {
                 service,

@@ -72,8 +72,34 @@ pub(crate) struct S3PrefixImportParams {
     pub family: String,
     #[cfg_attr(feature = "export-contract", schemars(length(min = 1, max = 255)))]
     pub official_name: String,
+    /// Optional model-type hint (`llm`, `embedding`, ...), taken the way
+    /// `start_model_download_from_hf` takes `model_type`: file facts outrank
+    /// it and the record keeps it as the requested type.
+    #[serde(default)]
+    #[cfg_attr(feature = "export-contract", schemars(length(min = 1, max = 255)))]
+    pub model_type: Option<String>,
+    /// Optional task hint, a Hugging Face `pipeline_tag` such as
+    /// `feature-extraction`. A task the package's own model card declares
+    /// outranks it.
+    #[serde(default)]
+    #[cfg_attr(feature = "export-contract", schemars(length(min = 1, max = 255)))]
+    pub pipeline_tag: Option<String>,
     #[serde(default)]
     pub credentials: S3PrefixCredentialsWire,
+}
+
+/// Validate the optional model-type and task hints of an S3 import.
+pub(crate) fn validate_import_hints(
+    model_type: Option<&str>,
+    pipeline_tag: Option<&str>,
+) -> Result<(), PublicError> {
+    if let Some(model_type) = model_type {
+        validate_s3_text("model_type", model_type, 255)?;
+    }
+    if let Some(pipeline_tag) = pipeline_tag {
+        validate_s3_text("pipeline_tag", pipeline_tag, 255)?;
+    }
+    Ok(())
 }
 
 impl S3PrefixImportParams {
@@ -81,6 +107,7 @@ impl S3PrefixImportParams {
         validate_s3_id(&self.operation_id)?;
         validate_s3_text("family", &self.family, 255)?;
         validate_s3_text("official_name", &self.official_name, 255)?;
+        validate_import_hints(self.model_type.as_deref(), self.pipeline_tag.as_deref())?;
         validate_s3_text("uri", &self.uri, 1100)?;
         if !self.uri.starts_with("s3://") {
             return Err(PublicError::invalid_params_because(

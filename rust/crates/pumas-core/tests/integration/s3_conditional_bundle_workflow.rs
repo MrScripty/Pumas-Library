@@ -725,7 +725,7 @@ async fn missing_or_inconsistent_members_never_shorten_selection_or_publish() {
 }
 
 #[tokio::test]
-async fn valid_transfers_with_incomplete_or_malformed_packages_retain_receipts_without_models() {
+async fn packages_import_like_downloads_and_unusable_ones_retain_receipts_without_models() {
     for missing in [
         "config.json",
         "tokenizer_config.json",
@@ -760,14 +760,26 @@ async fn valid_transfers_with_incomplete_or_malformed_packages_retain_receipts_w
         }
         let source = Source::start(files.clone()).await;
         let rig = Rig::new().await;
-        assert!(rig
+        let result = rig
             .api
             .import_s3_conditional_bundle(
                 rig.request(&source, entries(&files), PRIMARY),
-                S3ModelImportControl::new()
+                S3ModelImportControl::new(),
             )
-            .await
-            .is_err());
+            .await;
+        // An incomplete shard set or an unreadable primary cannot be a model;
+        // anything else is classified and recorded as a download would be.
+        if !matches!(
+            missing,
+            "model-00002-of-00002.safetensors" | "malformed-shard"
+        ) {
+            assert!(result.unwrap().success, "refused {missing}");
+            assert_eq!(rig.api.model_library().index().list_all().unwrap().len(), 1);
+            rig.api.shutdown_instance().await.unwrap();
+            source.close().await;
+            continue;
+        }
+        assert!(result.is_err(), "accepted {missing}");
         rig.no_model();
         let records = rig.records();
         assert_eq!(records.len(), 1);

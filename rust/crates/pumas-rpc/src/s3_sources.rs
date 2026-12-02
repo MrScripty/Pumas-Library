@@ -145,6 +145,8 @@ pub(crate) async fn start_import(
         primary: request.primary,
         family: request.family,
         official_name: request.official_name,
+        model_type: request.model_type,
+        pipeline_tag: request.pipeline_tag,
         credentials,
     })
 }

@@ -1109,7 +1109,7 @@ async fn unissued_model_receipt_cannot_authorize_publication() {
 }
 
 #[tokio::test]
-async fn acquired_import_refuses_path_substitution_and_non_gguf_content() {
+async fn acquired_import_refuses_path_substitution_but_not_unrecognized_content() {
     for bad_path in [true, false] {
         let root = tempfile::TempDir::new().unwrap();
         let stage = tempfile::TempDir::new().unwrap();
@@ -1140,10 +1140,6 @@ async fn acquired_import_refuses_path_substitution_and_non_gguf_content() {
                 },
             )
             .await;
-        assert!(
-            matches!(result,Err(PumasError::Validation{ref field,..})if field=="import.acquired")
-        );
-        assert!(api.model_library().index().list_all().unwrap().is_empty());
         assert_eq!(fixture.finish().await.len(), 2);
         let record = api
             .acquisition()
@@ -1153,8 +1149,20 @@ async fn acquired_import_refuses_path_substitution_and_non_gguf_content() {
             .into_values()
             .next()
             .unwrap();
-        assert!(matches!(record.phase, AcquisitionPhase::Using { .. }));
         assert!(consumer.completion_receipt(&record).unwrap().is_some());
+        if bad_path {
+            assert!(
+                matches!(result,Err(PumasError::Validation{ref field,..})if field=="import.acquired")
+            );
+            assert!(api.model_library().index().list_all().unwrap().is_empty());
+            assert!(matches!(record.phase, AcquisitionPhase::Using { .. }));
+        } else {
+            // Bytes that are not recognizably GGUF still import, as a download
+            // of the same file would; classification records what is known.
+            assert!(result.unwrap().success);
+            assert_eq!(api.model_library().index().list_all().unwrap().len(), 1);
+            assert!(matches!(record.phase, AcquisitionPhase::Adopted { .. }));
+        }
         consumer.shutdown().await.unwrap();
         close(&api).await;
     }

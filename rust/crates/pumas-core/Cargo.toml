@@ -107,8 +107,8 @@ cap-primitives = { workspace = true }
 # File system watching
 notify = { workspace = true }
 
-# Model card front matter (README.md YAML) read as a staged S3 package's own declarations.
-yaml-rust2 = { version = "=0.13.2", default-features = false, optional = true }
+# Model card front matter (README.md YAML) read as a non-Hub package's own declarations.
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 
 # Explicit S3 SDK protocol owner; transport stays on the existing reqwest pool.
 aws-sdk-s3 = { version = "=1.137.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
@@ -179,7 +179,7 @@ test-support = ["hf-client"] # Explicit integration-fixture admission; not a run
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI
-s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:keyring", "dep:yaml-rust2", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
+s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:keyring", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
 
 [lints]
 workspace = true

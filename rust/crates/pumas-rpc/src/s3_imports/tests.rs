@@ -430,6 +430,8 @@ fn retry_credentials_for_loopback_prefix_skip_https_only_constructor() {
         prefix: "models".into(),
         allow_loopback_http: true,
         primary: None,
+        model_type: None,
+        pipeline_tag: None,
         auth: PrefixAuth::Explicit,
     }));
     let fresh = |access: &str| -> S3CredentialParams {

@@ -10,16 +10,6 @@
     "sha256": "2248fdedb215c73b6431d4c0419c6476c0aa19621fa94041aa7c5a3ce952e5cc"
   },
   {
-    "file": "onnxruntime-LICENSE",
-    "source": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.2/LICENSE",
-    "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
-  },
-  {
-    "file": "onnxruntime-ThirdPartyNotices.txt",
-    "source": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.2/ThirdPartyNotices.txt",
-    "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
-  },
-  {
     "file": "block2-LICENSE",
     "source": "https://raw.githubusercontent.com/madsmtm/objc2/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md",
     "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
@@ -38,21 +28,6 @@
     "file": "objc2-encode-LICENSE",
     "source": "https://raw.githubusercontent.com/madsmtm/objc2/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md",
     "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
-  },
-  {
-    "file": "pyke-ort-artifacts-LICENSE",
-    "source": "https://github.com/pykeio/ort-artifacts/blob/f267947bba782f315bd667b9b2a607ab51363445/LICENSE",
-    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-  },
-  {
-    "file": "uv-0.12.18-LICENSE-MIT",
-    "source": "https://raw.githubusercontent.com/astral-sh/uv/0.12.18/LICENSE-MIT",
-    "sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c"
-  },
-  {
-    "file": "uv-0.12.18-LICENSE-APACHE",
-    "source": "https://raw.githubusercontent.com/astral-sh/uv/0.12.18/LICENSE-APACHE",
-    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
   {
     "file": "simd-LICENSE",

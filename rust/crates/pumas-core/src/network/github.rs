@@ -804,12 +804,35 @@ impl GitHubClient {
         if app_id == AppId::LlamaCpp {
             return Self::expand_llama_cpp_release_variants(releases);
         }
+        if app_id == AppId::TrellisCpp {
+            use crate::trellis_cpp_distribution as trellis;
+            return trellis::installable_releases(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                trellis::HostGpu::probe().recommended_build(),
+            );
+        }
         if app_id == AppId::OnnxRuntime {
             return Self::onnx_runtime_installable_releases(
                 releases,
                 std::env::consts::OS,
                 std::env::consts::ARCH,
             );
+        }
+        if app_id == AppId::Basalt {
+            return releases
+                .into_iter()
+                .filter_map(|mut release| {
+                    let asset = crate::basalt_distribution::select_archive(
+                        &release.tag_name,
+                        &release.assets,
+                    )?;
+                    release.archive_size = Some(asset.size);
+                    release.total_size = Some(asset.size);
+                    Some(release)
+                })
+                .collect();
         }
         // Populate archive_size from platform-matched assets
         Self::populate_archive_sizes(&mut releases, app_id);

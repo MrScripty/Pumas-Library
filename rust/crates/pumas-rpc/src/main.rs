@@ -3,6 +3,8 @@
 //! This binary provides a JSON-RPC 2.0 server that wraps the pumas-core library
 //! for communication with the Electron main process.
 
+#[cfg(feature = "inference-plugins")]
+mod artifacts;
 mod catalog_projection;
 mod contract;
 mod discovery;
@@ -20,9 +22,13 @@ mod provider_clients;
 mod public_text;
 #[cfg(feature = "s3")]
 mod s3_imports;
+#[cfg(feature = "s3")]
+mod s3_sources;
 mod server;
 mod startup;
 mod startup_failure;
+#[cfg(feature = "inference-plugins")]
+mod trellis_runtime;
 mod wrapper;
 
 use anyhow::Result;
@@ -43,6 +49,9 @@ const VERSION_MANAGED_APPS: &[AppId] = &[
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
+    AppId::TrellisCpp,
+    #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
+    AppId::Basalt,
 ];
 
 async fn finish_signal_observer(task: &mut tokio::task::JoinHandle<Result<()>>) -> Result<()> {
@@ -552,7 +561,10 @@ mod tests {
                 AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
-                AppId::OnnxRuntime
+                AppId::OnnxRuntime,
+                AppId::TrellisCpp,
+                #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
+                AppId::Basalt,
             ]
         );
         assert!(VERSION_MANAGED_APPS.iter().all(AppId::has_version_manager));

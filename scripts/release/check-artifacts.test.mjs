@@ -6,31 +6,31 @@ import test from 'node:test';
 import { checkArtifacts } from './check-artifacts.mjs';
 
 const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url))).version;
-const appImage = `Pumas.Library-${version}.AppImage`;
-const deb = `pumas-library-electron_${version}_amd64.deb`;
+const appImage = `PumasLibrary_${version}_Portable_Linux_x86_64.AppImage`;
+const deb = `PumasLibrary_${version}_Setup_Linux_x86_64.deb`;
 const fullNames = [
-  `Pumas.Library-${version}.AppImage`,
-  `pumas-library-electron_${version}_amd64.deb`,
-  `Pumas.Library.Setup.${version}.exe`,
-  `Pumas.Library.${version}.exe`,
-  `Pumas.Library-${version}-arm64.dmg`,
+  `PumasLibrary_${version}_Portable_Linux_x86_64.AppImage`,
+  `PumasLibrary_${version}_Setup_Linux_x86_64.deb`,
+  `PumasLibrary_${version}_Setup_Windows_x86_64.exe`,
+  `PumasLibrary_${version}_Portable_Windows_x86_64.exe`,
+  `PumasLibrary_${version}_Setup_MacOS_arm64.dmg`,
 ];
 const noInferenceNames = [
-  `Pumas.Library-no-inference-${version}.AppImage`,
-  `pumas-library-electron-no-inference_${version}_amd64.deb`,
-  `Pumas.Library.Setup.no-inference.${version}.exe`,
-  `Pumas.Library.no-inference.${version}.exe`,
-  `Pumas.Library-no-inference-${version}-arm64.dmg`,
+  `PumasLibrary_${version}_Portable_Linux_x86_64_NoInference.AppImage`,
+  `PumasLibrary_${version}_Setup_Linux_x86_64_NoInference.deb`,
+  `PumasLibrary_${version}_Setup_Windows_x86_64_NoInference.exe`,
+  `PumasLibrary_${version}_Portable_Windows_x86_64_NoInference.exe`,
+  `PumasLibrary_${version}_Setup_MacOS_arm64_NoInference.dmg`,
 ];
 const headlessNames = [
-  `pumas-rpc-no-inference-${version}-linux-x86_64.tar.gz`,
-  `pumas-rpc-no-inference-${version}-macos-arm64.tar.gz`,
-  `pumas-rpc-no-inference-${version}-windows-x86_64.zip`,
+  `PumasLibrary_${version}_Headless_Linux_x86_64_NoInference.tar.gz`,
+  `PumasLibrary_${version}_Headless_MacOS_arm64_NoInference.tar.gz`,
+  `PumasLibrary_${version}_Headless_Windows_x86_64_NoInference.zip`,
 ];
 const inferenceNames = [
-  `pumas-rpc-inference-${version}-linux-x86_64.tar.gz`,
-  `pumas-rpc-inference-${version}-macos-arm64.tar.gz`,
-  `pumas-rpc-inference-${version}-windows-x86_64.zip`,
+  `PumasLibrary_${version}_Headless_Linux_x86_64.tar.gz`,
+  `PumasLibrary_${version}_Headless_MacOS_arm64.tar.gz`,
+  `PumasLibrary_${version}_Headless_Windows_x86_64.zip`,
 ];
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pumas-artifacts-'));
@@ -55,7 +55,7 @@ test('installer inventory rejects missing, extra, empty and duplicate outputs', 
   fs.writeFileSync(path.join(directory, 'linux-unpacked', 'internal.exe'), 'internal');
   assert.equal(checkArtifacts(directory, 'linux').length, 2);
   fs.rmSync(path.join(directory, 'linux-unpacked'), { recursive: true });
-  for (const name of [`Pumas.Library.Setup.${version}.exe`, `Pumas.Library.${version}.exe`, `Pumas.Library-${version}-arm64.dmg`]) {
+  for (const name of [`PumasLibrary_${version}_Setup_Windows_x86_64.exe`, `PumasLibrary_${version}_Portable_Windows_x86_64.exe`, `PumasLibrary_${version}_Setup_MacOS_arm64.dmg`]) {
     fs.writeFileSync(path.join(directory, name), 'installer fixture');
   }
   for (const name of [...noInferenceNames, ...headlessNames, ...inferenceNames]) {
@@ -71,14 +71,14 @@ test('installer inventory rejects missing, extra, empty and duplicate outputs', 
 test('required candidates include both Windows installers', t => {
   const directory = fixture(t);
   assert.throws(() => checkArtifacts(directory, 'required'), /Invalid installer set/);
-  fs.writeFileSync(path.join(directory, `Pumas.Library-${version}-arm64.dmg`), 'mac fixture');
+  fs.writeFileSync(path.join(directory, `PumasLibrary_${version}_Setup_MacOS_arm64.dmg`), 'mac fixture');
   assert.throws(() => checkArtifacts(directory, 'required'), /Invalid installer set/);
   assert.throws(() => checkArtifacts(directory, 'all'), /Invalid installer set/);
-  fs.writeFileSync(path.join(directory, `Pumas.Library.Setup.${version}.exe`), 'partial Windows fixture');
+  fs.writeFileSync(path.join(directory, `PumasLibrary_${version}_Setup_Windows_x86_64.exe`), 'partial Windows fixture');
   assert.throws(() => checkArtifacts(directory, 'required'), /Invalid installer set/);
   assert.throws(() => checkArtifacts(directory, 'all'), /Invalid installer set/);
   assert.throws(() => checkArtifacts(directory, 'win'), /Invalid installer set/);
-  fs.writeFileSync(path.join(directory, `Pumas.Library.${version}.exe`), 'portable fixture');
+  fs.writeFileSync(path.join(directory, `PumasLibrary_${version}_Portable_Windows_x86_64.exe`), 'portable fixture');
   for (const name of [...noInferenceNames, ...headlessNames, ...inferenceNames]) {
     fs.writeFileSync(path.join(directory, name), 'variant fixture');
   }

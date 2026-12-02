@@ -114,6 +114,10 @@ pub enum RuntimeProviderId {
     Ollama,
     LlamaCpp,
     OnnxRuntime,
+    Basalt,
+    // trellis.cpp's `trellis-server`, one process per image-to-3D model. A
+    // plain comment keeps the contract schema a single enum.
+    TrellisCpp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -125,6 +129,9 @@ pub enum RuntimeProviderMode {
     LlamaCppRouter,
     LlamaCppDedicated,
     OnnxServe,
+    BasaltServe,
+    // One managed `trellis-server` process serving one model's weights.
+    TrellisServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

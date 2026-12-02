@@ -21,7 +21,7 @@ import urllib.parse
 MAX_DESCRIPTION = 64 * 1024
 MAX_RPC = 1024 * 1024
 MAX_OPERATION = 32 * 1024 * 1024
-DESCRIPTOR_SCHEMA_SHA256 = "d1f6067180e6d2435d1c79149fd9cbf9aa3fbfa0bee3e6735e44a98aaa4dc343"
+DESCRIPTOR_SCHEMA_SHA256 = "98a2c36b28de3509cc07f00d1663bf72924cd839d037a46795a956be4e71216c"
 
 # Concrete representations from the pinned producer contract, not model or
 # capability names. A pair describes formats to choose, never payload admission.
@@ -155,6 +155,14 @@ def _descriptor_value(value, schema):
             except OverflowError:
                 finite = False
             _require(finite, "descriptor bound cannot be represented as finite f64")
+        if bound.get("multiple_of") is not None:
+            step = bound["multiple_of"]
+            _require(type(step) in (int, float), "descriptor bound step must be a number")
+            try:
+                positive = math.isfinite(step) and step > 0
+            except OverflowError:
+                positive = False
+            _require(positive, "descriptor bound step must be a positive finite number")
     return value
 
 

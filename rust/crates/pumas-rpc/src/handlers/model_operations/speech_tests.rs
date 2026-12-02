@@ -341,6 +341,7 @@ fn observation(
         declared: ModalitySet {
             input: input.to_vec(),
             output: output.to_vec(),
+            ..Default::default()
         },
         live: live.iter().copied().collect(),
         observed: true,

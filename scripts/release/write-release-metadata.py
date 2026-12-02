@@ -10,12 +10,22 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import release_attribution
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def release_metadata_filenames(plan, version):
+    """Map each required release-metadata id to its plan-declared filename."""
+    return {
+        entry["id"]: entry["filename"].replace("{version}", version)
+        for entry in plan["release_metadata"]["required"]
+    }
 
 
 def write_metadata(directory, build_id, source, repository=ROOT):
@@ -25,25 +35,22 @@ def write_metadata(directory, build_id, source, repository=ROOT):
     artifacts = {
         entry["filename"].replace("{version}", version): entry for entry in plan["artifacts"]
     }
+    metadata_names = release_metadata_filenames(plan, version)
+    checksums_name = metadata_names["checksums"]
     # The existing checker has already collected the complete flat artifact set.
     # Reject missing/foreign files here too before emitting partial descriptions.
-    present = {p.name for p in directory.iterdir() if p.name != "checksums-sha256.txt"}
+    present = {p.name for p in directory.iterdir() if p.name != checksums_name}
     if present != set(artifacts):
         raise ValueError("metadata requires the exact fresh artifact-plan inventory")
     for name in artifacts:
         path = directory / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             raise ValueError("metadata requires regular nonempty final artifacts")
+    # The attribution generated for this build from the same checkout; record
+    # its digests in provenance instead of committing the generated files.
     inventories, notices = {}, []
-    for profile in ("", "-s3"):
-        base = repository / f"docs/release-attribution/{version}{profile}"
-        inventory = json.loads((base / "inventory.json").read_text())
-        for name, expected in inventory["input_sha256"].items():
-            if digest(repository / name) != expected:
-                raise ValueError("release attribution inputs changed")
-        text = base / "THIRD-PARTY-NOTICES.txt"
-        if digest(text) != inventory["notices_sha256"]:
-            raise ValueError("release attribution text changed")
+    for profile in release_attribution.PROFILES:
+        inventory, text = release_attribution.load_current(repository, profile)
         inventories[profile] = inventory
         notices.append(text.read_bytes())
     # No artifact bundles an inference runtime: Pumas downloads ONNX Runtime,
@@ -54,7 +61,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
     for filename, artifact in sorted(artifacts.items()):
         sha = digest(directory / filename)
         subjects.append({"name": filename, "digest": {"sha256": sha}})
-        profile = "-s3" if artifact.get("variant") == "headless-inference" else ""
+        profile = "s3" if artifact.get("variant") == "headless-inference" else "default"
         packages = [
             {
                 "name": "Pumas Library",
@@ -115,7 +122,8 @@ def write_metadata(directory, build_id, source, repository=ROOT):
         with (directory / (filename + ".spdx.json")).open("x") as stream:
             stream.write(json.dumps(document, indent=2) + "\n")
     shutil.copyfile(repository / "LICENSE", directory / "LICENSE.txt")
-    (directory / f"THIRD-PARTY-NOTICES-{version}.txt").write_bytes(b"\n\n".join(notices))
+    combined_notices = b"\n\n".join(notices)
+    (directory / metadata_names["third-party-notices"]).write_bytes(combined_notices)
     provenance = {
         "_type": "https://in-toto.io/Statement/v1",
         "subject": subjects,
@@ -135,11 +143,15 @@ def write_metadata(directory, build_id, source, repository=ROOT):
                     "rust_lock_sha256": digest(repository / "rust/Cargo.lock"),
                     "pnpm_lock_sha256": digest(repository / "pnpm-lock.yaml"),
                     "attribution_input_profiles": {
-                        profile or "default": {
+                        profile: {
                             "input_sha256": inventory["input_sha256"],
                             "notices_sha256": inventory["notices_sha256"],
                         }
                         for profile, inventory in inventories.items()
+                    },
+                    "third_party_notices": {
+                        "filename": metadata_names["third-party-notices"],
+                        "sha256": hashlib.sha256(combined_notices).hexdigest(),
                     },
                 },
                 "resolvedDependencies": [
@@ -152,13 +164,11 @@ def write_metadata(directory, build_id, source, repository=ROOT):
             "runDetails": {"builder": {"id": source["builder"]}},
         },
     }
-    (directory / f"pumas-library-{version}.provenance.jsonl").write_text(
-        json.dumps(provenance) + "\n"
-    )
-    final = sorted(p for p in directory.iterdir() if p.name != "checksums-sha256.txt")
+    (directory / metadata_names["release-provenance"]).write_text(json.dumps(provenance) + "\n")
+    final = sorted(p for p in directory.iterdir() if p.name != checksums_name)
     if any(p.is_symlink() or not p.is_file() for p in final):
         raise ValueError("final metadata inventory must contain regular files only")
-    (directory / "checksums-sha256.txt").write_text(
+    (directory / checksums_name).write_text(
         "".join(f"{digest(path)}  {path.name}\n" for path in final)
     )
 

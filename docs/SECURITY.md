@@ -233,8 +233,10 @@ so their rows were dropped.
 Dependabot (`.github/dependabot.yml`) proposes one grouped minor/patch update
 per ecosystem each week (Cargo, npm, pip) and monthly action pins. Each major
 version arrives as its own PR and is adopted deliberately, with its own
-verification. A lockfile update also needs regenerated release attribution
-(`scripts/release/generate-notices.py`).
+verification. Release attribution is generated from the lockfiles at build
+time, so a lockfile update needs no committed notices; the `release-attribution`
+CI job fails if an update brings a dependency without license text or with a
+license outside `rust/deny.toml`.
 
 An older major version is acceptable while it still receives fixes and the
 scan reports nothing against it. A gating finding with no fix on the current
@@ -246,4 +248,4 @@ review: `axum` 0.7, `rusqlite` 0.32, `sysinfo` 0.32, `notify` 7, `governor` 0.7,
 ## Current Security Work
 
 Open security and boundary findings are tracked in the
-[current-standards remediation issues](plans/current-standards-remediation-2026-09-03/issues.md).
+[standards follow-ups](plans/standards-follow-ups-2026-12/issues.md).

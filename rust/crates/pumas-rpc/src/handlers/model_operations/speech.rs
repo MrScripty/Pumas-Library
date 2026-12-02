@@ -471,6 +471,7 @@ async fn torch_call<T>(
         TorchOperationError::UnsupportedModel => {
             unavailable("the served Torch model does not perform this speech operation")
         }
+        TorchOperationError::Unavailable(reason) => unavailable(&reason),
         TorchOperationError::RuntimeBusy => {
             unavailable("the Torch runtime is busy with another operation on this device; retry")
         }

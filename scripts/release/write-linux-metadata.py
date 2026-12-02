@@ -9,6 +9,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import release_attribution
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -19,20 +21,15 @@ def hash_file(path, algorithm="sha256"):
 
 def write_metadata(directory, extracted):
     version = json.loads((ROOT / "package.json").read_text())["version"]
-    inventory = json.loads(
-        (ROOT / f"docs/release-attribution/{version}/inventory.json").read_text()
-    )
-    notices = ROOT / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt"
-    for name, expected in inventory["input_sha256"].items():
-        if hash_file(ROOT / name) != expected:
-            raise ValueError(f"Attribution inputs changed: {name}")
-    if hash_file(notices) != inventory["notices_sha256"]:
-        raise ValueError("Attribution text changed")
+    inventory, notices = release_attribution.load_current(ROOT)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     subjects = []
     for filename, tree in (
-        (f"Pumas.Library-{version}.AppImage", extracted / "appimage/squashfs-root"),
-        (f"pumas-library-electron_{version}_amd64.deb", extracted / "deb/opt/Pumas Library"),
+        (
+            f"PumasLibrary_{version}_Portable_Linux_x86_64.AppImage",
+            extracted / "appimage/squashfs-root",
+        ),
+        (f"PumasLibrary_{version}_Setup_Linux_x86_64.deb", extracted / "deb/opt/Pumas Library"),
     ):
         artifact = directory / filename
         if hash_file(tree / "resources/THIRD-PARTY-NOTICES.txt") != hash_file(notices):
@@ -128,7 +125,7 @@ def write_metadata(directory, extracted):
             "relationships": relationships,
         }
         (directory / (filename + ".spdx.json")).write_text(json.dumps(document, indent=2) + "\n")
-    shutil.copyfile(notices, directory / f"THIRD-PARTY-NOTICES-{version}.txt")
+    shutil.copyfile(notices, directory / f"PumasLibrary_{version}_ThirdPartyNotices.txt")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     patch = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
     provenance = {
@@ -164,15 +161,12 @@ def write_metadata(directory, extracted):
             },
         },
     }
-    (directory / f"pumas-library-{version}.provenance.jsonl").write_text(
+    (directory / f"PumasLibrary_{version}_Provenance.jsonl").write_text(
         json.dumps(provenance) + "\n"
     )
-    final = sorted(
-        p for p in directory.iterdir() if p.is_file() and p.name != "checksums-sha256.txt"
-    )
-    (directory / "checksums-sha256.txt").write_text(
-        "".join(f"{hash_file(p)}  {p.name}\n" for p in final)
-    )
+    checksums_name = f"PumasLibrary_{version}_Checksums_SHA256.txt"
+    final = sorted(p for p in directory.iterdir() if p.is_file() and p.name != checksums_name)
+    (directory / checksums_name).write_text("".join(f"{hash_file(p)}  {p.name}\n" for p in final))
     print(
         f"Wrote per-installer SPDX inventories, unsigned provenance and checksums for {len(final)} files"
     )

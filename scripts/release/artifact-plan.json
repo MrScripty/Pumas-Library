@@ -18,13 +18,14 @@
   "binding_support_matrix": "bindings/support-matrix.json",
   "channels": [
     {
-      "id": "preview",
+      "id": "stable",
       "destination": "github-releases",
-      "audience": "early adopters",
-      "stability": "preview",
+      "audience": "all users",
+      "stability": "stable",
       "maintenance_window": null,
-      "discovery": "repository releases page",
+      "discovery": "repository releases page; the newest release is marked Latest",
       "candidate_visibility": "draft",
+      "published_visibility": "full release marked Latest, not a prerelease",
       "promotion": {
         "mode": "manual",
         "authority": "repository_maintainer",
@@ -222,7 +223,7 @@
       "variant": "full",
       "target": "linux-x86_64-gnu",
       "format": "appimage",
-      "filename": "Pumas.Library-{version}.AppImage",
+      "filename": "PumasLibrary_{version}_Portable_Linux_x86_64.AppImage",
       "consumer_install": "download, mark executable, and run",
       "required_contents": [
         "electron-main",
@@ -237,7 +238,7 @@
       "role": "desktop_application",
       "target": "linux-x86_64-gnu",
       "format": "deb",
-      "filename": "pumas-library-electron_{version}_amd64.deb",
+      "filename": "PumasLibrary_{version}_Setup_Linux_x86_64.deb",
       "consumer_install": "install with a Debian-compatible package manager",
       "required_contents": [
         "electron-main",
@@ -253,7 +254,7 @@
       "role": "desktop_application",
       "target": "windows-x86_64-msvc",
       "format": "nsis",
-      "filename": "Pumas.Library.Setup.{version}.exe",
+      "filename": "PumasLibrary_{version}_Setup_Windows_x86_64.exe",
       "consumer_install": "run the interactive installer",
       "required_contents": [
         "electron-main",
@@ -269,7 +270,7 @@
       "role": "desktop_application",
       "target": "windows-x86_64-msvc",
       "format": "portable-exe",
-      "filename": "Pumas.Library.{version}.exe",
+      "filename": "PumasLibrary_{version}_Portable_Windows_x86_64.exe",
       "consumer_install": "download and run without installation",
       "required_contents": [
         "electron-main",
@@ -285,7 +286,7 @@
       "role": "desktop_application",
       "target": "macos-arm64",
       "format": "dmg",
-      "filename": "Pumas.Library-{version}-arm64.dmg",
+      "filename": "PumasLibrary_{version}_Setup_MacOS_arm64.dmg",
       "consumer_install": "mount and copy the application bundle",
       "required_contents": [
         "electron-main",
@@ -302,7 +303,7 @@
       "variant": "no-inference",
       "target": "linux-x86_64-gnu",
       "format": "appimage",
-      "filename": "Pumas.Library-no-inference-{version}.AppImage",
+      "filename": "PumasLibrary_{version}_Portable_Linux_x86_64_NoInference.AppImage",
       "consumer_install": "download, mark executable, and run",
       "required_contents": [
         "electron-main",
@@ -318,7 +319,7 @@
       "variant": "no-inference",
       "target": "linux-x86_64-gnu",
       "format": "deb",
-      "filename": "pumas-library-electron-no-inference_{version}_amd64.deb",
+      "filename": "PumasLibrary_{version}_Setup_Linux_x86_64_NoInference.deb",
       "consumer_install": "install with a Debian-compatible package manager",
       "required_contents": [
         "electron-main",
@@ -334,7 +335,7 @@
       "variant": "no-inference",
       "target": "windows-x86_64-msvc",
       "format": "nsis",
-      "filename": "Pumas.Library.Setup.no-inference.{version}.exe",
+      "filename": "PumasLibrary_{version}_Setup_Windows_x86_64_NoInference.exe",
       "consumer_install": "run the interactive installer",
       "required_contents": [
         "electron-main",
@@ -350,7 +351,7 @@
       "variant": "no-inference",
       "target": "windows-x86_64-msvc",
       "format": "portable-exe",
-      "filename": "Pumas.Library.no-inference.{version}.exe",
+      "filename": "PumasLibrary_{version}_Portable_Windows_x86_64_NoInference.exe",
       "consumer_install": "download and run without installation",
       "required_contents": [
         "electron-main",
@@ -366,7 +367,7 @@
       "variant": "no-inference",
       "target": "macos-arm64",
       "format": "dmg",
-      "filename": "Pumas.Library-no-inference-{version}-arm64.dmg",
+      "filename": "PumasLibrary_{version}_Setup_MacOS_arm64_NoInference.dmg",
       "consumer_install": "mount and copy the application bundle",
       "required_contents": [
         "electron-main",
@@ -382,7 +383,7 @@
       "variant": "headless",
       "target": "headless-linux-x86_64",
       "format": "targz",
-      "filename": "pumas-rpc-no-inference-{version}-linux-x86_64.tar.gz",
+      "filename": "PumasLibrary_{version}_Headless_Linux_x86_64_NoInference.tar.gz",
       "consumer_install": "extract and run the self-contained pumas-rpc binary --launcher-root <dir> alongside your application; the library core is compiled in, no second binary is needed",
       "required_contents": [
         "pumas-rpc",
@@ -396,7 +397,7 @@
       "variant": "headless",
       "target": "headless-macos-arm64",
       "format": "targz",
-      "filename": "pumas-rpc-no-inference-{version}-macos-arm64.tar.gz",
+      "filename": "PumasLibrary_{version}_Headless_MacOS_arm64_NoInference.tar.gz",
       "consumer_install": "extract and run the self-contained pumas-rpc binary --launcher-root <dir> alongside your application; the library core is compiled in, no second binary is needed",
       "required_contents": [
         "pumas-rpc",
@@ -410,7 +411,7 @@
       "variant": "headless",
       "target": "headless-windows-x86_64",
       "format": "zip",
-      "filename": "pumas-rpc-no-inference-{version}-windows-x86_64.zip",
+      "filename": "PumasLibrary_{version}_Headless_Windows_x86_64_NoInference.zip",
       "consumer_install": "extract and run the self-contained pumas-rpc binary --launcher-root <dir> alongside your application; the library core is compiled in, no second binary is needed",
       "required_contents": [
         "pumas-rpc.exe",
@@ -424,7 +425,7 @@
       "variant": "headless-inference",
       "target": "headless-inference-linux-x86_64",
       "format": "targz",
-      "filename": "pumas-rpc-inference-{version}-linux-x86_64.tar.gz",
+      "filename": "PumasLibrary_{version}_Headless_Linux_x86_64.tar.gz",
       "consumer_install": "verify pinned archive, extract and run with an explicit launcher root; no runtime is bundled, so install ONNX Runtime, llama.cpp or Torch through the Pumas version manager before serving",
       "required_contents": [
         "pumas-rpc",
@@ -442,7 +443,7 @@
       "variant": "headless-inference",
       "target": "headless-inference-windows-x86_64",
       "format": "zip",
-      "filename": "pumas-rpc-inference-{version}-windows-x86_64.zip",
+      "filename": "PumasLibrary_{version}_Headless_Windows_x86_64.zip",
       "consumer_install": "verify pinned archive, extract and run with an explicit launcher root; no runtime is bundled, so install ONNX Runtime, llama.cpp or Torch through the Pumas version manager before serving",
       "required_contents": [
         "pumas-rpc.exe",
@@ -460,7 +461,7 @@
       "variant": "headless-inference",
       "target": "headless-inference-macos-arm64",
       "format": "targz",
-      "filename": "pumas-rpc-inference-{version}-macos-arm64.tar.gz",
+      "filename": "PumasLibrary_{version}_Headless_MacOS_arm64.tar.gz",
       "consumer_install": "verify pinned archive, extract and run with an explicit launcher root; no runtime is bundled, so install ONNX Runtime, llama.cpp or Torch through the Pumas version manager before serving",
       "required_contents": [
         "pumas-rpc",
@@ -478,13 +479,13 @@
       {
         "id": "checksums",
         "format": "sha256",
-        "filename": "checksums-sha256.txt",
+        "filename": "PumasLibrary_{version}_Checksums_SHA256.txt",
         "covers": "all other final release files"
       },
       {
         "id": "third-party-notices",
         "format": "text",
-        "filename": "THIRD-PARTY-NOTICES-{version}.txt",
+        "filename": "PumasLibrary_{version}_ThirdPartyNotices.txt",
         "covers": "all shipped dependency closures",
         "acceptance_authority": "repository_maintainer",
         "artifact_embedding": {
@@ -495,7 +496,7 @@
       {
         "id": "release-provenance",
         "format": "in-toto-jsonl",
-        "filename": "pumas-library-{version}.provenance.jsonl",
+        "filename": "PumasLibrary_{version}_Provenance.jsonl",
         "covers": "all release artifacts"
       }
     ],
@@ -550,8 +551,8 @@
       "reason": "binding support matrix contains no accepted host tuple"
     },
     {
-      "id": "torch-sidecar",
-      "reason": "non-shipped until a real runtime/platform/device tuple is accepted"
+      "id": "inference-runtimes",
+      "reason": "llama.cpp, ONNX Runtime, Torch (its wheels and Python) and every other inference runtime are managed downloads installed through the Pumas version manager; no artifact bundles one. Inference builds include the inference plugins: the adapter code and the Torch sidecar source compiled into pumas-rpc"
     }
   ]
 }

@@ -152,6 +152,9 @@ pub struct AppState {
     /// Shared ONNX Runtime session manager for in-process embedding serving.
     #[cfg(feature = "inference-plugins")]
     pub onnx_session_manager: OnnxSessionManager<OnnxEmbeddingBackendKind>,
+    /// Admission and restart policy of the managed trellis.cpp runtimes.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) trellis_runtimes: crate::trellis_runtime::TrellisRuntimes,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -341,6 +344,13 @@ pub(crate) async fn start_server_with_startup(
         custody,
         stop,
     } = startup;
+    // No runtime this process launched can be writing yet, so unpublished
+    // generation outputs from an earlier run are disposable. Then the
+    // retention limits are reported and one eviction pass runs.
+    #[cfg(feature = "inference-plugins")]
+    crate::artifacts::ArtifactStore::for_launcher_data(&api.launcher_data_dir())
+        .prepare_at_startup()
+        .await;
     #[cfg(feature = "inference-plugins")]
     let gateway_http_client = build_gateway_http_client()?;
     #[cfg(feature = "inference-plugins")]
@@ -404,6 +414,11 @@ pub(crate) async fn start_server_with_startup(
         gateway_base_url,
         #[cfg(feature = "inference-plugins")]
         provider_registry,
+        #[cfg(feature = "inference-plugins")]
+        trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
+            provider_http_client.clone(),
+            crate::trellis_runtime::RestartPolicy::from_env(),
+        ),
         #[cfg(feature = "inference-plugins")]
         llama_cpp_router_client: LlamaCppRouterClient::new(provider_http_client),
         #[cfg(feature = "inference-plugins")]
@@ -483,7 +498,13 @@ pub(crate) async fn start_server_with_startup(
             "/v1/audio/transcriptions",
             post(handle_audio_transcriptions),
         )
-        .route("/v1/audio/speech", post(handle_audio_speech));
+        .route("/v1/audio/speech", post(handle_audio_speech))
+        .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))
+        .route(
+            "/v1/artifacts/{id}",
+            get(crate::handlers::handle_get_artifact)
+                .delete(crate::handlers::handle_delete_artifact),
+        );
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app

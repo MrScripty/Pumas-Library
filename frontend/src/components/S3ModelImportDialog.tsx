@@ -73,7 +73,7 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
     <ModalDialog isOpen ariaLabelledBy="s3-import-title" ariaDescribedBy="s3-import-description" onClose={close}
       initialFocusRef={closeButton} contentClassName="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[hsl(var(--launcher-border))] bg-[hsl(var(--launcher-bg-secondary))] p-6 text-[hsl(var(--launcher-text-primary))]">
       <h2 id="s3-import-title" className="text-lg font-semibold">Import from S3</h2>
-      <p id="s3-import-description" className="my-3 text-sm">Import a pinned model file or complete model package over HTTPS. GGUF and safetensors are qualified by the shared importer. Anonymous access is the default. Supply every exact VersionId and expected SHA-256; a key alone is insufficient.</p>
+      <p id="s3-import-description" className="my-3 text-sm">Import a pinned model file or complete model package over HTTPS. The library classifies the package from its files, as it does a Hugging Face download. Anonymous access is the default. Supply every exact VersionId and expected SHA-256; a key alone is insufficient.</p>
       <S3PersistedImportsPanel />
       <S3TransferRetryPanel outcome={snapshot} busy={commandBusy} onRetry={retry} clearEpoch={retryCredentialEpoch} />
       <form autoComplete="off" onSubmit={event => {
@@ -136,7 +136,7 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
         </section>
         <fieldset disabled={!editable} className="mt-4 space-y-3">
           <legend>Additional selected package files</legend>
-          <p className="text-sm">Keep the original package paths. Select the weight index and every shard, model config, tokenizer assets and required processor. Standard SD/SDXL packages also need model_index.json and all required components. Each file needs its exact key, immutable VersionId, output path and SHA-256. Unsupported formats or incomplete packages are refused before model registration.</p>
+          <p className="text-sm">Keep the original package paths. Select the weight index and every shard, model config, tokenizer assets and required processor. Standard SD/SDXL packages also need model_index.json and all required components. Each file needs its exact key, immutable VersionId, output path and SHA-256. An incomplete shard set or an unreadable primary weight is refused before model registration.</p>
           {auxiliaries.map((file, index) => <fieldset key={file.id} className="grid grid-cols-1 sm:grid-cols-2 gap-3 border p-3">
             <legend>Package file {index + 1}</legend>
             {([['key','exact object key',1024],['version_id','immutable VersionId',4096],['logical_path','logical output path',1024],['sha256','expected SHA-256',64]] as const).map(([field,label,max]) =>
@@ -178,7 +178,7 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
           {snapshot.result.status !== 'completed' && snapshot.result.retained_work && <p>Input or publication custody may remain. Only an eligible transfer held by this process can be retried explicitly; other retained work requires reconciliation.</p>}
         </div>}
         {error && <p role="alert" className="mt-4">{error}</p>}
-        <p className="my-3 text-sm">Verified bytes must pass model qualification before registration. ONNX/external tensors, executable custom code and unsupported package classes are not admitted by this import path.</p>
+        <p className="my-3 text-sm">Verified files are classified and recorded like a Hugging Face download of the same files. Package code is recorded, never run.</p>
         <p className="my-4 text-sm">Closing this dialog leaves admitted work running. Reopen it to observe the result. Cancellation is available until registration starts.</p>
         <div className="flex flex-wrap gap-2">
           <button className={buttonClass} type="submit" disabled={!editable}>Import pinned object</button>

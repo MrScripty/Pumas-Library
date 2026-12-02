@@ -35,14 +35,16 @@ class MetadataTests(unittest.TestCase):
             path = repository / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, path)
-        for profile in ("", "-s3"):
-            base = repository / f"docs/release-attribution/0.8.0-rc.1{profile}"
+        for profile in ("default", "s3"):
+            suffix = "" if profile == "default" else "-s3"
+            base = repository / "build/release-attribution" / profile
             base.mkdir(parents=True)
-            notices = b"test-only collected attribution fixture" + profile.encode()
+            notices = b"test-only collected attribution fixture" + suffix.encode()
             (base / "THIRD-PARTY-NOTICES.txt").write_bytes(notices)
             (base / "inventory.json").write_text(
                 json.dumps(
                     {
+                        "release_version": "0.8.0-rc.1",
                         "input_sha256": {
                             "package.json": hashlib.sha256(
                                 (repository / "package.json").read_bytes()
@@ -51,7 +53,7 @@ class MetadataTests(unittest.TestCase):
                         "notices_sha256": hashlib.sha256(notices).hexdigest(),
                         "packages": [
                             {
-                                "name": "test-source" + profile,
+                                "name": "test-source" + suffix,
                                 "version": "1.0",
                                 "scope": "test-only input",
                                 "license_declared": "MIT",
@@ -98,28 +100,43 @@ class MetadataTests(unittest.TestCase):
                     document["packages"][0]["checksums"][0]["checksumValue"],
                     hashlib.sha256(artifact.read_bytes()).hexdigest(),
                 )
-            provenance = json.loads(next(output.glob("*.provenance.jsonl")).read_text())
+            provenance = json.loads(
+                (output / "PumasLibrary_0.8.0-rc.1_Provenance.jsonl").read_text()
+            )
             self.assertEqual({entry["name"] for entry in provenance["subject"]}, names)
             internal = provenance["predicate"]["buildDefinition"]["internalParameters"]
             self.assertTrue(internal["unsigned"])
             self.assertNotIn("runtime_pins_sha256", internal)
             checksums = dict(
                 line.split("  ", 1)[::-1]
-                for line in (output / "checksums-sha256.txt").read_text().splitlines()
+                for line in (output / "PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt")
+                .read_text()
+                .splitlines()
             )
             self.assertEqual(
-                set(checksums), {p.name for p in output.iterdir()} - {"checksums-sha256.txt"}
+                set(checksums),
+                {p.name for p in output.iterdir()}
+                - {"PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt"},
             )
             self.assertEqual(len(checksums), 35)
             for name, sha in checksums.items():
                 self.assertEqual(sha, hashlib.sha256((output / name).read_bytes()).hexdigest())
-            combined = (output / "THIRD-PARTY-NOTICES-0.8.0-rc.1.txt").read_bytes()
+            combined = (output / "PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt").read_bytes()
             self.assertEqual(
                 combined,
                 b"test-only collected attribution fixture"
                 + b"\n\n"
                 + b"test-only collected attribution fixture-s3",
             )
+            # The generated notices are not committed; provenance carries their digests.
+            self.assertEqual(
+                internal["third_party_notices"],
+                {
+                    "filename": "PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt",
+                    "sha256": hashlib.sha256(combined).hexdigest(),
+                },
+            )
+            self.assertEqual(set(internal["attribution_input_profiles"]), {"default", "s3"})
             with self.assertRaisesRegex(ValueError, "fresh artifact-plan"):
                 metadata.write_metadata(output, "test-build", {}, repository)
 
@@ -152,9 +169,24 @@ class MetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             repository, output, _ = self.fixture(Path(temporary))
             (repository / "package.json").write_text('{"version":"0.8.0-rc.1","changed":true}')
-            with self.assertRaisesRegex(ValueError, "attribution inputs changed"):
+            with self.assertRaisesRegex(ValueError, "Stale release attribution: package.json"):
                 metadata.write_metadata(output, "test", {}, repository)
             self.assertFalse(list(output.glob("*.spdx.json")))
+
+    def test_missing_or_other_version_attribution_fails_before_metadata(self):
+        for mutation in ("missing", "other-version"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
+                repository, output, _ = self.fixture(Path(temporary))
+                inventory = repository / "build/release-attribution/s3/inventory.json"
+                if mutation == "missing":
+                    inventory.unlink()
+                else:
+                    data = json.loads(inventory.read_text())
+                    data["release_version"] = "0.7.0"
+                    inventory.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "generate-notices.py --features s3"):
+                    metadata.write_metadata(output, "test", {}, repository)
+                self.assertFalse(list(output.glob("*.spdx.json")))
 
 
 if __name__ == "__main__":

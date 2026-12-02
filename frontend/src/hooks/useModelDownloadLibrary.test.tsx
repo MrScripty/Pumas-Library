@@ -85,11 +85,11 @@ describe('download outcome in the library', () => {
     render(<LibraryFixture />);
     await act(async () => { await Promise.resolve(); });
     await update([progress({ status: 'error', error: failure })]);
-    const row = screen.getByText('7.69 GB').closest('.group') as HTMLElement;
-    const sibling = screen.getByText('8.11 GB').closest('.group') as HTMLElement;
+    const row = screen.getByText('7.7 GB').closest('.row') as HTMLElement;
+    const sibling = screen.getByText('8.1 GB').closest('.row') as HTMLElement;
     expect(within(row).getByRole('alert')).toHaveTextContent(failure);
     expect(within(sibling).queryByRole('alert')).not.toBeInTheDocument();
-    expect(within(row).queryByRole('button', { name: 'Serve model' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /^Run / })).not.toBeInTheDocument();
     fireEvent.click(within(row).getByRole('button', { name: 'Retry download' }));
     await act(async () => { await Promise.resolve(); });
     expect(resumeDownload).toHaveBeenCalledExactlyOnceWith('download-outq2');
@@ -100,22 +100,22 @@ describe('download outcome in the library', () => {
   it('enables play only after confirmed completion and a fresh complete catalog entry', async () => {
     render(<LibraryFixture />);
     await act(async () => { await Promise.resolve(); });
-    const row = screen.getByText('7.69 GB').closest('.group') as HTMLElement;
+    const row = screen.getByText('7.7 GB').closest('.row') as HTMLElement;
     await update([progress({ progress: 1, downloadedBytes: 8252495488 })]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(getModels).toHaveBeenCalledTimes(1);
-    expect(within(row).queryByRole('button', { name: 'Serve model' })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /^Run / })).not.toBeInTheDocument();
     getModels.mockResolvedValue({ success: true, models: {
       [selectedId]: catalog(selectedId, true), [siblingId]: catalog(siblingId),
     } });
     await update([progress({ status: 'completed', progress: 1, downloadedBytes: 8252495488 })], 3);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(getModels).toHaveBeenCalledTimes(2);
-    const play = within(row).getByRole('button', { name: 'Serve model' });
+    const play = within(row).getByRole('button', { name: /^Run / });
     expect(play).toBeEnabled();
     expect(within(row).queryByRole('button', { name: /download/i })).not.toBeInTheDocument();
-    expect(within(screen.getByText('8.11 GB').closest('.group') as HTMLElement)
-      .getByRole('button', { name: 'Serve model' })).toBeDisabled();
+    expect(within(screen.getByText('8.1 GB').closest('.row') as HTMLElement)
+      .getByRole('button', { name: /^Run / })).toBeDisabled();
     fireEvent.click(play);
     expect(serveModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: selectedId }));
   });
@@ -125,10 +125,10 @@ describe('download outcome in the library', () => {
     render(<LibraryFixture />);
     await act(async () => { await Promise.resolve(); });
     await update([progress({ libraryModelId: null, status: 'error', error: failure })]);
-    const activity = screen.getByText('Download activity · error').closest('.group') as HTMLElement;
+    const activity = screen.getByText('Download activity · error').closest('.row') as HTMLElement;
     expect(within(activity).getByRole('alert')).toHaveTextContent(failure);
-    for (const size of ['7.69 GB', '8.11 GB']) {
-      expect(within(screen.getByText(size).closest('.group') as HTMLElement)
+    for (const size of ['7.7 GB', '8.1 GB']) {
+      expect(within(screen.getByText(size).closest('.row') as HTMLElement)
         .queryByRole('alert')).not.toBeInTheDocument();
     }
     fireEvent.click(within(activity).getByRole('button', { name: 'Retry download' }));
@@ -142,8 +142,8 @@ describe('download outcome in the library', () => {
     await update([progress({ status: 'completed', progress: 1, downloadedBytes: 8252495488 })]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(getModels).toHaveBeenCalledTimes(2);
-    const row = screen.getByText('7.69 GB').closest('.group') as HTMLElement;
-    expect(within(row).getByRole('button', { name: 'Serve model' })).toBeDisabled();
+    const row = screen.getByText('7.7 GB').closest('.row') as HTMLElement;
+    expect(within(row).getByRole('button', { name: /^Run / })).toBeDisabled();
     expect(serveModel).not.toHaveBeenCalled();
   });
 });

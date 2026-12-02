@@ -6,7 +6,7 @@ use super::serving_ollama::{serve_ollama_model, unserve_ollama_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelServeError, ModelServeErrorCode, ServeModelRequest, ServeModelResponse,
+    ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
     ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelRequest,
     UnserveModelResponse,
 };
@@ -69,10 +69,16 @@ pub async fn validate_model_serving_config(
 
 pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: ServeModelParams = parse_params("serve_model", params)?;
+    // Ordered with an automatic trellis.cpp restart of the same profile; the
+    // restart itself serves through `serve_validated` while holding it.
+    let _lifecycle = state
+        .trellis_runtimes
+        .lifecycle(&command.request.config.profile_id)
+        .await;
     serve_validated(state, command.request).await
 }
 
-async fn serve_validated(
+pub(super) async fn serve_validated(
     state: &AppState,
     request: ServeModelRequest,
 ) -> pumas_library::Result<Value> {
@@ -107,8 +113,14 @@ async fn serve_validated(
         Some(ProviderServingAdapterKind::TorchRuntime) => {
             super::serving_torch::serve_torch_model(state, request, operation).await
         }
+        Some(ProviderServingAdapterKind::BasaltRuntime) => {
+            super::serving_basalt::serve_basalt_model(state, request, operation).await
+        }
         Some(ProviderServingAdapterKind::OnnxRuntime) => {
             serve_onnx_model(state, request, operation).await
+        }
+        Some(ProviderServingAdapterKind::TrellisCppRuntime) => {
+            super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
         None => {
             let error = serving_error(
@@ -163,14 +175,39 @@ mod operation_tests;
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
-    let served = state
-        .api
-        .find_served_model(
+    let find = || {
+        state.api.find_served_model(
             &command.request.model_id,
             command.request.provider,
             command.request.profile_id.as_ref(),
         )
-        .await?;
+    };
+    // Ordered with an automatic trellis.cpp restart of the profile, so an
+    // unserve is not undone by a restart that serves the model again. While a
+    // restart runs the model has no served row, so an unserve that names no
+    // profile learns the restart's profile from the restart record.
+    let mut lifecycle = match &command.request.profile_id {
+        Some(profile_id) => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+        None => None,
+    };
+    let restarts_before = state
+        .trellis_runtimes
+        .restarts_of(&command.request.model_id);
+    let mut served = find().await?;
+    if lifecycle.is_none() {
+        let restarts_after = state
+            .trellis_runtimes
+            .restarts_of(&command.request.model_id);
+        let profile_id = served
+            .as_ref()
+            .map(|served| served.profile_id.clone())
+            .or_else(|| restarts_after.restarted_since(&restarts_before).cloned());
+        if let Some(profile_id) = profile_id {
+            lifecycle = Some(state.trellis_runtimes.lifecycle(&profile_id).await);
+            served = find().await?;
+        }
+    }
+    let _lifecycle = lifecycle;
     let Some(served_status) = served else {
         return Ok(serde_json::to_value(UnserveModelResponse {
             success: true,
@@ -210,6 +247,37 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
                 model_alias,
             )
             .await
+        }
+        // Basalt and trellis.cpp both run one dedicated process per model;
+        // trellis.cpp owns its restart bookkeeping, so it unloads through its
+        // own adapter.
+        Some(ProviderUnloadBehavior::DedicatedProcess)
+            if served_status.provider == RuntimeProviderId::TrellisCpp =>
+        {
+            super::serving_trellis::unserve_trellis_model(
+                state,
+                command.request,
+                profile_id,
+                model_alias,
+            )
+            .await
+        }
+        Some(ProviderUnloadBehavior::DedicatedProcess) => {
+            // Stop only the process launched for this model; a successor
+            // started for another model after the lookup keeps running.
+            let stopped = state
+                .api
+                .stop_runtime_profile_serving_model(profile_id, &served_status.model_id)
+                .await;
+            Ok(serde_json::to_value(UnserveModelResponse {
+                success: true,
+                error: stopped
+                    .as_ref()
+                    .err()
+                    .map(|_| "The owned runtime profile could not be stopped".into()),
+                unloaded: stopped.unwrap_or(false),
+                snapshot: Some(current_serving_snapshot(state).await?),
+            })?)
         }
         Some(ProviderUnloadBehavior::SessionManager) => {
             unserve_onnx_model(state, command.request, profile_id, model_alias).await

@@ -329,6 +329,55 @@ class AdapterImportProbeTests(TestCase):
         self.assertEqual(capability["status"], "failed")
         self.assertIn("allocation failed", hardware["error"])
 
+    def test_a_component_reports_its_own_reason_without_its_modality(self):
+        left_out = probe_runtime.component_probe(
+            "av", "av", {"av": "No compatible binary wheel for av"}, None
+        )
+        self.assertEqual(left_out["status"], "unavailable")
+        self.assertIn("No compatible binary wheel for av", left_out["reason"])
+        with_modality = probe_runtime.component_probe("sdnq", "sdnq", {}, "image left out")
+        self.assertEqual(with_modality["reason"], "image left out")
+        with patch.object(probe_runtime.importlib, "import_module", return_value=object()):
+            present = probe_runtime.component_probe("sdnq", "sdnq", {}, None)
+        self.assertEqual(present["status"], "inconclusive")
+        self.assertEqual(set(probe_runtime.COMPONENT_CAPABILITIES), {"sdnq", "av"})
+        self.assertIn("compressed_tensors", probe_runtime.TEXT_IMPORTS)
+
+    def test_mps_is_a_runtime_capability_with_a_reason(self):
+        absent = SimpleNamespace()
+        self.assertEqual(probe_runtime.mps_probe(absent)["status"], "unavailable")
+        self.assertTrue(probe_runtime.mps_probe(absent)["reason"])
+
+        class Product:
+            def __matmul__(self, _other):
+                return self
+
+            def cpu(self):
+                return self
+
+            def tolist(self):
+                return [[2.0, 2.0], [2.0, 2.0]]
+
+        devices = []
+
+        def ones(*_args, device=None):
+            devices.append(device)
+            return Product()
+
+        available = SimpleNamespace(
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+            ones=ones,
+        )
+        self.assertEqual(probe_runtime.mps_probe(available)["status"], "passed")
+        self.assertEqual(devices, ["mps"])
+        failing = SimpleNamespace(
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+            ones=lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("no Metal")),
+        )
+        result = probe_runtime.mps_probe(failing)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("no Metal", result["error"])
+
     def test_runtime_hashes_track_files_and_skip_venv_and_symlinks(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

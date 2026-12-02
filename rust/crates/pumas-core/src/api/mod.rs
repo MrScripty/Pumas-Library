@@ -12,7 +12,9 @@ pub use catalog::{
 mod conversion;
 mod declarations;
 mod hf;
+mod import_source;
 pub(crate) mod instance_shutdown;
+mod source_lookup;
 #[cfg(test)]
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;
 pub(crate) use hf::PreparedIntentDownload;
@@ -30,16 +32,24 @@ mod s3_inspection;
 #[cfg(feature = "s3")]
 mod s3_models;
 #[cfg(feature = "s3")]
+mod s3_sources;
+#[cfg(feature = "s3")]
 pub use s3_inspection::{
     S3PersistedImport, S3PersistedImports, S3PersistedPhase, S3RecordedModelBinding,
     S3RecordedPublicationState,
 };
+#[cfg(feature = "s3")]
+pub use s3_sources::{
+    S3KeychainStatus, S3SavedSource, S3SecretUpdate, S3SourceAddressing, S3SourceConfig,
+    S3SourceCredentialMode, S3SourceSecret,
+};
 mod serving;
 #[cfg(feature = "s3")]
 pub use s3_models::{
-    S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest, S3ModelBundleProgress,
-    S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress,
-    S3ModelImportRequest,
+    derived_s3_retry_policy, S3ConditionalBundleModelImportRequest,
+    S3ConditionalModelImportRequest, S3ModelBundleProgress, S3ModelImportControl,
+    S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress, S3ModelImportRequest,
+    S3PrefixModelImportRequest,
 };
 mod state;
 mod state_hf;

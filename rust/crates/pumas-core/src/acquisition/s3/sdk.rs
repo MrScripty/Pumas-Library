@@ -19,7 +19,10 @@ use aws_smithy_runtime_api::client::{
     result::{ConnectorError, SdkError},
     runtime_components::RuntimeComponents,
 };
-use aws_smithy_types::{body::SdkBody, byte_stream::ByteStream, timeout::TimeoutConfig};
+use aws_smithy_types::{
+    body::SdkBody, byte_stream::ByteStream, error::metadata::ProvideErrorMetadata,
+    timeout::TimeoutConfig,
+};
 use futures::{stream::BoxStream, StreamExt};
 use http_body_util::StreamBody;
 use tracing::instrument::WithSubscriber;
@@ -229,11 +232,20 @@ impl HttpConnector for ScopedTransport {
     }
 }
 
+/// Request signing identity for one reader.
+pub(super) enum Identity {
+    Anonymous,
+    /// Explicit request-scoped credentials; never cached or refreshed.
+    Static(Credentials),
+    /// An ambient provider; the SDK's lazy identity cache refreshes it.
+    Provider(aws_credential_types::provider::SharedCredentialsProvider),
+}
+
 pub(super) fn build(
     config: &S3ReaderConfig,
     endpoint: &url::Url,
     client: reqwest::Client,
-    credentials: Option<Credentials>,
+    credentials: Identity,
 ) -> aws_sdk_s3::Client {
     // The SDK can trace access-key IDs before transport header redaction. Scope
     // construction and each future/body poll; never replace a global subscriber.
@@ -256,7 +268,6 @@ pub(super) fn build(
             .force_path_style(matches!(config.addressing, S3Addressing::Path))
             .disable_s3_express_session_auth(true)
             .disable_multi_region_access_points(true)
-            .identity_cache(IdentityCache::no_cache())
             // The caller owns the sole operation/transfer budget, including
             // slow-body stalls; do not introduce the SDK's default 5s policy.
             .stalled_stream_protection(StalledStreamProtectionConfig::disabled())
@@ -273,8 +284,15 @@ pub(super) fn build(
             .retry_config(RetryConfig::disabled())
             .response_checksum_validation(ResponseChecksumValidation::WhenRequired);
         sdk = match credentials {
-            Some(credentials) => sdk.credentials_provider(ExplicitProvider(credentials)),
-            None => sdk.allow_no_auth(),
+            Identity::Static(credentials) => sdk
+                .identity_cache(IdentityCache::no_cache())
+                .credentials_provider(ExplicitProvider(credentials)),
+            Identity::Provider(provider) => sdk
+                .identity_cache(IdentityCache::lazy().build())
+                .credentials_provider(provider),
+            Identity::Anonymous => sdk
+                .identity_cache(IdentityCache::no_cache())
+                .allow_no_auth(),
         };
         aws_sdk_s3::Client::from_conf(sdk.build())
     })
@@ -304,7 +322,7 @@ pub(super) fn protocol_failure() -> S3ReaderError {
 }
 pub(super) fn prefix_error<E>(error: SdkError<E, HttpResponse>) -> super::S3PrefixError
 where
-    E: std::error::Error + 'static,
+    E: std::error::Error + ProvideErrorMetadata + 'static,
 {
     let mut cause = std::error::Error::source(&error);
     while let Some(source) = cause {
@@ -315,14 +333,120 @@ where
     }
     protocol_error(error).into()
 }
-pub(super) fn protocol_error<E>(error: SdkError<E, HttpResponse>) -> S3ReaderError {
-    match error
+
+/// Classify a failed SDK call from its HTTP status, the store's documented
+/// error code and the `x-amz-bucket-region` header. Provider message text is
+/// never read; unrecognized failures keep the generic protocol error.
+pub(super) fn protocol_error<E>(error: SdkError<E, HttpResponse>) -> S3ReaderError
+where
+    E: ProvideErrorMetadata,
+{
+    let status = error
         .raw_response()
-        .map(|response| response.status().as_u16())
-    {
-        Some(412) => S3ReaderError::Changed,
-        Some(404) => S3ReaderError::Unavailable,
+        .map(|response| response.status().as_u16());
+    let region = error
+        .raw_response()
+        .and_then(|response| response.headers().get("x-amz-bucket-region"))
+        .filter(|region| super::source::valid_region_name(region))
+        .map(str::to_owned);
+    classify(status, error.code(), region)
+}
+
+pub(super) fn classify(
+    status: Option<u16>,
+    code: Option<&str>,
+    region: Option<String>,
+) -> S3ReaderError {
+    use super::S3RefusalReason as Reason;
+    let refused = S3ReaderError::Refused;
+    match (status, code) {
+        (Some(412), _) => S3ReaderError::Changed,
+        (_, Some("NoSuchBucket")) => refused(Reason::BucketNotFound),
+        (Some(404), _) => S3ReaderError::Unavailable,
+        (_, Some("RequestTimeTooSkewed")) => refused(Reason::ClockSkew),
+        (
+            _,
+            Some("InvalidAccessKeyId" | "InvalidToken" | "ExpiredToken" | "TokenRefreshRequired"),
+        ) => refused(Reason::InvalidCredentials),
+        (_, Some("SignatureDoesNotMatch")) => refused(Reason::SignatureMismatch),
+        (
+            _,
+            Some(
+                "PermanentRedirect"
+                | "AuthorizationHeaderMalformed"
+                | "IllegalLocationConstraintException",
+            ),
+        )
+        | (Some(301 | 307), _) => refused(Reason::WrongRegion { region }),
+        // A 400 that names another bucket region is a signing-region mismatch.
+        (Some(400), _) if region.is_some() => refused(Reason::WrongRegion { region }),
+        (_, Some("SlowDown" | "ServiceUnavailable" | "Throttling" | "RequestLimitExceeded"))
+        | (Some(429 | 503), _) => refused(Reason::Throttled),
+        (_, Some("AccessDenied" | "AllAccessDisabled" | "AccountProblem")) | (Some(403), _) => {
+            refused(Reason::AccessDenied)
+        }
         _ => protocol_failure(),
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+    use crate::acquisition::S3RefusalReason as Reason;
+
+    #[test]
+    fn documented_codes_and_statuses_become_actionable_reasons() {
+        let reason = |status, code, region: Option<&str>| match classify(
+            status,
+            code,
+            region.map(str::to_owned),
+        ) {
+            S3ReaderError::Refused(reason) => Some(reason),
+            _ => None,
+        };
+        assert_eq!(reason(Some(403), None, None), Some(Reason::AccessDenied));
+        assert_eq!(
+            reason(Some(403), Some("RequestTimeTooSkewed"), None),
+            Some(Reason::ClockSkew)
+        );
+        assert_eq!(
+            reason(Some(403), Some("InvalidAccessKeyId"), None),
+            Some(Reason::InvalidCredentials)
+        );
+        assert_eq!(
+            reason(Some(403), Some("SignatureDoesNotMatch"), None),
+            Some(Reason::SignatureMismatch)
+        );
+        assert_eq!(
+            reason(Some(301), None, Some("eu-west-1")),
+            Some(Reason::WrongRegion {
+                region: Some("eu-west-1".into())
+            })
+        );
+        assert_eq!(
+            reason(Some(400), Some("AuthorizationHeaderMalformed"), None),
+            Some(Reason::WrongRegion { region: None })
+        );
+        assert_eq!(
+            reason(Some(404), Some("NoSuchBucket"), None),
+            Some(Reason::BucketNotFound)
+        );
+        assert_eq!(
+            reason(Some(503), Some("SlowDown"), None),
+            Some(Reason::Throttled)
+        );
+        assert!(matches!(
+            classify(Some(404), Some("NoSuchKey"), None),
+            S3ReaderError::Unavailable
+        ));
+        assert!(matches!(
+            classify(Some(412), None, None),
+            S3ReaderError::Changed
+        ));
+        assert!(matches!(
+            classify(Some(500), Some("InternalError"), None),
+            S3ReaderError::Protocol(_)
+        ));
     }
 }
 

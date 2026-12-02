@@ -29,7 +29,7 @@ use crate::model_library::types::{
 use crate::model_library::{
     normalize_artifact_path_slug, normalize_task_signature, push_review_reason,
     resolve_model_type_with_rules, validate_metadata_v2_with_index, AuxFilesCompleteInfo,
-    DownloadCompletionInfo, SelectedArtifactIdentity, TaskNormalizationStatus,
+    DownloadCompletionInfo, ModelTypeResolution, SelectedArtifactIdentity, TaskNormalizationStatus,
 };
 use crate::models::resolve_inference_settings;
 use serde::{Deserialize, Serialize};
@@ -80,15 +80,17 @@ mod acquired;
 mod acquired_vision;
 mod acquired_vision_gguf;
 pub use acquired_vision::{AcquiredGgufVisionSpec, AcquiredGgufVisionTask};
-mod acquired_onnx;
-mod acquired_package;
 #[cfg(test)]
 mod acquisition_integration_tests;
 #[cfg(test)]
 mod admission_tests;
 pub(super) mod publication;
 mod recovery;
+mod staged_download;
 mod staging;
+pub(crate) use staged_download::DownloadHints;
+#[cfg(feature = "s3")]
+pub(crate) use staged_download::StagedDownloadSpec;
 
 fn join_validation_errors(errors: &[crate::models::AssetValidationError]) -> String {
     errors
@@ -191,6 +193,16 @@ pub struct ModelImporter {
     import_hook: Option<staging::ImportHook>,
 }
 
+/// A finalized download is a download whatever its transport: Hugging Face
+/// carries a repo ID, other sources (S3) finalize through `FinalizeDownload`.
+fn in_place_match_source(spec: &InPlaceImportSpec, mode: InPlaceImportMode) -> &'static str {
+    if spec.repo_id.is_some() || mode == InPlaceImportMode::FinalizeDownload {
+        "download"
+    } else {
+        "orphan_recovery"
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InPlaceImportMode {
     PreserveExisting,
@@ -207,40 +219,145 @@ async fn record_stored_companions(
     repo_id: Option<&str>,
     revision: &DownloadRevision,
 ) -> Result<ModelMetadata> {
-    let source = repo_id
+    let source = companion_source(repo_id, revision);
+    let model_dir = model_dir.to_path_buf();
+    library
+        .run_import_blocking("record stored companion files", move || {
+            record_stored_companions_blocking(&model_dir, metadata, source.as_ref())
+        })
+        .await
+}
+
+fn companion_source(
+    repo_id: Option<&str>,
+    revision: &DownloadRevision,
+) -> Option<super::companion_files::CompanionSource> {
+    repo_id
         .zip(revision.as_persisted())
         .map(
             |(repo_id, commit)| super::companion_files::CompanionSource {
                 repo_id: repo_id.to_string(),
                 revision: commit.to_string(),
             },
+        )
+}
+
+/// Blocking body of [`record_stored_companions`]. `model_dir` is where the
+/// files are read; the recorded references are relative to it.
+fn record_stored_companions_blocking(
+    model_dir: &Path,
+    metadata: ModelMetadata,
+    source: Option<&super::companion_files::CompanionSource>,
+) -> ModelMetadata {
+    // Best effort: an unreadable card or license must not fail the import of
+    // the weights it travels with. The record is retried by the companion
+    // backfill, which reports its own reasons.
+    let mut recorded = metadata.clone();
+    match super::companion_files::scan_companions(model_dir).and_then(|inventory| {
+        super::companion_files::record_companions(model_dir, &mut recorded, &inventory, source)
+    }) {
+        Ok(_) => recorded,
+        Err(error) => {
+            tracing::warn!(
+                "Could not record the model card, license or code stored in {}: {error}",
+                model_dir.display()
+            );
+            metadata
+        }
+    }
+}
+
+/// Facts a finalized download of a diffusers bundle records over the
+/// layout-derived base record.
+fn apply_bundle_download_finalization(
+    metadata: &mut ModelMetadata,
+    spec: &InPlaceImportSpec,
+    revision: &DownloadRevision,
+) {
+    metadata.huggingface_evidence = spec.huggingface_evidence.clone();
+    metadata.release_date = spec.release_date.clone();
+    metadata.download_url = spec.download_url.clone();
+    metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
+    metadata.license_status = spec
+        .license_status
+        .clone()
+        .or_else(|| Some("license_unknown".into()));
+    if let Some(request) = &spec.download_request {
+        apply_download_artifact_metadata_at_revision(
+            metadata,
+            request,
+            spec.huggingface_evidence.as_ref(),
+            revision,
         );
-    let model_dir = model_dir.to_path_buf();
-    library
-        .run_import_blocking("record stored companion files", move || {
-            // Best effort: an unreadable card or license must not fail the
-            // import of the weights it travels with. The record is retried by
-            // the companion backfill, which reports its own reasons.
-            let mut recorded = metadata.clone();
-            match super::companion_files::scan_companions(&model_dir).and_then(|inventory| {
-                super::companion_files::record_companions(
-                    &model_dir,
-                    &mut recorded,
-                    &inventory,
-                    source.as_ref(),
-                )
-            }) {
-                Ok(_) => recorded,
-                Err(error) => {
-                    tracing::warn!(
-                        "Could not record the model card, license or code stored in {}: {error}",
-                        model_dir.display()
-                    );
-                    metadata
-                }
-            }
-        })
-        .await
+    }
+}
+
+/// Facts an in-place import records over the file-derived base record:
+/// provenance, the package's declarations, the model-type resolution and the
+/// task semantics. A download from a source other than the Hub records the
+/// facts its own files declare.
+fn apply_in_place_facts(
+    index: &crate::index::ModelIndex,
+    metadata: &mut ModelMetadata,
+    spec: &InPlaceImportSpec,
+    mode: InPlaceImportMode,
+    revision: &DownloadRevision,
+    resolved_model_type: &ModelTypeResolution,
+) -> Result<()> {
+    // Tag the match source based on origin
+    metadata.match_source = Some(in_place_match_source(spec, mode).to_string());
+
+    // Persist download provenance and HF metadata. A record whose
+    // repository is known has nothing left to look up online.
+    metadata.repo_id = spec.repo_id.clone();
+    metadata.pending_online_lookup = Some(spec.repo_id.is_none());
+    if spec.download_request.is_some() {
+        metadata.family = Some(spec.family.clone());
+    }
+    metadata.expected_files = spec.expected_files.clone();
+    metadata.pipeline_tag = spec.pipeline_tag.clone();
+    metadata.huggingface_evidence = spec.huggingface_evidence.clone();
+    if let Some(download_request) = spec.download_request.as_ref() {
+        apply_download_artifact_metadata_at_revision(
+            metadata,
+            download_request,
+            spec.huggingface_evidence.as_ref(),
+            revision,
+        );
+    } else if mode == InPlaceImportMode::FinalizeDownload {
+        let evidence = spec.huggingface_evidence.as_ref();
+        metadata.config_model_type = evidence.and_then(|value| value.config_model_type.clone());
+        metadata.architecture_family = Some(
+            crate::model_library::artifact_identity::infer_architecture_family(
+                evidence,
+                &[Some(spec.official_name.as_str())],
+                &spec.family,
+            ),
+        );
+    }
+    metadata.release_date = spec.release_date.clone();
+    metadata.download_url = spec.download_url.clone();
+    metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
+    metadata.license_status = spec
+        .license_status
+        .clone()
+        .or_else(|| Some("license_unknown".to_string()));
+    metadata.model_type_resolution_source = Some(resolved_model_type.source.clone());
+    metadata.model_type_resolution_confidence = Some(resolved_model_type.confidence);
+    metadata.metadata_needs_review = Some(false);
+    metadata.review_reasons = Some(Vec::new());
+    metadata.review_status = Some("not_required".to_string());
+
+    apply_pipeline_task_semantics(index, metadata, true)?;
+
+    for reason in &resolved_model_type.review_reasons {
+        push_review_reason(metadata, reason);
+    }
+    if !resolved_model_type.review_reasons.is_empty() {
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+    }
+    Ok(())
 }
 
 impl ModelImporter {
@@ -400,33 +517,14 @@ impl ModelImporter {
             tags: None,
             source_path: model_dir,
             storage_kind: crate::models::StorageKind::LibraryOwned,
-            match_source: if spec.repo_id.is_some() {
-                "download"
-            } else {
-                "orphan_recovery"
-            },
+            match_source: in_place_match_source(spec, mode),
             classification_source: "diffusers-directory-import",
             expected_files: spec.expected_files.as_deref(),
             pipeline_tag: spec.pipeline_tag.as_deref(),
         };
         let mut metadata = build_diffusers_bundle_metadata(&metadata_spec, validation, &model_id);
         if mode == InPlaceImportMode::FinalizeDownload {
-            metadata.huggingface_evidence = spec.huggingface_evidence.clone();
-            metadata.release_date = spec.release_date.clone();
-            metadata.download_url = spec.download_url.clone();
-            metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
-            metadata.license_status = spec
-                .license_status
-                .clone()
-                .or_else(|| Some("license_unknown".into()));
-            if let Some(request) = &spec.download_request {
-                apply_download_artifact_metadata_at_revision(
-                    &mut metadata,
-                    request,
-                    spec.huggingface_evidence.as_ref(),
-                    revision,
-                );
-            }
+            apply_bundle_download_finalization(&mut metadata, spec, revision);
         }
         let metadata = record_stored_companions(
             &self.library,
@@ -823,6 +921,25 @@ impl ModelImporter {
         metadata.model_type_resolution_source = Some("download-preflight".to_string());
         metadata.model_type_resolution_confidence =
             Some(if model_type == "unknown" { 0.0 } else { 0.65 });
+        // The auxiliary files, config.json among them, are already stored:
+        // record the code its auto_map names now instead of a false flag.
+        let scan_dir = model_dir.to_path_buf();
+        match self
+            .library
+            .run_import_blocking("scan stored companion code", move || {
+                super::companion_files::scan_companions(&scan_dir)
+            })
+            .await?
+        {
+            Ok(inventory) => {
+                super::companion_files::CompanionRecord::custom_code(inventory)
+                    .apply(&mut metadata);
+            }
+            Err(error) => tracing::warn!(
+                "Could not read the code named by {}: {error}",
+                model_dir.join("config.json").display()
+            ),
+        }
         metadata.requires_custom_code.get_or_insert(false);
         metadata.metadata_needs_review = Some(true);
         metadata.review_status = Some("pending".to_string());
@@ -942,7 +1059,7 @@ impl ModelImporter {
                 .unwrap_or("");
 
             // Only consider model files
-            if !["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"].contains(&ext) {
+            if !crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext) {
                 continue;
             }
 
@@ -986,8 +1103,7 @@ impl ModelImporter {
                 .to_lowercase();
 
             // Only model file extensions
-            if !["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"].contains(&ext.as_str())
-            {
+            if !crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext.as_str()) {
                 continue;
             }
 
@@ -1142,6 +1258,7 @@ impl ModelImporter {
         mode: InPlaceImportMode,
         revision: &DownloadRevision,
     ) -> Result<ModelImportResult> {
+        self.require_model_dir_in_library(&spec.model_dir)?;
         let authority = self.library.mutation_authority()?;
         // An unavailable copied publication is an ordinary read-only refusal,
         // not failed owned work. This grants no authority: the guarded effects
@@ -1175,6 +1292,33 @@ impl ModelImporter {
                 )
             })
             .await?
+    }
+
+    /// An in-place import registers files that already live in the library
+    /// and never moves them; the library root is its filesystem authority.
+    /// A directory elsewhere is refused up front with what to do instead,
+    /// rather than with the capability layer's low-level refusal.
+    fn require_model_dir_in_library(&self, model_dir: &Path) -> Result<()> {
+        let canonical =
+            |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = canonical(self.library.library_root());
+        let directory = canonical(model_dir);
+        if directory != root && directory.starts_with(&root) {
+            return Ok(());
+        }
+        Err(PumasError::Validation {
+            field: "model_dir".into(),
+            message: format!(
+                "{} is not inside the library ({}). An in-place import only registers a model \
+                 directory that is already in the library; it never adopts files elsewhere. To \
+                 import files from another place, copy them in with import_model or import_batch, \
+                 or import them as a download of their source with plan_model_import and \
+                 start_source_import. A diffusers folder can be registered where it is with \
+                 import_external_diffusers_directory.",
+                model_dir.display(),
+                self.library.library_root().display()
+            ),
+        })
     }
 
     /// Observe only rooted, bounded canonical evidence before owner admission.
@@ -1458,122 +1602,14 @@ impl ModelImporter {
 
         let mut metadata = self.create_metadata(&import_spec, &type_info, &files, hashes)?;
 
-        // Tag the match source based on origin
-        metadata.match_source = Some(if spec.repo_id.is_some() {
-            "download".to_string()
-        } else {
-            "orphan_recovery".to_string()
-        });
-
-        // Persist download provenance and HF metadata
-        metadata.repo_id = spec.repo_id.clone();
-        if spec.download_request.is_some() {
-            metadata.family = Some(spec.family.clone());
-        }
-        metadata.expected_files = spec.expected_files.clone();
-        metadata.pipeline_tag = spec.pipeline_tag.clone();
-        metadata.huggingface_evidence = spec.huggingface_evidence.clone();
-        if let Some(download_request) = spec.download_request.as_ref() {
-            apply_download_artifact_metadata_at_revision(
-                &mut metadata,
-                download_request,
-                spec.huggingface_evidence.as_ref(),
-                revision,
-            );
-        }
-        metadata.release_date = spec.release_date.clone();
-        metadata.download_url = spec.download_url.clone();
-        metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
-        metadata.license_status = spec
-            .license_status
-            .clone()
-            .or_else(|| Some("license_unknown".to_string()));
-        metadata.model_type_resolution_source = Some(resolved_model_type.source.clone());
-        metadata.model_type_resolution_confidence = Some(resolved_model_type.confidence);
-        metadata.metadata_needs_review = Some(false);
-        metadata.review_reasons = Some(Vec::new());
-        metadata.review_status = Some("not_required".to_string());
-
-        // Resolve task semantics from source task label/signature.
-        // This path is source-first: use pipeline_tag when provided, then normalize.
-        let raw_task_signature = metadata
-            .pipeline_tag
-            .as_deref()
-            .unwrap_or("unknown->unknown");
-        let normalized = normalize_task_signature(raw_task_signature);
-
-        metadata.input_modalities = Some(normalized.input_modalities.clone());
-        metadata.output_modalities = Some(normalized.output_modalities.clone());
-
-        let active_mapping = self
-            .library
-            .index()
-            .get_active_task_signature_mapping(&normalized.signature_key)?;
-        if active_mapping.is_none() {
-            self.library.index().upsert_pending_task_signature_mapping(
-                &normalized.signature_key,
-                &normalized.input_modalities,
-                &normalized.output_modalities,
-            )?;
-        }
-
-        if let Some(pipeline_tag) = metadata
-            .pipeline_tag
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            metadata.task_type_primary = Some(pipeline_tag.to_string());
-            metadata.task_classification_source = Some("hf-pipeline-tag".to_string());
-            metadata.task_classification_confidence = Some(match normalized.normalization_status {
-                TaskNormalizationStatus::Ok => 1.0,
-                TaskNormalizationStatus::Warning => 0.8,
-                TaskNormalizationStatus::Error => 0.0,
-            });
-        } else {
-            match active_mapping {
-                Some(mapping) => {
-                    metadata.task_type_primary = Some(mapping.task_type_primary);
-                    metadata.task_classification_source =
-                        Some("task-signature-mapping".to_string());
-                    metadata.task_classification_confidence =
-                        Some(match normalized.normalization_status {
-                            TaskNormalizationStatus::Ok => 1.0,
-                            TaskNormalizationStatus::Warning => 0.8,
-                            TaskNormalizationStatus::Error => 0.0,
-                        });
-                }
-                None => {
-                    metadata.task_type_primary = Some("unknown".to_string());
-                    metadata.task_classification_source =
-                        Some("runtime-discovered-signature".to_string());
-                    metadata.task_classification_confidence = Some(0.0);
-                    metadata.metadata_needs_review = Some(true);
-                    metadata.review_status = Some("pending".to_string());
-                    push_review_reason(&mut metadata, "unknown-task-signature");
-                }
-            }
-        }
-
-        if normalized.normalization_status == TaskNormalizationStatus::Error {
-            metadata.task_type_primary = Some("unknown".to_string());
-            metadata.task_classification_source = Some("invalid-task-signature".to_string());
-            metadata.task_classification_confidence = Some(0.0);
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-            push_review_reason(&mut metadata, "invalid-task-signature");
-        } else if normalized.normalization_status == TaskNormalizationStatus::Warning {
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-        }
-
-        for reason in &resolved_model_type.review_reasons {
-            push_review_reason(&mut metadata, reason);
-        }
-        if !resolved_model_type.review_reasons.is_empty() {
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-        }
+        apply_in_place_facts(
+            self.library.index(),
+            &mut metadata,
+            spec,
+            mode,
+            revision,
+            &resolved_model_type,
+        )?;
         let metadata = record_stored_companions(
             &self.library,
             model_dir,
@@ -1903,6 +1939,88 @@ pub struct ImportProgress {
     pub progress: f32,
     /// Status message
     pub message: String,
+}
+
+/// Derive task, modalities and review state from `metadata.pipeline_tag`, the
+/// way a download records them. Shared by download finalization and by
+/// re-identification of imported records.
+///
+/// `record_pending_mapping` registers an unknown task signature for review;
+/// a preview passes false so it leaves the index unchanged.
+pub(crate) fn apply_pipeline_task_semantics(
+    index: &crate::index::ModelIndex,
+    metadata: &mut ModelMetadata,
+    record_pending_mapping: bool,
+) -> Result<()> {
+    // Resolve task semantics from source task label/signature.
+    // This path is source-first: use pipeline_tag when provided, then normalize.
+    let raw_task_signature = metadata
+        .pipeline_tag
+        .as_deref()
+        .unwrap_or("unknown->unknown");
+    let normalized = normalize_task_signature(raw_task_signature);
+
+    metadata.input_modalities = Some(normalized.input_modalities.clone());
+    metadata.output_modalities = Some(normalized.output_modalities.clone());
+
+    let active_mapping = index.get_active_task_signature_mapping(&normalized.signature_key)?;
+    if active_mapping.is_none() && record_pending_mapping {
+        index.upsert_pending_task_signature_mapping(
+            &normalized.signature_key,
+            &normalized.input_modalities,
+            &normalized.output_modalities,
+        )?;
+    }
+
+    if let Some(pipeline_tag) = metadata
+        .pipeline_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        metadata.task_type_primary = Some(pipeline_tag.to_string());
+        metadata.task_classification_source = Some("hf-pipeline-tag".to_string());
+        metadata.task_classification_confidence = Some(match normalized.normalization_status {
+            TaskNormalizationStatus::Ok => 1.0,
+            TaskNormalizationStatus::Warning => 0.8,
+            TaskNormalizationStatus::Error => 0.0,
+        });
+    } else {
+        match active_mapping {
+            Some(mapping) => {
+                metadata.task_type_primary = Some(mapping.task_type_primary);
+                metadata.task_classification_source = Some("task-signature-mapping".to_string());
+                metadata.task_classification_confidence =
+                    Some(match normalized.normalization_status {
+                        TaskNormalizationStatus::Ok => 1.0,
+                        TaskNormalizationStatus::Warning => 0.8,
+                        TaskNormalizationStatus::Error => 0.0,
+                    });
+            }
+            None => {
+                metadata.task_type_primary = Some("unknown".to_string());
+                metadata.task_classification_source =
+                    Some("runtime-discovered-signature".to_string());
+                metadata.task_classification_confidence = Some(0.0);
+                metadata.metadata_needs_review = Some(true);
+                metadata.review_status = Some("pending".to_string());
+                push_review_reason(metadata, "unknown-task-signature");
+            }
+        }
+    }
+
+    if normalized.normalization_status == TaskNormalizationStatus::Error {
+        metadata.task_type_primary = Some("unknown".to_string());
+        metadata.task_classification_source = Some("invalid-task-signature".to_string());
+        metadata.task_classification_confidence = Some(0.0);
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+        push_review_reason(metadata, "invalid-task-signature");
+    } else if normalized.normalization_status == TaskNormalizationStatus::Warning {
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3301,6 +3419,33 @@ mod tests {
         .is_err());
     }
 
+    /// In-place import is for directories already in the library. One
+    /// elsewhere is refused with what to do instead, and nothing is written.
+    #[tokio::test]
+    async fn in_place_import_outside_the_library_is_refused_with_alternatives() {
+        let (_temp, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let elsewhere = TempDir::new().unwrap();
+        write_min_safetensors(&elsewhere.path().join("model.safetensors"));
+
+        let error = importer
+            .import_in_place(&orphan_spec(elsewhere.path()))
+            .await
+            .unwrap_err();
+
+        let message = error.to_string();
+        assert!(matches!(error, PumasError::Validation { .. }), "{message}");
+        assert!(message.contains("is not inside the library"), "{message}");
+        assert!(message.contains("import_model"), "{message}");
+        assert!(message.contains("start_source_import"), "{message}");
+        assert!(!elsewhere.path().join("metadata.json").exists());
+        // The library root itself is not a model directory either.
+        assert!(importer
+            .import_in_place(&orphan_spec(library.library_root()))
+            .await
+            .is_err());
+    }
+
     #[tokio::test]
     async fn test_import_single_file() {
         let (temp_dir, library) = setup().await;
@@ -3531,6 +3676,51 @@ mod tests {
             .as_deref()
             .is_some_and(|id| id.contains("__q4_k_m")));
         assert_eq!(metadata.upstream_revision.as_deref(), Some("main"));
+    }
+
+    #[tokio::test]
+    async fn download_metadata_stub_records_the_code_a_stored_config_auto_map_names() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("llm", "acme", "coder");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(
+            model_dir.join("config.json"),
+            br#"{"auto_map":{"AutoModelForCausalLM":"modeling_acme.AcmeForCausalLM"}}"#,
+        )
+        .unwrap();
+        let info = AuxFilesCompleteInfo {
+            download_id: "dl-acme-coder".to_string(),
+            dest_dir: model_dir.clone(),
+            filenames: vec!["model.safetensors".to_string(), "config.json".to_string()],
+            download_request: crate::model_library::DownloadRequest {
+                repo_id: "acme/coder".to_string(),
+                family: "acme".to_string(),
+                official_name: "Coder".to_string(),
+                model_type: Some("llm".to_string()),
+                quant: None,
+                filename: None,
+                filenames: None,
+                pipeline_tag: Some("text-generation".to_string()),
+                bundle_format: None,
+                pipeline_class: None,
+                release_date: None,
+                download_url: None,
+                model_card_json: None,
+                license_status: None,
+            },
+            total_bytes: Some(1024),
+            huggingface_evidence: None,
+        };
+
+        importer.upsert_download_metadata_stub(&info).await.unwrap();
+
+        let metadata = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(metadata.requires_custom_code, Some(true));
+        assert_eq!(
+            metadata.custom_code_sources.as_deref(),
+            Some(&["modeling_acme.py".to_string()][..])
+        );
     }
 
     #[tokio::test]

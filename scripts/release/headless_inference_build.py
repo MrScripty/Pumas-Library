@@ -17,10 +17,19 @@ import subprocess
 import tomllib
 
 import headless_inference as package
+import release_attribution
 import s3_build_provenance as provenance
 
 TARGETS = package.TARGETS
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
+]
 RPC_FEATURES = ["inference-plugins", "s3"]
 require = package.require
 
@@ -124,7 +133,7 @@ def attribution_directory(repository):
     with (Path(repository) / "rust/Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
     require(package.matches(version, package.VERSION, 96), "v0.8 attribution version required")
-    return Path("docs/release-attribution") / f"{version}-s3"
+    return release_attribution.relative_directory("s3")
 
 
 def produce(
@@ -206,7 +215,7 @@ def produce(
         )
     require(
         package.sha256(notices_file)
-        == package.sha256(repository / notices_directory / "THIRD-PARTY-NOTICES.txt"),
+        == package.sha256(repository / notices_directory / release_attribution.NOTICES),
         "supplied notices differ from checked S3 attribution",
     )
     require(
@@ -274,7 +283,7 @@ def produce(
     )
     require(
         package.sha256(notices_file)
-        == package.sha256(repository / notices_directory / "THIRD-PARTY-NOTICES.txt"),
+        == package.sha256(repository / notices_directory / release_attribution.NOTICES),
         "supplied notices changed during build",
     )
     require(
@@ -300,7 +309,7 @@ def produce(
         "LICENSE.txt": license_file,
         "THIRD-PARTY-NOTICES.txt": notices_file,
     }
-    archive = output / (f"pumas-rpc-inference-{version}-{target_id}.{target['format']}")
+    archive = output / package.archive_filename(version, target)
     _, archive_sha = package.assemble(inputs, build, contract, schema, archive)
     (output / "build-record.json").write_bytes(package.canonical(build))
     evidence = {

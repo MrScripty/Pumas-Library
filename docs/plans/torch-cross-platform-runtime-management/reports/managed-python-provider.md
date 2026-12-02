@@ -11,8 +11,9 @@ trial/stop, and shut down gracefully with safe cleanup. Retained reports:
 [Linux](v2.14.0-linux-current-source-cpu-rpc-restart-acceptance/README.md),
 [Windows](v2.14.0-windows-current-source-cpu-rpc-restart-acceptance/README.md),
 and [macOS](v2.14.0-macos-current-source-cpu-rpc-restart-acceptance/README.md).
-The three target-specific CPython full-archive notice supersets are included in
-the generated 0.7.0 attribution inventory. Native RPC acceptance does not
+Release notices no longer reproduce CPython licenses (owner decision
+2026-12-01): Pumas downloads CPython from its upstream on request and does not
+redistribute it. Native RPC acceptance does not
 establish Electron UI-driven installation, packaged Windows/macOS Torch
 installation, CUDA/MPS execution, or v2.14.0 Tuldok image-generation support.
 
@@ -23,13 +24,10 @@ This verifies the packaged RPC backend but not user interaction through the
 Electron UI. Windows/macOS packaged installation, CUDA/MPS, and v2.14.0 Tuldok
 image-generation support remain unverified.
 
-The attribution gate hashes the Rust provider source and checks each
-`NativeTarget::pin()` arm against its exact target triple and uv SHA-256. It
-also checks the selected install-only URL against the reviewed full-archive
-release/flavor mapping, validates the full-archive SHA-256, and verifies an
-exact one-to-one set of legal file paths and hashes. The 0.7.0 inventory
-contains 371 package entries, 78 hashed inputs, and 57 CPython legal texts;
-Windows legal bytes retain CRLF.
+Through 0.8.2, the attribution gate also hashed the Rust provider source,
+checked each `NativeTarget::pin()` arm and the CPython full-archive legal files,
+and the notices carried them. That machinery was removed with the CPython
+notices; its evidence is in Git history at `fcda237e`.
 
 **Decision:** Use the app-manager's exact-hash-pinned uv release to provision
 stable, standard CPython distributions from uv's embedded Python Build Standalone
@@ -123,14 +121,12 @@ downloaded by Pumas, which is not bundled in the application package.
 The Python Build Standalone documentation says distribution archives include
 license texts and individual bundled dependencies carry their own terms
 ([distribution runtime and licensing](https://github.com/astral-sh/python-build-standalone/blob/main/docs/running.rst)).
-The Linux x86_64, Windows x86_64, and macOS arm64 CPython 3.14.7 full archives
-were downloaded from the official release API and verified by SHA-256. Native
-RPC acceptance confirmed CPython 3.14.7 selection on all three targets. Each
-target has 19 license texts, raw `PYTHON.json`, and a separate full-archive
-manifest in the [target archive evidence index](managed-python-license-collection/README.md).
-The generated 0.7.0 notices include all three target-specific full-archive
-license supersets. The selected install-only URL and its CPython/provider
-identity remain recorded separately from each full archive's SHA-256.
+Those terms travel with the distribution Pumas downloads from upstream; Pumas
+does not redistribute CPython, so its release notices do not reproduce them
+(owner decision 2026-12-01). The earlier full-archive license evidence for
+Linux x86_64, Windows x86_64 and macOS arm64 CPython 3.14.7 is in Git history at
+`fcda237e`. Native RPC acceptance confirmed CPython 3.14.7 selection on all
+three targets.
 
 Further admission remains pending for packaged desktop Torch installation,
 provider cancellation/tamper/retry and durable-retention cases, and any

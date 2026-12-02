@@ -1055,6 +1055,14 @@ impl VersionState {
             }
             AppId::OnnxRuntime => vec![version_path
                 .join(pumas_library::onnx_runtime_distribution::library_relative_path())],
+            AppId::Basalt => pumas_library::basalt_distribution::REQUIRED_FILES
+                .iter()
+                .map(|file| version_path.join(file))
+                .collect(),
+            AppId::TrellisCpp => {
+                let entry = pumas_library::trellis_cpp_distribution::entry_relative_path();
+                vec![version_path.join(entry)]
+            }
             // The sidecar comes from the running Pumas; a runtime is its
             // environment and records. Copies left by earlier installs are unused.
             AppId::Torch => vec![
@@ -1636,6 +1644,46 @@ mod tests {
 
         assert!(result.removed_tags.is_empty());
         assert!(state.is_installed("v1.0.0"));
+    }
+
+    #[tokio::test]
+    async fn basalt_version_without_its_server_python_is_incomplete() {
+        let (mut state, temp) = create_test_state_for_app(AppId::Basalt).await;
+        let version_dir = temp
+            .path()
+            .join(AppId::Basalt.versions_dir_name())
+            .join("v0.5.6");
+        std::fs::create_dir_all(version_dir.join("bin")).unwrap();
+        std::fs::write(
+            version_dir.join(pumas_library::basalt_distribution::ENTRY),
+            "#!/bin/sh",
+        )
+        .unwrap();
+        for tag in ["v0.5.6", "v0.5.7"] {
+            let metadata = InstalledVersionMetadata {
+                path: tag.to_string(),
+                installed_date: "2026-12-01T00:00:00Z".to_string(),
+                release_tag: tag.to_string(),
+                ..Default::default()
+            };
+            state.add_installed_version(tag, metadata).unwrap();
+        }
+        // v0.5.7 has both the engine and the server interpreter.
+        let complete_dir = temp
+            .path()
+            .join(AppId::Basalt.versions_dir_name())
+            .join("v0.5.7");
+        for file in pumas_library::basalt_distribution::REQUIRED_FILES {
+            let path = complete_dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "#!/bin/sh").unwrap();
+        }
+
+        let result = state.validate_installations().await.unwrap();
+
+        assert_eq!(result.removed_tags, vec!["v0.5.6".to_string()]);
+        assert!(!state.is_installed("v0.5.6"));
+        assert!(state.is_installed("v0.5.7"));
     }
 
     #[tokio::test]

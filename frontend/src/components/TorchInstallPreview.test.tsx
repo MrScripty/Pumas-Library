@@ -294,6 +294,30 @@ describe('TorchInstallPreview', () => {
     expect(onInstall).not.toHaveBeenCalled();
   });
 
+  it('shows the backend reason and driver download when the host driver is missing', async () => {
+    const onInstall = vi.fn();
+    const message = 'The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but no NVIDIA driver is installed. The driver is part of the operating system and Pumas does not install it: install or update it from https://www.nvidia.com/en-us/drivers/, or choose the CPU build.';
+    getSelection.mockResolvedValueOnce({
+      status: 'rejected',
+      reason: 'host_driver',
+      message,
+      hostDriver: {
+        vendor: 'nvidia',
+        state: 'missing',
+        build: 'cu130',
+        requiredCuda: '13',
+        driverCuda: null,
+        downloadUrl: 'https://www.nvidia.com/en-us/drivers/',
+      },
+    });
+    render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={onInstall} />);
+    fireEvent.click(await readyInstallButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('GPU driver required');
+    expect(alert).toHaveTextContent('https://www.nvidia.com/en-us/drivers/');
+    expect(onInstall).not.toHaveBeenCalled();
+  });
+
   it('does not install a rejected or mismatched selection', async () => {
     const onInstall = vi.fn();
     getSelection.mockResolvedValueOnce({ status: 'rejected', reason: 'unsupported', message: 'Unavailable build' });

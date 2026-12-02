@@ -1,6 +1,6 @@
 {
   "name": "pumas-library-electron",
-  "version": "0.8.0",
+  "version": "0.8.2",
   "description": "Electron wrapper for Pumas Library",
   "main": "dist/main.js",
   "author": "Pumas Library Team",
@@ -87,7 +87,7 @@
         "to": "LICENSE.txt"
       },
       {
-        "from": "../docs/release-attribution/0.8.0/THIRD-PARTY-NOTICES.txt",
+        "from": "../build/release-attribution/default/THIRD-PARTY-NOTICES.txt",
         "to": "THIRD-PARTY-NOTICES.txt"
       }
     ],
@@ -136,7 +136,7 @@
       "installerIcon": "build/icons/icon.ico",
       "uninstallerIcon": "build/icons/icon.ico",
       "installerHeaderIcon": "build/icons/icon.ico",
-      "artifactName": "Pumas.Library.Setup.${version}.${ext}"
+      "artifactName": "PumasLibrary_${version}_Setup_Windows_x86_64.${ext}"
     },
     "mac": {
       "target": [
@@ -151,16 +151,16 @@
       "category": "public.app-category.developer-tools"
     },
     "appImage": {
-      "artifactName": "Pumas.Library-${version}.${ext}"
+      "artifactName": "PumasLibrary_${version}_Portable_Linux_x86_64.${ext}"
     },
     "deb": {
-      "artifactName": "pumas-library-electron_${version}_amd64.${ext}"
+      "artifactName": "PumasLibrary_${version}_Setup_Linux_x86_64.${ext}"
     },
     "portable": {
-      "artifactName": "Pumas.Library.${version}.${ext}"
+      "artifactName": "PumasLibrary_${version}_Portable_Windows_x86_64.${ext}"
     },
     "dmg": {
-      "artifactName": "Pumas.Library-${version}-arm64.${ext}"
+      "artifactName": "PumasLibrary_${version}_Setup_MacOS_arm64.${ext}"
     },
     "beforePack": "./build/check-attribution.cjs"
   }

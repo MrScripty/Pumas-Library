@@ -31,6 +31,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod acquisition;
+pub mod basalt_distribution;
 pub mod build_info;
 pub mod cache;
 pub mod cancel;
@@ -57,6 +58,7 @@ pub mod registry;
 pub mod runtime_profiles;
 pub mod serving;
 pub mod system;
+pub mod trellis_cpp_distribution;
 
 mod api;
 
@@ -99,7 +101,7 @@ pub use providers::{
     ProviderGatewayAliasPolicy, ProviderInProcessRuntimeTarget, ProviderLaunchKind,
     ProviderManagedLaunchStrategy, ProviderManagedLaunchTarget, ProviderModelIdPolicy,
     ProviderRegistry, ProviderServingAdapterKind, ProviderServingPlacementPolicy,
-    ProviderUnloadBehavior, ServingTask,
+    ProviderUnloadBehavior, ServingRequestControl, ServingTask,
 };
 pub use runtime_profiles::{
     OllamaRuntimeProviderAdapter, OnnxRuntimeProviderAdapter, RuntimeProviderAdapter,
@@ -111,6 +113,8 @@ pub use system::{
 };
 
 // Re-export builder from api module
+#[cfg(feature = "s3")]
+pub use api::derived_s3_retry_policy;
 pub use api::{
     CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse, DeclarationResolution,
     InstanceProfile, PumasApiBuilder,
@@ -120,7 +124,12 @@ pub use api::{
     S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest, S3ModelBundleProgress,
     S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress,
     S3ModelImportRequest, S3PersistedImport, S3PersistedImports, S3PersistedPhase,
-    S3RecordedModelBinding, S3RecordedPublicationState,
+    S3PrefixModelImportRequest, S3RecordedModelBinding, S3RecordedPublicationState,
+};
+#[cfg(feature = "s3")]
+pub use api::{
+    S3KeychainStatus, S3SavedSource, S3SecretUpdate, S3SourceAddressing, S3SourceConfig,
+    S3SourceCredentialMode, S3SourceSecret,
 };
 
 use std::path::PathBuf;

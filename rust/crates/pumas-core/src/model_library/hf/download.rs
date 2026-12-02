@@ -264,6 +264,60 @@ pub(crate) struct ResolvedDownloadSelection {
     manifest: crate::acquisition::ArtifactManifest,
 }
 
+impl ResolvedDownloadSelection {
+    /// Every file the download selects: payload, shards and companions.
+    pub(crate) fn files(&self) -> &[FileToDownload] {
+        &self.files
+    }
+
+    /// The pinned repository tree the selection was resolved from.
+    pub(crate) fn tree(&self) -> &crate::model_library::RepoFileTree {
+        &self.tree
+    }
+
+    /// Give selected files that the Hub publishes outside LFS the SHA-256 of
+    /// a local copy whose size and Git blob id equal the published ones, so
+    /// the download verifies (and reuses) that copy instead of re-fetching
+    /// it. `digests` maps repository path to (size, SHA-256). Every entry
+    /// must name a selected regular file of the pinned tree with that size.
+    pub(crate) fn attest_regular_file_digests(
+        &mut self,
+        digests: &std::collections::BTreeMap<String, (u64, String)>,
+    ) -> Result<()> {
+        for (path, (size, sha256)) in digests {
+            let published = self
+                .tree
+                .regular_file_detail(path)
+                .filter(|published| published.size == *size)
+                .ok_or_else(|| PumasError::Validation {
+                    field: "download.integrity".into(),
+                    message: format!(
+                        "{path} is not a file of {size} bytes published outside LFS at this revision"
+                    ),
+                })?;
+            let file = self
+                .files
+                .iter_mut()
+                .find(|file| file.filename == published.filename && file.sha256.is_none())
+                .ok_or_else(|| PumasError::Validation {
+                    field: "download.integrity".into(),
+                    message: format!("{path} is not a selected file without a published digest"),
+                })?;
+            // The size stays unpublished, as for any file outside LFS, so the
+            // download's own bookkeeping (totals, primary file) is unchanged.
+            file.sha256 = Some(sha256.to_ascii_lowercase());
+        }
+        self.files =
+            validate_pinned_execution_tree(&self.request.repo_id, &self.files, &self.tree)?;
+        self.manifest = super::acquisition_source::manifest_for_download(
+            &self.request.repo_id,
+            &self.revision,
+            &self.files,
+        )?;
+        Ok(())
+    }
+}
+
 fn resolve_download_selection(
     request: &DownloadRequest,
     revision: DownloadRevision,
@@ -831,6 +885,19 @@ fn validate_pinned_execution_tree(
                         ),
                     });
                 }
+            }
+            // A file published outside LFS carries a SHA-256 only when an
+            // import attested it: a local copy matched the file's published
+            // size and Git blob id at this immutable revision. The pinned
+            // tree must still publish it outside LFS.
+            (None, Some(attested_sha256)) if matching_lfs.is_empty() && matching_regular == 1 => {
+                if !is_canonical_sha256(attested_sha256) {
+                    return Err(PumasError::Validation {
+                        field: "download.integrity".into(),
+                        message: format!("Attested hash is invalid for {}", file.filename),
+                    });
+                }
+                validated.push(file.clone());
             }
             _ => {
                 return Err(PumasError::Validation {

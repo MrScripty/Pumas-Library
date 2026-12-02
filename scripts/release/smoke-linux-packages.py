@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+import release_attribution
+
 parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("--variant", choices=("full", "no-inference"), default="full")
@@ -19,11 +21,11 @@ packages = args.directory.resolve()
 inference_disabled = args.variant == "no-inference"
 check_token = "linux-no-inference" if inference_disabled else "linux"
 if inference_disabled:
-    appimage_name = f"Pumas.Library-no-inference-{version}.AppImage"
-    deb_name = f"pumas-library-electron-no-inference_{version}_amd64.deb"
+    appimage_name = f"PumasLibrary_{version}_Portable_Linux_x86_64_NoInference.AppImage"
+    deb_name = f"PumasLibrary_{version}_Setup_Linux_x86_64_NoInference.deb"
 else:
-    appimage_name = f"Pumas.Library-{version}.AppImage"
-    deb_name = f"pumas-library-electron_{version}_amd64.deb"
+    appimage_name = f"PumasLibrary_{version}_Portable_Linux_x86_64.AppImage"
+    deb_name = f"PumasLibrary_{version}_Setup_Linux_x86_64.deb"
 subprocess.run(
     ["node", str(root / "scripts/release/check-artifacts.mjs"), str(packages), check_token],
     check=True,
@@ -61,10 +63,7 @@ with tempfile.TemporaryDirectory(prefix="pumas-installer-smoke-") as temporary:
         for bundled, source in (
             ("pumas-rpc", root / "electron/resources/bin/pumas-rpc"),
             ("LICENSE.txt", root / "LICENSE"),
-            (
-                "THIRD-PARTY-NOTICES.txt",
-                root / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt",
-            ),
+            ("THIRD-PARTY-NOTICES.txt", release_attribution.notices(root)),
             ("frontend/index.html", root / "frontend/dist/index.html"),
         ):
             if digest(resources / bundled) != digest(source):

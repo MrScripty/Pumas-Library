@@ -595,3 +595,75 @@ pub async fn import_model_in_place(
     let result = state.api.import_model_in_place(&spec).await?;
     Ok(serde_json::to_value(result)?)
 }
+
+#[derive(Debug, Deserialize)]
+struct PlanModelImportParams {
+    items: Vec<pumas_library::models::ModelImportPlanItem>,
+}
+
+/// Identify where local files came from and plan their import as the
+/// download of that source. Read-only.
+pub async fn plan_model_import(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
+    let params: PlanModelImportParams = parse_params("plan_model_import", params)?;
+    if params.items.is_empty() {
+        return Err(pumas_library::PumasError::InvalidParams {
+            message: "items must name at least one path".into(),
+        });
+    }
+    let plans = state.api.plan_model_import(params.items).await?;
+    Ok(json!({ "success": true, "plans": plans }))
+}
+
+/// Ingest a local path through the download of its confirmed source.
+pub async fn start_source_import(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
+    let request: pumas_library::models::SourceImportRequest =
+        parse_params("start_source_import", params)?;
+    let started = state.api.start_source_import(request).await?;
+    Ok(json!({ "success": true, "import": started }))
+}
+
+/// Re-identify existing records whose source is not established. `dry_run`
+/// defaults to true: writing must be asked for.
+pub async fn reidentify_imported_models(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let dry_run = get_bool_param(params, "dry_run", "dryRun").unwrap_or(true);
+    let model_ids = params
+        .get("model_ids")
+        .or_else(|| params.get("modelIds"))
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            serde_json::from_value::<Vec<String>>(value.clone()).map_err(|error| {
+                pumas_library::PumasError::InvalidParams {
+                    message: format!("model_ids must be a list of model IDs: {error}"),
+                }
+            })
+        })
+        .transpose()?;
+    let claims = params
+        .get("claims")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            serde_json::from_value::<std::collections::BTreeMap<String, String>>(value.clone())
+                .map_err(|error| pumas_library::PumasError::InvalidParams {
+                    message: format!("claims must map model IDs to repository IDs: {error}"),
+                })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let report = state
+        .api
+        .reidentify_imported_models(model_ids, dry_run, claims)
+        .await?;
+    Ok(json!({ "success": true, "report": report }))
+}
+
+/// Progress of the automatic background source lookup.
+pub async fn get_source_lookup_status(
+    state: &AppState,
+    _params: &Value,
+) -> pumas_library::Result<Value> {
+    let status = state.api.source_lookup_status()?;
+    Ok(json!({ "success": true, "status": status }))
+}

@@ -21,6 +21,11 @@ generation, device, responsiveness, and shutdown evidence.
   ([provider protocol](../docs/contracts/torch-provider-protocol.md));
   Nunchaku and Klein with an FP8 text encoder
   passed real Tuldok generation, display and save
+- `POST /api/videos/generate`: private video generation through the generic
+  Diffusers video adapter (`model_type` `diffusers-video`), streamed as NDJSON
+  progress plus one terminal line; the host `ffmpeg` encodes the clip into a
+  staging directory under `PUMAS_TORCH_OUTPUT_ROOT`
+  ([provider protocol](../docs/contracts/torch-provider-protocol.md))
 - `/api/*`: Pumas load, unload, status, and device controls
 - `/health`: process health with the provider protocol version and capabilities
 
@@ -80,8 +85,9 @@ library refusal), `out_of_memory`, `cancelled` and `internal_error`.
 
 `/api/load` accepts `model_type` only from the implemented set
 (`text-generation`, `dllm`, `sherry`, `speech-recognition`, `speech-synthesis`,
-`speech`, `nunchaku-z-image-turbo`,
-`flux2-klein-9b-kv-fp8`); omitting it detects a text type from `config.json`.
+`speech`, `nunchaku-z-image-turbo`, `flux2-klein-9b-kv-fp8`, `diffusers-video`,
+`text-embedding`, `text-rerank`); omitting it detects a text type from
+`config.json`.
 `pipeline_path` is required by, and only accepted with, an image adapter, and
 `vae_path` only with Klein. `model_path`, `pipeline_path` and `vae_path` are
 resolved (symlinks followed) and must sit inside a root listed in
@@ -130,14 +136,15 @@ fingerprint, exact wheel URLs, hashes, and package versions with the installed
 runtime. Installation uses official binary wheels only and never falls back to
 a source build.
 
-Native managed-Python provisioning, Torch CPU/Core installation, restart,
-and sidecar lifecycle passed on Linux x86_64, Windows x64, and macOS arm64
-for source `21041697` in
-[run 36229508586](https://github.com/MrScripty/Pumas-Library/actions/runs/36229508586).
-That historical result does not qualify subsequent source changes, packaged
-Electron installation, CUDA/MPS device use, or image adapters. The
+Native install from scratch, restart, repair and serving of a small text
+embedder through the sidecar are accepted on Linux x86_64, Windows x64 and
+macOS arm64 (CPU), and on Linux x86_64 with CUDA; the
 [cross-platform runtime plan](../docs/plans/torch-cross-platform-runtime-management/plan.md)
-retains those acceptance gates and the provider-attribution follow-up.
+links the runs and their limits (no packaged-desktop install, MPS execution
+or image-adapter claim). A CUDA build needs a host NVIDIA driver that
+supports its CUDA version: without one, the selection is refused with the
+reason and NVIDIA's download page before anything downloads. Pumas never
+installs, updates or tracks the driver.
 The sidecar is embedded in the Pumas app,
 so no Pumas-hosted Torch release bundle is required (see
 [Sidecar and runtime layout](#sidecar-and-runtime-layout)). Adapter dependencies are
@@ -265,7 +272,7 @@ diffusion serving plan (`git show 78c52fcf:docs/plans/torch-diffusion-serving/`)
 The managed runtime lock is the production dependency candidate; the root
 `requirements.txt` remains a direct-development input. Keep qualification,
 vulnerability and license evidence attached to the exact managed lock. See [Releasing](../RELEASING.md), [Security](../docs/SECURITY.md), and
-the [open desktop, release and Torch issues](../docs/plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/issues.md).
+the [open standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md).
 
 Native compatibility checks (using a qualified managed Python environment):
 

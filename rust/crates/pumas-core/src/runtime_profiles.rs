@@ -47,8 +47,10 @@ use launch_specs::derive_managed_profile_launch_specs;
 #[cfg(feature = "onnx-runtime")]
 pub(crate) use launch_specs::onnx_host_executable;
 pub use launch_specs::{
-    onnx_device_mode_arg, parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
-    TORCH_API_TOKEN_HEADER,
+    generated_artifacts_dir, new_generated_artifact_id, onnx_device_mode_arg,
+    parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
+    GENERATED_ARTIFACTS_DIR_NAME, GENERATED_ARTIFACTS_STAGING_DIR_NAME, TORCH_API_TOKEN_HEADER,
+    TORCH_OUTPUT_ROOT_ENV,
 };
 pub(crate) use launch_specs::{torch_model_roots, TORCH_MODEL_ROOTS_ENV};
 pub use launch_strategy::{
@@ -112,12 +114,17 @@ pub struct RuntimeProviderAdapters {
 
 impl RuntimeProviderAdapters {
     pub fn builtin() -> Self {
-        Self::from_adapters(vec![
-            Arc::new(OllamaRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
-            Arc::new(LlamaCppRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
-            Arc::new(OnnxRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
-            Arc::new(TorchRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>,
-        ])
+        let mut adapters: Vec<Arc<dyn RuntimeProviderAdapter>> = vec![
+            Arc::new(OllamaRuntimeProviderAdapter),
+            Arc::new(LlamaCppRuntimeProviderAdapter),
+            Arc::new(OnnxRuntimeProviderAdapter),
+            Arc::new(TorchRuntimeProviderAdapter),
+            Arc::new(TrellisCppRuntimeProviderAdapter),
+        ];
+        if crate::basalt_distribution::available() {
+            adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
+        }
+        Self::from_adapters(adapters)
     }
 
     pub fn from_adapters(
@@ -462,6 +469,29 @@ impl RuntimeProviderAdapter for TorchRuntimeProviderAdapter {
     }
 }
 
+pub struct TrellisCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::TrellisCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::trellis_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::TrellisCpp
+            || profile.provider_mode != RuntimeProviderMode::TrellisServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "trellis.cpp requires a managed trellis_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 pub struct OnnxRuntimeProviderAdapter;
 
 #[async_trait]
@@ -489,6 +519,42 @@ impl RuntimeProviderAdapter for OnnxRuntimeProviderAdapter {
             return Err(PumasError::InvalidParams {
                 message: "ONNX Runtime profiles must use managed in-process lifecycle".to_string(),
             });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct BasaltRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for BasaltRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::Basalt
+    }
+
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::basalt())
+    }
+
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if let Some(endpoint) = &profile.endpoint_url {
+            let url =
+                url::Url::parse(endpoint.as_str()).map_err(|_| PumasError::InvalidParams {
+                    message: "Basalt requires a loopback HTTP runtime endpoint".into(),
+                })?;
+            if url.scheme() != "http"
+                || url.host_str() != Some("127.0.0.1")
+                || url.path() != "/"
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err(PumasError::InvalidParams {
+                    message: "Basalt requires a loopback HTTP runtime endpoint on 127.0.0.1".into(),
+                });
+            }
         }
         Ok(())
     }

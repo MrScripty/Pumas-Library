@@ -8,6 +8,7 @@ mod onnx_cuda;
 mod onnx_cuda_availability;
 #[cfg(test)]
 mod onnx_cuda_tests;
+mod onnx_runtime_wheels;
 mod python_index;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -15,6 +16,7 @@ mod torch_tests;
 mod torch_wheels;
 pub(crate) use onnx_cuda::CudaWheelSources;
 pub(crate) use onnx_cuda_availability::CudaAvailability;
+pub(crate) use onnx_runtime_wheels::list_releases as list_onnx_runtime_releases;
 pub(crate) use torch::is_torch_runtime_release;
 pub(crate) use torch::retry_pending_torch_cleanup;
 #[cfg(test)]
@@ -590,13 +592,15 @@ fn hash_native_tree(root: &Path) -> Result<String> {
 
 /// The runtimes installed from publisher-verified native release archives.
 ///
-/// Both share acquisition, custody, receipts and recovery. They differ in the
+/// They share acquisition, custody, receipts and recovery. They differ in the
 /// archive they select, how its contents are arranged, and the one regular file
 /// a receipt names as the runtime's entry point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeRuntime {
     LlamaCpp,
     OnnxRuntime,
+    Basalt,
+    TrellisCpp,
 }
 
 impl NativeRuntime {
@@ -604,6 +608,8 @@ impl NativeRuntime {
         match app_id {
             AppId::LlamaCpp => Ok(Self::LlamaCpp),
             AppId::OnnxRuntime => Ok(Self::OnnxRuntime),
+            AppId::Basalt if pumas_library::basalt_distribution::available() => Ok(Self::Basalt),
+            AppId::TrellisCpp => Ok(Self::TrellisCpp),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -614,6 +620,8 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "llama.cpp",
             Self::OnnxRuntime => "ONNX Runtime",
+            Self::Basalt => "Basalt",
+            Self::TrellisCpp => "trellis.cpp",
         }
     }
 
@@ -623,6 +631,8 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "runtime.llama.cpp",
             Self::OnnxRuntime => "runtime.onnx-runtime",
+            Self::Basalt => "runtime.basalt",
+            Self::TrellisCpp => "runtime.trellis-cpp",
         }
     }
 
@@ -630,6 +640,8 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "llama-cpp",
             Self::OnnxRuntime => "onnx-runtime",
+            Self::Basalt => "basalt",
+            Self::TrellisCpp => "trellis-cpp",
         }
     }
 
@@ -641,6 +653,8 @@ impl NativeRuntime {
             Self::LlamaCpp if cfg!(windows) => "bin/llama-server.exe",
             Self::LlamaCpp => "bin/llama-server",
             Self::OnnxRuntime => pumas_library::onnx_runtime_distribution::library_relative_path(),
+            Self::Basalt => pumas_library::basalt_distribution::ENTRY,
+            Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
         }
     }
 }
@@ -2146,7 +2160,7 @@ impl VersionInstaller {
     ) -> Result<()> {
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
-            AppId::LlamaCpp | AppId::OnnxRuntime => {
+            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp => {
                 self.install_native_archive(tag, release, progress_tx).await
             }
             AppId::Torch => {
@@ -2310,7 +2324,45 @@ impl VersionInstaller {
         match runtime {
             NativeRuntime::LlamaCpp => self.select_llama_cpp_asset(assets),
             NativeRuntime::OnnxRuntime => Self::select_onnx_runtime_asset(tag, assets),
+            NativeRuntime::Basalt => {
+                pumas_library::basalt_distribution::select_archive(tag, assets).ok_or_else(|| {
+                    PumasError::InstallationFailed {
+                        message: format!(
+                            "Basalt {tag} does not publish a supported archive for this build"
+                        ),
+                    }
+                })
+            }
+            NativeRuntime::TrellisCpp => Self::select_trellis_cpp_asset(tag, assets),
         }
+    }
+
+    /// Select the archive of the build a trellis.cpp tag names (`+cuda`,
+    /// `+cuda12`, `+vulkan`, `+rocm`) for this platform.
+    fn select_trellis_cpp_asset<'a>(
+        tag: &str,
+        assets: &'a [GitHubAsset],
+    ) -> Result<&'a GitHubAsset> {
+        use pumas_library::trellis_cpp_distribution as distribution;
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+        distribution::asset_platform(os, arch)
+            .map_err(|message| PumasError::InstallationFailed { message })?;
+        let build = distribution::TrellisBuild::from_tag(tag).ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp tag {tag} does not name a build (+cuda, +cuda12, +vulkan, +rocm)"
+                ),
+            }
+        })?;
+        distribution::select_asset(assets, build, os, arch).ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp release {tag} publishes no {} archive for {os}-{arch}; expected {}",
+                    build.label(),
+                    distribution::asset_name(build, os, arch).unwrap_or_default()
+                ),
+            }
+        })
     }
 
     /// Select the archive of the build variant an ONNX Runtime tag names
@@ -2346,6 +2398,46 @@ impl VersionInstaller {
                 ),
             }
         })
+    }
+
+    /// The CPU build wheel of an ONNX Runtime `+cpu` tag, read from the index
+    /// as it is now. A cancel or shutdown abandons the index request at once.
+    async fn onnx_runtime_cpu_wheel(&self, tag: &str) -> Result<onnx_cuda::SelectedWheel> {
+        use pumas_library::onnx_runtime_distribution as distribution;
+        if let Some(reason) = distribution::incompatibility_reason(tag) {
+            return Err(PumasError::InstallationFailed { message: reason });
+        }
+        if distribution::OnnxRuntimeVariant::from_tag(tag)
+            != Some(distribution::OnnxRuntimeVariant::Cpu)
+        {
+            return Err(PumasError::InstallationFailed {
+                message: format!(
+                    "ONNX Runtime tag {tag} does not name a build variant (+cpu, +cuda12, +cuda13)"
+                ),
+            });
+        }
+        let release =
+            distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
+                message: format!("ONNX Runtime release {tag} does not have a semantic version"),
+            })?;
+        let platform =
+            python_index::WheelPlatform::host().ok_or_else(|| PumasError::InstallationFailed {
+                message: format!(
+                    "Microsoft publishes no ONNX Runtime wheels for {}-{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            })?;
+        self.cuda.refresh();
+        tokio::select! {
+            wheel = onnx_runtime_wheels::resolve_cpu_wheel(self.cuda.sources(), &release, platform) => wheel,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                Err(Self::cancellation_error())
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                Err(Self::cancellation_error())
+            }
+        }
     }
 
     /// The unfinished install attempt of `tag`, with its kept CUDA selection,
@@ -2412,11 +2504,15 @@ impl VersionInstaller {
     /// one of them is not found any more, the set is resolved again without
     /// that file. Without a usable kept selection the current compatible
     /// releases are resolved.
+    ///
+    /// A build installed from its `onnxruntime-gpu` wheel (`from_wheel`) keeps
+    /// a selection only when it names that wheel too.
     async fn onnx_cuda_selection(
         &self,
         runtime: NativeRuntime,
         tag: &str,
         live: Option<&LiveNativeAttempt>,
+        from_wheel: bool,
     ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
         use pumas_library::acquisition::AcquisitionPhase;
         use pumas_library::onnx_runtime_distribution as distribution;
@@ -2428,15 +2524,16 @@ impl VersionInstaller {
         else {
             return Ok(None);
         };
-        let platform =
-            python_index::WheelPlatform::host().ok_or_else(|| PumasError::InstallationFailed {
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
                 message: format!(
                     "ONNX Runtime CUDA builds and NVIDIA's CUDA libraries exist only for Linux \
                      x64 and Windows x64, not {}-{}",
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 ),
-            })?;
+            }
+        })?;
         let release =
             distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
                 message: format!("ONNX Runtime release {tag} does not have a semantic version"),
@@ -2447,6 +2544,7 @@ impl VersionInstaller {
             live.selection
                 .as_ref()
                 .filter(|selection| selection.serves(tag, platform, cuda_major))
+                .filter(|selection| !from_wheel || selection.requirements.runtime.is_some())
                 .map(|selection| (live, selection))
         }) {
             let downloaded = live.record.as_ref().is_some_and(|record| {
@@ -2459,7 +2557,20 @@ impl VersionInstaller {
             pending
                 .wheels
                 .retain(|wheel| !live.finished.contains(&wheel.filename));
-            let vanished = if downloaded || pending.wheels.is_empty() {
+            // The `onnxruntime-gpu` wheel is still needed only when this
+            // install downloads it and does not hold it in full yet.
+            if !from_wheel
+                || pending
+                    .requirements
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| live.finished.contains(&runtime.filename))
+            {
+                pending.requirements.runtime = None;
+            }
+            let vanished = if downloaded
+                || (pending.wheels.is_empty() && pending.requirements.runtime.is_none())
+            {
                 None
             } else {
                 // A retry keeps its selection unless a wheel it still needs
@@ -2654,7 +2765,57 @@ impl VersionInstaller {
             NativeRuntime::OnnxRuntime => {
                 Self::extract_onnx_runtime_from(archive, stage, asset_name)
             }
+            NativeRuntime::Basalt => {
+                Self::extract_tarball_from(archive, stage)?;
+                Self::validate_native_output(stage)?;
+                Self::hoist_single_archive_root(stage)?;
+                let launcher = stage.join(runtime.entry_relative_path());
+                let metadata = std::fs::symlink_metadata(&launcher)
+                    .map_err(|error| PumasError::io_with_path(error, &launcher))?;
+                if !metadata.is_file() || metadata.len() == 0 {
+                    return Err(PumasError::InstallationFailed {
+                        message: "Basalt archive contains no regular engine executable".into(),
+                    });
+                }
+                Self::make_binary_executable(&launcher)?;
+                Self::validate_native_output(stage)
+            }
+            NativeRuntime::TrellisCpp => Self::extract_trellis_cpp_from(archive, stage, asset_name),
         }
+    }
+
+    /// Extract an upstream trellis.cpp archive so `trellis-server` and the
+    /// libraries it loads beside itself sit at the version root. Upstream
+    /// archives are flat; a single wrapper directory is removed if a release
+    /// ever adds one.
+    fn extract_trellis_cpp_from(archive: File, stage: &Path, asset_name: &str) -> Result<()> {
+        info!("Extracting trellis.cpp from {}", asset_name);
+        if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
+            Self::extract_tarball_from(archive, stage)?;
+        } else if asset_name.ends_with(".zip") {
+            Self::extract_zip_from(archive, stage)?;
+        } else {
+            return Err(PumasError::InstallationFailed {
+                message: format!("Unsupported trellis.cpp archive format: {asset_name}"),
+            });
+        }
+        Self::validate_native_output(stage)?;
+        Self::hoist_single_archive_root(stage)?;
+        Self::validate_native_output(stage)?;
+        let entry = stage.join(NativeRuntime::TrellisCpp.entry_relative_path());
+        let metadata =
+            std::fs::symlink_metadata(&entry).map_err(|_| PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp archive {asset_name} has no {}; it is not a server archive",
+                    NativeRuntime::TrellisCpp.entry_relative_path()
+                ),
+            })?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(PumasError::InstallationFailed {
+                message: "trellis.cpp server in the archive is empty or not a file".into(),
+            });
+        }
+        Self::make_binary_executable(&entry)
     }
 
     async fn install_native_archive_inner(
@@ -2674,61 +2835,86 @@ impl VersionInstaller {
         Self::validate_native_tag(tag)?;
         info!("Starting {runtime_name} installation for {}", tag);
 
-        let asset = self.select_native_asset(runtime, tag, &release.assets)?;
-        let asset_name = asset.name.clone();
-        let github = self
-            .github_client
-            .as_ref()
-            .ok_or_else(|| PumasError::Config {
-                message: format!(
-                    "{runtime_name} requires the configured shared GitHub asset resolver"
-                ),
-            })?;
-        // GitHub discovery appends a runtime flavor to the upstream release
-        // tag. Resolve the publisher release, while retaining the full local tag.
-        let publisher_tag = release
-            .tag_name
-            .rsplit_once('+')
-            .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
-        let selection = github
-            .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
-            .await
-            .map_err(|error| PumasError::InstallationFailed {
-                message: format!("Could not verify {runtime_name} release asset: {error}"),
-            })?;
-        let selected_file =
-            selection
-                .manifest()
-                .files()
-                .first()
-                .ok_or_else(|| PumasError::InstallationFailed {
-                    message: format!("Verified {runtime_name} release selection has no file"),
-                })?;
-        info!(
-            "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
-            asset_name,
-            selected_file.expected_size().unwrap_or_default()
-        );
-        let download_url = selection.download_url().to_owned();
+        // A listed ONNX Runtime build comes from a package index (a wheel) or
+        // from a GitHub release archive; it is downloaded from that source.
+        let from_wheel =
+            runtime == NativeRuntime::OnnxRuntime && onnx_runtime_wheels::is_wheel_release(release);
 
         // A CUDA build of ONNX Runtime brings its CUDA runtime and cuDNN
-        // libraries: they join the archive in one verified download set.
+        // libraries: they join the runtime in one verified download set.
         let live = if runtime == NativeRuntime::OnnxRuntime {
             self.live_native_attempt(&consumer, tag).await?
         } else {
             None
         };
         let (cuda, replaced) = match self
-            .onnx_cuda_selection(runtime, tag, live.as_ref())
+            .onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
             .await?
         {
             Some((selection, replaced)) => (Some(selection), replaced),
             None => (None, None),
         };
+
+        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if from_wheel {
+            let wheel = match &cuda {
+                Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
+                None => self.onnx_runtime_cpu_wheel(tag).await?,
+            };
+            info!(
+                "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
+                wheel.filename,
+                wheel.size.unwrap_or_default()
+            );
+            (
+                onnx_runtime_wheels::wheel_manifest(&wheel)?,
+                wheel.url.clone(),
+                wheel.filename.clone(),
+                Some(wheel),
+            )
+        } else {
+            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+            let asset_name = asset.name.clone();
+            let github = self
+                .github_client
+                .as_ref()
+                .ok_or_else(|| PumasError::Config {
+                    message: format!(
+                        "{runtime_name} requires the configured shared GitHub asset resolver"
+                    ),
+                })?;
+            // GitHub discovery appends a runtime flavor to the upstream release
+            // tag. Resolve the publisher release, while retaining the full local tag.
+            let publisher_tag = release
+                .tag_name
+                .rsplit_once('+')
+                .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+            let selection = github
+                .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
+                .await
+                .map_err(|error| PumasError::InstallationFailed {
+                    message: format!("Could not verify {runtime_name} release asset: {error}"),
+                })?;
+            let selected_file = selection.manifest().files().first().ok_or_else(|| {
+                PumasError::InstallationFailed {
+                    message: format!("Verified {runtime_name} release selection has no file"),
+                }
+            })?;
+            info!(
+                "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
+                asset_name,
+                selected_file.expected_size().unwrap_or_default()
+            );
+            (
+                selection.manifest().clone(),
+                selection.download_url().to_owned(),
+                asset_name,
+                None,
+            )
+        };
         let (manifest, source_urls) = match &cuda {
-            None => (selection.manifest().clone(), vec![download_url.clone()]),
+            None => (runtime_manifest, vec![download_url.clone()]),
             Some(cuda) => (
-                onnx_cuda::composite_manifest(selection.manifest(), cuda)?,
+                onnx_cuda::composite_manifest(&runtime_manifest, cuda)?,
                 std::iter::once(download_url.clone())
                     .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
                     .collect(),
@@ -2971,6 +3157,11 @@ impl VersionInstaller {
                     retry,
                 };
                 let cuda_for_prepare = cuda.clone();
+                let cleanup_for_prepare = self.torch_cleanup.clone();
+                let progress_for_prepare = self.progress_tracker.clone();
+                let log_for_prepare = log_path.clone();
+                let shutdown_for_prepare = self.shutdown_flag.clone();
+                let runtime_wheel_for_prepare = runtime_wheel.clone();
                 consumer
                     .acquire_http(
                         request,
@@ -2987,6 +3178,14 @@ impl VersionInstaller {
                             let stage_for_extract = stage.clone();
                             let custody_for_extract = custody_for_prepare.clone();
                             let asset_name = asset_for_prepare.clone();
+                            let cancel_for_extract = cancel_for_prepare.clone();
+                            if runtime == NativeRuntime::Basalt {
+                                progress_for_prepare.write().await.update_stage(
+                                    InstallationStage::Setup,
+                                    0.0,
+                                    Some("Preparing the Basalt server environment"),
+                                );
+                            }
                             let extracted = use_set
                                 .run_blocking("extract publisher-verified native archive", move || {
                                     custody_for_extract.grant.validate()?;
@@ -2997,14 +3196,32 @@ impl VersionInstaller {
                                     }
                                     std::fs::create_dir(&stage_for_extract)
                                         .map_err(|error| PumasError::io_with_path(error, &stage_for_extract))?;
-                                    VersionInstaller::extract_native_archive_from(
-                                        runtime,
-                                        archive,
-                                        &stage_for_extract,
-                                        &asset_name,
-                                    )?;
+                                    match &runtime_wheel_for_prepare {
+                                        Some(wheel) => {
+                                            let platform = python_index::WheelPlatform::host()
+                                                .ok_or_else(|| PumasError::InstallationFailed {
+                                                    message: format!(
+                                                        "Microsoft publishes no ONNX Runtime wheels for {}-{}",
+                                                        std::env::consts::OS,
+                                                        std::env::consts::ARCH
+                                                    ),
+                                                })?;
+                                            onnx_runtime_wheels::extract_runtime_wheel(
+                                                archive,
+                                                wheel,
+                                                &stage_for_extract,
+                                                platform,
+                                            )?;
+                                        }
+                                        None => VersionInstaller::extract_native_archive_from(
+                                            runtime,
+                                            archive,
+                                            &stage_for_extract,
+                                            &asset_name,
+                                        )?,
+                                    }
                                     if let Some(cuda) = &cuda_for_prepare {
-                                        let platform = python_index::WheelPlatform::host()
+                                        let platform = python_index::WheelPlatform::cuda_host()
                                             .ok_or_else(|| PumasError::InstallationFailed {
                                                 message: "ONNX Runtime CUDA libraries exist only for Linux x64 and Windows x64".into(),
                                             })?;
@@ -3013,6 +3230,15 @@ impl VersionInstaller {
                                             cuda,
                                             &stage_for_extract,
                                             platform,
+                                        )?;
+                                    }
+                                    if runtime == NativeRuntime::Basalt {
+                                        Self::prepare_basalt_python(
+                                            &stage_for_extract,
+                                            &cleanup_for_prepare,
+                                            &log_for_prepare,
+                                            &cancel_for_extract,
+                                            &shutdown_for_prepare,
                                         )?;
                                     }
                                     sync_native_tree(&stage_for_extract)?;
@@ -3839,6 +4065,119 @@ impl VersionInstaller {
         Ok(())
     }
 
+    /// Create an archive-private environment before the native receipt is issued.
+    fn prepare_basalt_python(
+        stage: &Path,
+        cleanup: &Arc<TorchCleanupTasks>,
+        log_path: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        use pumas_library::platform::managed_child::ManagedChild;
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+
+        let failure = |message: String| PumasError::InstallationFailed { message };
+        let run = |mut command: Command, label: &str, budget: Duration| -> Result<()> {
+            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+                return Err(Self::cancellation_error());
+            }
+            pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
+            if let Some(parent) = log_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| PumasError::io_with_path(error, parent))?;
+            }
+            let log = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(log_path)
+                .map_err(|error| PumasError::io_with_path(error, log_path))?;
+            command
+                .current_dir(stage)
+                .stdin(Stdio::null())
+                .stdout(
+                    log.try_clone()
+                        .map_err(|error| PumasError::io_with_path(error, log_path))?,
+                )
+                .stderr(log)
+                .env("PYTHONNOUSERSITE", "1")
+                .env("PYTHONDONTWRITEBYTECODE", "1");
+            let custody = cleanup.new_child_slot()?;
+            let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
+                .map_err(|error| failure(format!("{label}: {error}")))?;
+            let deadline = Instant::now() + budget;
+            let status = loop {
+                if cancel.load(Ordering::SeqCst)
+                    || shutdown.load(Ordering::SeqCst)
+                    || Instant::now() >= deadline
+                {
+                    break None;
+                }
+                if let Some(status) = child
+                    .observe_exit()
+                    .map_err(|error| failure(format!("{label}: {error}")))?
+                {
+                    break Some(status);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            child
+                .terminate_and_drain(Duration::from_secs(5))
+                .map_err(|error| {
+                    failure(format!("{label}: child cleanup did not finish: {error}"))
+                })?;
+            match status {
+                Some(status) if status.success() => Ok(()),
+                Some(status) => Err(failure(format!("{label} failed ({status})"))),
+                None if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) => {
+                    Err(Self::cancellation_error())
+                }
+                None => Err(failure(format!("{label} timed out"))),
+            }
+        };
+        let environment = stage.join(".venv");
+        let mut create = Command::new("python3");
+        create
+            .args(["-I", "-m", "venv", "--copies"])
+            .arg(&environment);
+        run(
+            create,
+            "Creating the Basalt environment (requires Python 3 with venv)",
+            Duration::from_secs(60),
+        )?;
+        // CPython creates lib64 -> lib on 64-bit Linux. Its directory alias
+        // cannot be part of a native receipt. Give pip a regular directory
+        // for either interpreter layout before installing packages.
+        let lib64 = environment.join("lib64");
+        if std::fs::read_link(&lib64).is_ok_and(|target| target == Path::new("lib")) {
+            std::fs::remove_file(&lib64)
+                .map_err(|error| PumasError::io_with_path(error, &lib64))?;
+            std::fs::create_dir(&lib64).map_err(|error| PumasError::io_with_path(error, &lib64))?;
+        }
+        let mut install = Command::new(environment.join("bin/python"));
+        install
+            .args([
+                "-I",
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--disable-pip-version-check",
+                "--no-compile",
+                "--no-cache-dir",
+                "--only-binary=:all:",
+                "-r",
+            ])
+            .arg(stage.join("requirements.txt"));
+        run(
+            install,
+            "Installing Basalt server dependencies",
+            Duration::from_secs(600),
+        )
+    }
+
     /// Move the contents of an archive's single top-level directory into `stage`.
     fn hoist_single_archive_root(stage: &Path) -> Result<()> {
         let entries = std::fs::read_dir(stage)
@@ -3855,7 +4194,7 @@ impl VersionInstaller {
             return Ok(());
         }
         // A child may share the wrapper's name; move the wrapper aside first.
-        let wrapper = stage.join(".onnx-runtime-archive-root");
+        let wrapper = stage.join(".native-archive-root");
         std::fs::rename(only.path(), &wrapper)
             .map_err(|error| PumasError::io_with_path(error, &wrapper))?;
         for child in std::fs::read_dir(&wrapper)

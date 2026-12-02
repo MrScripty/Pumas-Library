@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+import release_attribution
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,11 +68,11 @@ def verify(directory, variant="full"):
     version = json.loads((ROOT / "electron/package.json").read_text())["version"]
     inference_disabled = variant == "no-inference"
     if inference_disabled:
-        installer = directory / f"Pumas.Library.Setup.no-inference.{version}.exe"
-        portable = directory / f"Pumas.Library.no-inference.{version}.exe"
+        installer = directory / f"PumasLibrary_{version}_Setup_Windows_x86_64_NoInference.exe"
+        portable = directory / f"PumasLibrary_{version}_Portable_Windows_x86_64_NoInference.exe"
     else:
-        installer = directory / f"Pumas.Library.Setup.{version}.exe"
-        portable = directory / f"Pumas.Library.{version}.exe"
+        installer = directory / f"PumasLibrary_{version}_Setup_Windows_x86_64.exe"
+        portable = directory / f"PumasLibrary_{version}_Portable_Windows_x86_64.exe"
     with tempfile.TemporaryDirectory(prefix="pumas-windows-smoke-") as temporary:
         root = Path(temporary)
         installed = root / "installed"
@@ -83,10 +85,7 @@ def verify(directory, variant="full"):
                 ("pumas-rpc.exe", ROOT / "electron/resources/bin/pumas-rpc.exe"),
                 ("app.asar", directory / "win-unpacked/resources/app.asar"),
                 ("LICENSE.txt", ROOT / "LICENSE"),
-                (
-                    "THIRD-PARTY-NOTICES.txt",
-                    ROOT / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt",
-                ),
+                ("THIRD-PARTY-NOTICES.txt", release_attribution.notices(ROOT)),
                 ("frontend/index.html", ROOT / "frontend/dist/index.html"),
             ]:
                 if digest(resources / bundled) != digest(source):

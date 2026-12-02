@@ -142,8 +142,7 @@ fn parse_model_card_json(model_card_json: Option<&str>) -> Option<HashMap<String
     }
 }
 
-/// Model file extensions to consider for hash verification.
-const MODEL_EXTENSIONS: &[&str] = &["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"];
+use super::MODEL_FILE_EXTENSIONS as MODEL_EXTENSIONS;
 
 /// Filename for model metadata in each model directory.
 const METADATA_FILENAME: &str = "metadata.json";
@@ -1088,6 +1087,14 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Hold the metadata write lock, as a concurrent writer would.
+    #[cfg(test)]
+    pub(crate) async fn hold_metadata_write_lock_for_test(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
+    }
+
     /// Save metadata to a model directory.
     ///
     /// # Arguments
@@ -1116,6 +1123,40 @@ impl ModelLibrary {
         model_dir: &Path,
         change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
     ) -> Result<()> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Write)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::update_metadata`], returning the `metadata.json` rewrite it
+    /// made, or `None` when the record was already current.
+    pub(crate) async fn update_metadata_reporting(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::WriteReporting)
+            .await
+    }
+
+    /// The rewrite [`Self::update_metadata_reporting`] would make now with
+    /// the same `change`, computed through the same normalization and checks
+    /// without writing anything.
+    pub(crate) async fn preview_metadata_update(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Preview)
+            .await
+    }
+
+    async fn change_metadata(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+        effect: MetadataProjectionEffect,
+    ) -> Result<Option<MetadataRewrite>> {
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1129,7 +1170,7 @@ impl ModelLibrary {
             .await?
             .unwrap_or_default();
         change(&mut metadata);
-        save_metadata_projection_async(self.clone(), model_dir.to_path_buf(), metadata).await
+        project_metadata_async(self.clone(), model_dir.to_path_buf(), metadata, effect).await
     }
 
     /// Load user overrides from a model directory.
@@ -5251,11 +5292,50 @@ async fn load_baseline_metadata_value_async(
         })?
 }
 
+/// One rewrite of a model's `metadata.json`: the stored document and the one
+/// written in its place. A key of `before` that is absent from `after` is
+/// dropped by the rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetadataRewrite {
+    /// The stored document, `None` when there was none.
+    pub before: Option<Value>,
+    pub after: Value,
+}
+
+/// What a metadata projection does with the document it computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataProjectionEffect {
+    Write,
+    /// Write, and return the rewrite.
+    WriteReporting,
+    /// Return the rewrite that `WriteReporting` would make; write nothing.
+    Preview,
+}
+
 async fn save_metadata_projection_async(
     library: ModelLibrary,
     model_dir: PathBuf,
     metadata: ModelMetadata,
 ) -> Result<()> {
+    project_metadata_async(
+        library,
+        model_dir,
+        metadata,
+        MetadataProjectionEffect::Write,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Normalize `metadata` for `model_dir` and, unless it equals the stored
+/// record, write it (or, for a preview, only report it). Every effect runs the
+/// same checks, so a preview fails where the write would.
+async fn project_metadata_async(
+    library: ModelLibrary,
+    model_dir: PathBuf,
+    metadata: ModelMetadata,
+    effect: MetadataProjectionEffect,
+) -> Result<Option<MetadataRewrite>> {
     library.clone().run_import_blocking("import library metadata effect", move || {
         let mut normalized = metadata;
         if let Some(model_id) = library.get_model_id(&model_dir) {
@@ -5275,12 +5355,31 @@ async fn save_metadata_projection_async(
             library.index.list_active_model_dependency_bindings(model_id, None)
         }).transpose()?.unwrap_or_default();
         apply_recommended_backend_hint(&mut normalized, &active_bindings);
+        let after = serde_json::to_value(&normalized)?;
         if let Some(existing) = existing {
-            if serde_json::to_value(existing)? == serde_json::to_value(&normalized)? {
-                return Ok(());
+            if serde_json::to_value(existing)? == after {
+                return Ok(None);
             }
         }
-        library.write_metadata_projection(&model_dir.join(METADATA_FILENAME), &normalized)
+        // Checked here, not only in the write, so a preview fails where the
+        // write would.
+        if normalized.import_publication.is_some() {
+            super::download_recovery::require_import_document_size(&normalized)?;
+        }
+        let path = model_dir.join(METADATA_FILENAME);
+        let rewrite = match effect {
+            MetadataProjectionEffect::Write => None,
+            MetadataProjectionEffect::WriteReporting | MetadataProjectionEffect::Preview => {
+                Some(MetadataRewrite {
+                    before: atomic_read_json::<Value>(&path)?,
+                    after,
+                })
+            }
+        };
+        if effect != MetadataProjectionEffect::Preview {
+            library.write_metadata_projection(&path, &normalized)?;
+        }
+        Ok(rewrite)
     }).await?
 }
 
@@ -5689,6 +5788,14 @@ impl ModelLibrary {
     /// An owned move that maintains the index itself must not reach the
     /// watcher as an external change at its destination.
     pub(crate) fn notify_owned_move_destination(&self, model_dir: &Path) {
+        self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
+    }
+
+    /// Files this library places in a model directory and indexes itself
+    /// (companion backfill) must not reach the watcher as an external
+    /// change, or its reconcile of the model would contend for the library
+    /// with the placement that follows.
+    pub(crate) fn notify_owned_model_write(&self, model_dir: &Path) {
         self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
     }
 
@@ -6815,7 +6922,10 @@ fn normalize_confidence_score(confidence: f64) -> f64 {
     }
 }
 
-fn license_status_unresolved(status: Option<&str>) -> bool {
+/// Whether a recorded `license_status` names no license: absent, empty, or a
+/// placeholder such as `license_unknown`, `pending` or `unresolved` that the
+/// library writes while the license is unknown.
+pub fn license_status_unresolved(status: Option<&str>) -> bool {
     let Some(value) = status.map(|s| s.trim().to_lowercase()) else {
         return true;
     };
@@ -7514,10 +7624,13 @@ fn find_primary_model_file_in_selection(
     let mut largest: Option<(PathBuf, u64)> = None;
     let mut largest_projector: Option<(PathBuf, u64)> = None;
 
+    // Packages keep their layout, so weights can sit at any depth
+    // (`weights/quant/model.gguf`). Hidden entries are Pumas's own or
+    // repository plumbing, never weights.
     for entry in WalkDir::new(model_dir)
         .min_depth(1)
-        .max_depth(2) // Allow one level of nesting
         .into_iter()
+        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {
@@ -8365,7 +8478,8 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
 
     for tag in metadata.tags.iter().flatten() {
         match tag.trim().to_lowercase().as_str() {
-            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "tensorrt" | "bin" => {
+            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "basalt" | "tensorrt"
+            | "bin" => {
                 formats.insert(tag.trim().to_lowercase());
             }
             _ => {}
@@ -8389,6 +8503,9 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
             }
             Some("onnx") => {
                 formats.insert("onnx".to_string());
+            }
+            Some("basalt") => {
+                formats.insert("basalt".to_string());
             }
             Some("bin") | Some("pt") | Some("pth") => {
                 formats.insert("pytorch".to_string());

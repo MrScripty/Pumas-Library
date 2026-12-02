@@ -53,6 +53,30 @@ impl S3CredentialParams {
         }
         Ok(())
     }
+    /// Shape validation without constructing a reader.
+    #[cfg(feature = "s3")]
+    pub(crate) fn validate_only(&self) -> Result<(), PublicError> {
+        self.validate()
+    }
+    /// Move validated access material into the keychain secret type.
+    #[cfg(feature = "s3")]
+    pub(crate) fn into_source_secret(self) -> Result<pumas_library::S3SourceSecret, PublicError> {
+        self.validate()?;
+        Ok(pumas_library::S3SourceSecret {
+            access_key_id: self.access_key_id,
+            secret_access_key: self.secret_access_key,
+            session_token: self.session_token,
+        })
+    }
+    /// One import's credentials, read from the keychain for a saved source.
+    #[cfg(feature = "s3")]
+    pub(crate) fn from_source_secret(secret: pumas_library::S3SourceSecret) -> Self {
+        Self {
+            access_key_id: secret.access_key_id,
+            secret_access_key: secret.secret_access_key,
+            session_token: secret.session_token,
+        }
+    }
     #[cfg(feature = "s3")]
     pub(crate) fn preflight(
         &self,

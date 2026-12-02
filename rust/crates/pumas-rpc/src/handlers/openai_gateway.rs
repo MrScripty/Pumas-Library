@@ -102,6 +102,7 @@ fn torch_process_is_stable(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TorchWork {
     Image,
+    Video,
     /// Speech recognition (`audio_transcription`).
     Transcription,
     /// Speech synthesis (`speech_generation`).
@@ -115,6 +116,7 @@ impl TorchWork {
         use pumas_app_manager::torch_client as torch;
         match self {
             Self::Image => torch::TORCH_IMAGE_GENERATION_CAPABILITY,
+            Self::Video => torch::TORCH_VIDEO_GENERATION_CAPABILITY,
             Self::Transcription => torch::TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
             Self::Speech => torch::TORCH_SPEECH_GENERATION_CAPABILITY,
             Self::TextEmbedding => torch::TORCH_TEXT_EMBEDDING_CAPABILITY,
@@ -129,6 +131,7 @@ impl TorchWork {
                 slot_type,
                 Some("nunchaku-z-image-turbo" | "flux2-klein-9b-kv-fp8")
             ),
+            Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
             Self::Transcription => slot_type == Some(torch::TORCH_SPEECH_RECOGNITION_MODEL_TYPE),
             Self::Speech => slot_type == Some(torch::TORCH_SPEECH_SYNTHESIS_MODEL_TYPE),
             Self::TextEmbedding => slot_type == Some(torch::TORCH_TEXT_EMBEDDING_MODEL_TYPE),
@@ -140,6 +143,7 @@ impl TorchWork {
     fn label(self) -> &'static str {
         match self {
             Self::Image => "image_generation",
+            Self::Video => "video_generation",
             Self::Transcription => "audio_transcription",
             Self::Speech => "speech_generation",
             Self::TextEmbedding => "text_embedding",
@@ -193,6 +197,25 @@ pub(super) async fn check_live_torch_runtime(
     Ok(client)
 }
 
+/// What a ready video pipeline slot declares, observed through the same live
+/// runtime check as admission.
+pub(super) async fn torch_video_facts(
+    state: &AppState,
+    model: &ServedModelStatus,
+) -> Option<pumas_app_manager::torch_client::VideoGenerationFacts> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    let client = check_live_torch_runtime(state, model, endpoint, TorchWork::Video)
+        .await
+        .ok()?;
+    client
+        .list_slots()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|slot| slot.model_name == model.model_id && slot.state == SlotState::Ready)?
+        .generation
+}
+
 /// [`check_live_torch_runtime`] for image generation.
 pub(super) async fn check_live_torch_image_runtime(
     state: &AppState,
@@ -207,6 +230,7 @@ pub(super) async fn check_live_torch_image_runtime(
 pub(super) fn torch_works_for(model_type: Option<&str>) -> &'static [TorchWork] {
     match model_type {
         Some("audio") => &[TorchWork::Transcription, TorchWork::Speech],
+        Some("video") => &[TorchWork::Video],
         Some("embedding") => &[TorchWork::TextEmbedding],
         Some("reranker") => &[TorchWork::TextRerank],
         _ => &[TorchWork::Image],
@@ -504,6 +528,17 @@ pub(super) async fn dispatch_openai(
         );
     }
 
+    if served.provider == RuntimeProviderId::Basalt {
+        if let Err(error) =
+            super::serving_basalt::apply_inference_defaults(&state, &served, &mut body).await
+        {
+            return openai_public_error_response(
+                StatusCode::BAD_REQUEST,
+                PublicError::from(&error),
+            );
+        }
+    }
+
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
     let mut lifetime = if policy.generation {
         let permit = match gateway_stream::try_admit() {
@@ -576,11 +611,16 @@ pub(super) async fn dispatch_openai(
                 .filter_map(|m| serde_json::to_value(m).ok()?.as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
                 .join(" and ");
+            let requirement = if served.provider == RuntimeProviderId::Basalt {
+                "The selected Basalt model must report that image input is available"
+            } else {
+                "The selected llama.cpp profile must be enabled with the model's projector loaded"
+            };
             return openai_public_error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 PublicError {
                     message: std::borrow::Cow::Owned(format!(
-                        "{names} input for the selected model is not ready: it needs an enabled llama.cpp profile with the model's projector loaded."
+                        "{names} input for the selected model is unavailable. {requirement}."
                     )),
                     ..PublicError::unavailable()
                 },

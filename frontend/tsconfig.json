@@ -25,9 +25,6 @@
       "@runtime-route-editor": [
         "./src/components/ModelRuntimeRouteEditor.tsx"
       ],
-      "@runtime-model-serve-action": [
-        "./src/components/RuntimeModelServeAction.tsx"
-      ],
       "@/*": [
         "./*"
       ]

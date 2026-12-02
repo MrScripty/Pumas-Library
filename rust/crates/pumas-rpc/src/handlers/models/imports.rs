@@ -641,9 +641,29 @@ pub async fn reidentify_imported_models(
             })
         })
         .transpose()?;
+    let claims = params
+        .get("claims")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            serde_json::from_value::<std::collections::BTreeMap<String, String>>(value.clone())
+                .map_err(|error| pumas_library::PumasError::InvalidParams {
+                    message: format!("claims must map model IDs to repository IDs: {error}"),
+                })
+        })
+        .transpose()?
+        .unwrap_or_default();
     let report = state
         .api
-        .reidentify_imported_models(model_ids, dry_run)
+        .reidentify_imported_models(model_ids, dry_run, claims)
         .await?;
     Ok(json!({ "success": true, "report": report }))
+}
+
+/// Progress of the automatic background source lookup.
+pub async fn get_source_lookup_status(
+    state: &AppState,
+    _params: &Value,
+) -> pumas_library::Result<Value> {
+    let status = state.api.source_lookup_status()?;
+    Ok(json!({ "success": true, "status": status }))
 }

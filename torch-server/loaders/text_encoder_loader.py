@@ -347,6 +347,11 @@ def apply_stages(pooled, stages: tuple, weights: tuple):
     return pooled
 
 
+# Quantization methods whose backend package every Torch install carries
+# (resolve_runtime.TEXT includes compressed-tensors).
+CARRIED_QUANTIZATION_BACKENDS = frozenset({"compressed-tensors"})
+
+
 def check_quantization(path: Path, from_dict) -> None:
     """Refuse a package whose weights need a quantization backend this install lacks.
 
@@ -373,6 +378,14 @@ def check_quantization(path: Path, from_dict) -> None:
         import logging
 
         logging.getLogger(__name__).warning("Quantization backend missing", exc_info=True)
+        if method in CARRIED_QUANTIZATION_BACKENDS:
+            # Every install resolves this backend now; only a runtime installed
+            # before it joined the package set lacks it.
+            raise _refuse(
+                f"its weights are quantized with {named}, and this Torch runtime was "
+                "installed before Torch installs included that backend; install this Torch "
+                "version again to add it"
+            ) from None
         raise _refuse(
             f"its weights are quantized with {named}, and this Torch install does not "
             "include the package Transformers needs to load that format"

@@ -1,0 +1,140 @@
+{
+  "architecture": "x86_64",
+  "artifact_count": 81,
+  "automatic": {
+    "candidates": [
+      "cpu"
+    ],
+    "cpu_only_reason": "Automatic selection uses the CPU build: no NVIDIA driver is installed. To use an NVIDIA GPU, install or update the driver from https://www.nvidia.com/en-us/drivers/; it is part of the operating system and Pumas does not install it.",
+    "download_url": "https://www.nvidia.com/en-us/drivers/",
+    "driver_state": "missing"
+  },
+  "build": "auto",
+  "cleanup_safe": true,
+  "components": {
+    "sdnq_backend": "inconclusive",
+    "video_io": "inconclusive"
+  },
+  "cpython_version": "3.14.7",
+  "device": "cpu",
+  "distribution_catalog_key": "cpython-3.14.7-linux-x86_64-gnu",
+  "distribution_implementation": "CPython",
+  "distribution_source_url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20260901/cpython-3.14.7%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+  "embedder": {
+    "model_id": "embedding/bert/sentence-transformers--all-minilm-l6-v2__files_2a6563ca6a7a__2a6563ca6a7a__revision_1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    "repo_id": "sentence-transformers/all-MiniLM-L6-v2",
+    "size_bytes": 91630836
+  },
+  "executable_path": "/tmp/pumas-torch-native-cpu-nnf8nnh3/launcher-data/managed-python/python/0800c1ab76812b8a0a424e27c9a0c6ff818175e26b32d40b165081b5e041a8c5/cpython-3.14.7-linux-x86_64-gnu/bin/python3.14",
+  "executable_sha256": "241bf774a81580bb760adf960b48df7e6b23b1de026c9c912d4ca6be1a08241e",
+  "gpu_probe": {
+    "build": null,
+    "cuda_tensor": {
+      "error": null,
+      "reason": "CUDA is not available",
+      "scope": "CUDA tensor operation",
+      "status": "unavailable",
+      "version": null
+    },
+    "mps_tensor": {
+      "error": null,
+      "reason": "MPS exists only on Apple silicon macOS",
+      "scope": "MPS tensor operation",
+      "status": "unavailable",
+      "version": null
+    }
+  },
+  "host_driver": {
+    "build": "cu130",
+    "download_url": "https://www.nvidia.com/en-us/drivers/",
+    "message": "The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but no NVIDIA driver is installed. The driver is part of the operating system and Pumas does not install it: install or update it from https://www.nvidia.com/en-us/drivers/, or choose the CPU build.",
+    "outcome": "refused_host_driver",
+    "reason": "host_driver",
+    "state": "missing"
+  },
+  "installed_build": "cpu",
+  "omitted_packages": {},
+  "platform": "linux",
+  "probe": "passed",
+  "provider": "uv",
+  "provider_archive_sha256": "89eadd7c76fc063887959510d5ba0ab1264dfd5f1143b925ddb73021a40acf16",
+  "provider_version": "0.12.18",
+  "python": "python3.14",
+  "release": "v2.14.0",
+  "repair": {
+    "damaged": "torch/version.py truncated",
+    "reinstall_seconds": 158.2,
+    "removed": true,
+    "same_launcher_root": true,
+    "serve_refused": true,
+    "served_after_repair": {
+      "cosine_paraphrase": 0.6552,
+      "cosine_unrelated": -0.0709,
+      "device_mode": "cpu",
+      "dimensions": 384,
+      "unloaded": true
+    },
+    "shutdown": "graceful",
+    "trial_refusal": "Torch runtime identity check failed: its Torch no longer imports as the version that was installed. Remove this version and install it again to repair it"
+  },
+  "restart": {
+    "active_version": "v2.14.0",
+    "cpu_operation": {
+      "device": "cpu",
+      "result": 14,
+      "version": "2.14.0+cpu"
+    },
+    "interpreter": "persisted",
+    "managed_python": {
+      "cpython_version": "3.14.7",
+      "distribution_catalog_key": "cpython-3.14.7-linux-x86_64-gnu",
+      "distribution_implementation": "CPython",
+      "distribution_source_url": "https://releases.astral.sh/github/python-build-standalone/releases/download/20260901/cpython-3.14.7%2B20260901-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "executable_path": "/tmp/pumas-torch-native-cpu-nnf8nnh3/launcher-data/managed-python/python/0800c1ab76812b8a0a424e27c9a0c6ff818175e26b32d40b165081b5e041a8c5/cpython-3.14.7-linux-x86_64-gnu/bin/python3.14",
+      "executable_sha256": "241bf774a81580bb760adf960b48df7e6b23b1de026c9c912d4ca6be1a08241e",
+      "provider": "uv",
+      "provider_archive_sha256": "89eadd7c76fc063887959510d5ba0ab1264dfd5f1143b925ddb73021a40acf16",
+      "provider_version": "0.12.18",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    "probe": "passed",
+    "profile_id": "torch-managed-python-acceptance",
+    "same_launcher_root": true,
+    "served": {
+      "cosine_paraphrase": 0.6552,
+      "cosine_unrelated": -0.0709,
+      "device_mode": "cpu",
+      "dimensions": 384,
+      "unloaded": true
+    },
+    "shutdown": "graceful",
+    "sidecar_generation": "1",
+    "sidecar_protocol": 3,
+    "stop_result": true,
+    "trial": "passed"
+  },
+  "served": {
+    "cosine_paraphrase": 0.6552,
+    "cosine_unrelated": -0.0709,
+    "device_mode": "cpu",
+    "dimensions": 384,
+    "unloaded": true
+  },
+  "sidecar_generation": "1",
+  "sidecar_protocol": 3,
+  "stop_result": true,
+  "stopped": true,
+  "success": true,
+  "target": "x86_64-unknown-linux-gnu",
+  "trial": "passed",
+  "version_preflight": {
+    "attempts": [
+      {
+        "number": 1,
+        "status": "requested_tag_found"
+      }
+    ],
+    "elapsed_seconds": 1.437,
+    "status": "passed"
+  }
+}

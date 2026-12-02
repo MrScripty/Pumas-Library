@@ -1140,53 +1140,6 @@ fn managed_python_identity_record(
     })
 }
 
-fn cuda_build_for_driver(version: (u32, u32, u32)) -> Option<&'static str> {
-    if version >= (580, 0, 0) {
-        Some("cu134")
-    } else if version >= (525, 60, 13) {
-        Some("cu129")
-    } else if version >= (450, 80, 2) {
-        Some("cu118")
-    } else if version >= (440, 33, 0) {
-        Some("cu102")
-    } else if version >= (418, 39, 0) {
-        Some("cu101")
-    } else if version >= (410, 48, 0) {
-        Some("cu100")
-    } else {
-        None
-    }
-}
-
-fn cuda_build_candidates_for_driver(version: (u32, u32, u32)) -> Vec<&'static str> {
-    let Some(maximum) = cuda_build_for_driver(version)
-        .and_then(|build| build.strip_prefix("cu"))
-        .and_then(|channel| channel.parse::<u32>().ok())
-    else {
-        return Vec::new();
-    };
-    // BUILDS is a fixed, ascending channel list. The maximum above follows
-    // the same Linux NVIDIA driver floors used for release recommendations.
-    super::super::torch_preview::BUILDS
-        .iter()
-        .rev()
-        .copied()
-        .filter(|build| {
-            build
-                .strip_prefix("cu")
-                .and_then(|channel| channel.parse::<u32>().ok())
-                .is_some_and(|channel| (100..=maximum).contains(&channel))
-        })
-        .take(4)
-        .collect()
-}
-
-fn automatic_torch_builds_for_driver(version: (u32, u32, u32)) -> Vec<&'static str> {
-    let mut builds = cuda_build_candidates_for_driver(version);
-    builds.push("cpu");
-    builds
-}
-
 fn retry_torch_python_candidate(exit_code: Option<i32>, automatic: bool) -> bool {
     automatic && matches!(exit_code, Some(2 | 4))
 }
@@ -1197,43 +1150,6 @@ fn retry_direct_torch_attempt(
     cpu_fallback: bool,
 ) -> bool {
     retry_torch_python_candidate(exit_code, python_auto || cpu_fallback)
-}
-
-async fn automatic_torch_builds() -> Vec<&'static str> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return vec!["cpu"];
-    }
-    let mut command = Command::new("nvidia-smi");
-    command
-        .kill_on_drop(true)
-        .args(["--query-gpu=driver_version", "--format=csv,noheader"]);
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), command.output()).await
-    else {
-        return vec!["cpu"];
-    };
-    if !output.status.success() {
-        return vec!["cpu"];
-    }
-    let Ok(text) = std::str::from_utf8(&output.stdout) else {
-        return vec!["cpu"];
-    };
-    let mut versions = text.lines().map(|line| {
-        let mut parts = line.trim().split('.');
-        let major = parts.next()?.parse::<u32>().ok()?;
-        let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
-        let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
-        parts.next().is_none().then_some((major, minor, patch))
-    });
-    let Some(Some(mut lowest)) = versions.next() else {
-        return vec!["cpu"];
-    };
-    for version in versions {
-        let Some(version) = version else {
-            return vec!["cpu"];
-        };
-        lowest = lowest.min(version);
-    }
-    automatic_torch_builds_for_driver(lowest)
 }
 
 #[derive(Clone, Deserialize)]
@@ -1251,6 +1167,9 @@ struct DirectTorchResolution {
     /// General modalities left out, each with the resolver's reason.
     #[serde(default)]
     omitted_modalities: std::collections::BTreeMap<String, String>,
+    /// Modality components left out alone, each with the resolver's reason.
+    #[serde(default)]
+    omitted_packages: std::collections::BTreeMap<String, String>,
     /// Optional extras the resolution added.
     extras: Vec<String>,
     artifacts: Vec<crate::version_manager::TorchArtifact>,
@@ -1269,19 +1188,10 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
             "jinja2",
             "sentencepiece",
             "protobuf",
+            "compressed-tensors",
         ],
     ),
-    (
-        "image",
-        &[
-            "torchvision",
-            "diffusers",
-            "accelerate",
-            "peft",
-            "sdnq",
-            "av",
-        ],
-    ),
+    ("image", &["torchvision", "diffusers", "accelerate", "peft"]),
     (
         "audio",
         &[
@@ -1294,6 +1204,11 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// Packages of a modality that a platform may lack without that modality, as
+/// `resolve_runtime.py`'s `COMPONENTS` lists them (a test keeps them equal):
+/// each is resolved with its modality or left out alone with a reason.
+const MODALITY_COMPONENTS: &[(&str, &str)] = &[("sdnq", "image"), ("av", "image")];
 
 fn modality_packages(modality: &str) -> impl Iterator<Item = &'static str> {
     let own = MODALITY_PACKAGES
@@ -1698,6 +1613,29 @@ fn validate_direct_torch_report(
                 "Torch report omitted a {modality} dependency"
             )));
         }
+        for (component, _) in MODALITY_COMPONENTS
+            .iter()
+            .filter(|(_, owner)| owner == modality)
+        {
+            let left_out = resolution
+                .omitted_packages
+                .get(*component)
+                .is_some_and(|reason| !reason.trim().is_empty());
+            if !names.contains(component) && !left_out {
+                return Err(failed(format!(
+                    "Torch report omitted {component} without a reason"
+                )));
+            }
+        }
+    }
+    if resolution.omitted_packages.keys().any(|name| {
+        !MODALITY_COMPONENTS
+            .iter()
+            .any(|(component, _)| component == name)
+    }) {
+        return Err(failed(
+            "Torch report left out a package that is not a modality component",
+        ));
     }
     for extra in extras {
         if !super::super::torch_preview::EXTRAS.contains(&extra.as_str())
@@ -2171,11 +2109,10 @@ impl VersionInstaller {
             return Err(failed("Unknown Torch extra"));
         }
         let builds: Vec<String> = if selection.build == "auto" {
-            automatic_torch_builds()
-                .await
-                .into_iter()
-                .map(str::to_owned)
-                .collect()
+            if selection.automatic_builds.is_empty() {
+                return Err(failed("Automatic Torch selection has no builds to try"));
+            }
+            selection.automatic_builds.clone()
         } else if super::super::torch_preview::valid_torch_channel(&selection.build) {
             vec![selection.build.clone()]
         } else {
@@ -2645,6 +2582,7 @@ impl VersionInstaller {
                 "python": format!("python{minor}"),
                 "modalities": resolution.modalities,
                 "omitted_modalities": resolution.omitted_modalities,
+                "omitted_packages": resolution.omitted_packages,
                 "extras": selection.extras,
                 "managed_python": managed_python_identity_record(&managed_python, &interpreter_hash),
                 "artifacts": resolution.artifacts,
@@ -3388,6 +3326,7 @@ mod managed_python_provenance_tests {
                 .into_iter()
                 .map(|modality| (modality.to_owned(), "fixture resolves core only".to_owned()))
                 .collect(),
+            omitted_packages: Default::default(),
             extras: Vec::new(),
             artifacts,
         };
@@ -3554,6 +3493,7 @@ mod managed_python_provenance_tests {
             "jinja2",
             "sentencepiece",
             "protobuf",
+            "compressed-tensors",
             "accelerate",
             "librosa",
             "soundfile",
@@ -3580,6 +3520,7 @@ mod managed_python_provenance_tests {
             )]
             .into_iter()
             .collect(),
+            omitted_packages: Default::default(),
             extras: Vec::new(),
             artifacts: names
                 .iter()
@@ -3655,6 +3596,43 @@ mod managed_python_provenance_tests {
             });
         assert!(check(&with_vision).is_err());
 
+        // With image resolved, each image component is installed or left out
+        // alone with a reason; only components can be left out.
+        let mut with_image = resolution.clone();
+        with_image.omitted_modalities.clear();
+        with_image.modalities.insert(1, "image".into());
+        for name in ["torchvision", "diffusers", "peft", "sdnq"] {
+            with_image
+                .artifacts
+                .push(crate::version_manager::TorchArtifact {
+                    name: name.into(),
+                    version: if name == "torchvision" {
+                        "0.29.0+cpu"
+                    } else {
+                        "1.0.0"
+                    }
+                    .into(),
+                    url: if name == "torchvision" {
+                        "https://download.pytorch.org/whl/cpu/torchvision-fixture.whl".into()
+                    } else {
+                        format!("https://files.pythonhosted.org/packages/{name}-fixture.whl")
+                    },
+                    sha256: "a".repeat(64),
+                });
+        }
+        assert!(check(&with_image)
+            .unwrap_err()
+            .to_string()
+            .contains("omitted av without a reason"));
+        with_image
+            .omitted_packages
+            .insert("av".into(), "No compatible binary wheel for av".into());
+        check(&with_image).unwrap();
+        with_image
+            .omitted_packages
+            .insert("diffusers".into(), "not a component".into());
+        assert!(check(&with_image).is_err());
+
         // A requested extra must be in the report.
         let nunchaku = ["nunchaku".to_owned()];
         let extra_selection = DirectTorchSelection {
@@ -3727,41 +3705,36 @@ mod managed_python_provenance_tests {
                 .1;
             assert_eq!(own.to_vec(), tuple(constant), "{modality}");
         }
+        let components = {
+            let start = resolver
+                .find("\nCOMPONENTS = {")
+                .expect("resolver defines COMPONENTS");
+            let body = &resolver[start..];
+            let end = body.find('}').unwrap();
+            body[..end]
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let own: Vec<String> = MODALITY_COMPONENTS
+            .iter()
+            .flat_map(|(name, owner)| [(*name).to_owned(), (*owner).to_owned()])
+            .collect();
+        assert_eq!(own, components);
         assert!(modality_packages("image").any(|name| name == "transformers"));
         assert!(modality_packages("audio").any(|name| name == "jinja2"));
         assert!(!modality_packages("text").any(|name| name == "diffusers"));
     }
 
     #[test]
-    fn automatic_cuda_channel_uses_existing_linux_driver_floors() {
-        assert_eq!(cuda_build_for_driver((579, 99, 99)), Some("cu129"));
-        assert_eq!(cuda_build_for_driver((580, 0, 0)), Some("cu134"));
-        assert_eq!(cuda_build_for_driver((525, 60, 13)), Some("cu129"));
-        assert_eq!(cuda_build_for_driver((450, 80, 2)), Some("cu118"));
-        assert_eq!(cuda_build_for_driver((440, 33, 0)), Some("cu102"));
-        assert_eq!(cuda_build_for_driver((409, 99, 99)), None);
-    }
-
-    #[test]
-    fn automatic_build_candidates_try_supported_cuda_channels_before_cpu() {
-        let builds = automatic_torch_builds_for_driver((580, 0, 0));
-        assert_eq!(builds, ["cu134", "cu132", "cu130", "cu129", "cpu"]);
-        assert!(!builds.contains(&"cu75"));
-
-        // An unsupported cu134 wheel can proceed to cu132 and stop there.
+    fn automatic_build_attempts_proceed_only_past_conclusive_missing_wheels() {
+        // An unsupported newest CUDA wheel can proceed to the next candidate;
+        // any other failure stops.
         assert!(retry_direct_torch_attempt(Some(2), false, true));
-        assert_eq!(builds[1], "cu132");
+        assert!(retry_direct_torch_attempt(Some(4), false, true));
         assert!(!retry_direct_torch_attempt(Some(1), false, true));
-    }
-
-    #[test]
-    fn automatic_build_candidates_reach_cpu_after_unsupported_cuda_wheels() {
-        let builds = automatic_torch_builds_for_driver((525, 60, 13));
-        assert_eq!(builds, ["cu129", "cu128", "cu126", "cu124", "cpu"]);
-        assert!(builds[..builds.len() - 1]
-            .iter()
-            .all(|_| retry_direct_torch_attempt(Some(4), false, true)));
-        assert_eq!(automatic_torch_builds_for_driver((409, 99, 99)), ["cpu"]);
     }
 
     #[test]
@@ -3920,6 +3893,7 @@ mod managed_python_provenance_tests {
             machine: "x86_64".into(),
             modalities: Vec::new(),
             omitted_modalities: Default::default(),
+            omitted_packages: Default::default(),
             extras: Vec::new(),
             artifacts: vec![artifact("torch", 'a'), artifact("fastapi", 'b')],
         };

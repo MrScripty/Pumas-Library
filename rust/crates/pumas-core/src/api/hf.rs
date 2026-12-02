@@ -71,6 +71,10 @@ pub(crate) struct DownloadSeed {
     pub repo_path: String,
     pub local_path: std::path::PathBuf,
     pub sha256: String,
+    pub size: u64,
+    /// The file is published outside LFS; `sha256` was computed from a local
+    /// copy whose size and Git blob id equal the published ones.
+    pub attested: bool,
 }
 
 /// Copy `seeds` into a private stage, checking each copy's SHA-256 while it
@@ -704,13 +708,21 @@ impl PumasApi {
             .run_download_invocation(move |context| async move {
                 let seed_library = library.clone();
                 validate_prepared_download(&library, &prepared, expected.as_ref())?;
-                let selection = invocation_client
+                let mut selection = invocation_client
                     .resolve_download_selection_in_invocation(
                         &context,
                         &prepared.request,
                         prepared.revision.clone(),
                     )
                     .await?;
+                let attested = seeds
+                    .iter()
+                    .filter(|seed| seed.attested)
+                    .map(|seed| (seed.repo_path.clone(), (seed.size, seed.sha256.clone())))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                if !attested.is_empty() {
+                    selection.attest_regular_file_digests(&attested)?;
+                }
                 let destination_type = prepared.model_type.clone();
                 let architecture_family = prepared.architecture_family.clone();
                 let artifact_id = prepared.selected_artifact.artifact_id.clone();
@@ -4497,6 +4509,7 @@ pub(super) mod tests {
                 Duration::ZERO,
             )),
             watcher_write_suppressor: Arc::new(WatcherWriteSuppressor::new(Duration::from_secs(1))),
+            source_lookup: crate::api::source_lookup::SourceLookupService::new(),
             server_handle: Mutex::new(None),
             registry: None,
             instance_claim: Mutex::new(None),

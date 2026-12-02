@@ -164,6 +164,8 @@ written; they are listed here for the first time.
   try (`preview.automatic`).
 - Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
   compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
+  A Torch runtime installed before this change still refuses such a model,
+  and the reason now says to install that Torch version again to add it.
 - When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
   is left out, with its reason, and Torch image support keeps everything
   else. Before, a missing image package left out all image support. The

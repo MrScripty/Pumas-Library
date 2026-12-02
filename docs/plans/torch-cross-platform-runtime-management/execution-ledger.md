@@ -1,5 +1,53 @@
 # Execution Ledger: Cross-Platform Torch Runtime Management
 
+## 2026-12-01 — Owner decisions: Windows automatic CUDA, compressed-tensors, image components (PR #201)
+
+The owner decided three follow-ups to #189, implemented on
+`feat/torch-auto-cuda-and-packages` (PR #201, stacked on #189):
+
+- `e93644a8`: `build=auto` follows the driver's own CUDA report on Linux and
+  Windows alike. It tries up to four channels the driver covers, newest
+  first, then CPU. With no usable driver it plans CPU only, with the reason
+  and the download page. macOS plans CPU with Metal. The preview returns the
+  plan (`preview.automatic`, additive) and the install tries exactly those
+  builds. The `nvidia-smi` floor table is removed (XP-7).
+- `53a6bed8`:
+  - `compressed-tensors` joins the text packages and the probe's text
+    imports.
+  - `sdnq` and `av` become image components: each is left out alone with its
+    reason (`omitted_packages`). The Rust report check accepts exactly that,
+    and the probe reports `sdnq_backend` and `video_io` (XP-18).
+  - `torch-native-e2e` installs with `build=auto`.
+- `1293c779`: the RPC probe projection drops import versions, so the
+  acceptance checks compressed-tensors through the lock instead.
+- `a15b0794`: the Torch E2E step passes the job token as
+  `PUMAS_GITHUB_TOKEN`. One Linux run hit the anonymous GitHub API limit in
+  its version preflight.
+
+Verification:
+- app-manager tests: the automatic plan for drivers that report CUDA 13.0,
+  12.8 and 10.1; CPU-only with a reason for missing, unreported and too-old
+  drivers; macOS; the preview carrying the plan into the selection.
+- The component report check; the resolver tests (component left out alone,
+  only components omittable, compressed-tensors in text) and the probe
+  component test; the RPC projection test; 71 acceptance fixtures; the
+  desktop contract regenerated with the preload and conformance tests
+  passing; Clippy; release attribution.
+- Hosted dispatch run 46767347975 passed on all three targets with
+  `build=auto`:
+  - Linux and Windows planned CPU only with `driverState: missing` and the
+    download page; macOS planned CPU with its Metal reason.
+  - All three installed `cpu` with compressed-tensors 0.20.1, sdnq 0.3.0 and
+    av 19.0.2, and served, restarted and repaired as before.
+- Locally under `gpu.sh`:
+  - The automatic plan was `cu134, cu132, cu130, cu129, cpu`. `cu134` has no
+    2.14.0 wheel, so it installed `cu132`; `cuda_tensor` passed.
+  - The sidecar loader loaded `alexliap/Qwen3-Embedding-8B-NVFP4` on CUDA in
+    that runtime: 4.83 GiB peak, 4096 finite dimensions, cosine 0.864 for the
+    paraphrase vs 0.597 unrelated.
+  - Serving it through a Pumas import hit XP-19.
+- Report: [v2.14.0-auto-build-and-components-acceptance](reports/v2.14.0-auto-build-and-components-acceptance/README.md).
+
 ## 2026-12-01 — Reconciliation with main, host-driver refusal, serving/restart/repair acceptance
 
 ### Reconciliation: what landed on main since the 2026-11-04 review

@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+import release_attribution
+
 parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("--variant", choices=("full", "no-inference"), default="full")
@@ -61,10 +63,7 @@ with tempfile.TemporaryDirectory(prefix="pumas-installer-smoke-") as temporary:
         for bundled, source in (
             ("pumas-rpc", root / "electron/resources/bin/pumas-rpc"),
             ("LICENSE.txt", root / "LICENSE"),
-            (
-                "THIRD-PARTY-NOTICES.txt",
-                root / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt",
-            ),
+            ("THIRD-PARTY-NOTICES.txt", release_attribution.notices(root)),
             ("frontend/index.html", root / "frontend/dist/index.html"),
         ):
             if digest(resources / bundled) != digest(source):

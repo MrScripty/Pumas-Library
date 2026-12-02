@@ -145,6 +145,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   seconds per attempt; each ranged request now has its own budget.
 - A refused S3 selection, such as a missing bucket, no longer blocks the next
   S3 import until the app restarts.
+- Third-party notices are generated during each release build from the locked
+  dependency inputs, embedded in every package and archive, and attached to the
+  GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.
+  The repository no longer carries the generated notices and inventories
+  (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
+  when a shipped dependency has no license text or declares a license outside
+  `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+- The notices now cover only what Pumas ships: the bundled Rust crates,
+  JavaScript and Electron. They no longer reproduce the licenses of runtimes
+  Pumas downloads from upstream on request (managed CPython and uv, ONNX
+  Runtime), which Pumas does not redistribute. The Torch acceptance run no
+  longer downloads the CPython full archive to collect its licenses.
 
 ## [0.8.2] - 2026-12-01
 

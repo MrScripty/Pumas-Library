@@ -27,7 +27,6 @@ class ProvenanceTests(unittest.TestCase):
         )
         self.notices = self.repository / subject.ATTRIBUTION
         self.notices.mkdir(parents=True)
-        (self.notices / "README.md").write_text("Synthetic S3 attribution fixture")
         (self.notices / "THIRD-PARTY-NOTICES.txt").write_text("Synthetic SDK and XML notices")
         self.inventory = {
             "rust_profile": {
@@ -234,15 +233,21 @@ class ProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "profile mismatch"):
             subject.attribution_binding(self.repository)
 
-    def test_authoritative_checker_rejects_missing_sdk_and_missing_readme(self):
+    def test_authoritative_checker_rejects_missing_sdk_and_missing_notices(self):
         self.inventory["packages"] = [{"name": "roxmltree"}]
         self.write_inventory()
         with self.assertRaises(subprocess.CalledProcessError):
             self.build()
         self.assertFalse(self.built)
-        (self.notices / "README.md").unlink()
+        (self.notices / "THIRD-PARTY-NOTICES.txt").unlink()
         with self.assertRaises(FileNotFoundError):
             subject.attribution_binding(self.repository)
+
+    def test_s3_profile_is_the_generated_build_collection(self):
+        self.assertEqual(subject.ATTRIBUTION, "build/release-attribution/s3")
+        self.assertEqual(
+            set(subject.ATTRIBUTION_FILES), {"inventory.json", "THIRD-PARTY-NOTICES.txt"}
+        )
 
     def test_failed_build_retains_original_diagnostics(self):
         self.build_status = 1
@@ -356,7 +361,6 @@ class InstalledInputsTests(unittest.TestCase):
                 "pumas-rpc",
                 "LICENSE.txt",
                 "THIRD-PARTY-NOTICES.txt",
-                "ATTRIBUTION-README.md",
                 "ATTRIBUTION-inventory.json",
             ],
         )

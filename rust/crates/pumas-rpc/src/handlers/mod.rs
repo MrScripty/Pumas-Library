@@ -86,6 +86,10 @@ use tracing::{debug, error, warn, Instrument};
 const MODEL_LIBRARY_UPDATE_STREAM_LIMIT: usize = 250;
 
 #[cfg(feature = "inference-plugins")]
+pub(crate) mod artifacts;
+#[cfg(feature = "inference-plugins")]
+pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};

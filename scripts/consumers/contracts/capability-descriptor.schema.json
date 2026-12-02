@@ -169,6 +169,14 @@
             "null"
           ]
         },
+        "offset": {
+          "description": "With `multiple_of`: accepted values are `offset + k * multiple_of`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "option": {
           "$ref": "#/$defs/OptionName"
         }
@@ -248,6 +256,26 @@
         {
           "const": "total_video_bytes",
           "description": "Encoded bytes of all video clips in one request.",
+          "type": "string"
+        },
+        {
+          "const": "frames",
+          "description": "Frames of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "fps",
+          "description": "Playback frames per second of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "steps",
+          "description": "Denoising steps of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "guidance",
+          "description": "Guidance scale of a generated clip.",
           "type": "string"
         }
       ]

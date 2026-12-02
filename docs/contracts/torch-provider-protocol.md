@@ -30,7 +30,7 @@ Current protocol: `3`.
 `GET /health` returns:
 
 ```json
-{"status": "ok", "protocol": 3, "capabilities": ["image_generation", "audio_transcription", "speech_generation"]}
+{"status": "ok", "protocol": 3, "capabilities": ["image_generation", "audio_transcription", "speech_generation", "video_generation"]}
 ```
 
 - `status`: `"ok"` when the process is alive.
@@ -60,8 +60,10 @@ bypass proxies for loopback servers.
 The launcher also sets `PUMAS_TORCH_MODEL_ROOTS` (the library root plus the
 directory of each external-reference model known at launch; load paths
 outside them are refused, and a model imported by external reference after
-launch needs a Torch restart) and `PUMAS_TORCH_PARENT_PID` (the sidecar exits
-once that process is gone).
+launch needs a Torch restart), `PUMAS_TORCH_PARENT_PID` (the sidecar exits
+once that process is gone) and `PUMAS_TORCH_OUTPUT_ROOT` (the directory under
+which Pumas creates staging directories for generated files; video generation
+is refused with `output_unavailable` while it is unset).
 
 ## Capability semantics
 
@@ -73,6 +75,10 @@ once that process is gone).
   endpoints below. The gateway offers the public `audio_transcription`
   capability only for a ready `speech-recognition` slot and
   `speech_generation` only for a ready `speech-synthesis` slot.
+- `video_generation` advertises the private video endpoint below. The sidecar
+  reports it when the `diffusers` package is installed in its runtime. Encoding
+  also needs the host `ffmpeg`, which is checked per request
+  (`encoder_unavailable`), not at the handshake.
 - Capabilities are additive: adding a new capability must not change the
   meaning of existing fields, and clients must not treat an unrecognized
   capability as an error.
@@ -181,6 +187,193 @@ model's own rate: `{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
 "sample_count", "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB
 of samples so the typed response fits its 32 MiB bound.
 
+## Private video generation endpoint
+
+### Loading a video model
+
+`POST /api/load` accepts `model_type: "diffusers-video"` with `model_path` set
+to the Diffusers package directory (the one holding `model_index.json`).
+`pipeline_path`, `vae_path` and `declarations` are refused with it. The
+adapter is generic and reads the package's own declarations; nothing from the
+model repository is executed:
+
+- `_class_name` must name a class the installed `diffusers` exports that is a
+  `DiffusionPipeline` subclass whose `__call__` takes `num_frames`.
+- Every list-valued entry is a component `[library, class]` with `library`
+  `diffusers` or `transformers` and a class that library exports, or
+  `[null, null]` for an absent optional component. Other entries are pipeline
+  configuration values and must be JSON scalars (for example Wan's
+  `boundary_ratio` and `expand_timesteps`).
+- Each component directory must exist and, when it carries weights, provide
+  `.safetensors` weights. Loading passes `local_files_only=True`,
+  `use_safetensors=True`, `trust_remote_code=False` and bfloat16, then enables
+  model CPU offload on the slot's device and VAE tiling when the VAE has it.
+  A CPU device is refused.
+- **Declared quantization.** A component whose `config.json` carries a
+  `quantization_config` names its `quant_method`. Before loading, the adapter
+  imports that method's backend module from one table: `sdnq` → `sdnq`,
+  `bitsandbytes` → `bitsandbytes`, `torchao` → `torchao`, `quanto` →
+  `optimum.quanto`, `modelopt` → `modelopt`, `auto-round` → `auto_round`,
+  `bfl` → `accelerate` (the methods diffusers implements). `gguf` (GGUF
+  components are not supported) and `nunchaku_lite` (diffusers downloads and
+  runs its kernels from the Hub) are not in the table. After the import, the
+  library that loads the component (`diffusers` or `transformers`) must
+  recognize the method in its quantizer registry (bitsandbytes by its
+  `_4bit`/`_8bit` key); transformers otherwise skips an unknown
+  `quantization_config` and loads the weights unquantized. Importing `sdnq`
+  is what registers SDNQ with transformers, so diffusers'
+  `DIFFUSERS_SDNQ_TRANSFORMERS` switch is not set. A method outside the table,
+  a backend that is not installed or fails to import, a library that does not
+  recognize the method, or a `quantization_config` without a `quant_method`
+  refuses the load naming the method and module, for example "This package
+  declares sdnq quantization; the Torch runtime lacks the sdnq package —
+  reinstall or repair it".
+- **Image-to-video sibling.** When the declared class's call takes no
+  `image`, the adapter looks through the classes the installed `diffusers`
+  exports for `DiffusionPipeline` subclasses whose `__init__` declares the
+  same components with the same types and whose call takes `image` and
+  `num_frames` (for `LTX2Pipeline`, `LTX2ImageToVideoPipeline`). Exactly one
+  match is constructed from the loaded pipeline's `components`, sharing every
+  module and reading nothing from disk, and arms model CPU offload once at
+  load; a match that cannot be constructed, does not share a module, cannot
+  be driven or cannot offload is dropped with a warning. `from_pipe` is not
+  used: it ends with a dtype cast (float32 by default) that diffusers refuses
+  for quantized models. No match, or several (ambiguous; logged, none
+  chosen), leaves the slot without image input. Requests with an image run
+  the sibling; text-only requests run the declared class. The pipeline about
+  to run re-arms its own offload hooks when the other one ran last.
+
+A refusal is `400 model_rejected` naming the failed declaration.
+
+A ready video slot's entry in `/api/slots`, `/api/status` and the load result
+carries an additive `generation` object; other slots are unchanged:
+
+```json
+"generation": {
+  "dimension_multiple": 32,
+  "frame_multiple": 4,
+  "accepts_image": false,
+  "default_fps": 24,
+  "default_frames": 121,
+  "default_width": 1280,
+  "default_height": 704,
+  "memory_policy": "model_cpu_offload"
+}
+```
+
+- `dimension_multiple`: the pipeline's VAE spatial compression factor
+  (`vae_scale_factor_spatial` or `vae_spatial_compression_ratio`) times the
+  transformer `config.patch_size` (its height element for a `(t, h, w)` or
+  `(h, w)` tuple). `width` and `height` must be multiples of it.
+- `frame_multiple`: the VAE temporal compression factor
+  (`vae_scale_factor_temporal` or `vae_temporal_compression_ratio`);
+  `(frames - 1) % frame_multiple` must be `0`.
+- `accepts_image`: the declared pipeline's call takes `image`, or its
+  image-to-video sibling was built (see above).
+- `default_fps`: the default of a `frame_rate` or `fps` call parameter, else
+  `null`. A model without one requires `fps` in every request.
+- `default_frames`, `default_width`, `default_height`: integer call defaults
+  of `num_frames`, `width` and `height`, else `null`.
+
+A fact that cannot be derived refuses the load; none is guessed. Steps and
+guidance default to the pipeline's own call defaults; a request may set them
+(below).
+
+### Request
+
+`POST /api/videos/generate` accepts a closed, strictly typed object:
+
+```json
+{
+  "model_id": "<provider slot identity>",
+  "prompt": "A red fox running through snow",
+  "image": {"encoding": "png", "data_base64": "<canonical base64>"},
+  "width": 1280,
+  "height": 704,
+  "frames": 121,
+  "fps": 24,
+  "seed": 12345,
+  "steps": 8,
+  "guidance": 1.0,
+  "output_dir": "<absolute staging directory>"
+}
+```
+
+`model_id`, a nonblank `prompt` of at most 4000 characters, positive integer
+`width`, `height` and `frames`, and `output_dir` are required. `image` is
+optional (`encoding` `png` or `jpeg`, canonical base64 of at most 32 MiB of
+text, decoded as the declared format within Pillow's decompression-bomb pixel
+bound) and only for a slot whose `accepts_image` is true. `fps` is an optional
+positive integer; when omitted the model's `default_fps` is used. The frame
+rate is passed to the pipeline's frame-rate parameter when it declares one.
+`seed` is optional, 0 through 4,294,967,295; when omitted a random 32-bit seed
+is chosen and reported. `steps` (integer, 1 through 4,294,967,295) and
+`guidance` (finite number, at least 0) are optional and additive; omitted,
+the pipeline's own call defaults apply. They are passed as
+`num_inference_steps` and `guidance_scale`, and only to a pipeline whose call
+takes that parameter; otherwise the request is `invalid_request` naming the
+option. Progress `total_steps` is the pipeline's step count, which follows
+the requested `steps`. Unknown fields are rejected.
+
+`output_dir` must be an absolute path whose resolved location (symlinks
+followed) is a directory strictly inside the resolved `PUMAS_TORCH_OUTPUT_ROOT`
+(component-wise, not a string prefix), and it must exist and be empty.
+Traversal, symlink escape, the root itself, and a missing or non-empty
+directory are `invalid_request`.
+
+### Refusals before generation
+
+These are ordinary HTTP errors with `detail: {code, message}`, and no stream
+starts:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `invalid_request` | 400 | `output_dir`, `image`, dimensions not multiples of `dimension_multiple` (or odd), `frames` not `frame_multiple`k+1, an image for a model that takes none, no `fps` for a model that declares none, or `steps`/`guidance` for a pipeline whose call lacks that parameter; the message names the rule and value |
+| `output_unavailable` | 503 | `PUMAS_TORCH_OUTPUT_ROOT` is unset or not a directory |
+| `encoder_unavailable` | 503 | The host `ffmpeg` is not on `PATH`, does not list its encoders, or has neither `libx264` nor `libvpx-vp9`; the message names what is missing |
+| `model_unavailable` | 503 | No ready slot for `model_id` |
+| `unsupported_model` | 400 | The slot is not a `diffusers-video` slot |
+| `runtime_busy` | 409 | The slot's device is running another operation |
+
+### Streamed result
+
+An admitted request answers `200` with `Content-Type: application/x-ndjson`,
+one JSON object per line. Each denoising step sends:
+
+```json
+{"event":"progress","phase":"denoising","step":1,"total_steps":50}
+```
+
+`step` counts from 1; `total_steps` is the pipeline's step count. Exactly one
+terminal line follows, either:
+
+```json
+{"event":"result","file":"video.mp4","media_type":"video/mp4","width":1280,"height":704,"frames":121,"fps":24,"seed":12345,"duration_seconds":312.4,"memory_policy":"model_cpu_offload"}
+```
+
+or `{"event":"error","code":...,"message":...}` with `code` one of
+`cancelled`, `out_of_memory`, `invalid_backend_response` (the pipeline
+returned frames of another shape) or `backend_failure`. The stream ends after
+the terminal line.
+
+`file` is the name written inside `output_dir`: `video.mp4` (H.264, yuv420p,
+`+faststart`) when the host `ffmpeg` lists `libx264`, otherwise `video.webm`
+(VP9, yuv420p). The sidecar pipes raw RGB frames to the host `ffmpeg`, which
+writes a hidden temporary name in `output_dir`; it is renamed on success, so
+`file` exists only when complete. The clip has no audio track. Pumas verifies
+and publishes the file; the sidecar computes no digest.
+
+### Video lifetime and cancellation
+
+The rules of [generation lifetime](generation-lifetime.md) apply. A
+disconnect, or the stream closing before its terminal line, requests
+cancellation; the worker stops at its next denoising step (or between encoded
+frames). The device lease is held by the operation, not by the response: it is
+released only after the worker thread has finished, and before the terminal
+line is sent, so a request sent on receiving `result` does not find the device
+busy. A cancelled or failed operation leaves no file in `output_dir`
+(a temporary or late file is removed).
+
 ## Provider error outcomes
 
 The provider reports failures as `detail: {"code": ..., "message": ...}`,
@@ -198,7 +391,10 @@ never forwarded:
 | `out_of_memory` | Insufficient GPU memory, at admission (budget from free memory) or during generation |
 | `cancelled` | Gateway disconnect; work stopped at a checkpoint |
 | `backend_failure` | Adapter or pipeline failure |
-| `invalid_backend_response` | Adapter returned an unusable image |
+| `invalid_backend_response` | Adapter returned an unusable image or video frames |
+| `invalid_request` | A request field breaks a rule the provider or model declares; the message names it |
+| `output_unavailable` | Video staging root not configured (`PUMAS_TORCH_OUTPUT_ROOT`) |
+| `encoder_unavailable` | The host `ffmpeg` or both video encoders are missing |
 
 ## Lifetime and cancellation ownership
 
@@ -219,8 +415,11 @@ never forwarded:
   mismatch fails validation before any model loads.
 - Capability entries are additive and optional.
 - Protocol stays `3` across additive changes: the authentication header, the
-  typed `{code, message}` detail and the `dimensions_exceed_limit` code. An
-  older client decodes an unknown code as `backend_failure`.
+  typed `{code, message}` detail, the `dimensions_exceed_limit` code, and the
+  video additions (`video_generation` capability, `diffusers-video` load type,
+  the slot `generation` facts, `POST /api/videos/generate`,
+  `encoder_unavailable`, `output_unavailable` and `PUMAS_TORCH_OUTPUT_ROOT`).
+  An older client decodes an unknown code as `backend_failure`.
 - Requests are closed and reject unknown fields. Results require the canonical
   fields but permit bounded additive fields; changing required semantics still
   requires a protocol bump.
@@ -246,6 +445,10 @@ versions, and the desktop offers it as "Install the verified package versions".
 
 - Sidecar request shape: `torch-server/tests/test_image_request_contract.py`
 - Sidecar failure mapping: `torch-server/tests_native/test_image_failures.py`
+- Video request, staging containment, load path, NDJSON stream and
+  disconnect custody: `torch-server/tests/test_video_api.py`; package
+  declarations, generation facts, request rules and host encoding:
+  `torch-server/tests/test_video_generation.py`
 - Gateway adaptation and error mapping:
   `rust/crates/pumas-rpc/src/handlers/openai_gateway.rs`,
   `openai_gateway_images.rs`, and `openai_gateway_tests.rs`

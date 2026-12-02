@@ -3,7 +3,7 @@
 Starts a FastAPI server that provides:
   - /v1/*   OpenAI-compatible API endpoints
   - /api/*  Pumas control endpoints (load/unload/status/devices)
-            plus the private image and speech provider operations
+            plus the private image, speech and video provider operations
   - /health Health check endpoint
 
 When the launcher sets PUMAS_TORCH_API_TOKEN, every route except /health
@@ -31,6 +31,7 @@ from device_manager import DeviceManager
 from model_manager import ModelManager
 from image_api import router as image_router
 from openai_api import router as openai_router
+from video_api import router as video_router
 from validation import (
     configured_api_token,
     configured_parent_pid,
@@ -48,6 +49,9 @@ TORCH_CAPABILITIES = ("image_generation", "audio_transcription", "speech_generat
 # Text encoders need only Transformers and Jinja; installs that carry them
 # advertise embeddings and rerank (probed once at startup).
 TEXT_ENCODER_CAPABILITIES = ("text_embedding", "rerank")
+# The generic video adapter needs Diffusers; installs that carry it advertise
+# video generation. Encoding needs the host ffmpeg, checked per request.
+VIDEO_CAPABILITIES = ("video_generation",)
 
 
 def _installed(name: str) -> bool:
@@ -63,7 +67,12 @@ def _installed(name: str) -> bool:
 
 def torch_capabilities() -> tuple[str, ...]:
     text = all(_installed(name) for name in ("transformers", "jinja2"))
-    return TORCH_CAPABILITIES + (TEXT_ENCODER_CAPABILITIES if text else ())
+    video = _installed("diffusers")
+    return (
+        TORCH_CAPABILITIES
+        + (TEXT_ENCODER_CAPABILITIES if text else ())
+        + (VIDEO_CAPABILITIES if video else ())
+    )
 
 
 PARENT_POLL_SECONDS = 1.0
@@ -108,6 +117,7 @@ def create_app(host: str = "127.0.0.1", port: int = 8400, max_models: int = 4) -
     app.include_router(image_router, prefix="/api")
     app.include_router(audio_router, prefix="/api")
     app.include_router(text_router, prefix="/api")
+    app.include_router(video_router, prefix="/api")
     capabilities = list(torch_capabilities())
 
     @app.get("/health")

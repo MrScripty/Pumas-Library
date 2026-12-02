@@ -99,6 +99,11 @@ pub(super) async fn observe(
         RuntimeProviderId::Torch if model_type == Some("audio") => {
             fixed([Modality::Audio], [Modality::Text])
         }
+        // The generic video adapter takes a prompt and, when its pipeline
+        // declares one, a conditioning image (narrowed per slot).
+        RuntimeProviderId::Torch if model_type == Some("video") => {
+            fixed([Modality::Text, Modality::Image], [Modality::Video])
+        }
         RuntimeProviderId::Torch if matches!(model_type, Some("embedding" | "reranker")) => fixed(
             [Modality::Text],
             [pooled_output(model_type, Modality::Vector)],

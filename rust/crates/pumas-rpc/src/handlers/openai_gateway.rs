@@ -106,6 +106,7 @@ pub(super) enum TorchWork {
     Transcription,
     /// Speech synthesis (`speech_generation`).
     Speech,
+    Video,
     TextEmbedding,
     TextRerank,
 }
@@ -117,6 +118,7 @@ impl TorchWork {
             Self::Image => torch::TORCH_IMAGE_GENERATION_CAPABILITY,
             Self::Transcription => torch::TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
             Self::Speech => torch::TORCH_SPEECH_GENERATION_CAPABILITY,
+            Self::Video => torch::TORCH_VIDEO_GENERATION_CAPABILITY,
             Self::TextEmbedding => torch::TORCH_TEXT_EMBEDDING_CAPABILITY,
             Self::TextRerank => torch::TORCH_RERANK_CAPABILITY,
         }
@@ -131,6 +133,7 @@ impl TorchWork {
             ),
             Self::Transcription => slot_type == Some(torch::TORCH_SPEECH_RECOGNITION_MODEL_TYPE),
             Self::Speech => slot_type == Some(torch::TORCH_SPEECH_SYNTHESIS_MODEL_TYPE),
+            Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
             Self::TextEmbedding => slot_type == Some(torch::TORCH_TEXT_EMBEDDING_MODEL_TYPE),
             Self::TextRerank => slot_type == Some(torch::TORCH_TEXT_RERANK_MODEL_TYPE),
         }
@@ -142,6 +145,7 @@ impl TorchWork {
             Self::Image => "image_generation",
             Self::Transcription => "audio_transcription",
             Self::Speech => "speech_generation",
+            Self::Video => "video_generation",
             Self::TextEmbedding => "text_embedding",
             Self::TextRerank => "rerank",
         }
@@ -193,6 +197,25 @@ pub(super) async fn check_live_torch_runtime(
     Ok(client)
 }
 
+/// What a ready video pipeline slot declares, observed through the same live
+/// runtime check as admission.
+pub(super) async fn torch_video_facts(
+    state: &AppState,
+    model: &ServedModelStatus,
+) -> Option<pumas_app_manager::torch_client::VideoGenerationFacts> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    let client = check_live_torch_runtime(state, model, endpoint, TorchWork::Video)
+        .await
+        .ok()?;
+    client
+        .list_slots()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|slot| slot.model_name == model.model_id && slot.state == SlotState::Ready)?
+        .generation
+}
+
 /// [`check_live_torch_runtime`] for image generation.
 pub(super) async fn check_live_torch_image_runtime(
     state: &AppState,
@@ -207,6 +230,7 @@ pub(super) async fn check_live_torch_image_runtime(
 pub(super) fn torch_works_for(model_type: Option<&str>) -> &'static [TorchWork] {
     match model_type {
         Some("audio") => &[TorchWork::Transcription, TorchWork::Speech],
+        Some("video") => &[TorchWork::Video],
         Some("embedding") => &[TorchWork::TextEmbedding],
         Some("reranker") => &[TorchWork::TextRerank],
         _ => &[TorchWork::Image],

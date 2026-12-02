@@ -35,7 +35,10 @@ CHAT_TEMPLATE_OPTIONS = {"add_generation_prompt"}
 # llama.cpp rank-pooling behaviour per architecture. Architectures whose rank
 # pooling applies softmax over the head take a two-row head; the score is then
 # sigmoid(l_true - l_false), monotone in the reference score. A one-token
-# contract uses a zero second row, giving sigmoid(l_true).
+# contract uses a zero second row, giving sigmoid(l_true). llama.cpp's float32
+# softmax rounds that to its largest value below 1 above a logit of about 16,
+# so documents beyond that tie; this is accepted (ADR 0006), and the row is not
+# rescaled, because a rescaled score would no longer be the model's probability.
 HEAD_LAYOUTS = {"qwen3": "softmax-pair", "qwen3vl": "softmax-pair"}
 CLS_OUT = "cls.output.weight"
 REFUSED_EXIT = 3

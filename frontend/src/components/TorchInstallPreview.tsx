@@ -15,6 +15,7 @@ function reasonLabel(reason: TorchRuntimePreviewRejectReason): string {
     case 'validation_failed': return 'Selection failed validation';
     case 'network_inconclusive': return 'Network inconclusive';
     case 'inconclusive': return 'Selection inconclusive';
+    case 'host_driver': return 'GPU driver required';
   }
 }
 

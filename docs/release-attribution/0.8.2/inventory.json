@@ -9402,9 +9402,9 @@
     "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
     "rust/Cargo.lock": "76d033c165047592d479880c363486f6746f21ee00a2f5a307069a1c0a6b1ab1",
     "rust/Cargo.toml": "71e9e537a4f80757e8a772f1dc0e066ce588ff7781a4151ccd8f77c166b1faac",
-    "rust/crates/pumas-app-manager/Cargo.toml": "6e6116d6f5396204cbb6abfed86f804ec4590e0a4935ea8ee9fe842a403a197a",
+    "rust/crates/pumas-app-manager/Cargo.toml": "5289d58c2a9d1aa8df3ddef372d640af8263ee45bc524edccc9685ca58f4cc2b",
     "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs": "6653fe6402c497573201c5a76567a839fe4229bc749c8c0489b61ba62411c8f9",
-    "rust/crates/pumas-core/Cargo.toml": "81b5649af87ec03b54ab3c086fe0aec831c39ed6af08224f8428eac8dfbf475b",
+    "rust/crates/pumas-core/Cargo.toml": "7c572e50bc6052a3d2987998b66c558f8570e1aed12dfea30e9f3a81a5091e95",
     "rust/crates/pumas-rpc/Cargo.toml": "6b14fbac9a22049146b59aec4a415c333283a3ddb9616e5adc8ec3bdd4d5ec92",
     "scripts/release/artifact-plan.json": "1304dcd4856b64b4c37ddf052a05e33157ca6a28f00d549f977c00dceb4ff2e3",
     "scripts/release/licenses/managed-python-sources.json": "eabda4e2a25a92cfa8610865e79d11a50836930f53098efe89dd90778c4212ca",
@@ -9412,7 +9412,7 @@
     "scripts/release/licenses/managed-python-supplemental/zlib-ng-2.2.4-LICENSE.md.provenance.json": "3abbd4c93221c44bd33aa7012b5cd12bd1bce0a569768d076e820ee24959c10d",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
-    "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
+    "scripts/release/torch-managed-python-acceptance.py": "8445ae4293b209a72323ad39400075b29f2c9a74d4052c3324fc94053b33e386"
   },
   "notices_sha256": "f4f38b15cb9c0df2d274571925f466f878894178454a663e9b25d54bc2552ae7"
 }

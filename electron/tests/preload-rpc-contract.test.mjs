@@ -185,6 +185,17 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     harness.respondWith(rejected);
     assert.deepEqual(toPlainValue(await harness.api.preview_torch_runtime(request)), rejected);
   }
+  const hostDriver = {
+    status: 'rejected',
+    reason: 'host_driver',
+    message: 'The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but no NVIDIA driver is installed.',
+    hostDriver: {
+      vendor: 'nvidia', state: 'missing', build: 'cu130', requiredCuda: '13', driverCuda: null,
+      downloadUrl: 'https://www.nvidia.com/en-us/drivers/',
+    },
+  };
+  harness.respondWith(hostDriver);
+  assert.deepEqual(toPlainValue(await harness.api.preview_torch_runtime(request)), hostDriver);
 
   for (const malformed of [
     null,
@@ -192,6 +203,7 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     { status: 'rejected', reason: 'unsupported', message: 42 },
     { status: 'rejected', reason: 'unsupported', message: 'no wheel', preview: ready.preview },
     { status: 'rejected', reason: 'unsupported', message: 'no wheel', extra: true },
+    { status: 'rejected', reason: 'host_driver', message: 'no driver', hostDriver: { vendor: 'nvidia' } },
     { status: 'resolved', preview: ready.preview },
     { status: 'ready', preview: { ...ready.preview, artifacts: [], extra: true } },
     { status: 'ready', preview: { ...ready.preview, qualification: 'unexpected-value' } },
@@ -200,7 +212,7 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     harness.respondWith(malformed);
     await assert.rejects(harness.api.preview_torch_runtime(request), { name: 'DesktopContractError' });
   }
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'preview_torch_runtime').length, 15);
+  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'preview_torch_runtime').length, 17);
 });
 
 test('installation start validates exact requests and discriminated outcomes without retry', async () => {

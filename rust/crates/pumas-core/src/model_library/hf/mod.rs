@@ -34,12 +34,12 @@ pub(crate) use companion_backfill::{
     LocalWeight,
 };
 pub(crate) use lifecycle::TaskContext as DownloadInvocationContext;
-pub(crate) use types::HF_HUB_BASE;
 pub use types::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
     DownloadCompletionInfo,
 };
 use types::{DownloadState, REPO_CACHE_TTL_SECS};
+pub(crate) use types::{FileToDownload, HF_HUB_BASE};
 
 use download::DownloadPublicationOwner;
 use lifecycle::{DestinationExecutionOwner, DownloadTaskOwner};

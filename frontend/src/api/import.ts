@@ -111,9 +111,9 @@ class ImportAPI {
    * Identify where a local path came from and plan its import as the
    * download of that source. The backend owns all matching.
    */
-  async planModelImport(path: string): Promise<ModelImportPlan | null> {
+  async planModelImport(path: string, paths: string[] = []): Promise<ModelImportPlan | null> {
     const api = this.getAPI();
-    const response = await api.plan_model_import([{ path }]);
+    const response = await api.plan_model_import([{ path, paths }]);
     return response.plans[0] ?? null;
   }
 

@@ -1088,6 +1088,14 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Hold the metadata write lock, as a concurrent writer would.
+    #[cfg(test)]
+    pub(crate) async fn hold_metadata_write_lock_for_test(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
+    }
+
     /// Save metadata to a model directory.
     ///
     /// # Arguments

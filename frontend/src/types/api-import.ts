@@ -315,6 +315,7 @@ export interface SourceFileMatch {
   repo_path: string;
   size: number;
   sha256: string;
+  git_oid?: string | null;
 }
 
 export interface SourceCandidate {
@@ -355,6 +356,8 @@ export interface PlannedPackageFile {
   sha256?: string | null;
   state: 'local' | 'truncated' | 'missing';
   local_path?: string | null;
+  /** How a local copy was verified: LFS SHA-256 or size and Git blob id. */
+  verification?: 'lfs_sha256' | 'git_blob_oid' | null;
 }
 
 export interface ImportPackagePlan {
@@ -390,6 +393,8 @@ export interface SourceImportRequest {
   repo_id: string;
   revision?: string | null;
   fetch_missing: boolean;
+  /** Loose files that form one model (a shard set). */
+  paths?: string[];
 }
 
 export interface SourceImportStarted {
@@ -404,4 +409,41 @@ export interface SourceImportStarted {
 
 export interface StartSourceImportResponse extends BaseResponse {
   import?: SourceImportStarted;
+}
+
+/** Persisted answer of a reverse source lookup on a library record. */
+export interface SourceLookupRecord {
+  state: 'applied' | 'lookup_not_found' | 'needs_confirmation';
+  at: string;
+  reason: string;
+  candidates?: string[];
+  automatic: boolean;
+}
+
+export type BackgroundLookupState =
+  | 'queued'
+  | 'running'
+  | 'applied'
+  | 'lookup_not_found'
+  | 'needs_confirmation'
+  | 'deferred'
+  | 'failed';
+
+/** Progress of the automatic background source lookup. */
+export interface BackgroundLookupStatus {
+  enabled: boolean;
+  concurrency: number;
+  counts: Record<BackgroundLookupState, number>;
+  models: Array<{
+    model_id: string;
+    state: BackgroundLookupState;
+    reason?: string | null;
+    retry_at?: string | null;
+    updated_at: string;
+  }>;
+  last_pass_at?: string | null;
+}
+
+export interface SourceLookupStatusResponse extends BaseResponse {
+  status: BackgroundLookupStatus;
 }

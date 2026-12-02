@@ -343,6 +343,7 @@ describe('useModelImportWorkflow', () => {
       repo_id: 'Qwen/Qwen3-8B-GGUF',
       revision: '0123456789abcdef0123456789abcdef01234567',
       fetch_missing: false,
+      paths: [],
     });
     expect(importBatchMock).not.toHaveBeenCalled();
     expect(result.current.importedCount).toBe(0);
@@ -351,5 +352,133 @@ describe('useModelImportWorkflow', () => {
       repoId: 'Qwen/Qwen3-8B-GGUF',
     });
     expect(onImportComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('plans and imports a shard set once, as one model', async () => {
+    const shards = ['/imports/model-00001-of-00002.gguf', '/imports/model-00002-of-00002.gguf'];
+    classifyImportPathsMock.mockResolvedValue([getClassifyResult(0), getClassifyResult(1)]);
+    detectShardedSetsMock.mockResolvedValue({
+      success: true,
+      groups: {
+        qwen: {
+          files: shards,
+          validation: { complete: true, missing_shards: [], total_expected: 2, total_found: 2 },
+        },
+      },
+    });
+    validateFileTypeMock.mockResolvedValue({ success: true, valid: true, detected_type: 'gguf' });
+    getEmbeddedMetadataMock.mockResolvedValue({ success: true, file_type: 'gguf', metadata: {} });
+    lookupHFMetadataMock.mockResolvedValue({ success: true, found: false });
+    planModelImportMock.mockResolvedValue({
+      path: shards[0] ?? '',
+      identification: {
+        status: 'confirmed',
+        candidates: [],
+        local_files: [],
+        embedded_metadata: {},
+        reasons: [],
+      },
+      package: {
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        revision: '0123456789abcdef0123456789abcdef01234567',
+        requested_files: shards,
+        model_id: 'llm/qwen3/qwen3-8b-gguf',
+        selected_artifact_id: 'qwen3-8b-gguf',
+        model_type: 'llm',
+        destination: '/library/llm/qwen3/qwen3-8b-gguf',
+        files: [],
+        missing_files: [],
+      },
+      ingest: 'download',
+      requires_fetch_consent: false,
+      reasons: [],
+    });
+    startSourceImportMock.mockResolvedValue({ success: true });
+    const onImportComplete = vi.fn();
+    const { result } = renderHook(() => useModelImportWorkflow({
+      importPaths: shards,
+      onImportComplete,
+    }));
+    await flushEffects(3);
+    await act(async () => {
+      result.current.proceedToLookup();
+    });
+    await flushEffects(6);
+    await act(async () => {
+      await result.current.startImport();
+    });
+    await flushEffects(2);
+
+    expect(planModelImportMock).toHaveBeenCalledTimes(1);
+    expect(planModelImportMock).toHaveBeenCalledWith(shards[0], shards);
+    expect(startSourceImportMock).toHaveBeenCalledTimes(1);
+    expect(startSourceImportMock).toHaveBeenCalledWith(expect.objectContaining({ paths: shards }));
+    expect(importBatchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks consent for a directory import that lacks files', async () => {
+    classifyImportPathsMock.mockResolvedValue([
+      {
+        path: '/imports/tiny-sd-turbo',
+        kind: 'single_model_directory',
+        suggested_family: 'tiny',
+        suggested_official_name: 'tiny-sd-turbo',
+        model_type: 'diffusion',
+        bundle_format: null,
+        pipeline_class: null,
+        component_manifest: null,
+        reasons: [],
+        candidates: [],
+      },
+    ]);
+    detectShardedSetsMock.mockResolvedValue({ success: true, groups: {} });
+    planModelImportMock.mockResolvedValue({
+      path: '/imports/tiny-sd-turbo',
+      identification: {
+        status: 'confirmed',
+        candidates: [],
+        local_files: [],
+        embedded_metadata: {},
+        reasons: [],
+      },
+      package: {
+        repo_id: 'cc-nms/tiny-sd-turbo',
+        revision: '046d65c30faa2b49f4aca8bad97a614bde55a620',
+        requested_files: ['unet/diffusion_pytorch_model.fp16.safetensors'],
+        model_id: 'diffusion/cc-nms/tiny-sd-turbo',
+        selected_artifact_id: 'tiny-sd-turbo',
+        model_type: 'diffusion',
+        destination: '/library/diffusion/cc-nms/tiny-sd-turbo',
+        files: [],
+        missing_files: ['README.md'],
+      },
+      ingest: 'download',
+      requires_fetch_consent: true,
+      reasons: [],
+    });
+    startSourceImportMock.mockResolvedValue({ success: true });
+    const importPaths = ['/imports/tiny-sd-turbo'];
+    const onImportComplete = vi.fn();
+    const { result } = renderHook(() => useModelImportWorkflow({ importPaths, onImportComplete }));
+    await flushEffects(3);
+    await act(async () => {
+      result.current.proceedToLookup();
+    });
+    await flushEffects(4);
+
+    expect(result.current.fetchConsentCount).toBe(1);
+    act(() => {
+      result.current.toggleFetchMissingConsent();
+    });
+    await act(async () => {
+      await result.current.startImport();
+    });
+    await flushEffects(2);
+
+    expect(startSourceImportMock).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/imports/tiny-sd-turbo',
+      fetch_missing: true,
+    }));
+    expect(importBatchMock).not.toHaveBeenCalled();
   });
 });

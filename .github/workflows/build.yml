@@ -546,9 +546,12 @@ jobs:
           python-version-file: scripts/release/acceptance.python-version
       - name: Build native RPC for Torch acceptance
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
-      - name: Accept v2.14 CPU/Core via native RPC (${{ runner.os }})
+      # The backend lists Torch releases through the GitHub API; the job's
+      # short-lived token keeps shared runner IPs off the anonymous rate limit.
+      - name: Accept Torch v2.14 install, serving, restart and repair via native RPC (${{ runner.os }})
         env:
           PUMAS_RELEASE_API_TOKEN: ${{ github.token }}
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/release/torch-managed-python-acceptance.py rust/target/debug --evidence-dir torch-native-evidence
       - name: Upload native Torch acceptance evidence
         if: always()

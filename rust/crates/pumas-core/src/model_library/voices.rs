@@ -8,7 +8,9 @@
 //!    `voice`).
 //! 2. `config.json` `voices`: a list of names, an object keyed by name, or the
 //!    name of a voices file in the package whose entries are the voices
-//!    (`.npz` archive entries, `.json` object keys, `.safetensors` tensors).
+//!    (`.npz` archive entries, `.json` object keys, `.safetensors` tensors;
+//!    `.npz` needs the `voice-archives` feature, which builds with inference
+//!    carry).
 //! 3. Speaker maps in `config.json`: `id2speaker`/`id2spk` (id to name) or
 //!    `speaker_id`/`spk2id`/`speaker2id` (name to id). The voice value is the
 //!    speaker id.
@@ -27,6 +29,7 @@ const MAX_JSON_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SAFETENSORS_HEADER_BYTES: u64 = 16 * 1024 * 1024;
 /// A voices archive holds small per-voice embeddings; a larger file is not
 /// read, so its directory cannot cost unbounded memory.
+#[cfg(feature = "voice-archives")]
 const MAX_VOICE_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where a package declared its voices.
@@ -188,6 +191,8 @@ fn voices_file(package: &Path, name: &str) -> Option<VoiceDeclaration> {
     let path = package.join(relative);
     let extension = relative.extension()?.to_str()?.to_ascii_lowercase();
     let names: Vec<String> = match extension.as_str() {
+        // Builds without inference (headless) carry no archive reader.
+        #[cfg(feature = "voice-archives")]
         "npz" => {
             // Only the archive's directory is read; nothing is decompressed.
             let file = std::fs::File::open(&path).ok()?;
@@ -281,6 +286,7 @@ pub fn declared_voices(package: &Path) -> Option<VoiceDeclaration> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(feature = "voice-archives")]
     use std::io::Write;
 
     fn labels(declaration: &VoiceDeclaration) -> Vec<(&str, &str)> {
@@ -325,29 +331,32 @@ mod tests {
     fn voices_files_and_directories_list_their_entries() {
         let package = tempfile::TempDir::new().unwrap();
         let root = package.path();
-        std::fs::write(root.join("config.json"), r#"{"voices": "voices.npz"}"#).unwrap();
-        let mut archive =
-            zip::ZipWriter::new(std::fs::File::create(root.join("voices.npz")).unwrap());
-        for name in ["expr-voice-2-f.npy", "expr-voice-2-m.npy", "README"] {
-            archive
-                .start_file(
-                    name,
-                    zip::write::SimpleFileOptions::default()
-                        .compression_method(zip::CompressionMethod::Stored),
-                )
-                .unwrap();
-            archive.write_all(b"x").unwrap();
+        #[cfg(feature = "voice-archives")]
+        {
+            std::fs::write(root.join("config.json"), r#"{"voices": "voices.npz"}"#).unwrap();
+            let mut archive =
+                zip::ZipWriter::new(std::fs::File::create(root.join("voices.npz")).unwrap());
+            for name in ["expr-voice-2-f.npy", "expr-voice-2-m.npy", "README"] {
+                archive
+                    .start_file(
+                        name,
+                        zip::write::SimpleFileOptions::default()
+                            .compression_method(zip::CompressionMethod::Stored),
+                    )
+                    .unwrap();
+                archive.write_all(b"x").unwrap();
+            }
+            archive.finish().unwrap();
+            let declared = declared_voices(root).unwrap();
+            assert_eq!(declared.source, VoiceSource::File);
+            assert_eq!(
+                labels(&declared),
+                [
+                    ("expr-voice-2-f", "expr-voice-2-f"),
+                    ("expr-voice-2-m", "expr-voice-2-m")
+                ]
+            );
         }
-        archive.finish().unwrap();
-        let declared = declared_voices(root).unwrap();
-        assert_eq!(declared.source, VoiceSource::File);
-        assert_eq!(
-            labels(&declared),
-            [
-                ("expr-voice-2-f", "expr-voice-2-f"),
-                ("expr-voice-2-m", "expr-voice-2-m")
-            ]
-        );
 
         // A voices file outside the package is not read.
         std::fs::write(root.join("config.json"), r#"{"voices": "../voices.npz"}"#).unwrap();

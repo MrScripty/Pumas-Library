@@ -46,8 +46,9 @@ ctrlc = { workspace = true }
 # File operations
 tempfile = { workspace = true }
 # Lists a voices archive's entries (model_library::voices); no decompression
-# codec is needed, so none is enabled here. Already in Cargo.lock.
-zip = { version = "9.4", default-features = false }
+# codec is needed, so none is enabled here. Already in Cargo.lock. Optional:
+# headless builds without inference carry no archive reader.
+zip = { version = "9.4", default-features = false, optional = true }
 walkdir = { workspace = true }
 fs2 = { workspace = true }
 
@@ -162,7 +163,9 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"
 [features]
 contract-schema = ["dep:schemars"]
 default = ["full"]
-full = ["hf-client", "process-manager", "gpu-monitor", "onnx-runtime"]
+full = ["hf-client", "process-manager", "gpu-monitor", "onnx-runtime", "voice-archives"]
+# Read `.npz` voice archives when listing a speech package's voices.
+voice-archives = ["dep:zip"]
 onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers", "nvidia-driver"]
 # Read the host NVIDIA driver's CUDA support (it is never installed by Pumas).
 nvidia-driver = ["dep:libloading"]

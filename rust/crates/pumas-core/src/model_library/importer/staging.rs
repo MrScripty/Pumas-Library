@@ -40,13 +40,6 @@ pub(super) struct VerifiedCopyInput {
     pub receipt: crate::acquisition::VerifiedFile,
 }
 
-struct AcquiredCopyInput {
-    files: Vec<VerifiedCopyInput>,
-    primary: usize,
-    vision: Option<AcquiredGgufVisionSpec>,
-    consumer_receipt: crate::acquisition::AcquisitionConsumerReceipt,
-}
-
 impl ModelImporter {
     /// Pure reserved-destination preflight for an exact acquired file set.
     /// Uses the same layout and filename normalization as acquired publication.
@@ -57,59 +50,6 @@ impl ModelImporter {
             normalized_acquired_payload_path(path, paths.len() > 1)?;
         }
         Ok(())
-    }
-
-    pub(super) async fn import_acquired_owned(
-        &self,
-        acquired: &crate::acquisition::AcquiredArtifactUse,
-        consumer_receipt: &crate::acquisition::AcquisitionConsumerReceipt,
-        spec: &ModelImportSpec,
-    ) -> Result<ModelImportResult> {
-        self.import_acquired_owned_with_vision(acquired, consumer_receipt, spec, None)
-            .await
-    }
-
-    pub(super) async fn import_acquired_owned_with_vision(
-        &self,
-        acquired: &crate::acquisition::AcquiredArtifactUse,
-        consumer_receipt: &crate::acquisition::AcquisitionConsumerReceipt,
-        spec: &ModelImportSpec,
-        vision: Option<AcquiredGgufVisionSpec>,
-    ) -> Result<ModelImportResult> {
-        let authority = self.library.mutation_authority()?;
-        let consumer_receipt = consumer_receipt.clone();
-        let primary = acquired
-            .record()
-            .files
-            .iter()
-            .position(|file| file.path == spec.path)
-            .ok_or_else(|| {
-                super::acquired::recovery_required("Selected primary model input is unavailable")
-            })?;
-        let mut files = Vec::with_capacity(acquired.record().files.len());
-        for (index, receipt) in acquired.record().files.iter().enumerate() {
-            files.push(VerifiedCopyInput {
-                file: acquired.open_file(index).await?,
-                receipt: receipt.clone(),
-            });
-        }
-        let importer = self.clone();
-        let spec = spec.clone();
-        acquired
-            .run_blocking("copy and settle acquired model", move || {
-                importer.import_staged(
-                    &spec,
-                    &authority,
-                    None,
-                    Some(AcquiredCopyInput {
-                        files,
-                        primary,
-                        vision,
-                        consumer_receipt,
-                    }),
-                )
-            })
-            .await
     }
 
     pub(super) async fn import_owned(
@@ -129,7 +69,7 @@ impl ModelImporter {
             .run_owned("copied model import", move |context| async move {
                 let result = context
                     .run_blocking("prepare and settle copied import", move || {
-                        importer.import_staged(&spec, &authority, progress.as_ref(), None)
+                        importer.import_staged(&spec, &authority, progress.as_ref())
                     })
                     .await?;
                 // Ordinary input/collision refusals are results, not owner failures.
@@ -150,21 +90,7 @@ impl ModelImporter {
         spec: &ModelImportSpec,
         authority: &LibraryMutationAuthority,
         progress: Option<&mpsc::Sender<ImportProgress>>,
-        acquired: Option<AcquiredCopyInput>,
     ) -> Result<ModelImportResult> {
-        let selected_primary = acquired
-            .as_ref()
-            .map(|input| {
-                normalized_acquired_payload_path(
-                    &input.files[input.primary].receipt.path,
-                    input.files.len() > 1,
-                )
-            })
-            .transpose()?;
-        let vision = acquired.as_ref().and_then(|input| input.vision.clone());
-        let acquisition = acquired
-            .as_ref()
-            .map(|input| input.consumer_receipt.clone());
         report(
             progress,
             ImportStage::Copying,
@@ -172,37 +98,14 @@ impl ModelImporter {
             "Inspecting import source",
         );
         let source_path = PathBuf::from(&spec.path);
-        let source_metadata = if let Some(input) = &acquired {
-            input.files[input.primary].file.metadata()?
-        } else {
-            std::fs::metadata(&source_path).map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    PumasError::FileNotFound(source_path.clone())
-                } else {
-                    PumasError::io_with_path(error, &source_path)
-                }
-            })?
-        };
-        let (type_info, acquired, acquired_diffusers, acquired_directory) =
-            if let Some(mut input) = acquired {
-                let qualification = if let Some(vision) = &input.vision {
-                    super::acquired_package::qualify_vision(
-                        &mut input.files,
-                        input.primary,
-                        &vision.vision_projector,
-                    )?
-                } else {
-                    super::acquired_package::qualify(&mut input.files, input.primary)?
-                };
-                (
-                    qualification.info,
-                    Some(input),
-                    qualification.diffusers,
-                    qualification.directory,
-                )
+        let source_metadata = std::fs::metadata(&source_path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                PumasError::FileNotFound(source_path.clone())
             } else {
-                (self.detect_type(&source_path)?, None, false, false)
-            };
+                PumasError::io_with_path(error, &source_path)
+            }
+        })?;
+        let type_info = self.detect_type(&source_path)?;
         let security_tier = type_info.format.security_tier();
         if security_tier == SecurityTier::Pickle && !spec.security_acknowledged.unwrap_or(false) {
             return Ok(refused(
@@ -215,7 +118,7 @@ impl ModelImporter {
             .is_dir()
             .then(|| validate_diffusers_directory_for_import(&source_path))
             .filter(|value| value.validation_state == crate::models::AssetValidationState::Valid);
-        let diffusers = acquired_diffusers || validation.is_some();
+        let diffusers = validation.is_some();
         let model_type = if diffusers {
             "diffusion".to_string()
         } else if let Some(hint) = spec.model_type.as_deref() {
@@ -245,11 +148,7 @@ impl ModelImporter {
         // (`model.safetensors.index.json`, `tokenizer/...`, shard names), so a
         // directory is copied exactly as it is; only a lone file's name is
         // normalized.
-        let plan = match if let Some(input) = acquired {
-            CopyPlan::verified_set(input.files)
-        } else {
-            CopyPlan::open(&source_path, diffusers || source_metadata.is_dir())
-        } {
+        let plan = match CopyPlan::open(&source_path, diffusers || source_metadata.is_dir()) {
             Err(PumasError::Validation { message, .. }) => {
                 return Ok(refused(spec, &message, security_tier))
             }
@@ -273,18 +172,8 @@ impl ModelImporter {
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             self.import_boundary(ImportBoundary::StageCreated, &stage)?;
-            let directory_permissions = stage.observe_import_directory_permissions()?;
-            report(progress, ImportStage::Copying, 0.1, "Copying files");
-            // Reserve the metadata basename with the destination filesystem's
-            // own equivalence rules before payload copying can claim an alias.
-            drop(stage.create_import_file("metadata.json")?);
-            drop(stage.create_import_file(RECEIPT_FILENAME)?);
-            let backup_reservation = stage.create_import_file(IMPORT_METADATA_BACKUP)?;
-            let overrides_reservation = stage.create_import_file("overrides.json")?;
-            plan.validate_reserved_names(&stage)?;
-            let (files, copied_evidence) = plan.copy_to(&stage, self)?;
-            stage.finish_import_document_reservation(IMPORT_METADATA_BACKUP, backup_reservation)?;
-            stage.finish_import_document_reservation("overrides.json", overrides_reservation)?;
+            let (directory_permissions, files, copied_evidence) =
+                copy_into_stage(&plan, &stage, self, progress)?;
             report(progress, ImportStage::Hashing, 0.5, "Computing hashes");
             #[cfg(test)]
             self.import_boundary(ImportBoundary::BeforeHash, &stage)?;
@@ -329,14 +218,10 @@ impl ModelImporter {
                 metadata.size_bytes = Some(files.iter().filter_map(|file| file.size).sum());
                 metadata
             } else {
-                let primary = if let Some(selected) = &selected_primary {
-                    files.iter().find(|file| &file.name == selected)
-                } else {
-                    files
-                        .iter()
-                        .filter(|file| is_model_file(&file.name))
-                        .max_by_key(|file| file.size)
-                };
+                let primary = files
+                    .iter()
+                    .filter(|file| is_model_file(&file.name))
+                    .max_by_key(|file| file.size);
                 let hashes = primary.map(|file| DualHash {
                     sha256: file.sha256.clone().expect("copy-time SHA256"),
                     blake3: file.blake3.clone().expect("copy-time BLAKE3"),
@@ -344,95 +229,112 @@ impl ModelImporter {
                 self.create_metadata(spec, &type_info, &files, hashes)?
             };
             record_copied_custom_code(&stage, &files, &mut metadata);
-            if acquired_directory && !diffusers {
-                metadata.entry_path = Some(target_path.display().to_string());
-                metadata.expected_files =
-                    Some(files.iter().map(|file| file.name.clone()).collect());
-                metadata.storage_kind = Some(crate::models::StorageKind::LibraryOwned);
-            }
-            if let Some(primary) = &selected_primary {
-                if type_info.format == crate::model_library::FileFormat::Gguf {
-                    metadata.entry_path = Some(target_path.join(primary).display().to_string());
-                    metadata.expected_files =
-                        Some(files.iter().map(|file| file.name.clone()).collect());
-                    metadata.selected_artifact_files = metadata.expected_files.clone();
-                    metadata.storage_kind = Some(crate::models::StorageKind::LibraryOwned);
-                }
-            }
-            if vision.is_some() {
-                // This is caller-declared semantic intent, not Hugging Face
-                // pipeline evidence; leave pipeline_tag absent.
-                metadata.task_type_primary = Some("image-to-text".into());
-                metadata.input_modalities = Some(vec!["image".into(), "text".into()]);
-                metadata.output_modalities = Some(vec!["text".into()]);
-                metadata.task_classification_source =
-                    Some("explicit-acquired-vision-selection".into());
-                metadata.task_classification_confidence = Some(0.0);
-                metadata.metadata_needs_review = Some(true);
-                metadata.review_reasons = Some(vec!["native-vision-qualification-required".into()]);
-            }
             // save_metadata would derive the ID from the stage pathname. Keep
             // the intended final ID and publish through held directory authority.
             metadata.model_id = Some(model_id.clone());
-            validate_metadata_v2_with_index(&metadata, self.library.index())?;
-            report(
-                progress,
-                ImportStage::WritingMetadata,
-                0.8,
-                "Writing metadata",
-            );
-            let publication = ImportPublication::prepare(
+            let (projection, publication) = self.prepare_stage_publication(
                 &stage,
                 &model_id,
                 copied_evidence,
                 &mut metadata,
-                acquisition,
+                None,
+                &files,
+                progress,
             )?;
-            #[cfg(test)]
-            self.import_boundary(ImportBoundary::BeforeMetadata, &stage)?;
-            let projection =
-                self.library
-                    .prepare_import_metadata(&model_id, &stage, &mut metadata)?;
-            publication.persist_pending(&stage)?;
-            self.library.write_import_metadata(&stage, &mut metadata)?;
-            stage.sync_import_payload(
-                &files
-                    .iter()
-                    .map(|file| file.name.clone())
-                    .collect::<Vec<_>>(),
-            )?;
-            #[cfg(test)]
-            self.import_boundary(ImportBoundary::BeforePublish, &stage)?;
-            Ok((
+            Ok(PreparedStage {
                 metadata,
                 projection,
                 files,
                 bundle_index_bytes,
                 publication,
                 directory_permissions,
-            ))
-        }))
-        .unwrap_or_else(|payload| {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "non-string panic payload".into());
-            Err(PumasError::ImportFailed {
-                message: format!("Copied import preparation panicked: {message}"),
             })
-        });
-        let (
+        }))
+        .unwrap_or_else(|payload| Err(preparation_panicked(payload)));
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return settle_unpublished(&stage, error, spec, security_tier),
+        };
+        self.publish_prepared(StagedPublication {
+            spec,
+            progress,
+            stage,
+            target,
+            target_path,
+            model_id,
+            guard,
+            security_tier,
+            report_security_tier: validation.is_none(),
+            prepared,
+        })
+    }
+
+    /// Bind the copied payload into a pending publication receipt and write
+    /// the stage's metadata. Nothing is visible in the library yet.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_stage_publication(
+        &self,
+        stage: &DownloadRecoveryDestination,
+        model_id: &str,
+        copied_evidence: BTreeMap<String, ImportFileIdentity>,
+        metadata: &mut ModelMetadata,
+        acquisition: Option<crate::acquisition::AcquisitionConsumerReceipt>,
+        files: &[ModelFileInfo],
+        progress: Option<&mpsc::Sender<ImportProgress>>,
+    ) -> Result<(
+        Option<crate::model_library::library::CustomRuntimeProjection>,
+        ImportPublication,
+    )> {
+        validate_metadata_v2_with_index(metadata, self.library.index())?;
+        report(
+            progress,
+            ImportStage::WritingMetadata,
+            0.8,
+            "Writing metadata",
+        );
+        let publication =
+            ImportPublication::prepare(stage, model_id, copied_evidence, metadata, acquisition)?;
+        #[cfg(test)]
+        self.import_boundary(ImportBoundary::BeforeMetadata, stage)?;
+        let projection = self
+            .library
+            .prepare_import_metadata(model_id, stage, metadata)?;
+        publication.persist_pending(stage)?;
+        self.library.write_import_metadata(stage, metadata)?;
+        stage.sync_import_payload(
+            &files
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>(),
+        )?;
+        #[cfg(test)]
+        self.import_boundary(ImportBoundary::BeforePublish, stage)?;
+        Ok((projection, publication))
+    }
+
+    /// Prove, publish and confirm a prepared stage. Shared by copied and
+    /// acquired imports.
+    fn publish_prepared(&self, publish: StagedPublication<'_>) -> Result<ModelImportResult> {
+        let StagedPublication {
+            spec,
+            progress,
+            stage,
+            target,
+            target_path,
+            model_id,
+            guard,
+            security_tier,
+            report_security_tier,
+            prepared,
+        } = publish;
+        let PreparedStage {
             mut metadata,
             projection,
             files,
             bundle_index_bytes,
             publication,
             directory_permissions,
-        ) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => return settle_unpublished(&stage, error, spec, security_tier),
-        };
+        } = prepared;
         report(progress, ImportStage::Syncing, 0.9, "Publishing model");
         // All external callbacks (including the write notifier and test hooks)
         // have returned. Nothing may notify again between this complete proof
@@ -559,7 +461,7 @@ impl ModelImporter {
             model_id: Some(model_id.clone()),
             model_path: Some(model_id),
             error: None,
-            security_tier: validation.is_none().then_some(security_tier),
+            security_tier: report_security_tier.then_some(security_tier),
         })
     }
 
@@ -590,6 +492,69 @@ fn report(
             progress: value,
             message: message.into(),
         });
+    }
+}
+
+/// A stage whose payload, pending receipt and metadata are written.
+struct PreparedStage {
+    metadata: ModelMetadata,
+    projection: Option<crate::model_library::library::CustomRuntimeProjection>,
+    files: Vec<ModelFileInfo>,
+    bundle_index_bytes: Option<Vec<u8>>,
+    publication: ImportPublication,
+    directory_permissions: crate::model_library::download_recovery::ImportDirectoryPermissions,
+}
+
+/// Publication authority and destination for one prepared stage.
+struct StagedPublication<'a> {
+    spec: &'a ModelImportSpec,
+    progress: Option<&'a mpsc::Sender<ImportProgress>>,
+    stage: DownloadRecoveryDestination,
+    target: DownloadRecoveryDestination,
+    target_path: PathBuf,
+    model_id: String,
+    guard: crate::model_library::mutation_authority::LibraryMutationGuard,
+    security_tier: SecurityTier,
+    report_security_tier: bool,
+    prepared: PreparedStage,
+}
+
+/// Reserve the importer's own document names, then copy the payload into the
+/// stage. Returns the stage permissions to restore, the copied files and their
+/// held identities.
+fn copy_into_stage(
+    plan: &CopyPlan,
+    stage: &DownloadRecoveryDestination,
+    importer: &ModelImporter,
+    progress: Option<&mpsc::Sender<ImportProgress>>,
+) -> Result<(
+    crate::model_library::download_recovery::ImportDirectoryPermissions,
+    Vec<ModelFileInfo>,
+    BTreeMap<String, ImportFileIdentity>,
+)> {
+    let directory_permissions = stage.observe_import_directory_permissions()?;
+    report(progress, ImportStage::Copying, 0.1, "Copying files");
+    // Reserve the metadata basename with the destination filesystem's own
+    // equivalence rules before payload copying can claim an alias.
+    drop(stage.create_import_file("metadata.json")?);
+    drop(stage.create_import_file(RECEIPT_FILENAME)?);
+    let backup_reservation = stage.create_import_file(IMPORT_METADATA_BACKUP)?;
+    let overrides_reservation = stage.create_import_file("overrides.json")?;
+    plan.validate_reserved_names(stage)?;
+    let (files, copied_evidence) = plan.copy_to(stage, importer)?;
+    stage.finish_import_document_reservation(IMPORT_METADATA_BACKUP, backup_reservation)?;
+    stage.finish_import_document_reservation("overrides.json", overrides_reservation)?;
+    Ok((directory_permissions, files, copied_evidence))
+}
+
+fn preparation_panicked(payload: Box<dyn std::any::Any + Send>) -> PumasError {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".into());
+    PumasError::ImportFailed {
+        message: format!("Copied import preparation panicked: {message}"),
     }
 }
 
@@ -998,6 +963,7 @@ fn invalid_filename(message: &str) -> PumasError {
     }
 }
 
+mod acquired;
 #[cfg(test)]
 mod tests;
 

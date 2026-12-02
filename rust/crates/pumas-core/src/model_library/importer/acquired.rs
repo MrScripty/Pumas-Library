@@ -47,10 +47,12 @@ impl ModelImporter {
         Ok(())
     }
 
-    /// Qualify and atomically publish a supported safe model representation from
-    /// held acquisition descriptors. `spec.path` identifies the selected primary
-    /// weight file; complete package layout is preserved. Transfer success alone
-    /// grants neither model qualification nor permission to execute custom code.
+    /// Atomically publish a verified acquired file set from held acquisition
+    /// descriptors. `spec.path` identifies the selected primary weight file;
+    /// the complete package layout is preserved. The package is classified and
+    /// recorded by the download pipeline, the same way a Hugging Face download
+    /// is (`spec.model_type` is the requester's hint); no allowlist of model
+    /// types or layouts applies. Publication never executes package code.
     /// Uses the existing issued receipt, copied-byte verifier and publisher.
     pub async fn import_acquired_model(
         &self,
@@ -100,10 +102,6 @@ impl ModelImporter {
         spec: &ModelImportSpec,
     ) -> Result<()> {
         let record = acquired.record();
-        // GGUF owns its weights. This bounded bundle accepts inert data/text
-        // auxiliaries, not another weight format or executable model code.
-        const AUXILIARY_EXTENSIONS: &[&str] =
-            &["json", "txt", "md", "model", "tiktoken", "vocab", "merges"];
         if record.manifest.files().len() < 2
             || record.files.len() != record.manifest.files().len()
             || !record
@@ -114,30 +112,25 @@ impl ModelImporter {
             || !Path::new(&spec.path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
-            || record.manifest.files().iter().any(|file| {
-                file.expected_sha256().is_none()
-                    || (file.logical_path() != spec.path
-                        && !Path::new(file.logical_path())
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| {
-                                AUXILIARY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-                            }))
-            })
+            || record
+                .manifest
+                .files()
+                .iter()
+                .any(|file| file.expected_sha256().is_none())
             || receipt.payload != serde_json::to_value(spec)?
         {
             return Err(PumasError::Validation { field: "import.acquired_bundle".into(),
-                message: "Acquired GGUF bundle requires one exact primary GGUF, digest-verified data/text auxiliaries and its bound import specification".into() });
+                message: "Acquired GGUF bundle requires one exact primary GGUF, digest-verified companion files and its bound import specification".into() });
         }
         Ok(())
     }
 
-    /// Publish an explicitly complete GGUF-plus-auxiliaries selection from held
+    /// Publish an explicitly complete GGUF-plus-companions selection from held
     /// verified descriptors. The spec identifies the primary logical GGUF path;
-    /// auxiliary paths are preserved exactly. Call only after receipt issuance.
-    /// Other weight/executable formats, sharded GGUF and implicit auxiliary
-    /// discovery remain unsupported. Every selected copy is verified before the
-    /// existing model publisher may expose the complete output.
+    /// companion paths are preserved exactly. Call only after receipt issuance.
+    /// Like [`Self::import_acquired_model`], the package is classified and
+    /// recorded by the download pipeline. Every selected copy is verified before
+    /// the existing model publisher may expose the complete output.
     pub async fn import_acquired_gguf_bundle(
         &self,
         acquired: &AcquiredArtifactUse,

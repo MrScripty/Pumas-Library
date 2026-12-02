@@ -41,6 +41,28 @@ pub fn resolve_model_type_with_rules(
     spec_model_type: Option<&str>,
     huggingface_evidence: Option<&HuggingFaceEvidence>,
 ) -> Result<ModelTypeResolution> {
+    let name_hint = model_dir.file_name().and_then(|name| name.to_str());
+    resolve_model_type_with_rules_named(
+        index,
+        model_dir,
+        name_hint,
+        pipeline_tag,
+        spec_model_type,
+        huggingface_evidence,
+    )
+}
+
+/// [`resolve_model_type_with_rules`] for files that are not yet under their
+/// final directory name (a library-private stage). `name_hint` is the name
+/// the model directory will have.
+pub(crate) fn resolve_model_type_with_rules_named(
+    index: &ModelIndex,
+    model_dir: &Path,
+    name_hint: Option<&str>,
+    pipeline_tag: Option<&str>,
+    spec_model_type: Option<&str>,
+    huggingface_evidence: Option<&HuggingFaceEvidence>,
+) -> Result<ModelTypeResolution> {
     // A GGUF that declares a decision head is served by llama.cpp as a decision
     // model. That file fact outranks any task tag or name.
     let medium_hints =
@@ -72,7 +94,6 @@ pub fn resolve_model_type_with_rules(
     // and regression heads. With reranker evidence beside it, it outranks
     // task tags; alone it is a low-confidence reranker that an explicit task
     // tag naming another category overrides.
-    let name_hint = model_dir.file_name().and_then(|name| name.to_str());
     let ranking_head = gguf_declares_ranking_head(model_dir);
     let signals = load_config_signals(model_dir, huggingface_evidence);
     if ranking_head || signals.single_logit_classifier {

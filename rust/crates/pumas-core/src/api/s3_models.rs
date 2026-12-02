@@ -7,7 +7,9 @@ use crate::{
         S3Credentials, S3ManifestEntry, S3PrefixError, S3Reader, S3ReaderConfig, S3ReaderError,
         S3ReaderOptions, S3RefusalReason, Sha256Evidence,
     },
-    model_library::{ModelImportResult, ModelImportSpec, ModelImporter, StagedDownloadSpec},
+    model_library::{
+        DownloadHints, ModelImportResult, ModelImportSpec, ModelImporter, StagedDownloadSpec,
+    },
     PumasApi, PumasError,
 };
 use serde::{Deserialize, Serialize};
@@ -604,6 +606,14 @@ pub struct S3PrefixModelImportRequest {
     pub family: String,
     pub official_name: String,
     pub tags: Option<Vec<String>>,
+    /// Optional model-type hint (`llm`, `embedding`, ...), taken the way a
+    /// Hugging Face download takes its `model_type`: a medium signal that file
+    /// facts outrank, kept in the record as the requested type.
+    pub model_type: Option<String>,
+    /// Optional task hint, a Hugging Face `pipeline_tag` such as
+    /// `feature-extraction`. A task the package's own model card declares
+    /// outranks it, as the Hub's tag outranks a download's requested one.
+    pub pipeline_tag: Option<String>,
     /// `None` derives the budget from the largest selected object: ten minutes
     /// plus one second per 256 KiB, and five attempts plus one per GiB. Each
     /// attempt resumes from the bytes already written.
@@ -742,6 +752,7 @@ impl PumasApi {
                 request.prefix
             )
         };
+        let hints = DownloadHints::new(request.model_type.clone(), request.pipeline_tag.clone());
         let importer = self.primary().model_importer.clone();
         // A retry after the transfer finished but finalization failed resumes
         // at finalization: the adopted files are still in the operation's stage.
@@ -762,6 +773,7 @@ impl PumasApi {
                         family: request.family,
                         source_uri,
                         file_sha256,
+                        hints,
                     },
                 )
                 .await
@@ -905,6 +917,7 @@ impl PumasApi {
                     family: request.family,
                     source_uri,
                     file_sha256,
+                    hints,
                 },
             )
             .await

@@ -539,19 +539,6 @@ async fn relative_external_data_preserves_nested_layout_and_exact_package() {
 }
 
 #[tokio::test]
-async fn nested_single_embedded_graph_does_not_claim_unpreserved_layout() {
-    assert!(
-        !import(
-            vec![("onnx/model.onnx".into(), embedded())],
-            "onnx/model.onnx",
-            Fault::None
-        )
-        .await
-        .0
-    );
-}
-
-#[tokio::test]
 async fn two_tensors_share_bounded_ranges_in_one_blob() {
     let model = model(&graph(
         vec![
@@ -569,345 +556,6 @@ async fn two_tensors_share_bounded_ranges_in_one_blob() {
     assert!(
         import(
             vec![("model.onnx".into(), model), ("weights.data".into(), data)],
-            "model.onnx",
-            Fault::None
-        )
-        .await
-        .0
-    );
-}
-
-#[tokio::test]
-async fn missing_truncated_overflowing_and_mismatched_tensor_ranges_refuse_publication() {
-    let mut absent = package("weights.data", None, None);
-    absent.pop();
-    let mut truncated = package("weights.data", None, None);
-    truncated[1].1.pop();
-    let cases = vec![
-        absent,
-        truncated,
-        package("weights.data", Some("5"), Some("4")),
-        package("weights.data", Some("18446744073709551616"), Some("4")),
-        package("weights.data", Some("0"), Some("3")),
-        package("weights.data", Some("-1"), Some("4")),
-        package("weights.data", None, Some("0")),
-    ];
-    for (index, files) in cases.into_iter().enumerate() {
-        assert!(
-            !import(files, "model.onnx", Fault::None).await.0,
-            "range case {index}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn external_paths_never_discover_ambient_files_or_escape_selected_namespace() {
-    for location in [
-        "../weights.data",
-        "/weights.data",
-        "C:/weights.data",
-        "data\\weights.data",
-        "https://example.invalid/data",
-        "./weights.data",
-        "data//weights.data",
-        "CON",
-        "weights.data.",
-        "model.onnx",
-        "WEIGHTS.DATA",
-    ] {
-        assert!(
-            !import(package(location, None, None), "model.onnx", Fault::None)
-                .await
-                .0,
-            "unsafe/unselected location {location}"
-        );
-    }
-    // The blob is selected at the package root, not beside this nested graph.
-    let files = vec![
-        (
-            "onnx/model.onnx".into(),
-            external("weights.data", None, None),
-        ),
-        ("weights.data".into(), 1.0_f32.to_le_bytes().to_vec()),
-    ];
-    assert!(!import(files, "onnx/model.onnx", Fault::None).await.0);
-}
-
-#[tokio::test]
-async fn external_metadata_duplicates_checksums_basepaths_and_dual_storage_refuse() {
-    for extra in [
-        entry("location", "weights.data"),
-        entry("basepath", "/tmp"),
-        entry("checksum", "unverified"),
-        field(9, &1.0_f32.to_le_bytes()),
-        number(14, 1),
-        field(14, &[1]),
-    ] {
-        let tensor = [weight("weight", Some("weights.data"), None, None), extra].concat();
-        let model = model(&graph(
-            vec![tensor],
-            vec![node("Add", &["input", "weight"], "output")],
-        ));
-        assert!(
-            !import(
-                vec![
-                    ("model.onnx".into(), model),
-                    ("weights.data".into(), vec![0; 4])
-                ],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-}
-
-#[tokio::test]
-async fn custom_functions_domains_attributes_code_and_unreferenced_companions_refuse() {
-    for extra in [
-        field(25, &[]),
-        field(20, &[]),
-        field(14, &[]),
-        field(8, &[text(1, "custom"), number(2, 1)].concat()),
-    ] {
-        assert!(
-            !import(
-                vec![("model.onnx".into(), [embedded(), extra].concat())],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-    for extra in [
-        text(7, "custom"),
-        field(5, &text(1, "custom_attribute")),
-        text(8, "custom_overload"),
-    ] {
-        let model = model(&graph(
-            vec![],
-            vec![[node("Identity", &["input"], "output"), extra].concat()],
-        ));
-        assert!(
-            !import(
-                vec![("model.onnx".into(), model)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-    for (path, bytes) in [
-        ("custom.py", b"print('no')".to_vec()),
-        (
-            "config.json",
-            br#"{"auto_map":{"Model":"custom.Model"}}"#.to_vec(),
-        ),
-        ("extra.data", vec![0; 4]),
-    ] {
-        assert!(
-            !import(
-                vec![("model.onnx".into(), embedded()), (path.into(), bytes)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-}
-
-#[tokio::test]
-async fn malformed_unknown_and_nonclosed_graphs_refuse_after_arbitrary_byte_acquisition() {
-    let mut truncated = embedded();
-    truncated.pop();
-    let mut duplicate = embedded();
-    duplicate.extend(number(1, 8));
-    let cases = vec![
-        b"not onnx".to_vec(),
-        truncated,
-        duplicate,
-        model(&graph(vec![], vec![node("Unknown", &["input"], "output")])),
-        model(&graph(
-            vec![],
-            vec![node("Identity", &["absent"], "output")],
-        )),
-        model(&graph(vec![], vec![node("Add", &["input"], "output")])),
-        model(&graph(vec![], vec![node("Identity", &["input"], "input")])),
-        model(&graph(vec![], vec![node("Identity", &["input"], "other")])),
-        model(&graph(vec![], vec![])),
-    ];
-    for (index, bytes) in cases.into_iter().enumerate() {
-        assert!(
-            !import(
-                vec![("model.onnx".into(), bytes)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0,
-            "graph case {index}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn tensor_dtype_shape_size_and_graph_type_disagreements_refuse() {
-    let valid_tensor = weight("weight", None, None, None);
-    for tensor in [
-        [number(1, 0), number(2, 1), text(8, "weight"), field(9, &[])].concat(),
-        [
-            number(1, u64::MAX),
-            number(2, 1),
-            text(8, "weight"),
-            field(9, &[]),
-        ]
-        .concat(),
-        [
-            field(1, &[1; 17]),
-            number(2, 1),
-            text(8, "weight"),
-            field(9, &[0; 4]),
-        ]
-        .concat(),
-        [
-            number(1, 1),
-            number(2, 2),
-            text(8, "weight"),
-            field(9, &[0; 4]),
-        ]
-        .concat(),
-        [
-            number(1, 1),
-            number(2, 1),
-            text(8, "weight"),
-            field(9, &[0; 3]),
-        ]
-        .concat(),
-        [
-            number(1, 2),
-            number(2, 1),
-            text(8, "weight"),
-            field(9, &[0; 8]),
-        ]
-        .concat(),
-        [valid_tensor.clone(), field(1, &[255; 10])].concat(),
-    ] {
-        let bytes = model(&graph(
-            vec![tensor],
-            vec![node("Add", &["input", "weight"], "output")],
-        ));
-        assert!(
-            !import(
-                vec![("model.onnx".into(), bytes)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-    let wrong_output = [
-        field(1, &node("Identity", &["input"], "output")),
-        text(2, "bad-shape"),
-        field(11, &value("input", &[1])),
-        field(12, &value("output", &[2])),
-    ]
-    .concat();
-    assert!(
-        !import(
-            vec![("model.onnx".into(), model(&wrong_output))],
-            "model.onnx",
-            Fault::None
-        )
-        .await
-        .0
-    );
-}
-
-#[tokio::test]
-async fn model_ir_opset_and_size_limits_are_explicit() {
-    let graph = graph(vec![], vec![node("Identity", &["input"], "output")]);
-    for bytes in [
-        [number(1, 11), field(7, &graph), field(8, &number(2, 13))].concat(),
-        [number(1, 8), field(7, &graph), field(8, &number(2, 14))].concat(),
-        [
-            number(1, 8),
-            field(7, &graph),
-            field(8, &[text(1, "custom"), number(2, 13)].concat()),
-        ]
-        .concat(),
-        vec![0; 16 * 1024 * 1024 + 1],
-    ] {
-        assert!(
-            !import(
-                vec![("model.onnx".into(), bytes)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-}
-
-#[tokio::test]
-async fn dynamic_types_and_duplicate_graph_type_and_opset_fields_refuse() {
-    let body = graph(vec![], vec![node("Identity", &["input"], "output")]);
-    for bytes in [
-        [model(&body), field(7, &body)].concat(),
-        [model(&body), field(8, &number(2, 13))].concat(),
-    ] {
-        assert!(
-            !import(
-                vec![("model.onnx".into(), bytes)],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-    let static_type = field(
-        1,
-        &[number(1, 1), field(2, &field(1, &number(1, 1)))].concat(),
-    );
-    let dynamic_type = field(
-        1,
-        &[number(1, 1), field(2, &field(1, &text(2, "dynamic")))].concat(),
-    );
-    for kind in [
-        [static_type.clone(), static_type.clone()].concat(),
-        dynamic_type,
-    ] {
-        let input = [text(1, "input"), field(2, &kind)].concat();
-        let body = [
-            field(1, &node("Identity", &["input"], "output")),
-            text(2, "invalid-type"),
-            field(11, &input),
-            field(12, &value("output", &[1])),
-        ]
-        .concat();
-        assert!(
-            !import(
-                vec![("model.onnx".into(), model(&body))],
-                "model.onnx",
-                Fault::None
-            )
-            .await
-            .0
-        );
-    }
-    let rank_one_matmul = model(&graph(
-        vec![],
-        vec![node("MatMul", &["input", "input"], "output")],
-    ));
-    assert!(
-        !import(
-            vec![("model.onnx".into(), rank_one_matmul)],
             "model.onnx",
             Fault::None
         )
@@ -1017,4 +665,25 @@ fn emit_successful_corpus_for_official_nonexecuting_checker() {
         .concat(),
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn graphs_are_not_parsed_for_admission() {
+    // Malformed, truncated or custom-operator graphs import as files, as a
+    // download of the same files would; nothing in them is executed.
+    for graph in [
+        b"\x08\x09\x12\x04onnx\x3a\x00".to_vec(),
+        model(&graph(vec![], vec![node("CustomOp", &["input"], "output")])),
+        embedded()[..embedded().len() / 2].to_vec(),
+    ] {
+        assert!(
+            import(
+                vec![("model.onnx".into(), graph)],
+                "model.onnx",
+                Fault::None
+            )
+            .await
+            .0
+        );
+    }
 }

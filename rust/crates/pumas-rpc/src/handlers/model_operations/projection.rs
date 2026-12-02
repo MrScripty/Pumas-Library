@@ -481,9 +481,9 @@ fn options_kind(options: &OperationOptions) -> &'static str {
         OperationOptions::Audio { .. } => "audio",
         OperationOptions::Decision { .. } => "decision",
         OperationOptions::Rerank { .. } => "rerank",
-        OperationOptions::Speech { .. } => "speech",
         OperationOptions::VideoGeneration { .. } => "video_generation",
         OperationOptions::MeshGeneration { .. } => "mesh_generation",
+        OperationOptions::Speech { .. } => "speech",
     }
 }
 pub fn valid_model(value: &str) -> bool {

@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   first S3 import refused, such as VITS text-to-speech and Stable Diffusion
   with a classic CLIP tokenizer, now import. A package without a card records
   the card as absent.
+- S3 imports take the same optional `model_type` and `pipeline_tag` hints as a
+  Hugging Face download (`start_s3_prefix_import`, `start_s3_source_import`).
+  A GGUF embedding model with no card, for example, lands as an embedding
+  model when asked for `embedding`/`feature-extraction`; a task the package's
+  own card declares still wins, and the record keeps the requested values.
 - Saved S3 sources (RPC `create_s3_source`, `list_s3_sources`,
   `update_s3_source`, `delete_s3_source`, `start_s3_source_import`). Access
   keys are stored only in the OS keychain (Keychain, Credential Manager or a
@@ -119,6 +124,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
   is now refused with `capability_unavailable` and the reason, instead of
   `unsupported_modality`.
+- The 0.8.0 explicit S3 imports (`import_s3_model`,
+  `import_s3_conditional_model`, `import_s3_conditional_bundle`) and the
+  `import_acquired_*` library calls now classify and record a package through
+  the download pipeline, like a Hugging Face download or an S3 prefix import.
+  The fixed allowlist of model types, layouts and member formats is gone:
+  packages it refused (no `tokenizer.json`, an unlisted Transformers model
+  type, package code, an ONNX graph it could not parse, a GGUF with a
+  projector) now import, and their records carry the task, license, card and
+  code the files declare. Signatures, receipts and reconciliation are
+  unchanged. An incomplete shard set, a primary that is not a weight file or
+  whose header cannot be read, and a pickle without acknowledgment are still
+  refused, each with its reason. A diffusers bundle without a task tag
+  records `text-to-image`, as a Hugging Face download does.
 - New calm desktop GUI. The window has a title bar with search and the
   Pumas API address, a rail of places and engines (the ring shows whether
   an engine is installed, stopped or running, and its memory share), one

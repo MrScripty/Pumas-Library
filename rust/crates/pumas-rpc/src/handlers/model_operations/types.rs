@@ -26,13 +26,13 @@ pub enum Capability {
     /// Relevance of each document to a query, scored by a reranker
     /// (llama.cpp `/v1/rerank`).
     Rerank,
-    /// Spoken audio for a text, from a model that declares speech output
-    /// (llama.cpp `/tts`, or a Torch text-to-waveform model).
-    SpeechGeneration,
     /// A video clip generated from a prompt, returned as an artifact.
     VideoGeneration,
     /// A 3D mesh (glTF binary) generated from an image, returned as an artifact.
     MeshGeneration,
+    /// Spoken audio for a text, from a model that declares speech output
+    /// (llama.cpp `/tts`, or a Torch text-to-waveform model).
+    SpeechGeneration,
 }
 impl Capability {
     pub fn path(self) -> Option<&'static str> {
@@ -45,9 +45,9 @@ impl Capability {
             Self::ImageGeneration => "/v1/images/generations",
             Self::AudioTranscription
             | Self::AudioClassification
-            | Self::SpeechGeneration
             | Self::VideoGeneration
-            | Self::MeshGeneration => return None,
+            | Self::MeshGeneration
+            | Self::SpeechGeneration => return None,
         })
     }
     pub fn text_generation(self) -> bool {
@@ -316,14 +316,14 @@ pub enum OutputFormat {
     Labels,
     Decisions,
     RelevanceScores,
-    /// The audio primitive with 16-bit signed little-endian samples.
-    PcmS16le,
-    /// The audio primitive with 32-bit float little-endian samples.
-    PcmF32le,
     /// A generated video, returned as an artifact reference.
     VideoArtifact,
     /// A generated glTF binary mesh, returned as an artifact reference.
     MeshArtifact,
+    /// The audio primitive with 16-bit signed little-endian samples.
+    PcmS16le,
+    /// The audio primitive with 32-bit float little-endian samples.
+    PcmF32le,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -362,12 +362,6 @@ pub enum OperationOptions {
         #[serde(default)]
         top_n: Option<usize>,
     },
-    /// Speech generation. `voice` is one of the voices the capability
-    /// descriptor lists; the runtime's default voice when omitted.
-    Speech {
-        #[serde(default)]
-        voice: Option<String>,
-    },
     VideoGeneration {
         width: u32,
         height: u32,
@@ -405,6 +399,12 @@ pub enum OperationOptions {
         /// Encoding of the textures inside the GLB.
         #[serde(default)]
         texture_format: Option<MeshTextureFormat>,
+    },
+    /// Speech generation. `voice` is one of the voices the capability
+    /// descriptor lists; the runtime's default voice when omitted.
+    Speech {
+        #[serde(default)]
+        voice: Option<String>,
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -531,16 +531,6 @@ pub enum OperationResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
     },
-    /// The audio primitive: raw little-endian PCM in the requested encoding,
-    /// at the model's own sample rate.
-    Audio {
-        encoding: AudioEncoding,
-        sample_rate_hz: u32,
-        channels: u16,
-        /// Frames per channel.
-        sample_count: u64,
-        data_base64: String,
-    },
     /// A generated clip, stored as an artifact.
     Video {
         artifact: ArtifactRef,
@@ -557,6 +547,16 @@ pub enum OperationResult {
         vertices: u64,
         faces: u64,
         seed: u32,
+    },
+    /// The audio primitive: raw little-endian PCM in the requested encoding,
+    /// at the model's own sample rate.
+    Audio {
+        encoding: AudioEncoding,
+        sample_rate_hz: u32,
+        channels: u16,
+        /// Frames per channel.
+        sample_count: u64,
+        data_base64: String,
     },
 }
 /// A generated file in the Pumas artifact store, fetched with
@@ -883,10 +883,10 @@ pub enum SemanticTask {
     MultimodalEmbedding,
     Decision,
     Rerank,
-    TextToSpeech,
     TextToVideo,
     #[serde(rename = "image_to_3d")]
     ImageTo3d,
+    TextToSpeech,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1121,9 +1121,9 @@ mod image_to_text_schema_tests {
                 json!("multimodal_embedding"),
                 json!("decision"),
                 json!("rerank"),
-                json!("speech_generation"),
                 json!("video_generation"),
                 json!("mesh_generation"),
+                json!("speech_generation"),
             ],
             "new capabilities are appended; consumers ignore ones they do not use"
         );

@@ -102,11 +102,11 @@ fn torch_process_is_stable(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TorchWork {
     Image,
+    Video,
     /// Speech recognition (`audio_transcription`).
     Transcription,
     /// Speech synthesis (`speech_generation`).
     Speech,
-    Video,
     TextEmbedding,
     TextRerank,
 }
@@ -116,9 +116,9 @@ impl TorchWork {
         use pumas_app_manager::torch_client as torch;
         match self {
             Self::Image => torch::TORCH_IMAGE_GENERATION_CAPABILITY,
+            Self::Video => torch::TORCH_VIDEO_GENERATION_CAPABILITY,
             Self::Transcription => torch::TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
             Self::Speech => torch::TORCH_SPEECH_GENERATION_CAPABILITY,
-            Self::Video => torch::TORCH_VIDEO_GENERATION_CAPABILITY,
             Self::TextEmbedding => torch::TORCH_TEXT_EMBEDDING_CAPABILITY,
             Self::TextRerank => torch::TORCH_RERANK_CAPABILITY,
         }
@@ -131,9 +131,9 @@ impl TorchWork {
                 slot_type,
                 Some("nunchaku-z-image-turbo" | "flux2-klein-9b-kv-fp8")
             ),
+            Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
             Self::Transcription => slot_type == Some(torch::TORCH_SPEECH_RECOGNITION_MODEL_TYPE),
             Self::Speech => slot_type == Some(torch::TORCH_SPEECH_SYNTHESIS_MODEL_TYPE),
-            Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
             Self::TextEmbedding => slot_type == Some(torch::TORCH_TEXT_EMBEDDING_MODEL_TYPE),
             Self::TextRerank => slot_type == Some(torch::TORCH_TEXT_RERANK_MODEL_TYPE),
         }
@@ -143,9 +143,9 @@ impl TorchWork {
     fn label(self) -> &'static str {
         match self {
             Self::Image => "image_generation",
+            Self::Video => "video_generation",
             Self::Transcription => "audio_transcription",
             Self::Speech => "speech_generation",
-            Self::Video => "video_generation",
             Self::TextEmbedding => "text_embedding",
             Self::TextRerank => "rerank",
         }

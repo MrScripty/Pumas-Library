@@ -54,7 +54,7 @@ These rules apply to every route in this contract.
 | `model` | yes | Served model alias. |
 | `profile` | no | Exact serving profile; needed only when the alias is served by more than one profile. |
 | `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, `prompt`, or the reserved `audio`. |
-| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `pcm_s16le`, `pcm_f32le` (speech), `video_artifact`, `mesh_artifact`, or the reserved `labels`. |
+| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `video_artifact`, `mesh_artifact`, `pcm_s16le`, `pcm_f32le` (speech), or the reserved `labels`. |
 | `capability` | no | Selects one capability explicitly. |
 | `semantic_task` | no | Narrows resolution to one semantic task. |
 | `options` | no | Tagged options; defaults apply per capability. `image_generation` requires width and height. |
@@ -174,9 +174,8 @@ be given a head by the `gguf_to_ranking_gguf` conversion
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
 documents as the model's reference scorer does. llama.cpp computes that in
 float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
-keeping document order; ADR 0006 records why this is accepted.
-`audio_transcription` and `speech_generation` are described in
-[Speech](#speech).
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` and
+`speech_generation` are described in [Speech](#speech).
 `audio_classification` is reserved and unavailable. `video_generation` and
 `mesh_generation` are described under [Modalities](#modalities). Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.

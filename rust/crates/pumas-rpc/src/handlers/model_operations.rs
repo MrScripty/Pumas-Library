@@ -768,9 +768,9 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
         Capability::AudioClassification => (&[Audio], &[Json]),
         Capability::Decision => (&[Text, Image, Audio], &[Json]),
         Capability::Rerank => (&[Text], &[Json]),
-        Capability::SpeechGeneration => (&[Text], &[Audio]),
         Capability::VideoGeneration => (&[Text, Image], &[Video]),
         Capability::MeshGeneration => (&[Image, Text], &[Mesh]),
+        Capability::SpeechGeneration => (&[Text], &[Audio]),
     }
 }
 
@@ -936,9 +936,9 @@ async fn describe(
         Capability::MultimodalEmbedding,
         Capability::Decision,
         Capability::Rerank,
-        Capability::SpeechGeneration,
         Capability::VideoGeneration,
         Capability::MeshGeneration,
+        Capability::SpeechGeneration,
     ]
     .into_iter()
     .map(|capability| {

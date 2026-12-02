@@ -5,10 +5,7 @@ use pumas_library::acquisition::{
     Sha256Evidence,
 };
 use std::time::Duration;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-};
+use tokio::{io::AsyncWriteExt, net::TcpListener};
 
 const VERSION: &str = "v+1/=";
 const KEY: &str = "models/a b%?.bin";
@@ -270,12 +267,11 @@ async fn dropping_range_future_closes_unfinished_body_without_detached_writer() 
         let second = request(&mut socket).await;
         socket.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 2-4/8\r\nLast-Modified: Wed, 01 Jan 2025 00:00:00 GMT\r\nx-amz-version-id: {VERSION}\r\nETag: \"selected\"\r\n\r\n").as_bytes()).await.unwrap();
         started_tx.send(()).unwrap();
-        let mut byte = [0];
-        assert_eq!(
-            socket.read(&mut byte).await.unwrap(),
-            0,
-            "cancelled response must close its unfinished connection"
-        );
+        crate::support::assert_peer_closed(
+            &mut socket,
+            "cancelled response must close its unfinished connection",
+        )
+        .await;
         vec![first, second]
     });
     let fixture = Fixture {

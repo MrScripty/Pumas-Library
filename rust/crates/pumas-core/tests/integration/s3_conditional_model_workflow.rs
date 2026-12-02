@@ -89,8 +89,8 @@ async fn run_etag(
             requests.push(request);
             if stall == 1 && head {
                 started.take().unwrap().send(()).unwrap();
-                let mut byte = [0];
-                assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+                crate::support::assert_peer_closed(&mut socket, "stalled response must close")
+                    .await;
                 break;
             }
             let headers = format!(
@@ -102,8 +102,8 @@ async fn run_etag(
             if !head {
                 if stall == 2 {
                     started.take().unwrap().send(()).unwrap();
-                    let mut byte = [0];
-                    assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+                    crate::support::assert_peer_closed(&mut socket, "stalled response must close")
+                        .await;
                     break;
                 }
                 socket.write_all(&served).await.unwrap();

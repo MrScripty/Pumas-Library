@@ -785,10 +785,7 @@ async fn global_trace_prefix_child() {
 
 #[tokio::test]
 async fn dropping_or_timing_out_stalled_listing_drains_the_connection() {
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
     for cancel in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -802,15 +799,11 @@ async fn dropping_or_timing_out_stalled_listing_drains_the_connection() {
                 .await
                 .unwrap();
             started.send(()).unwrap();
-            let mut byte = [0];
-            // The client must close the connection. Linux reports the close as
-            // end of stream; macOS reports ECONNRESET because the client
-            // discards the unread response body. Both prove the drain.
-            match socket.read(&mut byte).await {
-                Ok(0) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-                other => panic!("listing custody must drain on cancellation/deadline: {other:?}"),
-            }
+            assert_peer_closed(
+                &mut socket,
+                "listing custody must drain on cancellation/deadline",
+            )
+            .await;
         });
         let mut config = auth_tests::config(endpoint, S3Addressing::Path);
         config.operation_timeout = if cancel {
@@ -872,10 +865,7 @@ async fn dropping_or_timing_out_stalled_listing_drains_the_connection() {
 
 #[tokio::test]
 async fn wire_byte_overflow_is_refused_before_body_eof() {
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let source = tokio::spawn(async move {
@@ -886,12 +876,11 @@ async fn wire_byte_overflow_is_refused_before_body_eof() {
             .await
             .unwrap();
         socket.write_all(&[b'x'; 256]).await.unwrap();
-        let mut byte = [0];
-        assert_eq!(
-            socket.read(&mut byte).await.unwrap(),
-            0,
-            "byte overflow must close the unfinished listing"
-        );
+        assert_peer_closed(
+            &mut socket,
+            "byte overflow must close the unfinished listing",
+        )
+        .await;
     });
     let result = tokio::time::timeout(
         Duration::from_secs(2),
@@ -914,10 +903,7 @@ async fn wire_byte_overflow_is_refused_before_body_eof() {
 
 #[tokio::test]
 async fn one_caller_budget_covers_listing_and_subsequent_head_pin() {
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpListener,
-    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let source = tokio::spawn(async move {
@@ -934,8 +920,7 @@ async fn one_caller_budget_covers_listing_and_subsequent_head_pin() {
         // Relative to this HEAD, 150ms is within the per-request 200ms budget,
         // but it exceeds the remaining total enumeration budget.
         let start = std::time::Instant::now();
-        let mut byte = [0];
-        assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+        assert_peer_closed(&mut socket, "the enumeration budget must close the listing").await;
         assert!(start.elapsed() < Duration::from_millis(180));
     });
     let mut config = auth_tests::config(endpoint, S3Addressing::Path);
@@ -951,4 +936,16 @@ async fn one_caller_budget_covers_listing_and_subsequent_head_pin() {
         .await
         .unwrap()
         .unwrap();
+}
+
+/// Wait until the client closes a loopback fixture connection. Linux reports
+/// the close as end of stream; macOS reports ECONNRESET when the client
+/// discards response bytes it never read. Both prove the close.
+async fn assert_peer_closed(socket: &mut tokio::net::TcpStream, context: &str) {
+    let mut byte = [0];
+    match tokio::io::AsyncReadExt::read(socket, &mut byte).await {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("{context}: expected the client to close, got {other:?}"),
+    }
 }

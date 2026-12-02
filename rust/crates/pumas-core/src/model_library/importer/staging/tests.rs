@@ -155,6 +155,31 @@ async fn copied_import_success_keeps_final_identity_source_permissions_and_index
 }
 
 #[tokio::test]
+async fn copied_import_records_the_code_its_config_auto_map_names() {
+    let fixture = Fixture::new().await;
+    let source = Path::new(&fixture.spec.path);
+    std::fs::write(
+        source.join("config.json"),
+        br#"{"auto_map":{"AutoModel":"modeling_acme.AcmeModel"}}"#,
+    )
+    .unwrap();
+    std::fs::write(source.join("modeling_acme.py"), b"class AcmeModel: pass\n").unwrap();
+    let result = fixture.importer.import(&fixture.spec).await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    let target = fixture
+        .library
+        .library_root()
+        .join(result.model_id.unwrap());
+    let metadata = fixture.library.load_metadata(&target).unwrap().unwrap();
+    assert_eq!(metadata.requires_custom_code, Some(true));
+    assert_eq!(
+        metadata.custom_code_sources.as_deref(),
+        Some(&["modeling_acme.py".to_string()][..])
+    );
+    fixture.tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
 async fn copied_import_collision_refusals_do_not_poison_shutdown() {
     for progress in [false, true] {
         let fixture = Fixture::new().await;

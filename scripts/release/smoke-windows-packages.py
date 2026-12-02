@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+import release_attribution
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -83,10 +85,7 @@ def verify(directory, variant="full"):
                 ("pumas-rpc.exe", ROOT / "electron/resources/bin/pumas-rpc.exe"),
                 ("app.asar", directory / "win-unpacked/resources/app.asar"),
                 ("LICENSE.txt", ROOT / "LICENSE"),
-                (
-                    "THIRD-PARTY-NOTICES.txt",
-                    ROOT / f"docs/release-attribution/{version}/THIRD-PARTY-NOTICES.txt",
-                ),
+                ("THIRD-PARTY-NOTICES.txt", release_attribution.notices(ROOT)),
                 ("frontend/index.html", ROOT / "frontend/dist/index.html"),
             ]:
                 if digest(resources / bundled) != digest(source):

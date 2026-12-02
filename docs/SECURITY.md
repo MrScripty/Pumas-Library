@@ -233,8 +233,10 @@ so their rows were dropped.
 Dependabot (`.github/dependabot.yml`) proposes one grouped minor/patch update
 per ecosystem each week (Cargo, npm, pip) and monthly action pins. Each major
 version arrives as its own PR and is adopted deliberately, with its own
-verification. A lockfile update also needs regenerated release attribution
-(`scripts/release/generate-notices.py`).
+verification. Release attribution is generated from the lockfiles at build
+time, so a lockfile update needs no committed notices; the `release-attribution`
+CI job fails if an update brings a dependency without license text or with a
+license outside `rust/deny.toml`.
 
 An older major version is acceptable while it still receives fixes and the
 scan reports nothing against it. A gating finding with no fix on the current

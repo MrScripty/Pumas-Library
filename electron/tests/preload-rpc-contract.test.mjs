@@ -140,6 +140,8 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     provider: 'onnx_runtime', app_id: 'onnx-runtime', version_managed: true,
     provider_modes: ['onnx_serve'], device_modes: ['auto', 'cpu', 'gpu'],
     supports_managed_profiles: true, supports_external_profiles: false,
+    artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
+    request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
   };
   const valid = { success: true, providers: [onnx] };
   harness.respondWith(valid);
@@ -148,6 +150,8 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
   for (const invalid of [
     { ...valid, providers: [{ ...onnx, app_id: undefined }] },
     { ...valid, providers: [{ ...onnx, device_modes: ['quantum'] }] },
+    { ...valid, providers: [{ ...onnx, artifact_formats: ['pickle'] }] },
+    { ...valid, providers: [{ ...onnx, request_controls: [{ provider_mode: 'onnx_serve', controls: ['warp'] }] }] },
     { ...valid, success: false },
   ]) {
     harness.respondWith(invalid);
@@ -155,6 +159,30 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
       name: 'DesktopContractError', status: 'invalid',
     });
   }
+});
+
+test('model run options send the model id and reject malformed verdicts', async () => {
+  const harness = loadCompiledPreload();
+  const valid = {
+    success: true,
+    options: {
+      model_id: 'llm/qwen', trained_context_tokens: 32768,
+      estimate: { bytes: 1024, basis: 'package_size_without_context' },
+      memory: { ram_free_bytes: 4096, ram_total_bytes: 8192, vram_free_bytes: null, vram_total_bytes: null },
+      providers: [{
+        provider: 'llama_cpp', runnable: true, refusal: null,
+        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1024, fit: 'fits' }],
+      }],
+    },
+  };
+  harness.respondWith(valid);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
+  assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  harness.respondWith({ ...valid, options: { ...valid.options, providers: [{ ...valid.options.providers[0], runnable: 'yes' }] } });
+  await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
 });
 
 test('Torch preview decodes ready and all typed rejection outcomes without reading message wording', async () => {

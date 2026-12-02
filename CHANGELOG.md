@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `get_runtime_providers` reports each engine's artifact formats, serving
+  tasks, which modes start on the first request, and which serve-request
+  fields each mode accepts per load. New `get_model_run_options` answers,
+  for one library model, which engines can run it (with the refusal reason
+  for the rest) and how much GPU and system memory each placement would add
+  against the memory free now. The estimate covers the weights only and
+  says so.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
@@ -20,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+
+### Changed
+
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
 
 ## [0.8.2] - 2026-12-01
 

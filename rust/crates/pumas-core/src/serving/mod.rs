@@ -11,8 +11,13 @@ mod observation;
 mod operation;
 use observation::refresh_endpoint;
 mod placement;
+mod run_options;
 pub use operation::ServingLoadOperation;
 use operation::ServingState;
+pub use run_options::{
+    plan_model_run_options, FreeMemoryObservation, MemoryEstimateBasis, ModelMemoryEstimate,
+    ModelRunOptions, PlacementEstimate, PlacementFit, ProviderRunOption, RunOptionFacts,
+};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
@@ -28,7 +33,7 @@ use crate::models::{
     ServingStatusEventKind, ServingStatusResponse, ServingStatusSnapshot, ServingStatusUpdateFeed,
     ServingStatusUpdateFeedResponse,
 };
-use crate::providers::{ExecutableArtifactFormat, ProviderRegistry, ServingTask};
+use crate::providers::{ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingTask};
 
 const SERVING_STATUS_UPDATE_CHANNEL_CAPACITY: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
@@ -359,6 +364,11 @@ impl ServingService {
         validate_model_serving_request(request, context, &self.provider_registry)
     }
 
+    /// The provider registry this service validates against.
+    pub fn provider_registry(&self) -> &ProviderRegistry {
+        &self.provider_registry
+    }
+
     fn publish_event(&self, event: ServingStatusEvent) {
         self.publish_feed(ServingStatusUpdateFeed {
             cursor: event.cursor.clone(),
@@ -544,50 +554,72 @@ fn validate_provider_artifact_compatibility(
     context: &ServingValidationContext,
     provider_registry: &ProviderRegistry,
 ) -> Vec<ModelServeError> {
-    let Some(format) = context.primary_artifact_format else {
-        return vec![ModelServeError::non_critical(
-            ModelServeErrorCode::ModelNotExecutable,
-            "model has no executable primary artifact",
+    // A missing artifact is reported before the registry lookup.
+    let refusal = if context.primary_artifact_format.is_none() {
+        Some(MISSING_ARTIFACT)
+    } else if let Some(behavior) = provider_registry.get(request.config.provider) {
+        provider_artifact_refusal(
+            context.primary_artifact_format,
+            context.reranker_without_ranking_head,
+            behavior,
         )
-        .for_model(model_id)
-        .for_profile(request.config.profile_id.clone())
-        .for_provider(request.config.provider)];
+    } else {
+        Some(ArtifactRefusal {
+            code: ModelServeErrorCode::UnsupportedProvider,
+            message: "selected provider is not registered",
+        })
     };
-    let Some(behavior) = provider_registry.get(request.config.provider) else {
-        return vec![ModelServeError::non_critical(
-            ModelServeErrorCode::UnsupportedProvider,
-            "selected provider is not registered",
-        )
-        .for_model(model_id)
-        .for_profile(request.config.profile_id.clone())
-        .for_provider(request.config.provider)];
+    refusal
+        .map(|refusal| {
+            ModelServeError::non_critical(refusal.code, refusal.message)
+                .for_model(model_id)
+                .for_profile(request.config.profile_id.clone())
+                .for_provider(request.config.provider)
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Why a provider cannot execute a model's primary artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArtifactRefusal {
+    pub code: ModelServeErrorCode,
+    pub message: &'static str,
+}
+
+const MISSING_ARTIFACT: ArtifactRefusal = ArtifactRefusal {
+    code: ModelServeErrorCode::ModelNotExecutable,
+    message: "model has no executable primary artifact",
+};
+
+/// The artifact half of serving validation: whether `behavior` can execute a
+/// model whose primary artifact has `format`. Request validation and run-option
+/// discovery share it, so the run panel offers exactly what serving accepts.
+pub(crate) fn provider_artifact_refusal(
+    format: Option<ExecutableArtifactFormat>,
+    reranker_without_ranking_head: bool,
+    behavior: &ProviderBehavior,
+) -> Option<ArtifactRefusal> {
+    let Some(format) = format else {
+        return Some(MISSING_ARTIFACT);
     };
-    if behavior.supports_artifact_format(format) {
-        if context.reranker_without_ranking_head
-            && behavior.supports_serving_task(ServingTask::Reranking)
-        {
-            return vec![ModelServeError::non_critical(
-                ModelServeErrorCode::InvalidFormat,
-                "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp would \
-                 return meaningless relevance scores; derive one with the gguf_to_ranking_gguf \
-                 conversion, use a GGUF converted for reranking, such as \
+    if !behavior.supports_artifact_format(format) {
+        return Some(ArtifactRefusal {
+            code: ModelServeErrorCode::InvalidFormat,
+            message: "selected provider does not support this model artifact format",
+        });
+    }
+    if reranker_without_ranking_head && behavior.supports_serving_task(ServingTask::Reranking) {
+        return Some(ArtifactRefusal {
+            code: ModelServeErrorCode::InvalidFormat,
+            message: "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp \
+                 would return meaningless relevance scores; derive one with the \
+                 gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as \
                  ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it \
                  is a generative model",
-            )
-            .for_model(model_id)
-            .for_profile(request.config.profile_id.clone())
-            .for_provider(request.config.provider)];
-        }
-        return Vec::new();
+        });
     }
-
-    vec![ModelServeError::non_critical(
-        ModelServeErrorCode::InvalidFormat,
-        "selected provider does not support this model artifact format",
-    )
-    .for_model(model_id)
-    .for_profile(request.config.profile_id.clone())
-    .for_provider(request.config.provider)]
+    None
 }
 
 fn profile_accepts_serving_operation(
@@ -690,6 +722,59 @@ mod tests {
                 tensor_split: None,
             }),
             served_models: Vec::new(),
+        }
+    }
+
+    /// The request controls each provider advertises are exactly the fields
+    /// placement validation accepts per load.
+    #[test]
+    fn advertised_request_controls_match_placement_validation() {
+        use crate::providers::ServingRequestControl as Control;
+        const ALL: [Control; 5] = [
+            Control::DeviceMode,
+            Control::DeviceId,
+            Control::GpuLayers,
+            Control::TensorSplit,
+            Control::ContextSize,
+        ];
+        let registry = ProviderRegistry::builtin();
+        for behavior in registry.providers() {
+            for mode in &behavior.provider_modes {
+                let advertised = behavior.serving_placement_policy.request_controls(*mode);
+                for control in ALL {
+                    let mut request = request();
+                    request.config.provider = behavior.provider;
+                    let mut context = valid_context();
+                    let profile = context.profile.as_mut().unwrap();
+                    profile.provider = behavior.provider;
+                    profile.provider_mode = *mode;
+                    profile.device_mode = RuntimeDeviceMode::Gpu;
+                    match control {
+                        Control::DeviceMode => request.config.device_mode = RuntimeDeviceMode::Cpu,
+                        Control::DeviceId => request.config.device_id = Some("cuda:1".into()),
+                        Control::GpuLayers => request.config.gpu_layers = Some(12),
+                        Control::TensorSplit => request.config.tensor_split = Some(vec![1.0, 1.0]),
+                        Control::ContextSize => request.config.context_size = Some(8192),
+                    }
+                    let refused = validate_provider_placement(
+                        "models/example",
+                        &request,
+                        context.profile.as_ref().unwrap(),
+                        &context,
+                        behavior,
+                    )
+                    .iter()
+                    .any(|error| error.code == ModelServeErrorCode::UnsupportedPlacement);
+                    assert_eq!(
+                        refused,
+                        !advertised.contains(&control),
+                        "{:?} {:?} {:?}",
+                        behavior.provider,
+                        mode,
+                        control
+                    );
+                }
+            }
         }
     }
 

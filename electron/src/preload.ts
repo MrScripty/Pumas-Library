@@ -95,6 +95,7 @@ import {
   decodeRuntimeStopOutcome,
   decodeRuntimeProfilesSnapshotResponse,
   decodeRuntimeProvidersOutcome,
+  decodeModelRunOptionsOutcome,
   decodeServingStatusResponse,
   decodeHfModelSearchOutcome,
   decodeSetDefaultVersionOutcome,
@@ -487,6 +488,9 @@ const electronAPI = {
   ),
   get_runtime_providers: () =>
     validatedApiCall('get_runtime_providers', decodeRuntimeProvidersOutcome),
+  get_model_run_options: (modelId: string) =>
+    validatedApiCall('get_model_run_options', decodeModelRunOptionsOutcome,
+      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'get_model_run_options request')),
   get_runtime_profiles_snapshot: () =>
     validatedApiCall('get_runtime_profiles_snapshot', decodeRuntimeProfilesSnapshotResponse),
   list_runtime_profile_updates_since: (cursor?: string | null, limit?: number) =>

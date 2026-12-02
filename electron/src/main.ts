@@ -13,6 +13,7 @@ import {
   Menu,
   shell,
   nativeTheme,
+  protocol,
   type Event as ElectronEvent,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -42,6 +43,14 @@ import { PythonBridge } from './python-bridge';
 import { LibraryUpgradeCoordinator, runLibraryMetadataUpgrade } from './library-upgrade';
 import { StaleInstanceReleaseCoordinator, runStaleInstanceRelease } from './stale-instance-release';
 import { isS3ImportMethod, receiveS3ImportRpc } from './s3-import-rpc';
+import { requestSecrets } from './s3-sources-contract';
+import {
+  ARTIFACT_SCHEME,
+  createArtifactHandler,
+  isArtifactId,
+  saveArtifact,
+  suggestedArtifactName,
+} from './generated-artifacts';
 import { decodeRuntimeRunningOutcome } from './desktop-contract';
 import {
   LauncherRootRecoveryRequiredError,
@@ -620,7 +629,7 @@ function registerIPCHandlers(): void {
         if (backendInitializationPromise) await backendInitializationPromise;
         if (!pythonBridge) throw new Error('Backend unavailable');
         return pythonBridge.call(request.method, request.params);
-      });
+      }, requestSecrets(request.params));
     }
 
     if (backendInitializationPromise) {
@@ -720,6 +729,17 @@ function registerIPCHandlers(): void {
       );
     }
     return result;
+  });
+
+  // Save a generated artifact where the user chooses.
+  ipcMain.handle('artifact:save', async (event, id: unknown, name: unknown) => {
+    requireApplicationSender('artifact:save', event);
+    if (!isArtifactId(id)) return { status: 'failed', reason: 'an artifact id is 32 lowercase hexadecimal characters' };
+    const targetWindow = mainWindow;
+    if (!targetWindow || targetWindow.isDestroyed()) return { status: 'failed', reason: 'the window is not available' };
+    const choice = await dialog.showSaveDialog(targetWindow, { defaultPath: suggestedArtifactName(id, name) });
+    if (choice.canceled || !choice.filePath) return { status: 'cancelled' };
+    return saveArtifact(pythonBridge?.getPort() || null, id, choice.filePath);
   });
 
   // Shell handlers
@@ -984,6 +1004,12 @@ async function cleanup(): Promise<void> {
 // Configure Linux display before app is ready
 configureLinuxDisplay();
 
+// Generated videos and meshes stream from the backend through this scheme;
+// it must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+]);
+
 // Every renderer, including any future window, gets the same boundary.
 app.on('web-contents-created', (_event, contents) => {
   guardWebContents(contents);
@@ -1011,6 +1037,7 @@ if (!hasSingleInstanceLock) {
 
     try {
       configureApplicationMenu();
+      protocol.handle(ARTIFACT_SCHEME, createArtifactHandler(() => pythonBridge?.getPort() || null));
       // Register IPC handlers
       registerIPCHandlers();
 

@@ -41,6 +41,8 @@ export const RPC_METHOD_REGISTRY = {
     'run_model_operation',
     'get_served_models',
     'get_model_capabilities',
+    'list_generated_artifacts',
+    'delete_generated_artifact',
     'get_available_versions',
     'get_installed_versions',
     'get_active_version',
@@ -88,6 +90,11 @@ export const RPC_METHOD_REGISTRY = {
   'get_s3_model_bundle_import',
     'get_s3_model_import',
     'cancel_s3_model_import',
+    'list_s3_sources',
+    'create_s3_source',
+    'update_s3_source',
+    'delete_s3_source',
+    'start_s3_source_import',
     'download_model_from_hf',
     'start_model_download_from_hf',
     'get_model_download_status',
@@ -240,6 +247,7 @@ export const RPC_METHOD_PARAM_VALIDATION = {
   get_runtime_profiles_snapshot: 'empty-record',
   get_serving_status: 'empty-record',
   get_served_models: 'empty-record',
+  list_generated_artifacts: 'empty-record',
   // Rust decodes these with `empty()` and refuses any parameter.
   health_check: 'empty-record',
   shutdown: 'empty-record',
@@ -411,6 +419,11 @@ export const RPC_METHOD_REQUEST_SCHEMAS = {
     },
     optional: {
       profile: 'string',
+    },
+  },
+  delete_generated_artifact: {
+    required: {
+      id: 'string',
     },
   },
   ollama_list_models_for_profile: {

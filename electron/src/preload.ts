@@ -7,6 +7,12 @@
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import { decodeModelImportSelection, type ModelImportSelection } from './model-import-picker';
+import {
+  decodeS3SourceParams,
+  decodeS3SourcesOutcome,
+  type S3SourceConfig,
+  type S3SourceImportParams,
+} from './s3-sources-contract';
 import type {
   LauncherRootSelectionResult,
   LauncherRootStartupState,
@@ -32,6 +38,7 @@ import {
   decodeS3ImportCancelParams,
   decodeS3ImportCancelOutcome,
   type S3ImportParams,
+  type S3CredentialParams,
   decodeCatalogSearchOutcome,
   decodeConversionProgressResponse,
   decodeConversionSetupStartedOutcome,
@@ -213,6 +220,8 @@ async function validatedApiCall<T>(
 }
 
 /** JSON omits undefined; the generated decoders accept only JSON values. */
+const decodeSourcesResult = (value: unknown) => decodeS3SourcesOutcome(value);
+
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
 }
@@ -820,6 +829,33 @@ const electronAPI = {
   cancel_s3_model_import: (operationId: string) =>
     validatedApiCall('cancel_s3_model_import', decodeS3ImportCancelOutcome,
       requireDecoded(decodeS3ImportCancelParams({ operation_id: operationId }), 'cancel_s3_model_import')),
+  // Saved S3 sources: main decodes the same closed shapes; a source never
+  // carries a secret back, only `has_stored_secret`.
+  list_s3_sources: () => validatedApiCall('list_s3_sources', decodeSourcesResult, {}),
+  create_s3_source: (config: S3SourceConfig, credentials?: S3CredentialParams | null) =>
+    validatedApiCall('create_s3_source', decodeSourcesResult,
+      requireDecoded(decodeS3SourceParams('create_s3_source', withoutUndefined({ config, credentials })), 'create_s3_source')),
+  update_s3_source: (id: string, config: S3SourceConfig, credentials?: S3CredentialParams | null) =>
+    validatedApiCall('update_s3_source', decodeSourcesResult,
+      requireDecoded(decodeS3SourceParams('update_s3_source', withoutUndefined({ id, config, credentials })), 'update_s3_source')),
+  delete_s3_source: (id: string) =>
+    validatedApiCall('delete_s3_source', decodeSourcesResult,
+      requireDecoded(decodeS3SourceParams('delete_s3_source', { id }), 'delete_s3_source')),
+  start_s3_source_import: (request: S3SourceImportParams) =>
+    validatedApiCall('start_s3_source_import', decodeS3ImportOutcome,
+      requireDecoded(decodeS3SourceParams('start_s3_source_import', withoutUndefined({ ...request })), 'start_s3_source_import')),
+
+  // ========================================
+  // Typed model operations and generated artifacts. The renderer decodes
+  // these replies against the backend's model-operation contract.
+  // ========================================
+  run_model_operation: (request: Record<string, unknown>) => apiCall('run_model_operation', { request }),
+  get_model_capabilities: (model: string, profile?: string | null) =>
+    apiCall('get_model_capabilities', withoutUndefined({ model, profile: profile ?? undefined })),
+  list_generated_artifacts: () => apiCall('list_generated_artifacts', {}),
+  delete_generated_artifact: (id: string) => apiCall('delete_generated_artifact', { id }),
+  save_generated_artifact: (id: string, name?: string | null) =>
+    ipcRenderer.invoke('artifact:save', id, name ?? null),
   import_model: (localPath: string, family: string, officialName: string, repoId?: string) =>
     apiCall('import_model', requireDecoded(decodeImportModelParams(withoutUndefined({
       local_path: localPath,

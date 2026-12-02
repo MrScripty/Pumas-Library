@@ -327,6 +327,8 @@
 .calm .try { margin-top: 18px; display: grid; gap: 10px; }
 .calm .try h3 { margin: 0; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .calm .try-form { display: grid; gap: 2px; }
+/* Text and file inputs take the full width under their label. */
+.calm .try-form .field:has(textarea, input[type=file]) { grid-template-columns: 1fr; align-items: start; gap: 6px; }
 .calm .try-form textarea.input { height: auto; padding: 8px 10px; resize: vertical; font: inherit; }
 .calm .try-form input[type=file].input { padding: 6px 8px; height: auto; }
 .calm .try-run { display: flex; align-items: center; gap: 10px; }

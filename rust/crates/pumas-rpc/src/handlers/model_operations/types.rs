@@ -29,6 +29,10 @@ pub enum Capability {
     /// Spoken audio for a text, from a model that declares speech output
     /// (llama.cpp `/tts`, or a Torch text-to-waveform model).
     SpeechGeneration,
+    /// A video clip generated from a prompt, returned as an artifact.
+    VideoGeneration,
+    /// A 3D mesh (glTF binary) generated from an image, returned as an artifact.
+    MeshGeneration,
 }
 impl Capability {
     pub fn path(self) -> Option<&'static str> {
@@ -39,13 +43,19 @@ impl Capability {
             Self::Decision => "/v1/systemone",
             Self::Rerank => "/v1/rerank",
             Self::ImageGeneration => "/v1/images/generations",
-            Self::AudioTranscription | Self::AudioClassification | Self::SpeechGeneration => {
-                return None
-            }
+            Self::AudioTranscription
+            | Self::AudioClassification
+            | Self::SpeechGeneration
+            | Self::VideoGeneration
+            | Self::MeshGeneration => return None,
         })
     }
     pub fn text_generation(self) -> bool {
         matches!(self, Self::ChatGeneration | Self::TextGeneration)
+    }
+    /// Generation that produces an artifact and may stream progress.
+    pub fn artifact_generation(self) -> bool {
+        matches!(self, Self::VideoGeneration | Self::MeshGeneration)
     }
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -115,6 +125,10 @@ pub enum OperationInput {
     Rerank {
         query: String,
         documents: Vec<String>,
+    },
+    /// One prompt made of text and media parts, for generation.
+    Prompt {
+        parts: Vec<ContentPart>,
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -188,6 +202,12 @@ pub enum ContentPart {
         sample_count: u64,
         data_base64: String,
     },
+    /// The video primitive: an encoded clip in its declared container. Pumas
+    /// checks the container signature; the serving runtime decodes and samples.
+    Video {
+        encoding: VideoEncoding,
+        data_base64: String,
+    },
 }
 impl ContentPart {
     pub fn modality(&self) -> Modality {
@@ -195,9 +215,21 @@ impl ContentPart {
             Self::Text { .. } => Modality::Text,
             Self::Image { .. } => Modality::Image,
             Self::Audio { .. } => Modality::Audio,
+            Self::Video { .. } => Modality::Video,
         }
     }
 }
+/// The container of an encoded video clip.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEncoding {
+    /// ISO base media file format (MP4, MOV).
+    Mp4,
+    /// WebM (Matroska).
+    Webm,
+}
+
 /// A modality primitive: one kind of data, the same whether it is a model's
 /// input or its output. `json` and `vector` are output-only result kinds.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -213,6 +245,8 @@ pub enum Modality {
     Json,
     /// Embedding vectors.
     Vector,
+    /// A 3D asset as a glTF 2.0 binary (`model/gltf-binary`).
+    Mesh,
 }
 /// What a served model accepts and produces, as its runtime declares it.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -220,6 +254,16 @@ pub enum Modality {
 pub struct ModalitySet {
     pub input: Vec<Modality>,
     pub output: Vec<Modality>,
+    /// Modalities the model declares that cannot be used now, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<UnavailableModality>,
+}
+/// A declared modality that cannot be used now.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnavailableModality {
+    pub modality: Modality,
+    pub reason: String,
 }
 /// An audio clip for inputs that list clips instead of message parts.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -276,6 +320,10 @@ pub enum OutputFormat {
     PcmS16le,
     /// The audio primitive with 32-bit float little-endian samples.
     PcmF32le,
+    /// A generated video, returned as an artifact reference.
+    VideoArtifact,
+    /// A generated glTF binary mesh, returned as an artifact reference.
+    MeshArtifact,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +364,21 @@ pub enum OperationOptions {
     Speech {
         #[serde(default)]
         voice: Option<String>,
+    },
+    VideoGeneration {
+        width: u32,
+        height: u32,
+        /// Frames to generate, including the first.
+        frames: u32,
+        /// Playback rate of the clip; the model's own rate by default.
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        seed: Option<u32>,
+    },
+    MeshGeneration {
+        #[serde(default)]
+        seed: Option<u32>,
     },
 }
 /// Transcription languages, as the `language` option names them. A model
@@ -666,6 +729,9 @@ pub enum SemanticTask {
     Decision,
     Rerank,
     TextToSpeech,
+    TextToVideo,
+    #[serde(rename = "image_to_3d")]
+    ImageTo3d,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -682,11 +748,13 @@ pub enum InputFormat {
     ContentBatch,
     Decision,
     Rerank,
-    /// Messages whose parts include audio.
+    /// Messages whose parts include audio or video.
     MessagesMultimodal,
     /// An audio file (`encoding: "file"`) Pumas decodes with the host's
     /// FFmpeg; WAV needs none.
     AudioFile,
+    /// One prompt of text and media parts.
+    Prompt,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -739,6 +807,9 @@ pub struct OptionBound {
     pub option: OptionName,
     pub minimum: f64,
     pub maximum: f64,
+    /// Accepted values are multiples of this, when the adapter declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiple_of: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -776,6 +847,8 @@ pub enum OptionName {
     AudioSeconds,
     /// Sample rate of an audio clip, in Hz.
     SampleRate,
+    /// Encoded bytes of all video clips in one request.
+    TotalVideoBytes,
 }
 
 #[cfg(test)]
@@ -881,6 +954,8 @@ mod image_to_text_schema_tests {
                 json!("decision"),
                 json!("rerank"),
                 json!("speech_generation"),
+                json!("video_generation"),
+                json!("mesh_generation"),
             ],
             "new capabilities are appended; consumers ignore ones they do not use"
         );

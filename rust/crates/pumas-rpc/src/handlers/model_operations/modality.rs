@@ -78,6 +78,10 @@ pub enum Input {
         query: String,
         documents: Vec<String>,
     },
+    /// One prompt of text and media parts, for generation.
+    Prompt {
+        parts: Vec<ContentPart>,
+    },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Deserialize)]
@@ -114,6 +118,10 @@ pub enum Part {
         sample_count: u64,
         data_base64: String,
     },
+    Video {
+        encoding: VideoEncoding,
+        data_base64: String,
+    },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -127,6 +135,8 @@ pub enum Output {
     PcmF32le,
     Decisions,
     RelevanceScores,
+    VideoArtifact,
+    MeshArtifact,
 }
 impl Output {
     fn adapter_format(self) -> Option<OutputFormat> {
@@ -139,6 +149,8 @@ impl Output {
             Self::RelevanceScores => OutputFormat::RelevanceScores,
             Self::PcmS16le => OutputFormat::PcmS16le,
             Self::PcmF32le => OutputFormat::PcmF32le,
+            Self::VideoArtifact => OutputFormat::VideoArtifact,
+            Self::MeshArtifact => OutputFormat::MeshArtifact,
         })
     }
     fn name(self) -> &'static str {
@@ -149,6 +161,8 @@ impl Output {
             Self::Labels => "labels",
             Self::Decisions => "decisions",
             Self::RelevanceScores => "relevance_scores",
+            Self::VideoArtifact => "video_artifact",
+            Self::MeshArtifact => "mesh_artifact",
             Self::PcmS16le => "pcm_s16le",
             Self::PcmF32le => "pcm_f32le",
         }
@@ -166,6 +180,7 @@ impl Input {
             Self::ContentBatch { .. } => "content_batch",
             Self::Decision { .. } => "decision",
             Self::Rerank { .. } => "rerank",
+            Self::Prompt { .. } => "prompt",
         }
     }
     fn has_image(&self) -> bool {
@@ -183,24 +198,23 @@ impl Input {
             _ => false,
         }
     }
-    /// The input carries an audio part (not the bare `audio` input kind,
-    /// which is the transcription lane).
-    fn has_audio_part(&self) -> bool {
+    /// The input carries an audio or video part, which only chat carries in
+    /// messages (not the bare `audio` input kind, which is the transcription
+    /// lane).
+    fn has_chat_media_part(&self) -> bool {
+        let chat_media = |part: &ContentPart| {
+            matches!(part, ContentPart::Audio { .. } | ContentPart::Video { .. })
+        };
         match self {
-            Self::ImageMessages { messages } => messages.iter().any(|message| {
-                message
-                    .content
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::Audio { .. }))
-            }),
-            Self::ContentBatch { items } => items.iter().any(|item| {
-                item.parts
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::Audio { .. }))
-            }),
+            Self::ImageMessages { messages } => messages
+                .iter()
+                .any(|message| message.content.iter().any(chat_media)),
+            Self::ContentBatch { items } => {
+                items.iter().any(|item| item.parts.iter().any(chat_media))
+            }
             Self::Messages { messages } => messages.iter().any(|message| {
                 matches!(&message.content, Content::Parts(parts)
-                    if parts.iter().any(|part| matches!(part, Part::Audio { .. })))
+                    if parts.iter().any(|part| matches!(part, Part::Audio { .. } | Part::Video { .. })))
             }),
             _ => false,
         }
@@ -299,6 +313,9 @@ impl ModalityRequest {
                     found.extend(item.parts.iter_mut().filter_map(content_audio));
                 }
             }
+            Input::Prompt { parts } => {
+                found.extend(parts.iter_mut().filter_map(content_audio));
+            }
             Input::Decision { audio, .. } => {
                 for clip in audio {
                     found.push(audio_fields!(
@@ -396,6 +413,10 @@ impl ModalityRequest {
                                         *sample_count,
                                         data_base64,
                                     )?,
+                                    Part::Video {
+                                        encoding,
+                                        data_base64,
+                                    } => valid_video(&field, *encoding, data_base64)?,
                                 }
                             }
                         }
@@ -480,6 +501,14 @@ impl ModalityRequest {
                 *sample_count,
                 data_base64,
             )?,
+            Input::Prompt { parts } => {
+                if parts.is_empty() {
+                    return Err(Rejection::invalid("input.parts must not be empty"));
+                }
+                for (index, part) in parts.iter().enumerate() {
+                    self.validate_part(&format!("input.parts[{index}]"), part)?;
+                }
+            }
         }
         Ok(())
     }
@@ -488,9 +517,13 @@ impl ModalityRequest {
     /// resolve against the actual selected descriptors must still authorize it.
     pub fn image_preflight(&self) -> Result<Option<OperationRequest>, Rejection> {
         if !self.input.has_image()
-            && !self.input.has_audio_part()
+            && !self.input.has_chat_media_part()
             && !matches!(self.input, Input::ContentBatch { .. })
         {
+            return Ok(None);
+        }
+        // Generation adapters take image input through their own projection.
+        if matches!(self.output, Output::VideoArtifact | Output::MeshArtifact) {
             return Ok(None);
         }
         if matches!(self.output, Output::EmbeddingsFloat32) {
@@ -499,7 +532,7 @@ impl ModalityRequest {
         // Messages with audio, or an explicit chat request with any non-text
         // part, are chat over the declared primitives. Image-only messages
         // keep resolving to image_to_text, as contract v1 defines.
-        let chat = self.input.has_audio_part()
+        let chat = self.input.has_chat_media_part()
             || self.capability == Some(Capability::ChatGeneration)
             || self.semantic_task == Some(SemanticTask::ChatGeneration);
         if chat
@@ -650,6 +683,10 @@ impl ModalityRequest {
                 *sample_count,
                 data_base64,
             ),
+            ContentPart::Video {
+                encoding,
+                data_base64,
+            } => valid_video(field, *encoding, data_base64),
         }
     }
     fn validate_audio(
@@ -679,9 +716,19 @@ impl ModalityRequest {
         );
         projection::provider_request(&operation).map(|_| ())
     }
+    #[cfg(test)]
     pub fn resolve(
         self,
         declarations: &[CapabilityDescriptor],
+    ) -> Result<OperationRequest, Rejection> {
+        self.resolve_with(declarations, &[])
+    }
+    /// Resolve against the served model's descriptors. A part in a modality
+    /// the model declares but cannot use now is refused with that reason.
+    pub fn resolve_with(
+        self,
+        declarations: &[CapabilityDescriptor],
+        unavailable: &[UnavailableModality],
     ) -> Result<OperationRequest, Rejection> {
         let output = self.output.adapter_format().ok_or_else(|| {
             Rejection::new(
@@ -704,6 +751,20 @@ impl ModalityRequest {
             })
             .collect();
         let needs = input_modalities(&input);
+        if let Some(entry) = unavailable
+            .iter()
+            .find(|entry| needs.contains(&entry.modality))
+        {
+            return Err(Rejection::new(
+                ErrorCode::CapabilityUnavailable,
+                format!(
+                    "model \"{}\" cannot take {} input now: {}",
+                    self.model,
+                    modality_list(&[entry.modality]),
+                    entry.reason
+                ),
+            ));
+        }
         let explicit_chat = self.capability == Some(Capability::ChatGeneration)
             || self.semantic_task == Some(SemanticTask::ChatGeneration);
         let shaped: Vec<_> = selected
@@ -855,6 +916,12 @@ impl ModalityRequest {
                         "image_generation requires options {\"kind\":\"image_generation\",\"width\":...,\"height\":...}",
                     ))
                 }
+                Capability::VideoGeneration => {
+                    return Err(Rejection::invalid(
+                        "video_generation requires options {\"kind\":\"video_generation\",\"width\":...,\"height\":...,\"frames\":...}",
+                    ))
+                }
+                Capability::MeshGeneration => OperationOptions::MeshGeneration { seed: None },
             },
         };
         let input = match (capability, input) {
@@ -874,6 +941,9 @@ impl ModalityRequest {
             // Image bytes were already decoded and projected by the preflight;
             // decision images are decoded once, off the async runtime, by the handler.
             Capability::MultimodalEmbedding | Capability::Decision => {}
+            Capability::VideoGeneration | Capability::MeshGeneration => {
+                projection::validate_generation_request(&operation)?
+            }
             // Media chat was decoded and packed by `chat_preflight` under the
             // decoder permit; the handler reuses that body.
             Capability::ChatGeneration
@@ -956,8 +1026,11 @@ impl ModalityRequest {
                 query: query.clone(),
                 documents: documents.clone(),
             },
+            Input::Prompt { parts } => OperationInput::Prompt {
+                parts: parts.clone(),
+            },
             Input::Messages { messages }
-                if self.input.has_image() || self.input.has_audio_part() =>
+                if self.input.has_image() || self.input.has_chat_media_part() =>
             {
                 OperationInput::ImageMessages {
                     messages: messages
@@ -991,6 +1064,13 @@ impl ModalityRequest {
                                             sample_rate_hz: *sample_rate_hz,
                                             channels: *channels,
                                             sample_count: *sample_count,
+                                            data_base64: data_base64.clone(),
+                                        }),
+                                        Part::Video {
+                                            encoding,
+                                            data_base64,
+                                        } => Ok(ContentPart::Video {
+                                            encoding: *encoding,
                                             data_base64: data_base64.clone(),
                                         }),
                                     })
@@ -1110,6 +1190,7 @@ pub(super) fn input_modalities(input: &OperationInput) -> std::collections::BTre
                 parts(&item.parts);
             }
         }
+        OperationInput::Prompt { parts: prompt } => parts(prompt),
         OperationInput::Decision { images, audio, .. } => {
             needs.insert(Modality::Text);
             if !images.is_empty() {
@@ -1161,6 +1242,53 @@ fn valid_image(field: &str, _encoding: &ImageEncoding, data: &str) -> Result<(),
         Ok(())
     }
 }
+/// Transport checks of an encoded clip: canonical base64 and the container
+/// signature its encoding names. The request bound limits its size. Pumas
+/// never decodes or samples a clip; the serving runtime does.
+fn valid_video(field: &str, encoding: VideoEncoding, data: &str) -> Result<(), Rejection> {
+    use base64::Engine as _;
+    let padding = data.bytes().rev().take_while(|byte| *byte == b'=').count();
+    if data.is_empty()
+        || !data.len().is_multiple_of(4)
+        || padding > 2
+        || !data.as_bytes()[..data.len() - padding]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'+' | b'/'))
+    {
+        return Err(Rejection::invalid(format!(
+            "{field}.data_base64 must be nonempty standard padded base64"
+        )));
+    }
+    // The final quantum must decode canonically (no stray padding bits); the
+    // rest is the alphabet checked above. The clip is forwarded unchanged.
+    if base64::engine::general_purpose::STANDARD
+        .decode(&data[data.len() - 4..])
+        .is_err()
+    {
+        return Err(Rejection::invalid(format!(
+            "{field}.data_base64 must be canonical standard padded base64"
+        )));
+    }
+    // The first 16 encoded bytes decode to the 12 bytes either signature needs.
+    let head = base64::engine::general_purpose::STANDARD
+        .decode(&data[..data.len().min(16)])
+        .unwrap_or_default();
+    let (name, matches) = match encoding {
+        // ISO base media: the first box is `ftyp`.
+        VideoEncoding::Mp4 => ("mp4", head.get(4..8) == Some(b"ftyp".as_slice())),
+        // Matroska/WebM: the EBML header.
+        VideoEncoding::Webm => (
+            "webm",
+            head.get(..4) == Some([0x1a, 0x45, 0xdf, 0xa3].as_slice()),
+        ),
+    };
+    if !matches {
+        return Err(Rejection::invalid(format!(
+            "{field} is not a {name} clip: its bytes do not start with that container's signature"
+        )));
+    }
+    Ok(())
+}
 fn accepts(descriptor: &CapabilityDescriptor, input: &OperationInput, explicit_chat: bool) -> bool {
     let format = match input {
         OperationInput::Text { .. } if descriptor.capability == Capability::ChatGeneration => {
@@ -1179,10 +1307,9 @@ fn accepts(descriptor: &CapabilityDescriptor, input: &OperationInput, explicit_c
         } => InputFormat::JpegBase64,
         OperationInput::ImageMessages { messages }
             if messages.iter().any(|message| {
-                message
-                    .content
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::Audio { .. }))
+                message.content.iter().any(|part| {
+                    matches!(part, ContentPart::Audio { .. } | ContentPart::Video { .. })
+                })
             }) =>
         {
             InputFormat::MessagesMultimodal
@@ -1198,6 +1325,7 @@ fn accepts(descriptor: &CapabilityDescriptor, input: &OperationInput, explicit_c
         OperationInput::ContentBatch { .. } => InputFormat::ContentBatch,
         OperationInput::Decision { .. } => InputFormat::Decision,
         OperationInput::Rerank { .. } => InputFormat::Rerank,
+        OperationInput::Prompt { .. } => InputFormat::Prompt,
         OperationInput::Audio {
             encoding: AudioEncoding::PcmS16le,
             ..

@@ -76,10 +76,11 @@ bound.
   does not install them. When the model declares video but the tools are
   missing, the served model's `modalities` reports `video` as unavailable with
   that reason, and a video part is refused with it.
-- **Budgets come from the runtime.** The descriptor reports the session's
-  sampling rate (`video_fps`) and the encoded bytes a request may carry.
-  Clip length is bounded by the model's context: llama.cpp refuses a clip whose
-  frames exceed it, and its reason reaches the caller.
+- **Budgets come from the runtime.** The descriptor reports the video bytes a
+  request may carry. llama.cpp samples at its `--video-fps` (default 4) and
+  does not report the rate, so Pumas advertises none. Clip length is bounded
+  by the model's context: llama.cpp refuses a clip whose frames exceed it, and
+  its reason reaches the caller.
 
 ### Generation capabilities
 

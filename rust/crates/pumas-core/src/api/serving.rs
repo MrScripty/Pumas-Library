@@ -6,8 +6,18 @@ use crate::models::{
     ServingStatusUpdateFeed, ServingStatusUpdateFeedResponse,
 };
 use crate::providers::ExecutableArtifactFormat;
-use crate::serving::{ServingValidationContext, ServingValidationProfile};
-use crate::{PumasApi, Result};
+use crate::serving::{
+    plan_model_run_options, FreeMemoryObservation, ModelRunOptions, RunOptionFacts,
+    ServingValidationContext, ServingValidationProfile,
+};
+use crate::{PumasApi, PumasError, Result};
+
+/// What serving needs to know about a model's primary artifact.
+struct ModelArtifactFacts {
+    primary_path: Option<std::path::PathBuf>,
+    format: Option<ExecutableArtifactFormat>,
+    reranker_without_ranking_head: bool,
+}
 
 impl PumasApi {
     pub async fn get_serving_status(&self) -> Result<ServingStatusResponse> {
@@ -46,21 +56,9 @@ impl PumasApi {
         } else {
             primary.model_library.get_model(model_id).await?
         };
-        let primary_path = model
-            .as_ref()
-            .and_then(|_| primary.model_library.get_primary_model_file(model_id));
-        let primary_artifact_format = primary_path
-            .as_deref()
-            .and_then(ExecutableArtifactFormat::from_path);
-        // An unreadable header is left to the runtime, which reports its own reason.
-        let reranker_without_ranking_head = model
-            .as_ref()
-            .is_some_and(|record| record.model_type.eq_ignore_ascii_case("reranker"))
-            && primary_artifact_format == Some(ExecutableArtifactFormat::Gguf)
-            && primary_path
-                .as_deref()
-                .and_then(crate::model_library::gguf_package_has_ranking_head)
-                == Some(false);
+        let artifact = self.model_artifact_facts(model_id, model.as_ref());
+        let primary_artifact_format = artifact.format;
+        let reranker_without_ranking_head = artifact.reranker_without_ranking_head;
 
         let runtime_snapshot = self.get_runtime_profiles_snapshot().await?.snapshot;
         let profile = runtime_snapshot
@@ -100,6 +98,103 @@ impl PumasApi {
         };
 
         Ok(primary.serving_service.validate_request(&request, &context))
+    }
+
+    /// The engines that can run `model_id`, with the serving refusal for the
+    /// rest, and a weights-only memory estimate for each placement they offer
+    /// against the free memory sampled now.
+    pub async fn get_model_run_options(&self, model_id: &str) -> Result<ModelRunOptions> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let model_id = model_id.trim();
+        let Some(model) = primary.model_library.get_model(model_id).await? else {
+            return Err(PumasError::ModelNotFound {
+                model_id: model_id.to_string(),
+            });
+        };
+        let artifact = self.model_artifact_facts(model_id, Some(&model));
+        let trained_context_tokens = match (artifact.format, artifact.primary_path.clone()) {
+            (Some(ExecutableArtifactFormat::Gguf), Some(path)) => {
+                tokio::task::spawn_blocking(move || {
+                    crate::model_library::gguf_serving_facts(&path)
+                        .and_then(|facts| facts.context_length)
+                })
+                .await
+                .ok()
+                .flatten()
+            }
+            _ => None,
+        };
+        let package_bytes = model
+            .metadata
+            .get("size_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|bytes| *bytes > 0);
+        let tracker = primary.resource_tracker.clone();
+        // A failed sample leaves every fit Unknown rather than failing the read.
+        let memory = match tokio::task::spawn_blocking(move || tracker.get_system_resources()).await
+        {
+            // The GPU monitor reports zeros both for "no GPU" and for a failed
+            // measurement, so zero total GPU memory is unknown, not absent.
+            Ok(Ok(sample)) => {
+                let gpu_measured = sample.gpu_memory_total > 0;
+                FreeMemoryObservation {
+                    ram_free_bytes: (sample.ram_total > 0)
+                        .then(|| sample.ram_total.saturating_sub(sample.ram_used)),
+                    ram_total_bytes: (sample.ram_total > 0).then_some(sample.ram_total),
+                    vram_free_bytes: gpu_measured.then(|| {
+                        sample
+                            .gpu_memory_total
+                            .saturating_sub(sample.gpu_memory_used)
+                    }),
+                    vram_total_bytes: gpu_measured.then_some(sample.gpu_memory_total),
+                }
+            }
+            _ => FreeMemoryObservation {
+                ram_free_bytes: None,
+                ram_total_bytes: None,
+                vram_free_bytes: None,
+                vram_total_bytes: None,
+            },
+        };
+        let facts = RunOptionFacts {
+            model_id: model_id.to_string(),
+            primary_artifact_format: artifact.format,
+            reranker_without_ranking_head: artifact.reranker_without_ranking_head,
+            package_bytes,
+            trained_context_tokens,
+            memory,
+        };
+        Ok(plan_model_run_options(
+            &facts,
+            primary.serving_service.provider_registry(),
+        ))
+    }
+
+    fn model_artifact_facts(
+        &self,
+        model_id: &str,
+        model: Option<&crate::index::ModelRecord>,
+    ) -> ModelArtifactFacts {
+        let primary = self.primary();
+        let primary_path =
+            model.and_then(|_| primary.model_library.get_primary_model_file(model_id));
+        let format = primary_path
+            .as_deref()
+            .and_then(ExecutableArtifactFormat::from_path);
+        // An unreadable header is left to the runtime, which reports its own reason.
+        let reranker_without_ranking_head = model
+            .is_some_and(|record| record.model_type.eq_ignore_ascii_case("reranker"))
+            && format == Some(ExecutableArtifactFormat::Gguf)
+            && primary_path
+                .as_deref()
+                .and_then(crate::model_library::gguf_package_has_ranking_head)
+                == Some(false);
+        ModelArtifactFacts {
+            primary_path,
+            format,
+            reranker_without_ranking_head,
+        }
     }
 
     pub fn begin_serving_load(

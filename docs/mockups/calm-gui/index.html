@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pumas Calm GUI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="icons.js"></script>
+<style>
+/* ------------------------------------------------------------------
+   Tokens. Dark "night shelf" is the default; light is a cool mineral
+   grey. Plugin hues are the only saturated colour in the interface,
+   so colour always means "this engine".
+------------------------------------------------------------------- */
+:root {
+  --ink: #141a23;
+  --shelf: #1a212d;
+  --shelf-2: #222b3a;
+  --shelf-3: #2a3446;
+  --rule: #2d3747;
+  --rule-soft: #232c3a;
+  --text: #e2e8f0;
+  --text-2: #a5b0c1;
+  --text-3: #6f7b8e;
+  --focus: #9dbcff;
+  --ok: #86d3ab;
+  --warn: #e8bb62;
+  --error: #ef8080;
+  --other: #3a4558;
+  --h-llama: #7ccfc0;
+  --h-ollama: #a9b7f5;
+  --h-onnx: #d4a8e6;
+  --h-torch: #efa47f;
+  --on-hue: #10161e;
+  --scrim: rgb(8 11 16 / 0.55);
+  --shadow: 0 18px 48px rgb(0 0 0 / 0.38);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --ink: #e9edf2;
+  --shelf: #f6f8fb;
+  --shelf-2: #e6ebf1;
+  --shelf-3: #dbe2ea;
+  --rule: #d2d9e3;
+  --rule-soft: #e3e8ee;
+  --text: #17202b;
+  --text-2: #475365;
+  --text-3: #778397;
+  --focus: #3f6fd8;
+  --ok: #2f8a5c;
+  --warn: #a8740f;
+  --error: #c24545;
+  --other: #c3ccd8;
+  --h-llama: #2d8c7d;
+  --h-ollama: #4f63c6;
+  --h-onnx: #9050ad;
+  --h-torch: #bf633a;
+  --on-hue: #ffffff;
+  --scrim: rgb(30 40 55 / 0.25);
+  --shadow: 0 18px 48px rgb(30 40 60 / 0.16);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --ink: #e9edf2; --shelf: #f6f8fb; --shelf-2: #e6ebf1; --shelf-3: #dbe2ea;
+    --rule: #d2d9e3; --rule-soft: #e3e8ee; --text: #17202b; --text-2: #475365; --text-3: #778397;
+    --focus: #3f6fd8; --ok: #2f8a5c; --warn: #a8740f; --error: #c24545; --other: #c3ccd8;
+    --h-llama: #2d8c7d; --h-ollama: #4f63c6; --h-onnx: #9050ad; --h-torch: #bf633a;
+    --on-hue: #ffffff; --scrim: rgb(30 40 55 / 0.25); --shadow: 0 18px 48px rgb(30 40 60 / 0.16);
+    color-scheme: light;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--ink);
+  color: var(--text);
+  font-family: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+.mono { font-family: "Atkinson Hyperlegible Mono", ui-monospace, monospace; font-size: 12.5px; }
+svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.sm { width: 15px; height: 15px; }
+svg.i.xs { width: 13px; height: 13px; stroke-width: 2; }
+svg.i.lg { width: 22px; height: 22px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ------------------------------------------------------------------
+   Frame
+------------------------------------------------------------------- */
+.app {
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  grid-template-rows: 46px minmax(0, 1fr) auto;
+  grid-template-areas: "title title" "rail main" "band band";
+}
+
+/* Title bar */
+.title {
+  grid-area: title;
+  display: flex; align-items: center; gap: 14px;
+  padding: 0 10px 0 18px;
+  border-bottom: 1px solid var(--rule-soft);
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: 0.01em; }
+.brand svg { color: var(--text-2); }
+.search {
+  flex: 0 1 380px; margin-left: 22px;
+  display: flex; align-items: center; gap: 8px;
+  height: 30px; padding: 0 10px;
+  background: var(--shelf); border: 1px solid var(--rule-soft); border-radius: 8px;
+  color: var(--text-3);
+}
+.search:focus-within { border-color: var(--focus); color: var(--text-2); }
+.search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--text); }
+.search input::placeholder { color: var(--text-3); }
+.search kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; color: var(--text-3); }
+.title-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.gateway {
+  display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 9px;
+  border-radius: 8px; color: var(--text-2);
+}
+.gateway:hover { background: var(--shelf); }
+.gateway .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.tbtn {
+  width: 32px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--text-2); position: relative;
+}
+.tbtn:hover { background: var(--shelf); color: var(--text); }
+.tbtn .count {
+  position: absolute; top: 2px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 8px; background: var(--text-2); color: var(--ink); font-size: 10px; font-weight: 700; line-height: 15px;
+}
+.win { display: flex; margin-left: 6px; padding-left: 6px; border-left: 1px solid var(--rule-soft); }
+
+/* Rail */
+.rail {
+  grid-area: rail;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px 0;
+  border-right: 1px solid var(--rule-soft);
+}
+.rail-btn {
+  position: relative; width: 48px; height: 48px; display: grid; place-items: center;
+  border-radius: 14px; color: var(--text-3);
+}
+.rail-btn:hover { color: var(--text); background: var(--shelf); }
+.rail-btn[aria-current="true"] { color: var(--text); background: var(--shelf-2); }
+.rail-btn[aria-current="true"]::before {
+  content: ""; position: absolute; left: -10px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--text-2);
+}
+.rail-sep { width: 28px; height: 1px; background: var(--rule); margin: 6px 0; }
+
+/* Engine glyph: the plugin icon inside a ring that carries state.
+   Left arc = RAM share, right arc = VRAM share (kept from the current app). */
+.engine { position: relative; width: 40px; height: 40px; display: grid; place-items: center; }
+.engine img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
+.engine .mono-glyph { display: none; width: 28px; height: 28px; border-radius: 50%; place-items: center; font-weight: 700; font-size: 12px; color: var(--on-hue); background: var(--hue); }
+.engine.noimg img { display: none; }
+.engine.noimg .mono-glyph { display: grid; }
+.engine svg.ring { position: absolute; inset: 0; width: 40px; height: 40px; overflow: visible; }
+.engine .ring-base { fill: none; stroke: var(--rule); stroke-width: 1.5; }
+.engine .ring-arc { fill: none; stroke: var(--hue); stroke-width: 3; stroke-linecap: round; }
+.engine[data-state="missing"] img, .engine[data-state="missing"] .mono-glyph { opacity: 0.4; filter: grayscale(1); }
+.engine[data-state="missing"] .ring-base { stroke-dasharray: 2.5 3.2; stroke: var(--text-3); }
+.engine[data-state="stopped"] img { opacity: 0.75; filter: grayscale(0.6); }
+.engine[data-state="running"] .ring-base, .engine[data-state="busy"] .ring-base { stroke: var(--hue); stroke-opacity: 0.45; }
+.engine[data-state="starting"] .ring-base { stroke: var(--hue); stroke-dasharray: 6 4; animation: spin 2.4s linear infinite; transform-origin: 20px 20px; }
+.pip {
+  position: absolute; right: 0; bottom: 1px; width: 11px; height: 11px; border-radius: 50%;
+  background: var(--hue); border: 2px solid var(--ink);
+}
+.pip.busy::after {
+  content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid var(--hue);
+  opacity: 0; animation: breathe 2.6s ease-out infinite;
+}
+.pip.err { background: var(--error); }
+@keyframes breathe { 0% { transform: scale(0.6); opacity: 0.7; } 100% { transform: scale(1.35); opacity: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Main */
+.main { grid-area: main; position: relative; overflow: hidden; display: flex; }
+.view { flex: 1; min-width: 0; overflow-y: auto; padding: 22px 28px 40px; scrollbar-gutter: stable; }
+.view-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 16px; }
+.view-head h1 { font-size: 24px; line-height: 1.15; font-weight: 600; margin: 0; letter-spacing: -0.005em; }
+.view-head .sub { color: var(--text-3); margin-top: 3px; }
+.view-head .end { margin-left: auto; display: flex; gap: 8px; }
+
+.btn {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px;
+  border-radius: 9px; border: 1px solid var(--rule); color: var(--text-2); background: transparent; white-space: nowrap;
+}
+.btn:hover { color: var(--text); border-color: var(--text-3); background: var(--shelf); }
+.btn.primary { background: var(--hue, var(--text)); color: var(--on-hue); border-color: transparent; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.quiet { border-color: transparent; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.big { height: 42px; padding: 0 18px; border-radius: 11px; font-size: 15px; }
+
+/* Filters: a symbol with a word. Words collapse at narrow widths, symbols stay. */
+.filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px;
+  border-radius: 15px; border: 1px solid var(--rule-soft); color: var(--text-2);
+}
+.chip:hover { border-color: var(--rule); color: var(--text); }
+.chip[aria-pressed="true"] { background: var(--shelf-2); border-color: var(--rule); color: var(--text); }
+.chip .n { color: var(--text-3); font-size: 12px; }
+.chip .live { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+
+/* Library rows */
+.group { margin-bottom: 22px; }
+.group-h { display: flex; align-items: baseline; gap: 8px; padding: 0 12px 6px; color: var(--text-2); font-weight: 600; font-size: 13px; }
+.group-h .n { color: var(--text-3); font-weight: 400; }
+.rows { border-top: 1px solid var(--rule-soft); }
+.row {
+  --cols: 30px 26px minmax(160px, 1fr) 84px 74px 64px 66px minmax(150px, 190px) 108px;
+  position: relative;
+  display: grid; grid-template-columns: var(--cols); align-items: center; column-gap: 8px;
+  min-height: 52px; padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--rule-soft);
+}
+.row:hover, .row:focus-within, .row.ghosted { background: var(--shelf); }
+.row.is-loaded { background: color-mix(in srgb, var(--hue) 6%, transparent); }
+.row.is-loaded::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--hue); }
+.row.flash { animation: flash 1.4s ease-out; }
+@keyframes flash { 0%, 30% { background: color-mix(in srgb, var(--hue, var(--text)) 18%, transparent); } }
+.star { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--text-3); }
+.star:hover { color: var(--text); background: var(--shelf-2); }
+.star[aria-pressed="true"] { color: var(--warn); }
+.star[aria-pressed="true"] svg { fill: currentColor; }
+.kind { color: var(--text-3); display: grid; place-items: center; }
+.name { min-width: 0; }
+.name .n1 { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.name .n2 { display: block; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }
+.mods { display: flex; align-items: center; gap: 2px; color: var(--text-3); }
+.mods .plus { display: flex; }
+.mods .plus svg + svg { margin-left: -4px; }
+.mods .to { opacity: 0.6; }
+.mods .more { font-size: 11px; margin-left: 2px; }
+
+.status { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 4px; border-radius: 13px;
+  background: color-mix(in srgb, var(--hue) 14%, transparent); color: var(--text); white-space: nowrap;
+}
+.badge .e { position: relative; width: 18px; height: 18px; }
+.badge .e img { width: 18px; height: 18px; border-radius: 50%; }
+.badge .e .pip { width: 9px; height: 9px; right: -2px; bottom: -2px; border-width: 1.5px; border-color: var(--shelf); }
+.badge .where { color: var(--text-2); display: inline-flex; }
+.status .warn { color: var(--warn); display: inline-flex; align-items: center; gap: 6px; }
+.prog { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-2); }
+.prog .track { flex: 1; height: 4px; border-radius: 2px; background: var(--shelf-3); overflow: hidden; }
+.prog .fill { height: 100%; background: var(--text-2); border-radius: 2px; transition: width 0.6s linear; }
+.prog.paused .fill { background: var(--text-3); }
+
+.actions { display: flex; justify-content: flex-end; gap: 2px; }
+.act {
+  position: relative; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--text-3);
+}
+.act:hover { background: var(--shelf-2); color: var(--text); }
+.act.reveal { opacity: 0; }
+.row:hover .act.reveal, .row:focus-within .act.reveal, .act.reveal:focus-visible { opacity: 1; }
+.act.go { color: var(--text-2); border: 1px solid var(--rule); }
+.act.go:hover { border-color: var(--text-3); }
+.row.is-loaded .act.go { color: var(--text); border-color: color-mix(in srgb, var(--hue) 55%, transparent); }
+/* Hold to delete: the ring fills while pressed. */
+.act.hold svg.hold-ring { position: absolute; inset: 2px; width: 28px; height: 28px; transform: rotate(-90deg); }
+.act.hold .hold-ring circle { fill: none; stroke: var(--error); stroke-width: 2.25; stroke-dasharray: 82; stroke-dashoffset: 82; }
+.act.hold.holding { color: var(--error); }
+.act.hold.holding .hold-ring circle { transition: stroke-dashoffset 1.1s linear; stroke-dashoffset: 0; }
+
+/* Drawer: running a model */
+.drawer {
+  width: 400px; flex: none; border-left: 1px solid var(--rule-soft); background: var(--shelf);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.drawer[hidden] { display: none; }
+.dr-head { display: flex; align-items: flex-start; gap: 10px; padding: 18px 16px 14px 20px; border-bottom: 1px solid var(--rule-soft); }
+.dr-head h2 { margin: 0; font-size: 17px; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+.dr-head .sub { color: var(--text-3); font-size: 13px; margin-top: 2px; }
+.dr-body { flex: 1; overflow-y: auto; padding: 6px 20px 20px; }
+.dr-foot { padding: 14px 20px 18px; border-top: 1px solid var(--rule-soft); display: flex; flex-direction: column; gap: 10px; }
+.step { padding: 16px 0 4px; }
+.step-h { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-weight: 600; }
+.step-h .num {
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  border: 1.5px solid var(--text-3); color: var(--text-2);
+}
+.step-h .num.done { border-color: var(--ok); color: var(--ok); }
+.step-h .aside { margin-left: auto; font-weight: 400; color: var(--text-3); font-size: 13px; }
+
+.engines { display: grid; gap: 6px; }
+.etile {
+  display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 10px;
+  padding: 8px 10px 8px 8px; border-radius: 12px; border: 1px solid var(--rule-soft); text-align: left; width: 100%;
+}
+.etile:hover:not(:disabled) { border-color: var(--rule); background: var(--shelf-2); }
+.etile[aria-checked="true"] { border-color: var(--hue); background: color-mix(in srgb, var(--hue) 9%, transparent); box-shadow: inset 0 0 0 1px var(--hue); }
+.etile:disabled { cursor: default; opacity: 0.55; }
+.etile .t1 { font-weight: 600; display: block; }
+.etile .t2 { font-size: 12.5px; color: var(--text-3); display: block; }
+.etile .t2.ok { color: var(--text-2); }
+.etile .tick { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--on-hue); background: var(--hue); }
+.etile .tick.off { background: none; border: 1.5px solid var(--rule); }
+
+.seg-ctl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 3px; border-radius: 11px; background: var(--ink); border: 1px solid var(--rule-soft); }
+.seg-ctl button {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 4px 7px; border-radius: 8px; color: var(--text-3); font-size: 12.5px;
+}
+.seg-ctl button:hover { color: var(--text); }
+.seg-ctl button[aria-checked="true"] { background: var(--shelf-3); color: var(--text); }
+.seg-ctl button:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.fit { margin-top: 12px; display: grid; gap: 8px; }
+.fit-row { display: grid; grid-template-columns: 20px 36px 1fr auto; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.fit-row .v { text-align: right; white-space: nowrap; }
+.fit-row .v b { color: var(--text); font-weight: 600; }
+.verdict { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border-radius: 10px; font-size: 13px; background: var(--ink); }
+.verdict.ok svg { color: var(--ok); }
+.verdict.no { color: var(--text); }
+.verdict.no svg { color: var(--warn); }
+.verdict .fix { margin-left: auto; text-decoration: underline; text-underline-offset: 3px; color: var(--text); white-space: nowrap; }
+
+.ctx { margin-top: 2px; }
+.ctx input[type=range] { width: 100%; accent-color: var(--hue); }
+.ctx-scale { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-3); padding: 0 2px; }
+.ctx-scale span[aria-current="true"] { color: var(--text); font-weight: 600; }
+
+details.adv { margin-top: 18px; border-top: 1px solid var(--rule-soft); padding-top: 12px; }
+details.adv summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); }
+details.adv summary::-webkit-details-marker { display: none; }
+details.adv[open] summary .chev { transform: rotate(90deg); }
+details.adv summary .chev { transition: transform 0.15s; }
+.field { display: grid; grid-template-columns: 1fr 150px; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; color: var(--text-2); }
+.field small { display: block; color: var(--text-3); font-size: 12px; }
+.input, select.input {
+  height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--ink); color: var(--text); width: 100%;
+}
+.switch { justify-self: end; width: 38px; height: 22px; border-radius: 11px; background: var(--shelf-3); position: relative; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-3); transition: transform 0.15s; }
+.switch[aria-checked="true"] { background: var(--hue); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--on-hue); }
+
+.loadbar { height: 6px; border-radius: 3px; background: var(--shelf-3); overflow: hidden; }
+.loadbar div { height: 100%; background: var(--hue); border-radius: 3px; transition: width 0.25s linear; }
+.done-card { margin-top: 18px; padding: 16px; border-radius: 14px; background: color-mix(in srgb, var(--hue) 10%, transparent); }
+.done-card h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+.copyline { display: flex; align-items: center; gap: 8px; margin-top: 12px; height: 36px; padding: 0 6px 0 12px; border-radius: 9px; background: var(--ink); }
+.copyline span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note { color: var(--text-3); font-size: 12.5px; }
+
+/* Plugin view */
+.p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+.p-head .engine { width: 56px; height: 56px; }
+.p-head .engine img, .p-head .engine .mono-glyph { width: 40px; height: 40px; }
+.p-head .engine svg.ring { width: 56px; height: 56px; }
+.p-head h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.p-head .state { display: flex; align-items: center; gap: 7px; color: var(--text-2); }
+.p-head .state i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.p-head .state i.on { background: var(--hue); }
+.p-head .end { margin-left: auto; display: flex; gap: 8px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; background: var(--rule-soft); border: 1px solid var(--rule-soft); border-radius: 12px; overflow: hidden; margin-bottom: 26px; }
+.fact { background: var(--ink); padding: 11px 14px; min-width: 0; }
+.fact dt { color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+.fact dd { margin: 3px 0 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fact dd .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fact .upd { color: var(--hue); display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.sec-h { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px; }
+.sec-h h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.sec-h p { margin: 0; color: var(--text-3); font-size: 13px; }
+.sec-h .end { margin-left: auto; }
+.section { margin-bottom: 28px; }
+.list { border-top: 1px solid var(--rule-soft); }
+.li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; min-height: 48px; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--rule-soft); }
+.li:hover { background: var(--shelf); }
+.li .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 12px; align-items: center; white-space: nowrap; }
+.li .meta span { display: inline-flex; align-items: center; gap: 4px; }
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.preset { border: 1px solid var(--rule-soft); border-radius: 12px; padding: 12px 14px; display: grid; gap: 6px; }
+.preset.default { border-color: color-mix(in srgb, var(--hue) 50%, transparent); }
+.preset .t1 { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.preset .t1 .tag { margin-left: auto; font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.preset .meta { display: flex; gap: 12px; color: var(--text-2); font-size: 12.5px; }
+.preset .meta span { display: inline-flex; align-items: center; gap: 4px; }
+.preset.new { place-items: center; border-style: dashed; color: var(--text-3); min-height: 74px; }
+.preset.new:hover { color: var(--text); border-color: var(--text-3); }
+pre.log {
+  margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--ink); border: 1px solid var(--rule-soft);
+  color: var(--text-2); font-family: "Atkinson Hyperlegible Mono", ui-monospace, monospace; font-size: 12px; line-height: 1.6; overflow-x: auto;
+}
+.empty { max-width: 440px; margin: 9vh auto 0; text-align: center; }
+.empty .engine { margin: 0 auto 16px; width: 72px; height: 72px; }
+.empty .engine img, .empty .engine .mono-glyph { width: 52px; height: 52px; }
+.empty .engine svg.ring { width: 72px; height: 72px; }
+.empty h1 { font-size: 22px; margin: 0 0 6px; font-weight: 600; }
+.empty p { color: var(--text-2); margin: 0 0 18px; }
+.empty .pick { display: flex; gap: 8px; justify-content: center; }
+.empty .pick select { width: 190px; }
+
+/* Discover */
+.result { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 8px 12px 10px; border-bottom: 1px solid var(--rule-soft); }
+.result .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 14px; }
+.result .meta span { display: inline-flex; gap: 4px; align-items: center; }
+.quants { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.qbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--rule); color: var(--text-2); font-size: 13px; }
+.qbtn:hover { color: var(--text); border-color: var(--text-3); background: var(--shelf); }
+.qbtn .s { color: var(--text-3); }
+.qbtn.have { border-style: dashed; color: var(--text-3); cursor: default; }
+
+/* Memory band: the peripheral horizon. Each loaded model is a segment
+   in its engine's colour; a hatched segment previews what Run will add. */
+.band {
+  grid-area: band;
+  display: grid; grid-template-columns: 1fr 1fr auto; gap: 28px; align-items: center;
+  padding: 10px 20px 12px; border-top: 1px solid var(--rule-soft); background: var(--ink);
+}
+.meter { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; min-width: 0; }
+.m-label { min-width: 62px; display: flex; align-items: center; gap: 7px; color: var(--text-2); font-weight: 600; font-size: 13px; }
+.m-val { color: var(--text-2); font-size: 13px; white-space: nowrap; }
+.m-val b { color: var(--text); font-weight: 600; }
+.bar { position: relative; height: 14px; border-radius: 5px; background: var(--shelf-2); display: flex; overflow: hidden; gap: 2px; }
+.seg { height: 100%; background: var(--hue); min-width: 3px; transition: width 0.5s ease; cursor: pointer; }
+.seg:hover { filter: brightness(1.15); }
+.seg.other { background: var(--other); cursor: default; }
+.seg.other:hover { filter: none; }
+.seg.ghost {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--hue) 75%, transparent) 0 3px, transparent 3px 7px);
+  box-shadow: inset 0 0 0 1.5px var(--hue); border-radius: 0 4px 4px 0; cursor: default;
+}
+.bar.over { box-shadow: inset 0 0 0 1.5px var(--error); }
+.bar.over .seg.ghost { --hue: var(--error); }
+.gpu-load { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 13px; white-space: nowrap; }
+.gpu-load b { color: var(--text-2); font-weight: 600; }
+
+/* Floating tooltip + toasts */
+.tip {
+  position: fixed; z-index: 50; pointer-events: none; max-width: 280px; padding: 6px 9px; border-radius: 7px;
+  background: var(--text); color: var(--ink); font-size: 12.5px; line-height: 1.35; box-shadow: var(--shadow);
+  opacity: 0; transform: translateY(2px); transition: opacity 0.12s, transform 0.12s;
+}
+.tip.show { opacity: 1; transform: none; }
+.toasts { position: fixed; left: 92px; bottom: 76px; z-index: 40; display: grid; gap: 8px; justify-items: start; }
+.toast {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; border-radius: 11px;
+  background: var(--shelf-3); color: var(--text); box-shadow: var(--shadow); animation: rise 0.2s ease-out;
+}
+.toast button { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Narrow windows: words fold away, symbols stay. */
+@media (max-width: 1180px) {
+  .row { --cols: 30px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) 104px; }
+  .row .mods { display: none; }
+}
+@media (max-width: 980px) {
+  .drawer { position: absolute; inset: 0 0 0 auto; width: min(400px, 100%); z-index: 20; box-shadow: var(--shadow); }
+  .gateway .label { display: none; }
+  .row { --cols: 30px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) 104px; }
+  .row .fmt, .row .quant { display: none; }
+}
+@media (max-width: 720px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: 46px auto minmax(0, 1fr) auto; grid-template-areas: "title" "rail" "main" "band"; }
+  .rail { flex-direction: row; justify-content: center; padding: 6px 16px; border-right: 0; border-bottom: 1px solid var(--rule-soft); overflow-x: auto; }
+  .rail-btn[aria-current="true"]::before { left: 12px; right: 12px; top: auto; bottom: -6px; width: auto; height: 3px; }
+  .rail-sep { width: 1px; height: 28px; margin: 0 4px; }
+  .search { display: none; }
+  .view { padding: 18px 16px 32px; }
+  .chip .w { display: none; }
+  .row { --cols: 28px minmax(0, 1fr) auto 76px; column-gap: 6px; }
+  .row .kind, .row .size { display: none; }
+  .row .status .txt { display: none; }
+  .act.reveal { display: none; }
+  .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }
+  .gpu-load { display: none; }
+  .win { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="title">
+    <div class="brand"><span data-ic="paw-print"></span>Pumas</div>
+    <label class="search">
+      <span data-ic="search" data-cls="sm"></span>
+      <span class="sr">Search the library</span>
+      <input id="q" type="search" placeholder="Search models" autocomplete="off">
+      <kbd>/</kbd>
+    </label>
+    <div class="title-end">
+      <button class="gateway" data-action="copy" data-copy="http://127.0.0.1:8090/v1" data-tip="Pumas API for your apps. Click to copy the address.">
+        <span class="dot"></span><span data-ic="cable" data-cls="sm"></span><span class="label mono">127.0.0.1:8090</span>
+      </button>
+      <button class="tbtn" id="dl-btn" data-action="nav" data-view="library" data-filter="downloads" data-tip="Downloads"></button>
+      <button class="tbtn" data-action="theme" data-tip="Light or dark"><span data-ic="sun-moon"></span></button>
+      <div class="win">
+        <button class="tbtn" data-tip="Minimise"><span data-ic="minus"></span></button>
+        <button class="tbtn" data-tip="Close"><span data-ic="x"></span></button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="rail" id="rail" aria-label="Places"></nav>
+
+  <main class="main">
+    <section class="view" id="view"></section>
+    <aside class="drawer" id="drawer" hidden aria-label="Run a model"></aside>
+  </main>
+
+  <footer class="band" id="band" aria-label="Memory"></footer>
+</div>
+<div class="tip" id="tip" role="tooltip"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+/* ==================================================================
+   Mock data. Shapes follow the real desktop contract loosely:
+   plugins ~ runtime providers, presets ~ runtime profiles,
+   model.run ~ served model status.
+================================================================== */
+const RAM_TOTAL = 64, VRAM_TOTAL = 24;
+const OTHER = { ram: 9.6, vram: 0.9 };
+const ICON_BASE = '../../../frontend/public/';
+
+const PLUGINS = [
+  { id: 'llama', name: 'llama.cpp', icon: 'llama-cpp-icon.svg', glyph: 'L', state: 'running',
+    formats: ['gguf'], kinds: ['text', 'vision', 'embedding', 'decision', 'ranking'],
+    version: 'b11429', latest: 'b11502', endpoint: 'http://127.0.0.1:8080/v1',
+    mode: 'Router: one server, loads models as needed',
+    about: 'Runs GGUF models on GPU, CPU or both.',
+    presets: [
+      { name: 'Default', where: 'gpu', ctx: 8192, managed: true, def: true },
+      { name: 'Long context', where: 'split', ctx: 32768, managed: true },
+      { name: 'Embeddings', where: 'gpu', ctx: 2048, managed: true, note: 'mean pooling, large batch' },
+    ] },
+  { id: 'ollama', name: 'Ollama', icon: 'ollama-icon.png', glyph: 'O', state: 'stopped',
+    formats: ['gguf'], kinds: ['text', 'vision', 'embedding'],
+    version: '0.12.6', latest: '0.12.6', endpoint: 'http://127.0.0.1:11434',
+    mode: 'Separate server, starts when you run a model',
+    about: 'Runs GGUF models through the Ollama server.',
+    presets: [{ name: 'Default', where: 'auto', ctx: 4096, managed: true, def: true }] },
+  { id: 'onnx', name: 'ONNX Runtime', icon: 'onnx-runtime-icon.svg', glyph: 'X', state: 'running',
+    formats: ['onnx'], kinds: ['embedding', 'ranking'],
+    version: '1.22.1', latest: '1.22.1', endpoint: 'http://127.0.0.1:8090/v1',
+    mode: 'Inside Pumas, no separate server',
+    about: 'Runs ONNX embedding and ranking models inside Pumas.',
+    presets: [{ name: 'Default', where: 'cpu', ctx: 8192, managed: true, def: true }] },
+  { id: 'torch', name: 'Torch', icon: 'torch-icon.svg', glyph: 'T', state: 'missing',
+    formats: ['safetensors'], kinds: ['text', 'vision', 'audio', 'image'],
+    version: null, latest: '2.8.0 + CUDA 12.8', endpoint: 'http://127.0.0.1:8400/v1',
+    mode: 'Separate server with model slots',
+    about: 'Runs safetensors models for images, audio and text on your GPU.',
+    installSize: '3.1 GB', versions: ['2.8.0 + CUDA 12.8', '2.7.1 + CUDA 12.6', '2.8.0 CPU only'],
+    presets: [] },
+];
+const P = Object.fromEntries(PLUGINS.map(p => [p.id, p]));
+
+const KINDS = {
+  text:      { label: 'Text',       icon: 'message-square-text' },
+  vision:    { label: 'Vision',     icon: 'scan-eye' },
+  embedding: { label: 'Embedding',  icon: 'waypoints' },
+  decision:  { label: 'Decision',   icon: 'signpost' },
+  ranking:   { label: 'Ranking',    icon: 'list-ordered' },
+  audio:     { label: 'Audio',      icon: 'audio-waveform' },
+  image:     { label: 'Image',      icon: 'image' },
+};
+const MODS = { text: 'type', image: 'image', audio: 'audio-waveform', video: 'video', vector: 'waypoints', label: 'tag', score: 'list-ordered' };
+const MOD_LABEL = { text: 'text', image: 'images', audio: 'audio', video: 'video', vector: 'vectors', label: 'labels', score: 'scores' };
+
+let MODELS = [
+  { id: 'qwen3-8b', name: 'Qwen3-8B-Instruct', org: 'Qwen', kind: 'text', format: 'gguf', quant: 'Q4_K_M', size: 5.03,
+    in: ['text'], out: ['text'], kv: 0.14, starred: true,
+    run: { plugin: 'llama', where: 'gpu', ctx: 8192, vram: 6.6, ram: 0.3, busy: false } },
+  { id: 'kev-4b', name: 'Kev-4B', org: 'ggml-org', kind: 'decision', format: 'gguf', quant: 'Q8_0', size: 4.28,
+    in: ['text'], out: ['label'], kv: 0.09, starred: true,
+    run: { plugin: 'llama', where: 'gpu', ctx: 4096, vram: 5.1, ram: 0.3, busy: false } },
+  { id: 'egemma2', name: 'embeddinggemma-2', org: 'unsloth', kind: 'embedding', format: 'gguf', quant: 'Q8_0', size: 0.62,
+    in: ['text', 'image', 'audio', 'video'], out: ['vector'], kv: 0.02, starred: true, deps: 'mmproj',
+    run: { plugin: 'llama', where: 'gpu', ctx: 2048, vram: 1.1, ram: 0.2, busy: false } },
+  { id: 'bge-m3', name: 'bge-m3', org: 'BAAI', kind: 'embedding', format: 'onnx', quant: 'FP16', size: 1.14,
+    in: ['text'], out: ['vector'], kv: 0.01,
+    run: { plugin: 'onnx', where: 'cpu', ctx: 8192, vram: 0, ram: 1.6, busy: false } },
+  { id: 'gemma3-12b', name: 'gemma-3-12b-it', org: 'google', kind: 'vision', format: 'gguf', quant: 'Q4_K_M', size: 7.30,
+    in: ['text', 'image'], out: ['text'], kv: 0.19, deps: 'mmproj' },
+  { id: 'gpt-oss-20b', name: 'gpt-oss-20b', org: 'openai', kind: 'text', format: 'gguf', quant: 'MXFP4', size: 12.1,
+    in: ['text'], out: ['text'], kv: 0.05 },
+  { id: 'llama32-3b', name: 'Llama-3.2-3B-Instruct', org: 'meta-llama', kind: 'text', format: 'gguf', quant: 'Q8_0', size: 3.42,
+    in: ['text'], out: ['text'], kv: 0.11 },
+  { id: 'mistral-24b', name: 'Mistral-Small-3.2-24B-Instruct', org: 'mistralai', kind: 'vision', format: 'gguf', quant: 'Q4_K_M', size: 14.3,
+    in: ['text', 'image'], out: ['text'], kv: 0.16, dl: { p: 0.62, paused: false, rate: 48 } },
+  { id: 'qwen3-rerank', name: 'Qwen3-Reranker-0.6B', org: 'Qwen', kind: 'ranking', format: 'gguf', quant: 'Q8_0', size: 0.64,
+    in: ['text'], out: ['score'], kv: 0.02 },
+  { id: 'whisper', name: 'whisper-large-v3-turbo', org: 'openai', kind: 'audio', format: 'safetensors', quant: 'FP16', size: 1.62,
+    in: ['audio'], out: ['text'], kv: 0.01 },
+  { id: 'flux', name: 'FLUX.1-schnell', org: 'black-forest-labs', kind: 'image', format: 'safetensors', quant: 'BF16', size: 23.8,
+    in: ['text'], out: ['image'], kv: 0 },
+  { id: 'sdxl', name: 'stable-diffusion-xl-base-1.0', org: 'stabilityai', kind: 'image', format: 'safetensors', quant: 'FP16', size: 6.94,
+    in: ['text'], out: ['image'], kv: 0, issue: 'One file does not match its checksum: unet/diffusion_pytorch_model.safetensors' },
+];
+
+const LINKS = { ollama: new Set(['qwen3-8b', 'llama32-3b', 'gemma3-12b']) };
+
+const DISCOVER = [
+  { name: 'Qwen3-14B-GGUF', org: 'unsloth', kind: 'text', dls: '412k', updated: '3 weeks ago',
+    quants: [['Q4_K_M', 9.0], ['Q6_K', 12.1], ['Q8_0', 15.7]] },
+  { name: 'Qwen3-30B-A3B-Instruct-GGUF', org: 'unsloth', kind: 'text', dls: '1.1M', updated: '2 months ago',
+    quants: [['Q4_K_M', 18.6], ['Q5_K_M', 21.7]] },
+  { name: 'Qwen3-VL-8B-Instruct-GGUF', org: 'Qwen', kind: 'vision', dls: '233k', updated: '5 days ago',
+    quants: [['Q4_K_M', 5.0], ['Q8_0', 8.7]] },
+  { name: 'Qwen3-Embedding-0.6B-GGUF', org: 'Qwen', kind: 'embedding', dls: '388k', updated: '4 months ago',
+    quants: [['Q8_0', 0.64], ['F16', 1.2]] },
+  { name: 'Qwen3-Reranker-0.6B-GGUF', org: 'Qwen', kind: 'ranking', dls: '97k', updated: '4 months ago',
+    quants: [['Q8_0', 0.64, true]] },
+];
+
+const LOGS = {
+  llama: `srv  load_model: loaded Qwen3-8B-Instruct-Q4_K_M.gguf  ctx=8192  ngl=all  device=CUDA0
+srv  load_model: loaded Kev-4B-Q8_0.gguf  ctx=4096  ngl=all  device=CUDA0
+srv  load_model: loaded embeddinggemma-2-Q8_0.gguf  pooling=mean  ubatch=2048
+srv  update_slots: all slots are idle
+srv  params_from_: chat format: Hermes 2 Pro`,
+  ollama: `time=2026-11-06T08:12:44 level=INFO msg="server stopped by Pumas"`,
+  onnx: `onnx  session ready  model=bge-m3  provider=CPUExecutionProvider  threads=8`,
+  torch: '',
+};
+
+/* ==================================================================
+   State
+================================================================== */
+const S = {
+  view: 'library',      // library | discover | plugin
+  plugin: null,
+  filter: 'all',
+  query: '',
+  drawer: null,         // { modelId, plugin, where, ctxIdx, gpuLayers, keep, alias, phase, progress }
+  hover: null,          // model id whose run button is hovered: previews memory
+  installing: {},       // plugin id -> progress 0..1
+};
+const CTX_STEPS = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+const ctxLabel = n => n >= 1024 ? (n / 1024) + 'K' : String(n);
+
+/* ==================================================================
+   Helpers
+================================================================== */
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function ic(name, cls = '') {
+  const body = (window.ICONS || {})[name] || '';
+  return `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+}
+const gb = n => (n < 10 ? n.toFixed(1) : Math.round(n).toString()) + ' GB';
+const model = id => MODELS.find(m => m.id === id);
+const hue = pid => `var(--h-${pid})`;
+const whereIcon = w => w === 'gpu' ? 'gpu' : w === 'cpu' ? 'cpu' : w === 'split' ? 'split' : 'sliders-horizontal';
+const whereLabel = w => ({ gpu: 'GPU', cpu: 'CPU', split: 'GPU and CPU', auto: 'Automatic' }[w]);
+
+function engineGlyph(p, size = 40) {
+  const loaded = MODELS.filter(m => m.run && m.run.plugin === p.id);
+  const ram = loaded.reduce((a, m) => a + m.run.ram, 0);
+  const vram = loaded.reduce((a, m) => a + m.run.vram, 0);
+  const busy = loaded.some(m => m.run.busy);
+  const state = S.installing[p.id] != null ? 'starting' : p.state === 'running' && busy ? 'busy' : p.state;
+  const r = 18.5, c = 20;
+  // Left half arc grows with RAM share, right half with VRAM share.
+  const arc = (frac, side) => {
+    if (frac <= 0.004) return '';
+    const a = Math.min(frac, 1) * Math.PI;
+    const sx = c, sy = c + r;
+    const ex = side === 'left' ? c - r * Math.sin(a) : c + r * Math.sin(a);
+    const ey = c + r * Math.cos(a);
+    const sweep = side === 'left' ? 1 : 0;
+    return `<path class="ring-arc" d="M${sx} ${sy} A${r} ${r} 0 0 ${sweep} ${ex.toFixed(2)} ${ey.toFixed(2)}"/>`;
+  };
+  const pip = state === 'busy' ? '<span class="pip busy"></span>'
+    : state === 'running' ? '<span class="pip"></span>'
+    : p.state === 'error' ? '<span class="pip err"></span>' : '';
+  return `<span class="engine" data-state="${state}" style="--hue:${hue(p.id)}">
+    <img src="${ICON_BASE + p.icon}" alt="" onerror="this.parentNode.classList.add('noimg')">
+    <span class="mono-glyph">${p.glyph}</span>
+    <svg class="ring" viewBox="0 0 40 40"><circle class="ring-base" cx="20" cy="20" r="${r}"/>${arc(ram / RAM_TOTAL * 2.5, 'left')}${arc(vram / VRAM_TOTAL * 1.2, 'right')}</svg>
+    ${pip}</span>`;
+}
+
+function pluginStateText(p) {
+  if (S.installing[p.id] != null) return `Installing, ${Math.round(S.installing[p.id] * 100)}%`;
+  const loaded = MODELS.filter(m => m.run && m.run.plugin === p.id);
+  const busy = loaded.filter(m => m.run.busy).length;
+  if (p.state === 'missing') return 'Not installed';
+  if (p.state === 'stopped') return 'Stopped';
+  if (p.state === 'starting') return 'Starting';
+  if (busy) return `Working on a request, ${loaded.length} loaded`;
+  return loaded.length ? `Running, ${loaded.length} loaded` : 'Running, nothing loaded';
+}
+
+function memory() {
+  const loaded = MODELS.filter(m => m.run);
+  const ram = OTHER.ram + loaded.reduce((a, m) => a + m.run.ram, 0);
+  const vram = OTHER.vram + loaded.reduce((a, m) => a + m.run.vram, 0);
+  return { ram, vram, freeRam: RAM_TOTAL - ram, freeVram: VRAM_TOTAL - vram, loaded };
+}
+
+function estimate(m, ctx, where) {
+  const total = m.size + m.kv * ctx / 1024 + 0.45;
+  const mem = memory();
+  if (where === 'cpu') return { vram: 0, ram: total };
+  if (where === 'gpu') return { vram: total, ram: 0.3 };
+  const v = Math.max(0, Math.min(total, mem.freeVram - 0.8));
+  return { vram: v, ram: total - v + 0.3 };
+}
+function fits(est) {
+  const mem = memory();
+  return est.vram <= mem.freeVram && est.ram <= mem.freeRam;
+}
+function compatible(m, p) { return p.formats.includes(m.format) && p.kinds.includes(m.kind); }
+function bestWhere(m, ctx) {
+  for (const w of ['gpu', 'split', 'cpu']) if (fits(estimate(m, ctx, w))) return w;
+  return 'split';
+}
+function usesContext(m) { return ['text', 'vision', 'decision'].includes(m.kind); }
+
+/* ==================================================================
+   Render: rail
+================================================================== */
+function renderRail() {
+  const nav = (view, icon, tip) => `<button class="rail-btn" data-action="nav" data-view="${view}" aria-current="${S.view === view}" data-tip="${tip}" data-tip-side="right">${ic(icon, 'lg')}</button>`;
+  $('#rail').innerHTML =
+    nav('library', 'library-big', 'Library') +
+    nav('discover', 'cloud-download', 'Find models') +
+    '<span class="rail-sep" role="separator"></span>' +
+    PLUGINS.map(p => `<button class="rail-btn" data-action="plugin" data-plugin="${p.id}"
+        aria-current="${S.view === 'plugin' && S.plugin === p.id}"
+        data-tip="${esc(p.name)}: ${esc(pluginStateText(p))}" data-tip-side="right" aria-label="${esc(p.name)}, ${esc(pluginStateText(p))}">
+        ${engineGlyph(p)}</button>`).join('');
+}
+
+/* ==================================================================
+   Render: library
+================================================================== */
+function modsHtml(m) {
+  const stack = list => `<span class="plus">${list.slice(0, 2).map(k => ic(MODS[k], 'xs')).join('')}${list.length > 2 ? `<span class="more">+${list.length - 2}</span>` : ''}</span>`;
+  const tip = `Takes ${m.in.map(k => MOD_LABEL[k]).join(', ')}, gives ${m.out.map(k => MOD_LABEL[k]).join(', ')}`;
+  return `<span class="mods" data-tip="${tip}">${stack(m.in)}<span class="to">${ic('arrow-right', 'xs')}</span>${stack(m.out)}</span>`;
+}
+
+function statusHtml(m) {
+  if (m.dl) {
+    const pct = Math.round(m.dl.p * 100);
+    return `<div class="prog ${m.dl.paused ? 'paused' : ''}" data-tip="${m.dl.paused ? 'Paused' : 'Downloading'}: ${gb(m.size * m.dl.p)} of ${gb(m.size)}">
+      <div class="track"><div class="fill" style="width:${pct}%"></div></div><span>${pct}%</span></div>`;
+  }
+  if (m.issue) {
+    return `<span class="warn" data-tip="${esc(m.issue)}">${ic('triangle-alert', 'sm')}<span class="txt">Damaged file</span></span>`;
+  }
+  if (m.run) {
+    const p = P[m.run.plugin];
+    const where = m.run.vram > 0 && m.run.ram > 1 ? 'split' : m.run.vram > 0 ? 'gpu' : 'cpu';
+    const mem = where === 'cpu' ? m.run.ram : m.run.vram;
+    const tip = `${m.run.busy ? 'Working on a request in' : 'Loaded in'} ${p.name}. ${gb(m.run.vram)} GPU memory, ${gb(m.run.ram)} system memory. Context ${ctxLabel(m.run.ctx)}.`;
+    return `<span class="badge" style="--hue:${hue(p.id)}" data-tip="${tip}">
+      <span class="e"><img src="${ICON_BASE + p.icon}" alt="">${m.run.busy ? '<span class="pip busy"></span>' : '<span class="pip"></span>'}</span>
+      <span class="where">${ic(whereIcon(where), 'xs')}</span><span>${gb(mem)}</span></span>`;
+  }
+  return '';
+}
+
+function actionsHtml(m) {
+  if (m.dl) {
+    return `<div class="actions">
+      <button class="act" data-action="dl-toggle" data-tip="${m.dl.paused ? 'Resume download' : 'Pause download'}">${ic(m.dl.paused ? 'play' : 'pause', 'sm')}</button>
+      <button class="act" data-action="dl-cancel" data-tip="Cancel download">${ic('x', 'sm')}</button></div>`;
+  }
+  const canConvert = m.format === 'gguf' || m.format === 'safetensors';
+  const primary = m.issue
+    ? `<button class="act go" data-action="redownload" data-tip="Download the damaged file again">${ic('rotate-ccw', 'sm')}</button>`
+    : m.run
+      ? `<button class="act go" data-action="stop" data-tip="Stop this model and free its memory">${ic('square', 'sm')}</button>`
+      : `<button class="act go" data-action="run" data-tip="Run this model">${ic('play', 'sm')}</button>`;
+  return `<div class="actions">
+    <button class="act reveal" data-action="info" data-tip="Details and notes">${ic('info', 'sm')}</button>
+    ${canConvert && !m.run ? `<button class="act reveal" data-action="convert" data-tip="Convert to ${m.format === 'gguf' ? 'safetensors' : 'GGUF'}">${ic('arrow-right-left', 'sm')}</button>` : ''}
+    ${!m.run ? `<button class="act reveal hold" data-action="hold-delete" data-tip="Hold to delete">${ic('trash-2', 'sm')}<svg class="hold-ring" viewBox="0 0 28 28"><circle cx="14" cy="14" r="13"/></svg></button>` : ''}
+    ${primary}</div>`;
+}
+
+function rowHtml(m) {
+  const k = KINDS[m.kind];
+  const loaded = !!m.run;
+  return `<div class="row ${loaded ? 'is-loaded' : ''} ${S.hover === m.id || (S.drawer && S.drawer.modelId === m.id) ? 'ghosted' : ''}"
+      data-model="${m.id}" ${loaded ? `style="--hue:${hue(m.run.plugin)}"` : ''}>
+    <button class="star" data-action="star" aria-pressed="${!!m.starred}" data-tip="${m.starred ? 'Starred' : 'Star'}">${ic('star', 'sm')}</button>
+    <span class="kind" data-tip="${k.label}">${ic(k.icon, 'sm')}</span>
+    <span class="name"><span class="n1">${esc(m.name)}</span><span class="n2">${esc(m.org)}${m.deps ? ` with ${esc(m.deps)}` : ''}</span></span>
+    <span class="cell fmt">${m.format === 'safetensors' ? 'Safetensors' : m.format.toUpperCase()}</span>
+    <span class="cell quant">${m.quant}</span>
+    <span class="cell size">${gb(m.size)}</span>
+    ${modsHtml(m)}
+    <span class="status">${statusHtml(m)}</span>
+    ${actionsHtml(m)}
+  </div>`;
+}
+
+function libraryHtml() {
+  const q = S.query.trim().toLowerCase();
+  const match = m => !q || (m.name + ' ' + m.org + ' ' + m.quant).toLowerCase().includes(q);
+  const pool = MODELS.filter(match);
+  const running = pool.filter(m => m.run);
+  const downloads = pool.filter(m => m.dl);
+  const kindsPresent = Object.keys(KINDS).filter(k => pool.some(m => m.kind === k));
+  const chip = (id, icon, label, n, extra = '') => `<button class="chip" data-action="filter" data-filter="${id}" aria-pressed="${S.filter === id}" data-tip="${label}">
+    ${extra}${icon ? ic(icon, 'sm') : ''}<span class="w">${label}</span><span class="n">${n}</span></button>`;
+
+  let body = '';
+  const groupOf = (title, list) => list.length ? `<div class="group"><div class="group-h">${title} <span class="n">${list.length}</span></div>
+    <div class="rows">${list.map(rowHtml).join('')}</div></div>` : '';
+  if (S.filter === 'all') {
+    const starred = pool.filter(m => m.starred);
+    body += groupOf('Starred', starred);
+    for (const k of kindsPresent) body += groupOf(KINDS[k].label, pool.filter(m => m.kind === k && !m.starred));
+  } else if (S.filter === 'running') {
+    body += groupOf('Running now', running);
+    if (!running.length) body = `<p class="note">Nothing is running. Use ${ic('play', 'xs')} on a model to start it.</p>`;
+  } else if (S.filter === 'downloads') {
+    body += groupOf('Downloading', downloads);
+    if (!downloads.length) body = `<p class="note">No downloads in progress.</p>`;
+  } else {
+    body += groupOf(KINDS[S.filter].label, pool.filter(m => m.kind === S.filter));
+  }
+  if (!pool.length) body = `<p class="note">No models match “${esc(S.query)}”. <button class="btn quiet" data-action="nav" data-view="discover">${ic('cloud-download', 'sm')}Search Hugging Face</button></p>`;
+
+  const disk = MODELS.reduce((a, m) => a + m.size * (m.dl ? m.dl.p : 1), 0);
+  return `<div class="view-head">
+      <div><h1>Library</h1><div class="sub">${MODELS.length} models, ${Math.round(disk)} GB on disk</div></div>
+      <div class="end">
+        <button class="btn" data-action="import" data-tip="Add model files from this computer. You can also drop them on the window.">${ic('folder-open', 'sm')}Import</button>
+        <button class="btn" data-action="nav" data-view="discover">${ic('cloud-download', 'sm')}Find models</button>
+      </div>
+    </div>
+    <div class="filters" role="toolbar" aria-label="Show">
+      ${chip('all', 'layers', 'All', pool.length)}
+      ${chip('running', null, 'Running', running.length, '<span class="live"></span>')}
+      ${downloads.length ? chip('downloads', 'download', 'Downloading', downloads.length) : ''}
+      ${kindsPresent.map(k => chip(k, KINDS[k].icon, KINDS[k].label, pool.filter(m => m.kind === k).length)).join('')}
+    </div>
+    ${body}`;
+}
+
+/* ==================================================================
+   Render: plugin
+================================================================== */
+function pluginHtml(p) {
+  if (p.state === 'missing') {
+    const inst = S.installing[p.id];
+    return `<div class="empty" style="--hue:${hue(p.id)}">
+      ${engineGlyph(p)}
+      <h1>${esc(p.name)} is not installed</h1>
+      <p>${esc(p.about)} Download size about ${p.installSize}.</p>
+      ${inst != null
+        ? `<div class="loadbar" style="max-width:300px;margin:0 auto"><div style="width:${inst * 100}%"></div></div><p class="note" style="margin-top:8px">Installing, ${Math.round(inst * 100)}%</p>`
+        : `<div class="pick"><select class="input" aria-label="Version">${p.versions.map(v => `<option>${v}</option>`).join('')}</select>
+           <button class="btn primary" data-action="install" data-plugin="${p.id}">${ic('download', 'sm')}Install</button></div>`}
+    </div>`;
+  }
+  const loaded = MODELS.filter(m => m.run && m.run.plugin === p.id);
+  const canUse = MODELS.filter(m => compatible(m, p) && !m.dl && !m.issue);
+  const vram = loaded.reduce((a, m) => a + m.run.vram, 0), ram = loaded.reduce((a, m) => a + m.run.ram, 0);
+  const on = p.state === 'running';
+  const linkable = p.id === 'ollama';
+
+  return `<div style="--hue:${hue(p.id)}">
+    <div class="p-head">
+      ${engineGlyph(p)}
+      <div><h1>${esc(p.name)}</h1><div class="state"><i class="${on ? 'on' : ''}"></i>${esc(pluginStateText(p))}</div></div>
+      <div class="end">
+        <button class="btn" data-action="log" data-tip="Open the full log file">${ic('scroll-text', 'sm')}Log</button>
+        ${on ? `<button class="btn" data-action="plugin-stop" data-plugin="${p.id}" data-tip="Stops the engine and unloads its models">${ic('power', 'sm')}Stop</button>`
+             : `<button class="btn primary" data-action="plugin-start" data-plugin="${p.id}">${ic('power', 'sm')}Start</button>`}
+      </div>
+    </div>
+    <dl class="facts">
+      <div class="fact"><dt>${ic('bookmark', 'xs')}Version</dt><dd>${p.version}${p.latest !== p.version ? `<button class="upd" data-action="update" data-tip="Update to ${p.latest}">${ic('circle-arrow-up', 'xs')}${p.latest}</button>` : ''}</dd></div>
+      <div class="fact"><dt>${ic('cable', 'xs')}Address for apps</dt><dd><span class="mono">${p.endpoint}</span><button class="act" style="width:26px;height:26px" data-action="copy" data-copy="${p.endpoint}" data-tip="Copy">${ic('copy', 'xs')}</button></dd></div>
+      <div class="fact"><dt>${ic('memory-stick', 'xs')}Memory in use</dt><dd>${gb(vram)} GPU, ${gb(ram)} system</dd></div>
+      <div class="fact"><dt>${ic('settings-2', 'xs')}How it runs</dt><dd>${esc(p.mode)}</dd></div>
+    </dl>
+
+    <div class="section">
+      <div class="sec-h"><h2>Loaded now</h2><p>${loaded.length ? 'Using memory and ready for requests' : 'Nothing loaded'}</p></div>
+      <div class="list">${loaded.map(m => `<div class="li">
+          <span class="kind">${ic(KINDS[m.kind].icon, 'sm')}</span>
+          <span class="name"><span class="n1">${esc(m.name)}</span><span class="n2">${m.run.busy ? 'Working on a request' : 'Idle'}</span></span>
+          <span class="meta"><span>${ic(whereIcon(m.run.where), 'xs')}${whereLabel(m.run.where)}</span><span>${ctxLabel(m.run.ctx)} context</span><span>${gb(m.run.vram + m.run.ram)}</span></span>
+          <button class="act go" data-action="stop" data-model="${m.id}" data-tip="Stop">${ic('square', 'sm')}</button></div>`).join('')}</div>
+    </div>
+
+    <div class="section">
+      <div class="sec-h"><h2>Library models it can run</h2><p>${linkable ? 'Linked models appear in Ollama’s own list' : `${canUse.length} compatible`}</p></div>
+      <div class="list">${canUse.filter(m => !m.run).map(m => {
+        const linked = LINKS[p.id] && LINKS[p.id].has(m.id);
+        return `<div class="li" data-model="${m.id}">
+          <span class="kind">${ic(KINDS[m.kind].icon, 'sm')}</span>
+          <span class="name"><span class="n1">${esc(m.name)}</span><span class="n2">${m.quant}, ${gb(m.size)}</span></span>
+          ${linkable ? `<button class="act" data-action="link" data-plugin="${p.id}" aria-pressed="${!!linked}" data-tip="${linked ? 'Linked: visible in Ollama' : 'Not linked: hidden from Ollama'}" style="${linked ? 'color:var(--hue)' : ''}">${ic(linked ? 'link-2' : 'unlink-2', 'sm')}</button>` : '<span></span>'}
+          <button class="act go" data-action="run" data-plugin="${p.id}" data-tip="Run on ${esc(p.name)}">${ic('play', 'sm')}</button></div>`;
+      }).join('')}</div>
+    </div>
+
+    <div class="section">
+      <div class="sec-h"><h2>Presets</h2><p>Saved run settings. Run picks the default unless you choose another.</p></div>
+      <div class="presets">${p.presets.map(pr => `<div class="preset ${pr.def ? 'default' : ''}">
+          <div class="t1">${esc(pr.name)}${pr.def && pr.name !== 'Default' ? '<span class="tag">Default</span>' : ''}</div>
+          <div class="meta"><span>${ic(whereIcon(pr.where), 'xs')}${whereLabel(pr.where)}</span><span>${ctxLabel(pr.ctx)} context</span></div>
+          ${pr.note ? `<div class="note">${esc(pr.note)}</div>` : ''}</div>`).join('')}
+        <button class="preset new" data-action="toast" data-msg="New preset editor would open here">${ic('plus')}<span>New preset</span></button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-h"><h2>Recent log</h2></div>
+      <pre class="log">${esc(LOGS[p.id] || 'No output yet.')}</pre>
+    </div>
+  </div>`;
+}
+
+/* ==================================================================
+   Render: discover
+================================================================== */
+function discoverHtml() {
+  return `<div class="view-head"><div><h1>Find models</h1><div class="sub">Search Hugging Face. Downloads go to your library and can resume later.</div></div></div>
+    <label class="search" style="margin:0 0 16px;max-width:560px;flex:none;height:38px">${ic('search', 'sm')}<input value="qwen3" aria-label="Search Hugging Face"></label>
+    <div class="list">${DISCOVER.map((r, i) => `<div class="result">
+      <span class="kind" data-tip="${KINDS[r.kind].label}">${ic(KINDS[r.kind].icon, 'sm')}</span>
+      <span class="name"><span class="n1">${esc(r.name)}</span>
+        <span class="meta"><span>${esc(r.org)}</span><span>${ic('download', 'xs')}${r.dls}</span><span>Updated ${r.updated}</span></span></span>
+      <span class="quants">${r.quants.map(([q, s, have]) => have
+        ? `<span class="qbtn have" data-tip="Already in your library">${ic('check', 'xs')}${q}</span>`
+        : `<button class="qbtn" data-action="download" data-r="${i}" data-q="${q}" data-s="${s}" data-tip="Download ${q}, ${gb(s)}">${ic('download', 'xs')}${q}<span class="s">${gb(s)}</span></button>`).join('')}</span>
+    </div>`).join('')}</div>`;
+}
+
+/* ==================================================================
+   Render: run drawer (the guided inference setup)
+================================================================== */
+function openRun(modelId, pluginId) {
+  const m = model(modelId);
+  const options = PLUGINS.filter(p => compatible(m, p));
+  const pick = pluginId ? P[pluginId]
+    : options.find(p => p.state === 'running') || options.find(p => p.state === 'stopped') || options[0];
+  const ctx = usesContext(m) ? 8192 : 2048;
+  S.drawer = { modelId, plugin: pick ? pick.id : null, ctxIdx: CTX_STEPS.indexOf(ctx), where: bestWhere(m, ctx),
+               gpuLayers: 'all', keep: true, alias: '', phase: 'setup', progress: 0 };
+  render();
+  const first = $('#drawer .etile[aria-checked="true"]') || $('#drawer .etile');
+  first && first.focus();
+}
+
+function drawerHtml() {
+  const d = S.drawer, m = model(d.modelId);
+  const ctx = CTX_STEPS[d.ctxIdx];
+  const p = d.plugin ? P[d.plugin] : null;
+  const est = estimate(m, ctx, d.where);
+  const ok = fits(est);
+  const mem = memory();
+  const showCtx = usesContext(m);
+  const head = `<div class="dr-head" style="--hue:${p ? hue(p.id) : 'var(--text)'}">
+      <div style="flex:1;min-width:0"><h2>${esc(m.name)}</h2><div class="sub">${m.format.toUpperCase()} ${m.quant}, ${gb(m.size)}</div></div>
+      <button class="act" data-action="close" data-tip="Close (Esc)">${ic('x')}</button></div>`;
+
+  if (d.phase === 'loading' || d.phase === 'running') {
+    const running = d.phase === 'running';
+    return head + `<div class="dr-body" style="--hue:${hue(p.id)}">
+      <div class="done-card">
+        <h3>${running ? ic('circle-check') + ' Running on ' + esc(p.name) : ic('loader-circle') + ' Loading on ' + esc(p.name)}</h3>
+        <div class="note">${running ? `Ready for requests. Using ${gb(est.vram)} GPU and ${gb(est.ram)} system memory.` : (p.state === 'starting' ? `Starting ${esc(p.name)} first, then loading the model.` : 'Reading weights into memory.')}</div>
+        ${running ? '' : `<div class="loadbar" style="margin-top:14px"><div style="width:${Math.round(d.progress * 100)}%"></div></div>`}
+        ${running ? `<div class="copyline"><span class="mono">${p.endpoint}</span><button class="act" data-action="copy" data-copy="${p.endpoint}" data-tip="Copy address">${ic('copy', 'sm')}</button></div>
+        <div class="note" style="margin-top:8px">Apps can also reach it through the Pumas API as <span class="mono">${esc(d.alias || m.name)}</span>.</div>` : ''}
+      </div></div>
+      <div class="dr-foot" style="--hue:${hue(p.id)}">
+        ${running ? `<button class="btn big primary" data-action="close">${ic('check')}Done</button>
+                     <button class="btn" data-action="stop" data-model="${m.id}">${ic('square', 'sm')}Stop model</button>`
+                  : `<button class="btn" data-action="cancel-load">${ic('x', 'sm')}Cancel</button>`}
+      </div>`;
+  }
+
+  const ordered = [...PLUGINS].sort((a, b) => compatible(m, b) - compatible(m, a));
+  const engines = ordered.map(e => {
+    const can = compatible(m, e);
+    const sel = d.plugin === e.id;
+    const installing = S.installing[e.id] != null;
+    let line, lineCls = '';
+    if (!can) line = e.formats.includes(m.format) ? `Can't run ${KINDS[m.kind].label.toLowerCase()} models` : `Can't open ${m.format.toUpperCase()} files`;
+    else if (installing) line = `Installing, ${Math.round(S.installing[e.id] * 100)}%`;
+    else if (e.state === 'running') { line = 'Running'; lineCls = 'ok'; }
+    else if (e.state === 'stopped' || e.state === 'starting') line = 'Stopped. Starts automatically.';
+    else line = `Not installed, ${e.installSize}`;
+    const inner = `${engineGlyph(e)}<span><span class="t1">${esc(e.name)}</span><span class="t2 ${lineCls}">${line}</span></span>`;
+    const pickable = can && e.state !== 'missing' && !installing;
+    if (pickable) {
+      return `<button class="etile" role="radio" aria-checked="${sel}" data-action="pick-engine" data-plugin="${e.id}" style="--hue:${hue(e.id)}">
+        ${inner}<span class="tick ${sel ? '' : 'off'}">${sel ? ic('check', 'xs') : ''}</span></button>`;
+    }
+    const tail = can && !installing ? `<button class="btn" data-action="install" data-plugin="${e.id}">${ic('download', 'sm')}Install</button>` : '<span></span>';
+    return `<div class="etile" style="--hue:${hue(e.id)};${can ? '' : 'opacity:.55'}">${inner}${tail}</div>`;
+  }).join('');
+
+  const fitRow = (icon, label, used, add, total) => {
+    const pctU = used / total * 100, pctA = Math.min(add / total * 100, 100 - pctU);
+    const over = used + add > total;
+    return `<div class="fit-row">${ic(icon, 'sm')}<span>${label}</span>
+      <div class="bar ${over ? 'over' : ''}" style="height:10px"><span class="seg other" style="width:${pctU}%"></span>${add > 0.05 ? `<span class="seg ghost" style="width:${Math.max(pctA, 1.5)}%"></span>` : ''}</div>
+      <span class="v"><b>+${gb(add)}</b> <span class="note">of ${gb(Math.max(0, total - used))} free</span></span></div>`;
+  };
+  const fixWhere = !ok ? ['split', 'cpu'].find(w => w !== d.where && fits(estimate(m, ctx, w))) : null;
+  const verdict = ok
+    ? `<div class="verdict ok">${ic('circle-check', 'sm')}<span>${d.where === 'gpu' ? 'Fits in GPU memory. Fastest option.' : d.where === 'split' ? 'Fits by sharing GPU and system memory.' : 'Fits in system memory. Slower than GPU.'}</span></div>`
+    : `<div class="verdict no">${ic('triangle-alert', 'sm')}<span>Not enough ${est.vram > mem.freeVram ? 'GPU' : 'system'} memory.</span>${fixWhere ? `<button class="fix" data-action="where" data-where="${fixWhere}">Use ${whereLabel(fixWhere)}</button>` : showCtx && d.ctxIdx > 0 ? `<button class="fix" data-action="ctx-down">Use less context</button>` : ''}</div>`;
+
+  const n = (i, done) => `<span class="num ${done ? 'done' : ''}">${done ? ic('check', 'xs') : i}</span>`;
+  const supportsSplit = p && p.id !== 'onnx';
+  return head + `<div class="dr-body" style="--hue:${p ? hue(p.id) : 'var(--text)'}">
+    <div class="step"><div class="step-h">${n(1, !!p)}Engine</div><div class="engines" role="radiogroup" aria-label="Engine">${engines}</div></div>
+    ${p ? `<div class="step"><div class="step-h">${n(2, ok)}Where it runs</div>
+      <div class="seg-ctl" role="radiogroup" aria-label="Where it runs">
+        ${['gpu', 'split', 'cpu'].map(w => `<button role="radio" aria-checked="${d.where === w}" data-action="where" data-where="${w}" ${w === 'split' && !supportsSplit ? 'disabled' : ''} data-tip="${{ gpu: 'All on the graphics card. Fastest.', split: 'Part on the graphics card, the rest in system memory.', cpu: 'System memory and processor only. Slowest, always available.' }[w]}">${ic(whereIcon(w))}<span>${whereLabel(w)}</span></button>`).join('')}
+      </div>
+      <div class="fit">
+        ${fitRow('gpu', 'GPU', mem.vram, est.vram, VRAM_TOTAL)}
+        ${fitRow('memory-stick', 'RAM', mem.ram, est.ram, RAM_TOTAL)}
+        ${verdict}
+      </div></div>
+    ${showCtx ? `<div class="step"><div class="step-h">${n(3, true)}Context length<span class="aside">${ctxLabel(ctx)} tokens</span></div>
+      <div class="ctx"><input type="range" min="0" max="${CTX_STEPS.length - 1}" step="1" value="${d.ctxIdx}" data-action="ctx" aria-label="Context length" aria-valuetext="${ctxLabel(ctx)} tokens">
+      <div class="ctx-scale">${CTX_STEPS.map((c, i) => `<span aria-current="${i === d.ctxIdx}">${ctxLabel(c)}</span>`).join('')}</div>
+      <p class="note" style="margin:8px 0 0">How much text the model can keep in mind at once. More context uses more memory.</p></div></div>` : ''}
+    <details class="adv">
+      <summary><span class="chev">${ic('chevron-right', 'sm')}</span>${ic('sliders-horizontal', 'sm')}More settings</summary>
+      <label class="field"><span>Preset<small>Starting values for these settings</small></span>
+        <select class="input">${p.presets.map(pr => `<option>${esc(pr.name)}</option>`).join('')}</select></label>
+      ${d.where !== 'cpu' && p.id !== 'onnx' ? `<label class="field"><span>Layers on GPU<small>“All” is fastest when it fits</small></span>
+        <input class="input" value="${d.gpuLayers}" data-action="gpu-layers"></label>` : ''}
+      <div class="field"><span>Keep loaded<small>Stay in memory when idle</small></span>
+        <button class="switch" role="switch" aria-checked="${d.keep}" data-action="keep" aria-label="Keep loaded"></button></div>
+      <label class="field"><span>Name for apps<small>Optional alias in the Pumas API</small></span>
+        <input class="input" placeholder="${esc(m.name)}" value="${esc(d.alias)}" data-action="alias"></label>
+      <div class="field"><span></span><button class="btn quiet" data-action="toast" data-msg="Saved as a new ${esc(p.name)} preset">${ic('bookmark', 'sm')}Save as preset</button></div>
+    </details>` : `<p class="note" style="margin-top:16px">No installed engine can run this model yet. Install one above.</p>`}
+  </div>
+  <div class="dr-foot" style="--hue:${p ? hue(p.id) : 'var(--text)'}">
+    <button class="btn big primary" data-action="go" ${!p || !ok ? 'disabled' : ''}>${ic('play')}Run${p ? ' on ' + esc(p.name) : ''}</button>
+    ${p && p.state === 'stopped' ? `<span class="note">${esc(p.name)} will start first.</span>` : ''}
+  </div>`;
+}
+
+/* ==================================================================
+   Render: memory band
+================================================================== */
+function bandHtml() {
+  const mem = memory();
+  let ghost = null;
+  if (S.drawer && S.drawer.phase === 'setup' && S.drawer.plugin) {
+    const m = model(S.drawer.modelId);
+    ghost = { plugin: S.drawer.plugin, est: estimate(m, CTX_STEPS[S.drawer.ctxIdx], S.drawer.where), name: m.name };
+  } else if (S.hover) {
+    const m = model(S.hover);
+    const opts = PLUGINS.filter(p => compatible(m, p));
+    const pl = opts.find(p => p.state === 'running') || opts[0];
+    if (pl && !m.run) { const c = usesContext(m) ? 8192 : 2048; ghost = { plugin: pl.id, est: estimate(m, c, bestWhere(m, c)), name: m.name }; }
+  }
+  const meter = (key, icon, label, total, other) => {
+    const used = mem[key];
+    const add = ghost ? ghost.est[key] : 0;
+    const segs = mem.loaded.filter(m => m.run[key] > 0.05).map(m =>
+      `<span class="seg" style="width:${m.run[key] / total * 100}%;--hue:${hue(m.run.plugin)}" data-action="focus-model" data-model="${m.id}"
+        data-tip="${esc(m.name)} on ${esc(P[m.run.plugin].name)}: ${gb(m.run[key])}${m.run.busy ? ', working' : ''}"></span>`).join('');
+    const over = used + add > total;
+    const ghostSeg = add > 0.05 ? `<span class="seg ghost" style="width:${Math.max(Math.min(add, total - used) / total * 100, 1.2)}%;--hue:${hue(ghost.plugin)}" data-tip="${esc(ghost.name)} would add ${gb(add)}"></span>` : '';
+    return `<div class="meter">
+      <span class="m-label" data-tip="${label === 'VRAM' ? 'GPU memory' : 'System memory'}">${ic(icon, 'sm')}${label}</span>
+      <div class="bar ${over ? 'over' : ''}" role="img" aria-label="${label} ${used.toFixed(1)} of ${total} GB used">
+        <span class="seg other" style="width:${other / total * 100}%" data-tip="Other programs: ${gb(other)}"></span>${segs}${ghostSeg}</div>
+      <span class="m-val"><b>${(used + add).toFixed(1)}</b> / ${total} GB</span></div>`;
+  };
+  const gpuBusy = mem.loaded.some(m => m.run.busy && m.run.vram > 0);
+  return meter('ram', 'memory-stick', 'RAM', RAM_TOTAL, OTHER.ram) +
+         meter('vram', 'gpu', 'VRAM', VRAM_TOTAL, OTHER.vram) +
+         `<span class="gpu-load" data-tip="GPU busy, CPU busy">${ic('activity', 'sm')}<b>${gpuBusy ? 64 : 3}%</b> GPU <b>${gpuBusy ? 11 : 4}%</b> CPU</span>`;
+}
+
+/* ==================================================================
+   Render all
+================================================================== */
+function render() {
+  // Remember focus so background updates never pull the keyboard away.
+  const f = document.activeElement;
+  const fKey = f && f !== document.body && f.dataset && f.dataset.action
+    ? { a: f.dataset.action, m: f.closest('[data-model]')?.dataset.model, p: f.dataset.plugin, w: f.dataset.where, fl: f.dataset.filter, v: f.dataset.view }
+    : null;
+  if (holdTimer) return; // don't rebuild under a press-and-hold
+  renderRail();
+  const v = $('#view');
+  const scroll = v.scrollTop;
+  v.innerHTML = S.view === 'library' ? libraryHtml() : S.view === 'discover' ? discoverHtml() : pluginHtml(P[S.plugin]);
+  v.scrollTop = scroll;
+  const dr = $('#drawer');
+  if (S.drawer) { dr.hidden = false; const open = dr.querySelector('details.adv')?.open; dr.innerHTML = drawerHtml(); if (open) dr.querySelector('details.adv') && (dr.querySelector('details.adv').open = true); }
+  else { dr.hidden = true; dr.innerHTML = ''; }
+  $('#band').innerHTML = bandHtml();
+  const dls = MODELS.filter(m => m.dl && !m.dl.paused).length;
+  $('#dl-btn').innerHTML = ic('download') + (dls ? `<span class="count">${dls}</span>` : '');
+  document.querySelectorAll('[data-ic]').forEach(el => { el.outerHTML = ic(el.dataset.ic, el.dataset.cls || ''); });
+  if (fKey && !document.contains(f)) {
+    const match = [...document.querySelectorAll(`[data-action="${fKey.a}"]`)].find(el =>
+      (el.closest('[data-model]')?.dataset.model) === fKey.m && el.dataset.plugin === fKey.p &&
+      el.dataset.where === fKey.w && el.dataset.filter === fKey.fl && el.dataset.view === fKey.v);
+    match && match.focus({ preventScroll: true });
+  }
+}
+function renderBandOnly() { $('#band').innerHTML = bandHtml(); }
+/* Background updates: if someone is typing, touch only the periphery. */
+function bgRender() {
+  if (document.activeElement && document.activeElement.matches('input:not([type=range]), select')) { renderRail(); renderBandOnly(); }
+  else render();
+}
+
+/* ==================================================================
+   Actions
+================================================================== */
+function toast(msg, undo) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.innerHTML = `<span>${msg}</span>${undo ? '<button>Undo</button>' : ''}`;
+  if (undo) t.querySelector('button').onclick = () => { undo(); t.remove(); };
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+function flashRow(id) {
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`.row[data-model="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  });
+}
+
+function stopModel(id) {
+  const m = model(id);
+  if (!m || !m.run) return;
+  const prev = m.run;
+  m.run = null;
+  if (S.drawer && S.drawer.modelId === id) S.drawer = null;
+  render();
+  toast(`Stopped ${esc(m.name)}. Freed ${gb(prev.vram + prev.ram)}.`, () => { m.run = prev; render(); });
+}
+
+function startLoad() {
+  const d = S.drawer, m = model(d.modelId), p = P[d.plugin];
+  d.phase = 'loading'; d.progress = 0;
+  const needsStart = p.state === 'stopped';
+  if (needsStart) p.state = 'starting';
+  render();
+  const timer = setInterval(() => {
+    if (!S.drawer || S.drawer.phase !== 'loading' || S.drawer.modelId !== m.id) { clearInterval(timer); if (p.state === 'starting') p.state = 'stopped'; render(); return; }
+    d.progress = Math.min(1, d.progress + 0.06 + Math.random() * 0.05);
+    if (needsStart && d.progress > 0.3 && p.state === 'starting') p.state = 'running';
+    if (d.progress >= 1) {
+      clearInterval(timer);
+      const ctx = CTX_STEPS[d.ctxIdx];
+      const est = estimate(m, ctx, d.where);
+      p.state = 'running';
+      m.run = { plugin: p.id, where: d.where, ctx, vram: +est.vram.toFixed(2), ram: +est.ram.toFixed(2), busy: false };
+      d.phase = 'running';
+      render();
+      return;
+    }
+    const dr = $('#drawer .loadbar div'); if (dr) dr.style.width = Math.round(d.progress * 100) + '%';
+    renderRail();
+  }, 160);
+}
+
+function install(pid) {
+  const p = P[pid];
+  if (S.installing[pid] != null) return;
+  S.installing[pid] = 0;
+  render();
+  const t = setInterval(() => {
+    S.installing[pid] = Math.min(1, S.installing[pid] + 0.05 + Math.random() * 0.04);
+    if (S.installing[pid] >= 1) {
+      clearInterval(t);
+      delete S.installing[pid];
+      p.state = 'stopped'; p.version = p.versions[0];
+      p.presets = [{ name: 'Default', where: 'gpu', ctx: 4096, managed: true, def: true }];
+      toast(`${esc(p.name)} installed.`);
+    }
+    render();
+  }, 200);
+}
+
+let holdTimer = null;
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('[data-action="hold-delete"]');
+  if (!b) return;
+  b.classList.add('holding');
+  const id = b.closest('[data-model]').dataset.model;
+  const cancel = () => {
+    clearTimeout(holdTimer); holdTimer = null; b.classList.remove('holding');
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.removeEventListener(ev, cancel));
+  };
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, cancel));
+  holdTimer = setTimeout(() => {
+    holdTimer = null;
+    const idx = MODELS.findIndex(m => m.id === id);
+    const [removed] = MODELS.splice(idx, 1);
+    render();
+    toast(`Deleted ${esc(removed.name)}.`, () => { MODELS.splice(idx, 0, removed); render(); });
+  }, 1100);
+});
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const a = el.dataset.action;
+  const rowId = el.dataset.model || el.closest('[data-model]')?.dataset.model;
+  switch (a) {
+    case 'nav': S.view = el.dataset.view; if (el.dataset.filter) S.filter = el.dataset.filter; render(); break;
+    case 'plugin': S.view = 'plugin'; S.plugin = el.dataset.plugin; render(); break;
+    case 'filter': S.filter = el.dataset.filter; render(); break;
+    case 'star': { const m = model(rowId); m.starred = !m.starred; render(); break; }
+    case 'run': S.hover = null; openRun(rowId, el.dataset.plugin); break;
+    case 'stop': stopModel(rowId || S.drawer?.modelId); break;
+    case 'close': S.drawer = null; render(); break;
+    case 'cancel-load': S.drawer.phase = 'setup'; render(); break;
+    case 'pick-engine': {
+      S.drawer.plugin = el.dataset.plugin;
+      const m = model(S.drawer.modelId);
+      if (el.dataset.plugin === 'onnx' && S.drawer.where === 'split') S.drawer.where = 'cpu';
+      if (!fits(estimate(m, CTX_STEPS[S.drawer.ctxIdx], S.drawer.where))) S.drawer.where = bestWhere(m, CTX_STEPS[S.drawer.ctxIdx]);
+      render(); break;
+    }
+    case 'where': S.drawer.where = el.dataset.where; render(); break;
+    case 'ctx-down': S.drawer.ctxIdx = Math.max(0, S.drawer.ctxIdx - 1); render(); break;
+    case 'keep': S.drawer.keep = !S.drawer.keep; render(); break;
+    case 'go': startLoad(); break;
+    case 'install': e.stopPropagation(); install(el.dataset.plugin); break;
+    case 'plugin-start': {
+      const p = P[el.dataset.plugin]; p.state = 'starting'; render();
+      setTimeout(() => { p.state = 'running'; render(); }, 1200); break;
+    }
+    case 'plugin-stop': {
+      const p = P[el.dataset.plugin];
+      const freed = MODELS.filter(m => m.run && m.run.plugin === p.id);
+      freed.forEach(m => m.run = null); p.state = 'stopped'; render();
+      toast(`Stopped ${esc(p.name)}${freed.length ? ` and unloaded ${freed.length} model${freed.length > 1 ? 's' : ''}` : ''}.`); break;
+    }
+    case 'link': {
+      const set = LINKS[el.dataset.plugin]; set.has(rowId) ? set.delete(rowId) : set.add(rowId); render(); break;
+    }
+    case 'focus-model': S.view = 'library'; if (S.filter !== 'all' && S.filter !== 'running') S.filter = 'all'; render(); flashRow(rowId); break;
+    case 'dl-toggle': { const m = model(rowId); m.dl.paused = !m.dl.paused; render(); break; }
+    case 'dl-cancel': { const idx = MODELS.findIndex(m => m.id === rowId); const [r] = MODELS.splice(idx, 1); render(); toast(`Cancelled ${esc(r.name)}. Partial files kept for 7 days.`); break; }
+    case 'redownload': { const m = model(rowId); delete m.issue; m.dl = { p: 0.9, paused: false }; render(); break; }
+    case 'download': {
+      const r = DISCOVER[+el.dataset.r];
+      const id = 'dl-' + r.name + el.dataset.q;
+      if (!model(id)) MODELS.push({ id, name: r.name.replace(/-GGUF$/, ''), org: r.org, kind: r.kind, format: 'gguf', quant: el.dataset.q, size: +el.dataset.s,
+        in: r.kind === 'vision' ? ['text', 'image'] : ['text'], out: r.kind === 'embedding' ? ['vector'] : r.kind === 'ranking' ? ['score'] : ['text'], kv: 0.15, dl: { p: 0.01, paused: false } });
+      render(); toast(`Downloading ${esc(r.name)} ${el.dataset.q}.`); break;
+    }
+    case 'copy': navigator.clipboard?.writeText(el.dataset.copy).catch(() => {}); toast('Address copied.'); break;
+    case 'theme': {
+      const root = document.documentElement;
+      const isLight = root.dataset.theme ? root.dataset.theme === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
+      root.dataset.theme = isLight ? 'dark' : 'light'; break;
+    }
+    case 'import': toast('The file picker would open here. You can also drop files on the window.'); break;
+    case 'info': toast('The model details panel opens here (metadata, notes, related models).'); break;
+    case 'convert': toast('The conversion dialog opens here.'); break;
+    case 'update': toast('The version manager opens here.'); break;
+    case 'log': toast('The log file opens in your editor.'); break;
+    case 'toast': toast(el.dataset.msg); break;
+  }
+});
+
+document.addEventListener('input', e => {
+  const a = e.target.dataset.action;
+  if (e.target.id === 'q') { S.query = e.target.value; if (S.view !== 'library') S.view = 'library'; render(); $('#q').focus(); return; }
+  if (!S.drawer) return;
+  if (a === 'ctx') {
+    S.drawer.ctxIdx = +e.target.value; render();
+    const r = $('#drawer input[type=range]'); r && r.focus();
+  }
+  if (a === 'alias') S.drawer.alias = e.target.value;
+  if (a === 'gpu-layers') S.drawer.gpuLayers = e.target.value;
+});
+
+/* Hovering a run button previews the model's footprint on the memory band. */
+document.addEventListener('pointerover', e => {
+  const b = e.target.closest('.row [data-action="run"]');
+  const id = b ? b.closest('[data-model]').dataset.model : null;
+  if (id !== S.hover && !S.drawer) {
+    S.hover = id;
+    document.querySelectorAll('.row.ghosted').forEach(r => r.classList.remove('ghosted'));
+    if (id) document.querySelector(`.row[data-model="${id}"]`)?.classList.add('ghosted');
+    renderBandOnly();
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('#q').focus(); }
+  if (e.key === 'Escape' && S.drawer) { S.drawer = null; render(); }
+});
+
+/* Tooltip: one floating element, placed next to whatever carries data-tip. */
+const tip = $('#tip');
+function showTip(el) {
+  const text = el.dataset.tip; if (!text) return;
+  tip.textContent = text; tip.classList.add('show');
+  const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  let x, y;
+  if (el.dataset.tipSide === 'right') { x = r.right + 10; y = r.top + r.height / 2 - t.height / 2; }
+  else { x = r.left + r.width / 2 - t.width / 2; y = r.top - t.height - 8; if (y < 6) y = r.bottom + 8; }
+  x = Math.max(8, Math.min(x, innerWidth - t.width - 8));
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+document.addEventListener('mouseover', e => { const el = e.target.closest('[data-tip]'); el ? showTip(el) : tip.classList.remove('show'); });
+document.addEventListener('focusin', e => { const el = e.target.closest('[data-tip]'); el && el.matches(':focus-visible') ? showTip(el) : tip.classList.remove('show'); });
+document.addEventListener('scroll', () => tip.classList.remove('show'), true);
+
+/* ==================================================================
+   Gentle simulation: requests arrive now and then; downloads tick.
+   Only the small pips change, so the room stays quiet.
+================================================================== */
+setInterval(() => {
+  const loaded = MODELS.filter(m => m.run);
+  if (!loaded.length || Math.random() < 0.35) return;
+  const m = loaded[Math.floor(Math.random() * loaded.length)];
+  m.run.busy = true; bgRender();
+  setTimeout(() => { if (m.run) { m.run.busy = false; bgRender(); } }, 2600 + Math.random() * 2400);
+}, 5200);
+setInterval(() => {
+  let changed = false, done = null;
+  for (const m of MODELS) if (m.dl && !m.dl.paused) {
+    m.dl.p = Math.min(1, m.dl.p + 0.004 + Math.random() * 0.004); changed = true;
+    if (m.dl.p >= 1) { delete m.dl; done = m; }
+  }
+  if (done) toast(`${esc(done.name)} is ready to run.`);
+  if (changed) bgRender();
+}, 1500);
+
+/* Deep links for review: #run=gemma3-12b, #plugin=torch, #discover, #light */
+(function fromHash() {
+  const h = new URLSearchParams(location.hash.slice(1).replace(/,/g, '&'));
+  if (h.has('light')) document.documentElement.dataset.theme = 'light';
+  if (h.has('dark')) document.documentElement.dataset.theme = 'dark';
+  if (h.has('discover')) S.view = 'discover';
+  if (h.get('plugin') && P[h.get('plugin')]) { S.view = 'plugin'; S.plugin = h.get('plugin'); }
+  if (h.get('run') && model(h.get('run'))) { render(); openRun(h.get('run')); return; }
+  render();
+})();
+</script>
+</body>
+</html>

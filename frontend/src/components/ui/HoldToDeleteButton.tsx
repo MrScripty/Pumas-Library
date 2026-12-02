@@ -2,10 +2,11 @@
  * Hold-to-Delete Button
  *
  * A destructive action button that requires a 2-second press-and-hold
- * to confirm deletion. Shows a circular progress ring during the hold.
+ * to confirm deletion. Pointer and keyboard (Space or Enter held down) both
+ * work; releasing early cancels. Shows a circular progress ring during the hold.
  */
 
-import React, { useState, useRef, useCallback, type CSSProperties } from 'react';
+import React, { useState, useRef, useCallback, useEffect, type CSSProperties } from 'react';
 import { Trash2, Loader2 } from 'lucide-react';
 import { useHover } from '@react-aria/interactions';
 
@@ -15,12 +16,17 @@ interface HoldToDeleteButtonProps {
   onDelete: () => void | Promise<void>;
   disabled?: boolean;
   tooltip?: string;
+  /** Replaces the default styling; the calm library rows pass their action class. */
+  className?: string;
 }
+
+const HOLD_KEYS = new Set([' ', 'Enter']);
 
 export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
   onDelete,
   disabled = false,
   tooltip = 'Hold to delete',
+  className,
 }) => {
   const [isHolding, setIsHolding] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
@@ -48,6 +54,9 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
     setHoldProgress(0);
   }, []);
 
+  // A hold in progress ends with the component.
+  useEffect(() => cancelHold, [cancelHold]);
+
   const animateProgress = useCallback(() => {
     const elapsed = performance.now() - startTimeRef.current;
     const progress = Math.min(1, elapsed / HOLD_DURATION_MS);
@@ -58,7 +67,7 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
   }, []);
 
   const startHold = useCallback(() => {
-    if (disabled || isDeleting) return;
+    if (disabled || isDeleting || timerRef.current) return;
     setIsHolding(true);
     setHoldProgress(0);
     startTimeRef.current = performance.now();
@@ -82,16 +91,7 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
 
   const progressDegrees = Math.round(holdProgress * 360);
   const currentTooltip = isDeleting ? 'Deleting...' : tooltip;
-
-  return (
-    <button
-      onPointerDown={startHold}
-      onPointerUp={cancelHold}
-      onPointerLeave={cancelHold}
-      onPointerCancel={cancelHold}
-      disabled={disabled || isDeleting}
-      aria-label={currentTooltip}
-      className={`
+  const defaultClassName = `
         relative inline-flex items-center justify-center rounded p-1 transition-colors
         [&>svg]:w-3.5 [&>svg]:h-3.5
         ${disabled || isDeleting
@@ -100,7 +100,32 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
         ${isHolding
           ? 'text-[hsl(var(--launcher-accent-error))]'
           : 'text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))]'}
-      `.trim().replace(/\s+/g, ' ')}
+      `.trim().replace(/\s+/g, ' ');
+
+  return (
+    <button
+      type="button"
+      onPointerDown={startHold}
+      onPointerUp={cancelHold}
+      onPointerLeave={cancelHold}
+      onPointerCancel={cancelHold}
+      onKeyDown={(event) => {
+        if (HOLD_KEYS.has(event.key)) {
+          event.preventDefault();
+          startHold();
+        }
+      }}
+      onKeyUp={(event) => {
+        if (HOLD_KEYS.has(event.key)) {
+          event.preventDefault();
+          cancelHold();
+        }
+      }}
+      onBlur={cancelHold}
+      disabled={disabled || isDeleting}
+      aria-label={currentTooltip}
+      data-holding={isHolding ? 'true' : undefined}
+      className={className ? `${className}${isHolding ? ' holding' : ''}` : defaultClassName}
       {...hoverProps}
     >
       {isHolding && (

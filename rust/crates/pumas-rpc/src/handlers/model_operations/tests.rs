@@ -1606,6 +1606,16 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
             vec![InputFormat::Text],
             vec![OutputFormat::PcmS16le, OutputFormat::PcmF32le],
         ),
+        Capability::VideoGeneration => (
+            SemanticTask::TextToVideo,
+            vec![InputFormat::Text, InputFormat::Prompt],
+            vec![OutputFormat::VideoArtifact],
+        ),
+        Capability::MeshGeneration => (
+            SemanticTask::ImageTo3d,
+            vec![InputFormat::PngBase64, InputFormat::JpegBase64],
+            vec![OutputFormat::MeshArtifact],
+        ),
     };
     let (accepts, produces) = super::protocol_modalities(capability);
     CapabilityDescriptor {

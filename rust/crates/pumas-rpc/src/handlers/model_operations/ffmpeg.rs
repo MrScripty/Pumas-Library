@@ -79,19 +79,36 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// The host tool's executable on `path`, or the reason `purpose` cannot run.
-fn find_tool(path: Option<&OsStr>, tool: &str, purpose: &str) -> Result<PathBuf, String> {
+/// The host tool's executable on `path`.
+fn locate(path: Option<&OsStr>, tool: &str) -> Option<PathBuf> {
     let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
     path.map(std::env::split_paths)
         .into_iter()
         .flatten()
         .map(|directory| directory.join(&file))
         .find(|candidate| executable(candidate))
-        .ok_or_else(|| {
-            format!(
-                "{purpose} needs {tool} on the PATH of the runtime; install FFmpeg on this host"
-            )
-        })
+}
+
+/// The one reason every FFmpeg-backed feature gives for missing host tools.
+fn needs(purpose: &str, tools: &str) -> String {
+    format!("{purpose} needs {tools} on the PATH of the runtime; install FFmpeg on this host")
+}
+
+/// The host tool's executable on `path`, or the reason `purpose` cannot run.
+fn find_tool(path: Option<&OsStr>, tool: &str, purpose: &str) -> Result<PathBuf, String> {
+    locate(path, tool).ok_or_else(|| needs(purpose, tool))
+}
+
+/// The reason `purpose` cannot run when any of `tools` is missing from
+/// `path`, naming every missing one; `None` when all are present. Runtimes
+/// that run FFmpeg themselves (llama.cpp video) are checked with this too.
+pub(super) fn missing_tools(path: Option<&OsStr>, tools: &[&str], purpose: &str) -> Option<String> {
+    let missing: Vec<&str> = tools
+        .iter()
+        .copied()
+        .filter(|tool| locate(path, tool).is_none())
+        .collect();
+    (!missing.is_empty()).then(|| needs(purpose, &missing.join(" and ")))
 }
 
 fn ffmpeg(purpose: &str) -> Result<PathBuf, String> {

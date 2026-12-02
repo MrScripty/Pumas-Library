@@ -109,26 +109,6 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
   }),
 }));
 
-vi.mock('../hooks/useModelManagerFilters', () => ({
-  useModelManagerFilters: () => ({
-    clearLocalFilters: vi.fn(),
-    clearRemoteFilters: vi.fn(),
-    hasLocalFilters: false,
-    isCategoryFiltered: false,
-    isDownloadMode: false,
-    searchDeveloper: vi.fn(),
-    searchQuery: '',
-    selectedCategory: 'all',
-    selectedFilter: 'all',
-    selectedKind: 'all',
-    selectFilter: vi.fn(),
-    setSearchQuery: vi.fn(),
-    showCategoryMenu: false,
-    toggleFilterMenu: vi.fn(),
-    toggleMode: vi.fn(),
-  }),
-}));
-
 vi.mock('../hooks/useNetworkStatus', () => ({
   useNetworkStatus: () => ({
     circuitBreakerRejections: 0,
@@ -204,6 +184,12 @@ function HarnessContent() {
 
   return (
     <ModelManager
+      mode="library"
+      searchQuery=""
+      filter="all"
+      onFilterChange={vi.fn()}
+      onShowDiscover={vi.fn()}
+      engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
       modelGroups={modelGroups}
       libraryLoadStatus={libraryLoadStatus}
       starredModels={new Set()}
@@ -230,8 +216,8 @@ describe('ModelManager integrity refresh acceptance', () => {
     } });
     render(<Harness />);
     expect(await screen.findByText('Qwen Test')).toBeVisible();
-    expect(screen.getByText(format.toUpperCase())).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Convert model format' }));
+    expect(screen.getByText(format === 'gguf' ? 'GGUF' : 'Safetensors')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: /^Convert to / }));
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Convert model format' })).toBeVisible());
     expect(screen.getByText(format === 'gguf' ? /Output: Safetensors \(F16\)/ : /Output: GGUF \(F16\)/)).toBeVisible();
     expect(await screen.findByRole('button', { name: 'Install conversion tools' })).toBeEnabled();
@@ -285,10 +271,10 @@ describe('ModelManager integrity refresh acceptance', () => {
     render(<Harness />);
     await flushMicrotasks();
 
-    expect(screen.getByPlaceholderText('Search 1 models')).toBeInTheDocument();
+    expect(screen.getByText(/^1 model,/)).toBeInTheDocument();
     expect(screen.getAllByText('Qwen Test')).toHaveLength(2);
     expect(screen.getByText('Download activity · paused')).toBeVisible();
-    fireEvent.click(screen.getByTitle('Resume download'));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume download' }));
     expect(resumeDownloadMock).toHaveBeenCalledExactlyOnceWith('download-exact-id');
   });
 
@@ -302,10 +288,10 @@ describe('ModelManager integrity refresh acceptance', () => {
     render(<Harness />);
     await flushMicrotasks();
 
-    expect(screen.getByPlaceholderText('Search 1 models')).toBeInTheDocument();
+    expect(screen.getByText(/^1 model,/)).toBeInTheDocument();
     expect(screen.getAllByText('Qwen Test')).toHaveLength(1);
     expect(screen.queryByText('Download activity · paused')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTitle('Resume download'));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume download' }));
     expect(resumeDownloadMock).toHaveBeenCalledExactlyOnceWith('download-exact-id');
   });
 
@@ -315,8 +301,8 @@ describe('ModelManager integrity refresh acceptance', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Loading library');
     expect(screen.queryByText('No library models found')).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('Search 0 models')).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Search library models')).toBeInTheDocument();
+    expect(screen.queryByText(/^0 models,/)).not.toBeInTheDocument();
+    expect(screen.getByText('Reading the library')).toBeInTheDocument();
   });
 
   it.each(['rejected', 'unsuccessful', 'unavailable'] as const)(
@@ -330,7 +316,7 @@ describe('ModelManager integrity refresh acceptance', () => {
 
       expect(screen.getByRole('alert')).toHaveTextContent('Library unavailable');
       expect(screen.queryByText('No library models found')).not.toBeInTheDocument();
-      expect(screen.queryByPlaceholderText('Search 0 models')).not.toBeInTheDocument();
+      expect(screen.queryByText(/^0 models,/)).not.toBeInTheDocument();
     },
   );
 
@@ -340,7 +326,7 @@ describe('ModelManager integrity refresh acceptance', () => {
     await flushMicrotasks();
 
     expect(screen.getByText('No library models found')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Search 0 models')).toBeInTheDocument();
+    expect(screen.getByText(/^0 models,/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -356,8 +342,8 @@ describe('ModelManager integrity refresh acceptance', () => {
 
     expect(screen.getByText('Saved partial model')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Showing previously loaded models');
-    expect(screen.getByText('PARTIAL')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Search library models')).toBeInTheDocument();
+    expect(screen.getAllByText('Partial download').length).toBeGreaterThan(0);
+    expect(screen.getByText('Count unavailable')).toBeInTheDocument();
     expect(screen.queryByText('No library models found')).not.toBeInTheDocument();
   });
 
@@ -390,7 +376,7 @@ describe('ModelManager integrity refresh acceptance', () => {
     await flushMicrotasks();
 
     expect(screen.getByText(/Library integrity warning:/)).toBeInTheDocument();
-    expect(screen.getByText('ISSUE')).toBeInTheDocument();
+    expect(screen.getByText('Damaged file')).toBeInTheDocument();
 
     await act(async () => {
       notifyModelLibraryUpdate?.({
@@ -412,7 +398,7 @@ describe('ModelManager integrity refresh acceptance', () => {
     });
 
     expect(screen.queryByText(/Library integrity warning:/)).not.toBeInTheDocument();
-    expect(screen.queryByText('ISSUE')).not.toBeInTheDocument();
+    expect(screen.queryByText('Damaged file')).not.toBeInTheDocument();
     expect(screen.getByText('Qwen Test')).toBeInTheDocument();
   });
 });

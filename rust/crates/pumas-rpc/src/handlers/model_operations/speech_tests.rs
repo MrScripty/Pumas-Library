@@ -486,6 +486,7 @@ fn observation(
 ) -> runtime_modalities::Observation {
     runtime_modalities::Observation {
         declared: ModalitySet {
+            unavailable: vec![],
             input: input.to_vec(),
             output: output.to_vec(),
         },

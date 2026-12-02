@@ -9,6 +9,8 @@
  */
 import * as http from 'http';
 import * as fs from 'fs';
+import * as path from 'path';
+import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 
@@ -128,11 +130,16 @@ export async function saveArtifact(port: number | null, id: string, target: stri
   if (response.statusCode !== 200) {
     return { status: 'failed', reason: await errorReason(response) };
   }
+  // Write beside the target and replace it only after the whole artifact
+  // arrived, so a failed save never removes or truncates an existing file.
+  const partial = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.partial`);
   try {
-    await pipeline(response, fs.createWriteStream(target));
+    await pipeline(response, fs.createWriteStream(partial, { flags: 'wx' }));
+    await fs.promises.rename(partial, target);
     return { status: 'saved', path: target };
   } catch (error) {
-    await fs.promises.rm(target, { force: true }).catch(() => {});
+    response.destroy();
+    await fs.promises.rm(partial, { force: true }).catch(() => {});
     const code = (error as NodeJS.ErrnoException | null)?.code;
     return { status: 'failed', reason: `the file could not be written${code ? ` (${code})` : ''}` };
   }

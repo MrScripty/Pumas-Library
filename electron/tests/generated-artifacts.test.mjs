@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -80,6 +80,14 @@ test('saving writes the artifact bytes and reports a missing artifact with its r
     assert.deepEqual(await saveArtifact(port, 'ffffffffffffffffffffffffffffffff', other),
       { status: 'failed', reason: 'no generated artifact has id x' });
     assert.equal(existsSync(other), false);
+    // A failed save leaves an existing file and no partial file behind.
+    writeFileSync(other, 'keep me');
+    assert.equal((await saveArtifact(port, 'ffffffffffffffffffffffffffffffff', other)).status, 'failed');
+    assert.equal(readFileSync(other, 'utf8'), 'keep me');
+    // A successful save replaces it whole.
+    assert.equal((await saveArtifact(port, ID, other)).status, 'saved');
+    assert.deepEqual(readFileSync(other), BYTES);
+    assert.deepEqual(readdirSync(directory).sort(), ['clip.webm', 'missing.webm']);
   });
   assert.equal((await saveArtifact(null, ID, join(directory, 'x'))).status, 'failed');
 });

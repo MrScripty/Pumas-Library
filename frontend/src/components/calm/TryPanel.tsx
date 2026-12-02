@@ -408,6 +408,8 @@ export function TryPanel({ model, profile }: TryPanelProps) {
     if (descriptor && descriptor.capability !== selected) setSelected(descriptor.capability);
   }, [descriptor, selected]);
   useEffect(() => {
+    // A run started for another form must not show its result here.
+    generation.current += 1;
     setDraft(descriptor ? emptyDraft(descriptor) : null);
     setRun({ status: 'idle' });
   }, [descriptor]);

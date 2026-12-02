@@ -250,8 +250,17 @@ interface ImportRun {
   error: string | null;
 }
 
+/** An import that has not reached an answer yet: starting, or running. */
+function importActive(run: ImportRun | null): boolean {
+  if (!run) return false;
+  if (run.outcome === null) return run.error === null;
+  return run.outcome.status === 'running';
+}
+
 function ImportStatus({ run, onCancel }: { run: ImportRun; onCancel: () => void }) {
-  if (run.error) {
+  // A failed observation of a running import is shown with its progress and
+  // Cancel; observing continues.
+  if (run.error && run.outcome?.status !== 'running') {
     return (
       <p role="alert" className="message error">
         {run.error}
@@ -285,6 +294,11 @@ function ImportStatus({ run, onCancel }: { run: ImportRun; onCancel: () => void 
           <button type="button" className="btn quiet" onClick={onCancel}>
             Cancel import
           </button>
+          {run.error && (
+            <span role="alert" className="message error">
+              Progress could not be read: {run.error}. Retrying.
+            </span>
+          )}
         </div>
       );
     case 'finished':
@@ -353,6 +367,8 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
 
   // Observe a running import until it finishes; the timer is owned here.
   const runningId = run?.outcome?.status === 'running' ? run.operationId : null;
+  // Each observation, successful or failed, schedules the next one.
+  const [observation, setObservation] = useState(0);
   useEffect(() => {
     if (!runningId) return undefined;
     const ticket = generation.current;
@@ -361,16 +377,20 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
         .get_s3_model_import(runningId)
         .then((outcome) => {
           if (ticket !== generation.current) return;
-          setRun((current) => (current?.operationId === runningId ? { ...current, outcome } : current));
+          setRun((current) => (current?.operationId === runningId ? { ...current, outcome, error: null } : current));
           if (outcome.status === 'finished' && outcome.result.status === 'completed') void onImportedRef.current?.();
         })
         .catch((cause: unknown) => {
           if (ticket !== generation.current) return;
           setRun((current) => (current?.operationId === runningId ? { ...current, error: errorText(cause) } : current));
+        })
+        .finally(() => {
+          if (ticket === generation.current) setObservation((count) => count + 1);
         });
     }, IMPORT_POLL_MS);
     return () => clearTimeout(timer);
-  }, [runningId, run?.outcome]);
+  }, [runningId, observation]);
+  const importing = importActive(run);
 
   if (!isAPIAvailable()) return null;
 
@@ -422,6 +442,9 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
   };
 
   const startImport = async (source: S3SavedSource, draft: ImportDraft) => {
+    // One import at a time: the backend refuses a second, and the first
+    // must stay observed until it finishes.
+    if (importActive(run)) return;
     generation.current += 1;
     const ticket = generation.current;
     const operationId = crypto.randomUUID();
@@ -528,7 +551,8 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
                       <button
                         type="button"
                         className="btn"
-                        disabled={busy}
+                        disabled={busy || importing}
+                        title={importing ? 'Another import is running' : undefined}
                         onClick={() => {
                           setImportFor(source.id);
                           setEditor(null);
@@ -591,7 +615,7 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
                   {importFor === source.id && (
                     <ImportForm
                       source={source}
-                      busy={run?.sourceId === source.id && run.outcome?.status === 'running'}
+                      busy={importing}
                       onSubmit={(draft) => startImport(source, draft)}
                       onCancel={() => setImportFor(null)}
                     />

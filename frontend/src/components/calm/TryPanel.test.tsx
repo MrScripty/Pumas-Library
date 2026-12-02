@@ -111,6 +111,23 @@ describe('TryPanel', () => {
     expect(saveArtifact).toHaveBeenCalledWith('c'.repeat(32), null);
   });
 
+  it('does not show a result under a form chosen after the run started', async () => {
+    getCapabilities.mockResolvedValue(capabilities(
+      descriptor('rerank', { input_formats: ['rerank'], output_formats: ['relevance_scores'] }),
+      descriptor('text_embedding', { input_formats: ['text'], output_formats: ['embeddings_float32'] }),
+    ));
+    let answer: (value: unknown) => void = () => {};
+    runOperation.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    render(<TryPanel model="served" profile="p" />);
+    fireEvent.change(await screen.findByLabelText('Query'), { target: { value: 'cats' } });
+    fireEvent.change(screen.getByLabelText(/Documents/), { target: { value: 'a cat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Embed' }));
+    answer({ result: { kind: 'relevance_scores', results: [{ index: 0, relevance_score: 1 }] } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
+    expect(screen.queryByRole('status', { name: 'Result' })).not.toBeInTheDocument();
+  });
+
   it('shows a capability refusal from the backend', async () => {
     getCapabilities.mockResolvedValue({ contract_version: 1, request_id: null, error: { code: 'model_not_found', outcome: 'not_admitted', message: 'no served model matches' } });
     render(<TryPanel model="gone" profile="p" />);

@@ -218,6 +218,35 @@ describe('S3SavedSourcesPanel', () => {
     expect(bridge.getImport).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps observing after a failed progress read and blocks a second import meanwhile', async () => {
+    await openPanel();
+    vi.useFakeTimers();
+    bridge.startImport.mockImplementation((request) =>
+      Promise.resolve({ status: 'running', operation_id: (request as { operation_id: string }).operation_id, progress: { phase: 'acquiring', downloaded_for_current_file: '0' } })
+    );
+    let calls = 0;
+    bridge.getImport.mockImplementation((operationId) => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error('backend busy'));
+      return Promise.resolve({ status: 'finished', operation_id: operationId, result: { status: 'completed', model_id: 'embedding/team/second-read' } });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Import from Public models' }));
+    const form = screen.getByRole('form', { name: 'Import from Public models' });
+    fireEvent.change(within(form).getByLabelText(/Family/), { target: { value: 'team' } });
+    fireEvent.change(within(form).getByLabelText('Official name'), { target: { value: 'Team' } });
+    await act(async () => { fireEvent.click(within(form).getByRole('button', { name: 'Start import' })); });
+    // While it runs, no other import can start.
+    expect(screen.getByRole('button', { name: 'Import from Team models' })).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(IMPORT_POLL_MS); });
+    expect(screen.getByText(/Progress could not be read: backend busy/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel import' })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(IMPORT_POLL_MS); });
+    expect(screen.getByText('embedding/team/second-read')).toBeInTheDocument();
+    expect(screen.queryByText(/Progress could not be read/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import from Team models' })).toBeEnabled();
+    expect(bridge.startImport).toHaveBeenCalledTimes(1);
+  });
+
   it('stops observing when unmounted', async () => {
     const view = render(<S3SavedSourcesPanel />);
     fireEvent.click(screen.getByRole('button', { name: /Saved S3 sources/ }));

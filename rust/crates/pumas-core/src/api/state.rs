@@ -241,6 +241,8 @@ pub(crate) struct PrimaryState {
     pub(crate) reconciliation: Arc<ReconciliationCoordinator>,
     /// Primary-local suppressor for Pumas-owned watcher feedback paths.
     pub(crate) watcher_write_suppressor: Arc<super::WatcherWriteSuppressor>,
+    /// Progress of the automatic background source lookup.
+    pub(crate) source_lookup: Arc<super::source_lookup::SourceLookupService>,
     /// IPC server handle (Primary only). Protected by async Mutex for shutdown.
     pub(crate) server_handle: tokio::sync::Mutex<Option<ipc::IpcServerHandle>>,
     /// Global registry connection used for singleton claim ownership.
@@ -1628,6 +1630,7 @@ impl PrimaryState {
                 Duration::ZERO,
             )),
             watcher_write_suppressor: Arc::new(WatcherWriteSuppressor::new(Duration::from_secs(1))),
+            source_lookup: crate::api::source_lookup::SourceLookupService::new(),
             server_handle: Mutex::new(None),
             registry: Some(registry::LibraryRegistry::open_at(&root.join("registry.db")).unwrap()),
             instance_claim: Mutex::new(None),

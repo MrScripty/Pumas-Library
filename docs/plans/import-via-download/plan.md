@@ -21,7 +21,8 @@ device number), #158 (import publication kept out of the watcher).
 Hub. Verifying in review.
 
 **Next slice:** S4b (resume a truncated local file through download custody
-instead of refetching it whole).
+instead of refetching it whole). S7 and S8 are implemented on
+`feat/import-multifile-and-background-lookup`.
 
 **Composed-design review:** applicable. The composition adds one owner
 (`model_library::source_identification`, the reverse search) and one API
@@ -114,6 +115,28 @@ each now a regression test:
 
 ### Live evidence (2026-12-01, real huggingface.co)
 
+- **S7 diffusers.** The real library's `cc-nms/tiny-sd-turbo` package, read
+  only, with no claim. It was confirmed through the directory-name search at
+  `046d65c3`. All 3 fp16 weights (SHA-256) and all 9 configs, tokenizer
+  files and `model_index.json` (Git blob id) were reused from disk; only the
+  README was fetched. A fresh download of the same request in a second
+  scratch root produced an equal record in all 66 fields, timestamps excepted
+  (`bundle_format: diffusers_directory`, `size_bytes` 2 419 224 082 on
+  both).
+- **S7 sharded set.** The real library's `ibm-granite/granite-speech-4.1-2b`
+  directory (claimed; the library's directory name does not search). It was
+  confirmed at `823ca793`. All 18 files of the package were reused from
+  disk and nothing was fetched: 3 shards plus `out_llm.safetensors`
+  (SHA-256), and the shard index, configs, tokenizer, chat template, sample
+  and README (Git blob id). A fresh download of the same request produced an
+  equal record in all 66 fields, timestamps excepted (`task:
+  automatic-speech-recognition`, `license: apache-2.0`, `size_bytes`
+  4 843 672 007).
+- **S7 partial match.** The library's May copy of
+  `ibm-granite/granite-speech-4.1-2b-plus` (claimed) was **not** confirmed:
+  the repository changed since (D4). It is reported as `needs_confirmation`
+  with per-shard reasons and nothing is applied.
+
 - **A1.** Source: the real library's
   `mradermacher/Qwen3-Reranker-0.6B-GGUF` file
   `Qwen3-Reranker-0.6B.Q8_0.gguf` (639 MB), read only. `plan_model_import`
@@ -152,39 +175,47 @@ each now a regression test:
 | S3 | Ingest by seeding the download destination; equivalence test | Implemented |
 | S4 | Missing files fetched through download custody with consent | Implemented |
 | S4b | Truncated local files resumed as `.part` through custody | Planned |
-| S5 | `reidentify_imported_models` (dry run first); refetch by bytes | Implemented; automatic background job deferred (D3) |
+| S5 | `reidentify_imported_models` (dry run first); refetch by bytes | Implemented |
 | S6 | Wizard projects `plan_model_import`; frontend matching removed | Implemented (minimal; GUI redesign owns the visual design) |
+| S7 | Multi-file packages (diffusers, shard sets, model directories) through the download: files outside LFS match by size and Git blob id, verified local copies are seeded with an attested SHA-256 | Implemented (owner decision 2026-12-01, reverses D2) |
+| S8 | Automatic one-time background lookup with persisted outcome (`applied`, `lookup_not_found`, `needs_confirmation`), deferral when offline, `get_source_lookup_status` | Implemented (owner decision 2026-12-01, reverses D3) |
 
-## Decisions pending owner
+## Decisions
 
-- **D2, Diffusers and external directories.** They keep their current
-  registration paths. The planner accepts directories (all files below them),
-  but the wizard ingests only single files through the download; sharded sets
-  and diffusers bundles still import as copies.
-- **D3, automatic pending-lookup job.** Re-identification is an explicit,
-  dry-run-first RPC. A background job that applies confirmed sources when the
-  network returns would write metadata without a user action; chosen: not
-  automatic yet. Revisit when the GUI exposes the report.
-- **D4, revisions other than `main`.** Only the commit `main` resolves to is
-  compared. Bytes from an older revision are "unidentified" with that reason.
-  Searching history costs one tree read per commit; not done.
-- **D5, applying re-identification to the real library.** The dry run
-  above confirms both 0.8.0 imports. Applying it
-  (`reidentify_imported_models` with `dry_run: false`, under `library.sh`,
-  through an owner running this build) is left to the owner.
-- **D6, model type of hint-less downloads.** A repository without a
-  `pipeline_tag` (the mradermacher reranker above) plans as `unknown/<owner>`
-  for both import and download; GUI downloads that carry a user-selected type
-  hint would place it elsewhere. Identity (repo, revision, artifact ID) is
-  unaffected. Whether the plan should carry the library's classification as a
-  hint is open.
+Owner decisions of 2026-12-01:
+
+- **D2 (reversed): multi-file imports use the download too.** Diffusers
+  packages, shard sets and model directories match file by file: LFS files by
+  SHA-256, files published outside LFS by path, size and Git blob id. Matching
+  bytes come from disk; the download fetches the rest (configs, README,
+  missing shards) under the same consent rule. The remote manifest and
+  metadata are always fetched. Partial matches are reported with reasons and
+  need confirmation. Mechanism: a verified local copy of a file published
+  outside LFS gets an attested SHA-256 in the download selection, so the
+  download verifies and reuses it.
+- **D3 (reversed): automatic one-time background lookup.** See S8 and
+  `api/source_lookup.rs`. Only byte-confirmed sources are applied
+  automatically; not-found is recorded with when and why and not retried
+  automatically; offline and rate limits defer with backoff.
+- **D4 (accepted).** Only the commit `main` resolves to is compared.
+- **D5 (accepted).** Apply re-identification to the real library after
+  merge, dry run first, with the owner's OK.
+- **D6 (accepted).** Hint-less repositories plan as `unknown/<owner>` for
+  both import and download.
+
+Shared download functions touched (coordinate with the S3 pipeline work):
+`ResolvedDownloadSelection::{files, tree, attest_regular_file_digests}` and
+`validate_pinned_execution_tree` (accepts an attested SHA-256 only for a file
+the pinned tree publishes outside LFS) in `model_library/hf/download.rs`;
+`start_prepared_hf_download_seeded` in `api/hf.rs`;
+`calculate_directory_size` in `model_library/external_assets.rs` (no longer
+counts Pumas's control documents). Finalization is unchanged.
 
 ## Known limitations
 
 - A crash between seeding the destination and download admission leaves the
   seeded directory without a download marker; it is then an orphan that
   `adopt_orphan_models` can register. Admission failures remove it.
-- Only single files are ingested from the wizard (D2).
 
 ## Re-plan triggers
 

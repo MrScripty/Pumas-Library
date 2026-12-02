@@ -14,6 +14,7 @@ mod declarations;
 mod hf;
 mod import_source;
 pub(crate) mod instance_shutdown;
+mod source_lookup;
 #[cfg(test)]
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;
 pub(crate) use hf::PreparedIntentDownload;

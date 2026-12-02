@@ -4,18 +4,17 @@
 0.8.0; Q2 (exact Torch wheel acquisition) was implemented on 2026-11-12 ahead
 of AQ-HTTP. The Q3 usability slice Q3-U (S3 prefix import, credential chain,
 parallel ranged transfer, reasoned refusals, S3 in every release build) is
-implemented on `feat/s3-usable-prefix-import`. No gate (AQ-HTTP, AQ-PACKAGES,
-AQ-S3) is accepted; Q4 is `Planned`.
-**Objective acceptance status:** `partial` — AQ-S3's local-MinIO and anonymous
-AWS claims have live evidence (see AQ-S3 below); every other claim is pending.
-**Current phase:** acceptance evidence. AQ-S3 needs authenticated AWS and one
-remote non-AWS service; AQ-HTTP needs current-head evidence.
-**Exactly one next slice:** AQ-S3 owner-credentialed runs — execute
-`scripts/tests/qualify-s3-prefix-live.py` against authenticated AWS S3 (default
-chain or profile) and one remote S3-compatible service (R2, B2 or Wasabi) and
-record the results here. AQ-HTTP acceptance on current `main` (pending AC01–AC10,
-AC15, AC16, AC18 and the deployed retained-state inventory) follows; runtime R1
-stays gated on it.
+merged in PR #192. **AQ-S3 is accepted** (owner decision, 2026-12-01: the
+public-bucket evidence is sufficient); AQ-HTTP and AQ-PACKAGES are not
+accepted; Q4 is `Planned`.
+**Objective acceptance status:** `partial` — AQ-S3 accepted on the live MinIO
+runs and the anonymous AWS run against `jumpstart-cache-prod-us-east-1`
+(ledger, 2026-12-01 Q3-U and AQ-S3 entries); every other claim is pending.
+**Current phase:** acceptance evidence. AQ-HTTP needs current-head evidence.
+**Exactly one next slice:** AQ-HTTP acceptance on current `main` (pending
+AC01–AC10, AC15, AC16, AC18 and the deployed retained-state inventory); runtime
+R1 stays gated on it. Authenticated-AWS and remote non-AWS S3 runs remain
+useful additional evidence but no longer gate AQ-S3.
 
 **Status review (2026-11-04, v0.8.0):** The Q1 shared HTTP lifecycle, neutral
 persistence/handoff and HF/llama.cpp consumer cutover merged through PR #34
@@ -210,9 +209,9 @@ Independent read-only review covers durable migration, credential/destination au
 
 ## Blockers, re-plan triggers and limits
 
-No source blocker. AQ-S3 is blocked only on owner-supplied environments: an
-authenticated AWS account and one remote S3-compatible service (R2, B2, Wasabi
-or Ceph). Local MinIO evidence used MinIO built from its official source tag
+No source blocker. AQ-S3 is accepted on the owner's decision of 2026-12-01
+without authenticated AWS or a remote non-AWS service (R2, B2, Wasabi or
+Ceph); runs against those remain optional evidence. Local MinIO evidence used MinIO built from its official source tag
 `RELEASE.2025-10-15T17-29-55Z` because dl.min.io now answers 410 for binaries.
 AQ-HTTP is blocked on evidence, not code: the deployed retained-state population (schema 6/7 libraries, overlapping old writers, rollback) is uninventoried, and AC10 representative resource bounds, AC16 public-client compatibility and AC17 platform/deployment qualification have no current-head evidence. Schema-7 conversion stays explicit and offline ([library upgrade](../../library-upgrade.md)); Pending cleanup remains refused. Missing native/GPU/GUI/network credentials block only the claims that require them.
 

@@ -1835,3 +1835,16 @@ primary-directory selection for Transformers packages.
 Still pending for AQ-S3: authenticated AWS S3 and one remote non-AWS service
 (owner credentials), the packaged desktop flow, and Windows/macOS. AQ-S3 is not
 accepted.
+
+## 2026-12-01 — AQ-S3 accepted (owner decision)
+
+The repository owner decided that the public-bucket evidence is enough for
+AQ-S3. Accepted on: the anonymous AWS S3 run against
+`s3://jumpstart-cache-prod-us-east-1/…/all-MiniLM-L6-v2/artifacts/inference-prepack/v2.0.0/`
+(301 region redirect followed to `us-east-1`, versioned objects read with only
+`s3:GetObject`), and the local MinIO runs (explicit keys, profile and default
+chain, unversioned and versioned buckets, a 2.41 GB anonymous diffusers set
+resumed after a server kill, the refusal reasons and the slot release), all
+recorded in the Q3-U entry above. The Q3-U source merged in PR #192.
+Authenticated AWS and a remote non-AWS S3-compatible service were not run and
+do not gate the acceptance.

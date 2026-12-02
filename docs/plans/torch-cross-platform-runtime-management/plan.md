@@ -195,6 +195,11 @@ The plan-hygiene review (PR #179) moved these into this plan:
   a consumer depends on Torch text generation or concurrent serving SLOs.
 - **XP-15 ROCm/AMD driver check** — owner: runtime integration. Trigger: a
   ROCm user report or an AMD test host.
+- **Showing the automatic plan in the desktop.** The preview returns
+  `automatic.cpuOnlyReason` with the driver state and download page, but the
+  current install panel starts installing right away without showing it.
+  Owner: GUI redesign (the calm GUI replaces this panel). Trigger: the calm
+  GUI's Torch install flow. Raised by Greptile on #201.
 - **Serving on MPS** — `mps_tensor` passes on hosted macOS 15 arm64, and a
   GPU profile now loads on MPS there, but the hosted acceptance serves on the
   CPU. Owner: runtime integration. Trigger: the next `torch-native-e2e`

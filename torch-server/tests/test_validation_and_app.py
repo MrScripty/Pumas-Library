@@ -175,6 +175,20 @@ class TorchValidationTests(unittest.TestCase):
         # Elsewhere a path is never rewritten.
         self.assertEqual(ordinary(r"\\?\C:\models", windows=False), r"\\?\C:\models")
 
+    def test_a_root_ending_in_a_space_admits_its_models(self):
+        if os.name == "nt":
+            self.skipTest("Windows file names cannot end in a space")
+        validation = importlib.import_module("validation")
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent) / "models "
+            model = root / "bundle"
+            model.mkdir(parents=True)
+            os.environ["PUMAS_TORCH_MODEL_ROOTS"] = str(root)
+            try:
+                self.assertEqual(validation.validate_model_path(str(model)), str(model.resolve()))
+            finally:
+                os.environ.pop("PUMAS_TORCH_MODEL_ROOTS", None)
+
     def test_load_request_rejects_path_outside_approved_roots(self):
         with tempfile.TemporaryDirectory() as approved_root:
             with tempfile.TemporaryDirectory() as external_root:

@@ -183,7 +183,7 @@ def _configured_model_roots() -> Iterable[Path]:
     for raw_root in raw_roots.split(os.pathsep):
         if not raw_root.strip():
             continue
-        yield _resolved(raw_root.strip())
+        yield _resolved(raw_root)
 
 
 def ordinary_path(raw: str, *, windows: bool | None = None) -> str:

@@ -16,6 +16,7 @@ const providerLabels: Partial<Record<RuntimeProviderId, string>> = {
   llama_cpp: 'llama.cpp',
   torch: 'Torch',
   onnx_runtime: 'ONNX Runtime',
+  trellis_cpp: 'trellis.cpp',
 };
 
 const modeLabels: Partial<Record<RuntimeProviderMode, string>> = {
@@ -24,6 +25,7 @@ const modeLabels: Partial<Record<RuntimeProviderMode, string>> = {
   llama_cpp_dedicated: 'Dedicated',
   onnx_serve: 'Serve',
   torch_serve: 'Serve',
+  trellis_serve: 'Serve',
 };
 
 const deviceModeLabels: Record<RuntimeDeviceMode, string> = {

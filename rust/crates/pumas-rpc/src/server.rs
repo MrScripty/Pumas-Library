@@ -152,6 +152,9 @@ pub struct AppState {
     /// Shared ONNX Runtime session manager for in-process embedding serving.
     #[cfg(feature = "inference-plugins")]
     pub onnx_session_manager: OnnxSessionManager<OnnxEmbeddingBackendKind>,
+    /// Admission and restart policy of the managed trellis.cpp runtimes.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) trellis_runtimes: crate::trellis_runtime::TrellisRuntimes,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -411,6 +414,11 @@ pub(crate) async fn start_server_with_startup(
         gateway_base_url,
         #[cfg(feature = "inference-plugins")]
         provider_registry,
+        #[cfg(feature = "inference-plugins")]
+        trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
+            provider_http_client.clone(),
+            crate::trellis_runtime::RestartPolicy::from_env(),
+        ),
         #[cfg(feature = "inference-plugins")]
         llama_cpp_router_client: LlamaCppRouterClient::new(provider_http_client),
         #[cfg(feature = "inference-plugins")]

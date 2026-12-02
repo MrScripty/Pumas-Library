@@ -80,12 +80,15 @@ impl Fixture {
                                     2 => "[]".into(),
                                     _ => r#"[{"modelId":"acme/tiny","pipeline_tag":"text-generation","tags":["gguf"]}]"#.to_owned(),
                                 })
-                            } else if path == "/api/models/acme/tiny/tree/main?recursive=true" {
+                            } else if path == "/api/models/acme/tiny/revision/main" {
+                                // The reverse search pins the repository's commit first.
+                                ("200 OK", String::new(), model_body(1, "public"))
+                            } else if path.starts_with("/api/models/acme/tiny/tree/") {
                                 ("200 OK", String::new(), if state.search_mode.load(Ordering::SeqCst) == 1 { "[]".into() } else { format!(r#"[{{"type":"file","path":"Tiny.gguf","size":24,"lfs":{{"oid":"{}","size":24}}}}]"#, "c".repeat(64)) })
                             } else if detail && private_context.is_some() && state.deny_authenticated.load(Ordering::SeqCst) {
                                 ("403 Forbidden", String::new(), String::new())
-                            } else if detail && private_context.is_some() {
-                                ("200 OK", "Cache-Control: private\r\n".into(), model_body(9, private_context.unwrap()))
+                            } else if let (true, Some(context)) = (detail, private_context) {
+                                ("200 OK", "Cache-Control: private\r\n".into(), model_body(9, context))
                             } else if detail {
                                 let headers = if reply.status == "429 Too Many Requests" { "Retry-After: 30\r\n".into() }
                                     else { format!("ETag: \"v{}\"\r\nCache-Control: max-age=3600\r\n", reply.version) };
@@ -226,12 +229,12 @@ async fn public_lookup_reuses_full_detail_after_restart_without_publishing_a_mod
     let warm = lookup(&api, &path).await;
     assert_eq!(card(&first), card(&warm));
     assert_eq!(first.license_status.as_deref(), Some("apache-2.0"));
-    assert!(first.pending_full_verification);
-    assert_eq!(first.match_method, "lfs_match");
-    assert_eq!(
-        first.expected_sha256.as_deref(),
-        Some("c".repeat(64).as_str())
-    );
+    // The repository publishes a file of the same name and size with other
+    // bytes: a candidate that requires confirmation, never a verified match.
+    assert!(first.requires_confirmation);
+    assert!(first.hash_mismatch);
+    assert_eq!(first.match_method, "filename_fuzzy");
+    assert!(first.expected_sha256.is_none());
     assert_eq!(fixture.details().len(), 1);
     api.shutdown_downloads().await.unwrap();
     drop(api);
@@ -445,19 +448,20 @@ async fn queued_anonymous_lookup_rechecks_changed_authentication_before_cache_re
 }
 
 #[tokio::test]
-async fn filename_fallback_hydrates_only_selected_candidate_and_empty_search_has_no_details() {
+async fn a_name_without_published_files_is_no_match_and_hydrates_no_details() {
     let fixture = Fixture::new().await;
+    // Search names `acme/tiny` exactly, but it publishes no file: a repository
+    // name equal to a file name is not evidence of where the bytes came from.
     fixture.state.search_mode.store(1, Ordering::SeqCst);
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
-    let matched = lookup(&api, &path).await;
-    assert_eq!(matched.repo_id, "acme/tiny");
-    assert_eq!(matched.match_method, "filename_exact");
-    assert_eq!(card(&matched)["context"], "public");
-    assert!(matched.pending_full_verification);
-    assert!(matched.expected_sha256.is_none());
-    assert_eq!(fixture.details().len(), 1);
+    assert!(api
+        .lookup_hf_metadata_for_file(&path)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(fixture.details().len(), 0);
     assert!(!fixture
         .state
         .requests
@@ -471,7 +475,7 @@ async fn filename_fallback_hydrates_only_selected_candidate_and_empty_search_has
         .await
         .unwrap()
         .is_none());
-    assert_eq!(fixture.details().len(), 1);
+    assert_eq!(fixture.details().len(), 0);
     api.shutdown_downloads().await.unwrap();
 }
 

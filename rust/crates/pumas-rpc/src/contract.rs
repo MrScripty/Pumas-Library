@@ -42,12 +42,15 @@ mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_discovery;
 mod s3_persisted;
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
+mod s3_prefix;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
 pub(crate) use s3_persisted::*;
+pub(crate) use s3_prefix::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
 
@@ -284,6 +287,9 @@ pub(crate) enum RpcCommand {
     },
     StartS3PrefixDiscovery {
         request: S3DiscoveryParams,
+    },
+    StartS3PrefixImport {
+        request: Box<S3PrefixImportParams>,
     },
     StartAuthenticatedS3PrefixDiscovery {
         request: S3AuthenticatedDiscoveryParams,
@@ -576,6 +582,7 @@ impl RpcCommand {
     pub(crate) fn method(&self) -> &str {
         match self {
             Self::StartS3PrefixDiscovery { .. } => "start_s3_prefix_discovery",
+            Self::StartS3PrefixImport { .. } => "start_s3_prefix_import",
             Self::InspectPersistedS3Imports => "inspect_persisted_s3_imports",
             Self::GetS3TransferRetry { .. } => "get_s3_transfer_retry",
             Self::RetryS3ModelTransfer { .. } => "retry_s3_model_transfer",
@@ -7131,6 +7138,13 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "inspect_persisted_s3_imports" => {
             empty()?;
             Ok(RpcCommand::InspectPersistedS3Imports)
+        }
+        "start_s3_prefix_import" => {
+            let request = parse_params::<S3PrefixImportParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::StartS3PrefixImport {
+                request: Box::new(request),
+            })
         }
         "start_s3_prefix_discovery" => {
             let request = parse_params::<S3DiscoveryParams>(params)?;

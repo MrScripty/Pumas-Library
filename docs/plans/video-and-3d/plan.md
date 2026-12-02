@@ -1,12 +1,12 @@
 # Plan: Video and 3D, end to end
 
-**Plan status:** `Active`
+**Plan status:** `Verifying`
 
-**Current phase:** S5 held; S4b accepted live (2026-12-01)
+**Current phase:** S6, verification of the merged stack (2026-12-01)
 
-**Next slice:** S5: TRELLIS.2 through a managed trellis.cpp runtime, designed from the coordinator's feasibility findings (held until they arrive).
+**Next slice:** S6: A9 on the merged stack (#180, #181, #183, #188, #198 into main, CI green); then close this plan, keeping ADR 0010 and the contracts as the durable record. Release notes for 0.9.0 are written by the release plan from the CHANGELOG `[Unreleased]` entries.
 
-**Acceptance status:** `partial` (A1–A6 and A8 satisfied; A7 3D pending S5; A9 by CI)
+**Acceptance status:** `partial` (A1–A8 satisfied; A9 by CI)
 
 **Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
 on [ADR 0005](../../adr/0005-modality-primitives.md), whose
@@ -38,7 +38,7 @@ Pumas into the library. Check `df` before each download and keep at least
 | Video understanding, larger | Qwen3-VL-8B-Instruct GGUF (Q4_K_M) and its mmproj | Apache-2.0 | ~6 GB | ~8 GB plus frame tokens | llama.cpp b12099 |
 | Text/image to video | `OzzyGT/LTX-2.3-Distilled-1.1-sdnq-dynamic-int4` (LTX-2.3 22B distilled, SDNQ int4 transformer and text encoder, diffusers format) | LTX-2 Community License (free under $10M annual revenue) | 28 GB | about 15–17 GB peak with model CPU offload (estimate) | Torch, diffusers `LTX2Pipeline`; image-to-video through the sibling `LTX2ImageToVideoPipeline` |
 | System-path fixture | `pruna-test/wan-t2v-tiny-random` (random weights) | none stated; test data only | 0.34 GB | small | Torch, diffusers `WanPipeline` |
-| Image to 3D (textured) | `microsoft/TRELLIS.2-4B` | MIT, with gated DINOv3 and Bria background-removal components | 16 GB | ≥24 GB | Torch extra; CUDA extensions |
+| Image to 3D (textured) | `ilintar/trellis2-gguf` Q8 (TRELLIS.2 converted to GGUF) | MIT (TRELLIS.2, TRELLIS-image-large, BiRefNet); DINOv3 under the Meta DINOv3 License | 9.4 GB | about 5 GB peak at resolution 1024 | trellis.cpp (managed native runtime) |
 
 Notes:
 
@@ -53,11 +53,9 @@ Notes:
   per-tensor fp8 scales, nvfp4 without input scales).
 - The ADR's generic diffusers adapter is not specific to one model. Any diffusers
   video pipeline whose classes the installed diffusers implements qualifies.
-- Owner decision: 3D uses TRELLIS.2. S5 waits for the coordinator's
-  findings on the sm_120 CuMesh bug before any build.
-- TRELLIS.2 risk: its CuMesh extension produces fragmented
-  meshes on sm_120 (CuMesh issue #27, open), it sits at the 24 GB limit, and two
-  of its components carry non-MIT licenses.
+- Owner decision: 3D uses TRELLIS.2 through trellis.cpp, a C++/GGML port.
+  It avoids the Python package's CuMesh extension, which fragments meshes on
+  sm_120 (CuMesh issue #27), and its 24 GB footprint.
 - TripoSG's background remover (`briaai/RMBG-1.4`) carries the Bria license.
   The adapter takes an image with an alpha channel, or runs a declared MIT
   remover (`ZhengPeng7/BiRefNet`) instead.
@@ -72,7 +70,7 @@ Notes:
 | A4 | LTX-2.3 (SDNQ int4) generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
 | A5 | LTX-2.3 generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
 | A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
-| A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `pending` | pending |
+| A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `satisfied` | [S5 report](reports/s5-trellis-mesh-generation.md) |
 | A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `satisfied` | `artifacts.rs` tests; live read and delete in the [S4 report](reports/s4-video-generation.md) |
 | A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `pending` | pending |
 
@@ -112,8 +110,8 @@ tracks in generated video.
 | S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Implemented (#188) |
 | S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `TorchClient` methods, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Implemented (#188); live pending |
 | S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Accepted (#188) |
-| S5 | Image-to-3D: TRELLIS.2 through a managed native runtime (trellis.cpp) provider adapter, GLB validation into the artifact store. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
-| S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
+| S5 | Image-to-3D: TRELLIS.2 through a managed trellis.cpp runtime (version-managed install, `trellis_cpp` provider and serving adapter, `mesh_generation` with progress, cancel by restart, memory restart policy), GLB validation into the artifact store. Live A7 | `pumas-core` `trellis_cpp_distribution`, providers and launch specs; `pumas-app-manager` installer; `pumas-rpc` `serving_trellis`, `trellis_runtime`, `model_operations/mesh*`; desktop contract; `scripts/acceptance/mesh_generation_acceptance.py` | Unit tests, clippy, live GPU | Accepted |
+| S6 | Docs, changelog, release notes; close the plan | docs | Review | Active: CHANGELOG entries done; A9 waits on merge |
 
 ## Decisions pending owner
 
@@ -124,12 +122,11 @@ tracks in generated video.
   Generated artifacts are kept until a caller
   deletes them; Pumas evicts nothing. Alternative: a byte budget the user sets,
   evicting the oldest. Reversible: eviction can be added later.
-- **D2, 3D: owner chose TRELLIS.2.** The likely route is trellis.cpp (MIT,
-  a C++/GGML port with prebuilt CUDA binaries and Q8/Q4 GGUFs) as a managed
-  native runtime like llama.cpp or Basalt, with a runtime-provider adapter,
-  instead of a Torch extra. That avoids compiled Python extensions and
-  nvdiffrast. A separate feasibility proof is running; S5 is designed from its
-  server API findings. Superseded proposal: TripoSG (MIT, shape only, 8 GB) as a Torch install extra built from
+- **D2, 3D: decided.** TRELLIS.2 through trellis.cpp (MIT, a C++/GGML port
+  with prebuilt CUDA binaries and Q8/Q4 GGUFs) as a managed native runtime
+  like llama.cpp, with its own provider adapter, instead of a Torch extra.
+  This avoids compiled Python extensions and nvdiffrast. Implemented and
+  accepted live in S5. Superseded proposal: TripoSG (MIT, shape only, 8 GB) as a Torch install extra built from
   its published repository, whose current commit the install records (a record,
   not a pin). TRELLIS.2 (textured) waits for the sm_120 CuMesh fix. If the owner
   declines executing family code, `mesh_generation` stays unavailable with

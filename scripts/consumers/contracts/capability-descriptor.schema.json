@@ -277,6 +277,11 @@
           "const": "guidance",
           "description": "Guidance scale of a generated clip.",
           "type": "string"
+        },
+        {
+          "const": "resolution",
+          "description": "Geometry resolution of a generated mesh.",
+          "type": "string"
         }
       ]
     },

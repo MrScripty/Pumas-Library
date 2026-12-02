@@ -29,6 +29,7 @@ mod dependencies;
 pub(crate) mod dependency_pins;
 mod directory_import;
 mod download_recovery;
+pub(crate) mod source_identification;
 #[cfg(unix)]
 pub(crate) use download_recovery::stable_volume;
 pub(crate) use download_recovery::STABLE_VOLUME;
@@ -89,7 +90,7 @@ pub use download_recovery::{
 pub use download_store::DownloadPersistence;
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;
 pub use external_assets::{get_diffusers_component_manifest, MODEL_EXECUTION_CONTRACT_VERSION};
-pub use hashing::{compute_dual_hash, compute_fast_hash, DualHash};
+pub use hashing::{compute_dual_hash, compute_fast_hash, compute_sha256, DualHash};
 pub(crate) use hf::gguf_header::GgufHeaderEvidence;
 #[cfg(test)]
 pub(crate) use hf::gguf_header::{HttpGgufHeaderReader, ScriptedGgufHeaderReader};
@@ -104,13 +105,14 @@ pub use hf::{
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
-pub(crate) use importer::TEMP_IMPORT_PREFIX;
+pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
     InterruptedDownload, MissingShardRange, ModelImporter, OrphanScanResult, ShardIndexDiscovery,
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
+pub use library::license_status_unresolved;
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,

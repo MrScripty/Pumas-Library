@@ -2639,3 +2639,31 @@ async fn chat_models_do_not_advertise_rerank() {
         .contains("rerank: model_task_mismatch"));
     backend.abort();
 }
+
+#[test]
+fn unresolved_license_status_is_not_a_declared_license() {
+    // A placeholder status yields to the model card's license.
+    for placeholder in ["license_unknown", "pending", "unresolved", "  "] {
+        let license = license_of(&json!({
+            "license_status": placeholder,
+            "model_card": {"license": "apache-2.0"},
+        }))
+        .unwrap();
+        assert_eq!(license.declared, "apache-2.0", "{placeholder}");
+    }
+    // Neither field names a license: no license is reported.
+    assert_eq!(
+        license_of(&json!({
+            "license_status": "license_unknown",
+            "model_card": {"license": "unknown"},
+        })),
+        None
+    );
+    // A resolved status is the declared license, ahead of the card's.
+    let license = license_of(&json!({
+        "license_status": "mit",
+        "model_card": {"license": "apache-2.0"},
+    }))
+    .unwrap();
+    assert_eq!(license.declared, "mit");
+}

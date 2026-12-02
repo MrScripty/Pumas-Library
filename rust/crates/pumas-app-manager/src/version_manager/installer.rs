@@ -599,6 +599,7 @@ fn hash_native_tree(root: &Path) -> Result<String> {
 pub(crate) enum NativeRuntime {
     LlamaCpp,
     OnnxRuntime,
+    TrellisCpp,
 }
 
 impl NativeRuntime {
@@ -606,6 +607,7 @@ impl NativeRuntime {
         match app_id {
             AppId::LlamaCpp => Ok(Self::LlamaCpp),
             AppId::OnnxRuntime => Ok(Self::OnnxRuntime),
+            AppId::TrellisCpp => Ok(Self::TrellisCpp),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -616,6 +618,7 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "llama.cpp",
             Self::OnnxRuntime => "ONNX Runtime",
+            Self::TrellisCpp => "trellis.cpp",
         }
     }
 
@@ -625,6 +628,7 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "runtime.llama.cpp",
             Self::OnnxRuntime => "runtime.onnx-runtime",
+            Self::TrellisCpp => "runtime.trellis-cpp",
         }
     }
 
@@ -632,6 +636,7 @@ impl NativeRuntime {
         match self {
             Self::LlamaCpp => "llama-cpp",
             Self::OnnxRuntime => "onnx-runtime",
+            Self::TrellisCpp => "trellis-cpp",
         }
     }
 
@@ -643,6 +648,7 @@ impl NativeRuntime {
             Self::LlamaCpp if cfg!(windows) => "bin/llama-server.exe",
             Self::LlamaCpp => "bin/llama-server",
             Self::OnnxRuntime => pumas_library::onnx_runtime_distribution::library_relative_path(),
+            Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
         }
     }
 }
@@ -2148,7 +2154,7 @@ impl VersionInstaller {
     ) -> Result<()> {
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
-            AppId::LlamaCpp | AppId::OnnxRuntime => {
+            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::TrellisCpp => {
                 self.install_native_archive(tag, release, progress_tx).await
             }
             AppId::Torch => {
@@ -2312,7 +2318,36 @@ impl VersionInstaller {
         match runtime {
             NativeRuntime::LlamaCpp => self.select_llama_cpp_asset(assets),
             NativeRuntime::OnnxRuntime => Self::select_onnx_runtime_asset(tag, assets),
+            NativeRuntime::TrellisCpp => Self::select_trellis_cpp_asset(tag, assets),
         }
+    }
+
+    /// Select the archive of the build a trellis.cpp tag names (`+cuda`,
+    /// `+cuda12`, `+vulkan`, `+rocm`) for this platform.
+    fn select_trellis_cpp_asset<'a>(
+        tag: &str,
+        assets: &'a [GitHubAsset],
+    ) -> Result<&'a GitHubAsset> {
+        use pumas_library::trellis_cpp_distribution as distribution;
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+        distribution::asset_platform(os, arch)
+            .map_err(|message| PumasError::InstallationFailed { message })?;
+        let build = distribution::TrellisBuild::from_tag(tag).ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp tag {tag} does not name a build (+cuda, +cuda12, +vulkan, +rocm)"
+                ),
+            }
+        })?;
+        distribution::select_asset(assets, build, os, arch).ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp release {tag} publishes no {} archive for {os}-{arch}; expected {}",
+                    build.label(),
+                    distribution::asset_name(build, os, arch).unwrap_or_default()
+                ),
+            }
+        })
     }
 
     /// Select the archive of the build variant an ONNX Runtime tag names
@@ -2715,7 +2750,42 @@ impl VersionInstaller {
             NativeRuntime::OnnxRuntime => {
                 Self::extract_onnx_runtime_from(archive, stage, asset_name)
             }
+            NativeRuntime::TrellisCpp => Self::extract_trellis_cpp_from(archive, stage, asset_name),
         }
+    }
+
+    /// Extract an upstream trellis.cpp archive so `trellis-server` and the
+    /// libraries it loads beside itself sit at the version root. Upstream
+    /// archives are flat; a single wrapper directory is removed if a release
+    /// ever adds one.
+    fn extract_trellis_cpp_from(archive: File, stage: &Path, asset_name: &str) -> Result<()> {
+        info!("Extracting trellis.cpp from {}", asset_name);
+        if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
+            Self::extract_tarball_from(archive, stage)?;
+        } else if asset_name.ends_with(".zip") {
+            Self::extract_zip_from(archive, stage)?;
+        } else {
+            return Err(PumasError::InstallationFailed {
+                message: format!("Unsupported trellis.cpp archive format: {asset_name}"),
+            });
+        }
+        Self::validate_native_output(stage)?;
+        Self::hoist_single_archive_root(stage)?;
+        Self::validate_native_output(stage)?;
+        let entry = stage.join(NativeRuntime::TrellisCpp.entry_relative_path());
+        let metadata =
+            std::fs::symlink_metadata(&entry).map_err(|_| PumasError::InstallationFailed {
+                message: format!(
+                    "trellis.cpp archive {asset_name} has no {}; it is not a server archive",
+                    NativeRuntime::TrellisCpp.entry_relative_path()
+                ),
+            })?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(PumasError::InstallationFailed {
+                message: "trellis.cpp server in the archive is empty or not a file".into(),
+            });
+        }
+        Self::make_binary_executable(&entry)
     }
 
     async fn install_native_archive_inner(

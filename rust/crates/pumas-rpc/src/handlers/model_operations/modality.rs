@@ -921,7 +921,13 @@ impl ModalityRequest {
                         "video_generation requires options {\"kind\":\"video_generation\",\"width\":...,\"height\":...,\"frames\":...}",
                     ))
                 }
-                Capability::MeshGeneration => OperationOptions::MeshGeneration { seed: None },
+                Capability::MeshGeneration => OperationOptions::MeshGeneration {
+                    seed: None,
+                    resolution: None,
+                    background_removal: None,
+                    uv_unwrap: None,
+                    texture_format: None,
+                },
             },
         };
         let input = match (capability, input) {

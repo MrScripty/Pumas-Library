@@ -43,6 +43,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   for the rest) and how much GPU and system memory each placement would add
   against the memory free now. The estimate covers the weights only and
   says so.
+- Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
+  Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
+  its files, and downloads and publishes it into the library (RPC
+  `start_s3_prefix_import`). It works with AWS S3 and S3-compatible stores
+  (MinIO, Cloudflare R2, Backblaze B2, Wasabi, Ceph) using path or
+  virtual-host addressing, custom endpoints and regions, and follows an AWS
+  bucket's real region. Credentials can come from the standard AWS chain
+  (environment, shared profile, SSO, instance metadata), a named profile,
+  keys typed for one import, or none for public buckets; Pumas never stores
+  them. Large files download over several parallel ranged connections and
+  continue from where they stopped after a dropped connection. Files are
+  checked against the store's SHA-256 checksum when it has one and otherwise
+  hashed as they arrive. Refusals now say why: access denied, wrong secret,
+  expired key, wrong region, clock skew, missing bucket, throttling or no
+  credentials found.
+- S3 import is now built into every release (desktop, inference-disabled and
+  headless). Before, shipped builds answered every S3 request as unavailable.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
@@ -67,6 +84,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
   `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
   volume and 30 days), with each eviction reported.
+- Image-to-3D generation through trellis.cpp, a new managed native runtime
+  (`trellis-cpp`): its current releases install through the version manager
+  (CUDA 13, CUDA 12 for Pascal/Volta, Vulkan and ROCm builds, the one that
+  fits the GPU listed first; no macOS build exists). A `trellis_cpp` runtime
+  profile serves an `image-to-3d` model such as the TRELLIS.2 GGUFs, and
+  `mesh_generation` turns an image into a textured GLB mesh in the artifact
+  store, with its vertex and face counts. Options are `resolution`
+  (512/1024/1536), `seed` (random and reported when omitted),
+  `background_removal`, `uv_unwrap` and `texture_format`. Streamed requests
+  report the runtime's pipeline stages as progress. trellis.cpp runs one
+  generation at a time, so a second request is refused as busy, and a
+  cancelled generation restarts the runtime. The runtime is also restarted
+  after a generation that leaves it above `PUMAS_TRELLIS_MAX_RSS_BYTES` of
+  memory (by default half of the host's memory). Serving refuses an NVIDIA
+  driver too old for the build's CUDA version, with the official download.
+  `/v1/served-models` and `/v1/capabilities` report the license the library
+  records for each model.
 
 ### Changed
 
@@ -83,6 +117,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   has its own page with what it has loaded, which library models it opens,
   presets and versions. Light and dark themes follow the system until you
   pick one. Hold-to-delete also works by holding Space or Enter.
+- A local import can now be a download whose bytes are already on disk.
+  `plan_model_import` searches backwards from the files to the repository,
+  revision and files they came from: GGUF embedded metadata, the original
+  file names and Hugging Face search nominate candidates, and a candidate is
+  confirmed only when every weight file equals a published file by SHA-256.
+  `start_source_import` then runs the download of that source with the
+  local bytes in place, so the record is the one a download makes (repo,
+  revision, Hugging Face evidence, task, license, model card, artifact ID).
+  Files the local copy lacks, such as the model card or config, are fetched
+  only with consent, and are named when it is withheld. The import wizard
+  offers this for verified files.
+- `reidentify_imported_models` re-identifies existing imported records in
+  place, from their recorded digests and original file names. It is a dry
+  run unless asked otherwise and applies only byte-confirmed sources.
+
+### Fixed
+
+- Import metadata lookups no longer guess. A GGUF is no longer matched to
+  the safetensors repository it was converted from, a name match always
+  requires confirmation (a reranker was matched to an unrelated mlx
+  repository without it), lookups use the recorded original file name, and
+  a refetch without a recorded repository identifies the model by its bytes
+  instead of deriving an owner from the model ID's family segment. The
+  import wizard no longer turns embedded GGUF metadata into a match itself,
+  and never forwards a match that needs confirmation.
+- Finished downloads no longer stay marked `pending_online_lookup`.
 
 ### Fixed
 
@@ -104,6 +164,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reason, naming the input and suggesting the CPU or another precision. Such
   output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
   It used to surface as "The ONNX provider could not complete the request".
+- Large S3 files no longer fail when one download takes longer than about 30
+  seconds per attempt; each ranged request now has its own budget.
+- A refused S3 selection, such as a missing bucket, no longer blocks the next
+  S3 import until the app restarts.
 
 ## [0.8.2] - 2026-12-01
 

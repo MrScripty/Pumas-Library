@@ -1472,3 +1472,46 @@ async fn copied_directory_import_keeps_package_file_names_and_layout() {
     assert_eq!(recorded, expected);
     fixture.tasks.shutdown_owned().await.unwrap();
 }
+
+/// Kept layouts can nest weights deeper than one folder; the model's
+/// primary file is still found.
+#[tokio::test]
+async fn copied_directory_import_finds_a_deeply_nested_primary_file() {
+    let fixture = Fixture::new().await;
+    let source = Path::new(&fixture.spec.path);
+    std::fs::remove_file(source.join("model.onnx")).unwrap();
+    std::fs::create_dir_all(source.join("weights/quant")).unwrap();
+    std::fs::write(source.join("weights/quant/model.onnx"), vec![3_u8; 2048]).unwrap();
+    let result = fixture.importer.import(&fixture.spec).await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    let model_id = result.model_id.unwrap();
+    assert_eq!(
+        fixture.library.get_primary_model_file(&model_id),
+        Some(fixture.target().join("weights/quant/model.onnx"))
+    );
+    fixture.tasks.shutdown_owned().await.unwrap();
+}
+
+/// A name that cannot be stored portably is refused before staging, as an
+/// ordinary result, and leaves no failed owned work behind.
+#[cfg(unix)]
+#[tokio::test]
+async fn copied_directory_import_refuses_a_non_portable_name_cleanly() {
+    let fixture = Fixture::new().await;
+    let source = Path::new(&fixture.spec.path);
+    std::fs::write(source.join("model:Q4.onnx"), b"colon in the name").unwrap();
+    let result = fixture.importer.import(&fixture.spec).await.unwrap();
+    assert!(!result.success);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("cannot be stored portably"),
+        "{:?}",
+        result.error
+    );
+    assert!(fixture.stages().is_empty());
+    assert!(!fixture.target().exists());
+    fixture.tasks.shutdown_owned().await.unwrap();
+}

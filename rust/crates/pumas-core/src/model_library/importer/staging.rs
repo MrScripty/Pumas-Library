@@ -769,6 +769,16 @@ impl CopyPlan {
             } else {
                 normalize_filename(&original)
             };
+            // A kept name must be storable on every supported filesystem;
+            // refuse it here, before any workspace exists, rather than when
+            // the staged file is created.
+            if preserve_layout
+                && !crate::model_library::download_recovery::is_portable_relative_path(&original)
+            {
+                return Err(invalid_filename(&format!(
+                    "Import source file name {original:?} cannot be stored portably (for example ':' or a reserved device name); rename it and import again"
+                )));
+            }
             if !names.insert(normalized.clone()) {
                 return Err(invalid_filename(
                     "Distinct source files have the same normalized import filename",

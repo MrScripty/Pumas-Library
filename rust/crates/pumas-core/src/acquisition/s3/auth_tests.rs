@@ -356,7 +356,12 @@ async fn authenticated_failures_are_redacted_and_never_redirected_or_retried() {
             .await
             .err()
             .unwrap();
-        assert!(matches!(error, S3ReaderError::Protocol(_)));
+        // Documented statuses become bounded reasons; others stay generic.
+        // Neither form carries the provider's body or the credentials.
+        assert!(matches!(
+            error,
+            S3ReaderError::Protocol(_) | S3ReaderError::Refused(_)
+        ));
         let mut public = format!("{error} {error:?}");
         public.push_str(&format!(" {:?}", acquisition_error(error)));
         for value in [ACCESS, SECRET, TOKEN] {
@@ -448,7 +453,12 @@ async fn sdk_error_body_bound_closes_a_stalled_response_before_operation_deadlin
     let closed = source.await.unwrap();
     assert!(closed);
     assert!(output.is_empty());
-    assert!(matches!(result.unwrap(), Err(S3ReaderError::Protocol(_))));
+    assert!(matches!(
+        result.unwrap(),
+        Err(S3ReaderError::Refused(
+            crate::acquisition::S3RefusalReason::AccessDenied
+        ))
+    ));
 }
 
 async fn check_identity() {

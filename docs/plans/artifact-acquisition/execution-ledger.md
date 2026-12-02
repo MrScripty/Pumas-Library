@@ -1768,3 +1768,70 @@ them in this ledger are rewritten as plain paths. Reports still cited by
 `docs/contracts/`, the AQ-S3 provider record and the latest per-claim
 reconciliation (`combined-ec03-acquisition-acceptance-2026-10-09.md`) are kept. No source, gate state
 or acceptance claim changed.
+
+## 2026-12-01 — Q3-U: S3 prefix import made usable
+
+Review of the shipped S3 surface (0.8.0, `b5f31c5c`) against "download remote
+models from S3 object stores":
+
+- Release builds did not enable `s3`: `pumas-rpc` default features were
+  `inference-plugins` only and every release `cargo build` used defaults or
+  `--no-default-features`. Only the headless-inference and local provenance
+  builds opted in. Shipped desktops answered every S3 method `unavailable`.
+- Every import needed a caller-authored SHA-256 per file; prefix discovery
+  required a versioned bucket; signed requests required HTTPS (no local MinIO);
+  credentials were explicit keys only; AWS endpoints had to be typed in.
+- RPC readers used a 30 s operation budget that bounded each *whole* response
+  body, so with three attempts a file had to arrive within about 90 s.
+- Every store failure was the generic "An S3 request failed."; a refused
+  selection left `retained_work: true` and occupied the single S3 job slot
+  until restart.
+
+Implemented (branch `feat/s3-usable-prefix-import`; contract §6 "Prefix model
+import", plan AD9): `S3Reader::connect` with anonymous / explicit / AWS default
+chain / named profile authentication (`aws-config` providers over Pumas'
+reqwest transport), loopback-only plaintext signing,
+`S3Reader::select_prefix_model` (complete checked listing, name/declaration
+layout detection for GGUF, safetensors, diffusers and ONNX, conditional HEAD
+pins, stored SHA-256 checksum as declared evidence), ordered parallel ranged
+GETs with per-request budgets, continuation for strong-validator S3 sources,
+`S3RefusalReason`, `PumasApi::import_s3_prefix_model` (size-derived retry
+budget, one AWS region follow),
+`ModelImporter::import_acquired_model_custody_verified`, RPC
+`start_s3_prefix_import`, release of an unused reservation after a refused
+selection, `s3` default in `pumas-rpc` and explicit in the inference-disabled
+and headless release builds.
+
+Supporting checks (local, Linux x86_64): `cargo clippy -D warnings` clean for
+`pumas-library --no-default-features --features s3,test-support --all-targets`
+and `pumas-rpc --all-targets` (default features, now including `s3`);
+`pumas-library` S3 lib tests (248 acquisition) and S3 integration suites
+(58 reader/acquisition, 192 workflow, 51 registry) pass; `pumas-rpc` bin tests
+492/493, the one failure being the timing-sensitive startup test
+`latched_stop_before_publication_settles_constructor_without_deadlock`, which
+passes alone; `check-dependency-features.py --s3` passes on all three targets.
+
+Live evidence (debug `pumas-rpc`, disposable launcher roots, never the real
+library; `scripts/tests/qualify-s3-prefix-live.py`; MinIO built from its official
+source tag `RELEASE.2025-10-15T17-29-55Z` because dl.min.io returns 410 for
+binaries; models are copies of existing library files):
+
+| Run | Source | Result |
+| --- | --- | --- |
+| GGUF, explicit keys | MinIO path-style, unversioned private bucket, `s3://models/harrier` (291 MB GGUF + README + `.gitattributes`) | Completed; GGUF + README published, hidden file not selected; parallel ranged path (> 16 MiB) |
+| Safetensors package, explicit keys | MinIO versioned bucket uploaded with `--checksum SHA256` | Every file verified against stored `s3.checksum.sha256`; publication refused by the acquired-package qualifier (VITS `model_type` not in its list), plan decision 5 |
+| Diffusers 2.41 GB, anonymous | MinIO public bucket; MinIO killed when the 1.73 GB UNet partial reached 604 MB, down 8 s | Transfer resumed from the written offset (progress never restarted) and the complete set verified (`using`); publication refused: CLIP tokenizer without `tokenizer.json`, plan decision 5 |
+| Refusals | MinIO | anonymous on private bucket: access denied; wrong secret: signature rejected; missing bucket: bucket does not exist; prefix without weights: no GGUF/safetensors/ONNX; absent profile: no credentials found |
+| Profile and default chain | MinIO through an isolated `AWS_SHARED_CREDENTIALS_FILE` profile, and through `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` with `default_chain` | Both completed |
+| Slot release | MinIO, one process: refused selection then a valid import | First `retained_work: false`, second completed, no reservation left |
+| AWS S3 anonymous | `s3://jumpstart-cache-prod-us-east-1/…/all-MiniLM-L6-v2/artifacts/inference-prepack/v2.0.0/`, requested region `eu-west-1` | 301 + `x-amz-bucket-region` followed to `us-east-1`; versioned objects read without `s3:GetObjectVersion`; multipart ETag; bert package published as `embedding/bert/all-minilm-l6-v2_aws_s3_test` and listed by `get_models` (41 s) |
+
+The AWS run first failed with access denied because GETs named the VersionId
+(the public policy grants only `s3:GetObject`), then with the qualifier
+refusing a list-valued `modules.json` and nested sentence-transformers modules;
+the fixes are the `send_version` rule, inert non-object JSON and
+primary-directory selection for Transformers packages.
+
+Still pending for AQ-S3: authenticated AWS S3 and one remote non-AWS service
+(owner credentials), the packaged desktop flow, and Windows/macOS. AQ-S3 is not
+accepted.

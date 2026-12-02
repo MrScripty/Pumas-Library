@@ -122,6 +122,52 @@ impl S3Reader {
         prefix: &str,
         limits: S3PrefixLimits,
     ) -> Result<S3PrefixListing, S3PrefixError> {
+        Self::check_prefix_request(prefix, &limits)?;
+        tokio::time::timeout(self.timeout, self.enumerate_checked(prefix, limits))
+            .await
+            .map_err(|_| S3ReaderError::TimedOut)?
+    }
+
+    async fn enumerate_checked(
+        &self,
+        prefix: &str,
+        limits: S3PrefixLimits,
+    ) -> Result<S3PrefixListing, S3PrefixError> {
+        let (mut objects, pages, xml_bytes) = self.list_checked(prefix, limits, false).await?;
+        // Do not pin any objects before pagination completes. A failed/incomplete
+        // page must not produce a partial immutable selection or a ready handoff.
+        for object in &mut objects {
+            let head = sdk::scoped(
+                self.store
+                    .head_object()
+                    .bucket(&self.bucket)
+                    .key(&object.key)
+                    .if_match(&object.etag)
+                    .send(),
+            )
+            .await
+            .map_err(protocol_error)?;
+            if head.e_tag() != Some(object.etag.as_str())
+                || head.content_length() != Some(object.size as i64)
+            {
+                return Err(S3ReaderError::Changed.into());
+            }
+            let version = head.version_id().ok_or(S3ReaderError::Changed)?;
+            self.validated_object(&object.key, version)
+                .map_err(|_| S3ReaderError::Changed)?;
+            object.version = version.to_owned();
+        }
+        Ok(S3PrefixListing {
+            objects,
+            pages,
+            xml_bytes,
+        })
+    }
+
+    pub(super) fn check_prefix_request(
+        prefix: &str,
+        limits: &S3PrefixLimits,
+    ) -> Result<(), S3PrefixError> {
         if prefix.len() > 1024 || prefix.chars().any(char::is_control) {
             return Err(S3ReaderError::Configuration("unsupported S3 prefix").into());
         }
@@ -135,16 +181,19 @@ impl S3Reader {
         {
             return Err(S3ReaderError::Configuration("invalid S3 prefix capacity").into());
         }
-        tokio::time::timeout(self.timeout, self.enumerate_checked(prefix, limits))
-            .await
-            .map_err(|_| S3ReaderError::TimedOut)?
+        Ok(())
     }
 
-    async fn enumerate_checked(
+    /// Complete, checked pagination of a raw prefix. Objects carry their
+    /// listed size and strong ETag; `version` is empty until a HEAD pins it.
+    /// `skip_folder_markers` drops zero-byte `name/` keys that consoles create
+    /// for folders; explicit discovery keeps refusing them as unsupported keys.
+    pub(super) async fn list_checked(
         &self,
         prefix: &str,
         limits: S3PrefixLimits,
-    ) -> Result<S3PrefixListing, S3PrefixError> {
+        skip_folder_markers: bool,
+    ) -> Result<(Vec<S3PrefixObject>, u32, usize), S3PrefixError> {
         let mut objects = Vec::<S3PrefixObject>::new();
         let mut token = None;
         let mut tokens = std::collections::HashSet::new();
@@ -197,6 +246,13 @@ impl S3Reader {
             }
             for object in output.contents() {
                 let key = object.key().ok_or_else(sdk::protocol_failure)?;
+                if skip_folder_markers
+                    && key.starts_with(prefix)
+                    && key.ends_with('/')
+                    && object.size() == Some(0)
+                {
+                    continue;
+                }
                 let path = Path::parse(key).map_err(|_| sdk::protocol_failure())?;
                 if !key.starts_with(prefix)
                     || key.is_empty()
@@ -238,33 +294,6 @@ impl S3Reader {
                 _ => return Err(sdk::protocol_failure().into()),
             }
         }
-        // Do not pin any objects before pagination completes. A failed/incomplete
-        // page must not produce a partial immutable selection or a ready handoff.
-        for object in &mut objects {
-            let head = sdk::scoped(
-                self.store
-                    .head_object()
-                    .bucket(&self.bucket)
-                    .key(&object.key)
-                    .if_match(&object.etag)
-                    .send(),
-            )
-            .await
-            .map_err(protocol_error)?;
-            if head.e_tag() != Some(object.etag.as_str())
-                || head.content_length() != Some(object.size as i64)
-            {
-                return Err(S3ReaderError::Changed.into());
-            }
-            let version = head.version_id().ok_or(S3ReaderError::Changed)?;
-            self.validated_object(&object.key, version)
-                .map_err(|_| S3ReaderError::Changed)?;
-            object.version = version.to_owned();
-        }
-        Ok(S3PrefixListing {
-            objects,
-            pages,
-            xml_bytes,
-        })
+        Ok((objects, pages, xml_bytes))
     }
 }

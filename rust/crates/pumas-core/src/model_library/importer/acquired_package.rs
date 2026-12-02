@@ -173,7 +173,11 @@ fn qualify_inner(
             let value: UniqueJson = serde_json::from_slice(&bytes)
                 .map_err(|_| invalid(format!("Invalid package JSON {}", input.receipt.path)))?;
             if !value.0.is_object() {
-                return Err(invalid("Package JSON must be an object"));
+                // Well-formed non-object JSON (for example sentence-transformers
+                // `modules.json`, a list) is inert data like other auxiliaries.
+                // It can never satisfy a required document, which must be an object.
+                input.file.seek(SeekFrom::Start(0))?;
+                continue;
             }
             if has_custom_code(&value.0) {
                 return Err(invalid("Custom model code requires the existing separately authorized execution policy; this bridge does not admit it"));

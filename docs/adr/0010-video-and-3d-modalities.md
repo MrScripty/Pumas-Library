@@ -120,18 +120,74 @@ bound.
 - **Sampling settings the package does not declare are request options.**
   `steps` and `guidance` are optional; omitted, the pipeline's own call
   defaults apply.
-- **3D generation needs a model family's package.** Pumas cannot serve an
+- **3D generation needs a model family's runtime.** Pumas cannot serve an
   image-to-3D model without executing that family's code. The 0.9.0 adapter
-  serves one family. The owner chose TRELLIS.2, likely through trellis.cpp
-  (a C++/GGML port) as a managed native runtime with its own provider adapter,
-  like llama.cpp, rather than a Torch extra; the design follows its feasibility
-  proof. Until it lands,
-  `mesh_generation` is reported unavailable with `unsupported_adapter`.
+  serves one family, TRELLIS.2 (owner decision), through trellis.cpp, a
+  C++/GGML port, as a managed native runtime with its own provider adapter,
+  like llama.cpp, rather than a Torch extra. See
+  [3D through trellis.cpp](#3d-through-trelliscpp). Other providers report
+  `mesh_generation` unavailable with `unsupported_adapter`.
 - **Text-to-3D is composition.** A caller chains `image_generation` and
   `mesh_generation`. Pumas offers text input for `mesh_generation` only when a
   served model declares it.
 - **3D input is out of scope for 0.9.0.** No runtime serves it. `mesh` input is
   refused as an undeclared modality.
+
+### 3D through trellis.cpp
+
+Decided 2026-12-01 from the feasibility proof (trellis.cpp v0.8.1, Q8 GGUFs,
+RTX 5090 Laptop GPU: textured GLB in about 5–6 minutes at resolution 1024,
+one connected component, no boundary edges).
+
+- **Managed runtime.** trellis.cpp (`pwilkin/trellis.cpp`, MIT) is a
+  version-managed app (`trellis-cpp`) installed by the GitHub version manager
+  from publisher-verified release archives, like llama.cpp. The current
+  releases are listed, none pinned, one entry per build
+  (`<tag>+cuda`, `+cuda12`, `+vulkan`, `+rocm`, named by upstream's
+  `trellis-<build>-<os>-x64` assets). The build that fits the host is listed
+  first: CUDA 13 when every NVIDIA device has compute capability 7.5 or newer
+  (CUDA 13.0 removed code generation for older GPUs), the legacy CUDA 12
+  build otherwise, ROCm on AMD, Vulkan without either. There is no macOS
+  build; serving is refused there with that reason.
+- **Host driver.** A CUDA build bundles its CUDA runtime with an `$ORIGIN`
+  run path (upstream's choice). Serving reads the bundled
+  `libcudart.so.<major>` and refuses a host whose NVIDIA driver is missing or
+  supports an older CUDA major version (CUDA minor-version compatibility),
+  pointing at NVIDIA's driver download. Pumas does not install the driver.
+- **One process per model.** A `trellis_cpp` profile (mode `trellis_serve`,
+  managed, GPU) launches `trellis-server --host --port --require-gpu --models
+  DIR`. DIR is resolved from the model's library id at every launch (the
+  library may move models) as the directory holding the weight files
+  trellis.cpp loads by fixed names; that set is the runtime's declaration.
+  The process's temporary directory is the profile's own scratch, emptied at
+  launch. Readiness is the process owned and listening, its ready line
+  (`listening on http://`) in its log, `/health` answering `ok`, and the
+  weight files present: `/health` alone answers even without weights.
+- **Serialized, cancel by restart.** The server serializes generations and
+  has no queue, progress or cancel endpoint. Pumas admits one generation per
+  profile and refuses others as busy; streams progress parsed from the
+  server's stage lines in its log (bounded lines, deduplicated events); and on
+  caller disconnect restarts the process, publishing nothing. Restarting is
+  stop plus serve again, so the model is briefly unlisted.
+- **Memory restart policy.** The proof saw resident memory grow from 6.6 to
+  9.2 GB between identical requests. After each generation Pumas reads the
+  process's resident memory (recorded in the artifact's facts) and restarts
+  it above `PUMAS_TRELLIS_MAX_RSS_BYTES`; unset, half of physical memory.
+- **GLB check.** The adapter streams the GLB into the artifact staging
+  directory within the store's size limit, checks the glTF 2.0 container and
+  JSON chunk (within the 32 MiB JSON bound) and counts vertices and faces from
+  the accessors. The store's own signature check then publishes it.
+- **Options** are the runtime's: `resolution` (512, 1024, 1536), `seed`
+  (random when omitted, then reported), `background_removal`
+  (`auto`/`matting`/`threshold`), `uv_unwrap` (`atlas`/`box`),
+  `texture_format` (`webp`/`png`). Pixal3D (`model=pixal3d`) is not offered:
+  the library holds no Pixal3D weights.
+- **Licenses.** trellis.cpp, TRELLIS.2, TRELLIS-image-large and BiRefNet are
+  MIT; the DINOv3 image encoder is under the Meta DINOv3 License (commercial
+  use allowed, redistribution requires the agreement, use restrictions).
+  Pumas downloads the weights for its user and redistributes nothing; served
+  models report the license the library records (`license` on
+  `/v1/served-models` and `/v1/capabilities`) so consumers can see the terms.
 
 ### Generated artifacts
 
@@ -185,7 +241,12 @@ All changes are additive under contract v1: new content-part kinds, input
 kind, outputs, capabilities, semantic tasks, modality, option names, option
 `multiple_of`, availability reasons, stream events and fields, routes, and the
 Torch `video_generation`/`mesh_generation` handshake capabilities. Torch
-protocol stays `3`.
+protocol stays `3`. S5 adds the `trellis_cpp` provider, the `trellis_serve`
+provider mode and the `trellis-cpp` app (new enum values in the runtime
+profile and provider contracts, regenerated for the desktop), optional
+`mesh_generation` option fields, the `mesh` result kind, the `resolution`
+option name, and the optional `license` field on served-model entries and
+capability responses.
 
 Clips are encoded by the host's `ffmpeg`, the same host tool llama.cpp needs
 for video input: H.264 MP4 when the host build has libx264, VP9 WebM
@@ -221,5 +282,6 @@ meaning.
   be served, within its declared memory policy and the device's memory.
 - Generated outputs use disk until a caller deletes them. The desktop is
   expected to offer deletion.
-- 3D generation depends on one family package and its CUDA extensions; it is
-  the riskiest slice and may ship as unavailable with a reason.
+- 3D generation depends on one native runtime and one model family. A
+  cancelled 3D generation costs a runtime restart, and 3D requests are
+  serialized per served model.

@@ -25,6 +25,8 @@ mod s3_imports;
 mod server;
 mod startup;
 mod startup_failure;
+#[cfg(feature = "inference-plugins")]
+mod trellis_runtime;
 mod wrapper;
 
 use anyhow::Result;
@@ -45,6 +47,7 @@ const VERSION_MANAGED_APPS: &[AppId] = &[
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
+    AppId::TrellisCpp,
 ];
 
 async fn finish_signal_observer(task: &mut tokio::task::JoinHandle<Result<()>>) -> Result<()> {
@@ -554,7 +557,8 @@ mod tests {
                 AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
-                AppId::OnnxRuntime
+                AppId::OnnxRuntime,
+                AppId::TrellisCpp
             ]
         );
         assert!(VERSION_MANAGED_APPS.iter().all(AppId::has_version_manager));

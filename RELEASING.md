@@ -182,7 +182,12 @@ generator reads `cargo metadata`/`cargo tree` offline and the installed
 | Profile | Closure | Embedded in |
 | --- | --- | --- |
 | `default` | `pumas-rpc` with default features: the locked normal/build Rust closure for Linux x86_64, macOS arm64 and Windows x86_64, the production JavaScript closure of `frontend` and `electron`, and Electron | Desktop installers (full and no-inference) and no-inference headless archives |
-| `s3` | The default closure plus the optional `s3` feature (the AWS SDK and its dependencies) | Inference headless archives |
+| `s3` | The default closure with the `s3` feature named explicitly (the AWS SDK and its dependencies) | Inference headless archives |
+
+`s3` is now a default `pumas-rpc` feature, so both profiles currently resolve
+the same closure, AWS SDK included. The `s3` profile stays separate because the
+inference headless producer binds its own inventory, and because it keeps the
+S3 closure covered if the default ever drops the feature again.
 
 The notices cover only what Pumas redistributes: the Rust crates compiled into
 `pumas-rpc`, the JavaScript bundled into the desktop app, Electron (whose own

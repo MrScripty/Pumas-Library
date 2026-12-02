@@ -12,6 +12,7 @@ pub use catalog::{
 mod conversion;
 mod declarations;
 mod hf;
+mod import_source;
 pub(crate) mod instance_shutdown;
 #[cfg(test)]
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;
@@ -37,9 +38,10 @@ pub use s3_inspection::{
 mod serving;
 #[cfg(feature = "s3")]
 pub use s3_models::{
-    S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest, S3ModelBundleProgress,
-    S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress,
-    S3ModelImportRequest,
+    derived_s3_retry_policy, S3ConditionalBundleModelImportRequest,
+    S3ConditionalModelImportRequest, S3ModelBundleProgress, S3ModelImportControl,
+    S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress, S3ModelImportRequest,
+    S3PrefixModelImportRequest,
 };
 mod state;
 mod state_hf;

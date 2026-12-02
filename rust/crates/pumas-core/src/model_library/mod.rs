@@ -111,8 +111,8 @@ pub use importer::{
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
-pub(crate) use library::MetadataRewrite;
 pub use library::license_status_unresolved;
+pub(crate) use library::MetadataRewrite;
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,

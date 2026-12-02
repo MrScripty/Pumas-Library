@@ -20,7 +20,7 @@ use crate::process::BinaryLaunchConfig;
 use crate::{PumasError, Result};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -582,7 +582,7 @@ impl RuntimeProfileProcessOwner {
         &self,
         id: &RuntimeProfileId,
     ) -> Result<Option<(OwnedRuntimeProfileObservation, Result<bool>)>> {
-        self.stop_matching_generation_with_receipt(id, None).await
+        self.stop_matching_with_receipt(id, None, None).await
     }
 
     /// Stop only the session admitted by a particular launch generation.
@@ -592,14 +592,27 @@ impl RuntimeProfileProcessOwner {
         id: &RuntimeProfileId,
         generation: u64,
     ) -> Result<Option<(OwnedRuntimeProfileObservation, Result<bool>)>> {
-        self.stop_matching_generation_with_receipt(id, Some(generation))
+        self.stop_matching_with_receipt(id, Some(generation), None)
             .await
     }
 
-    async fn stop_matching_generation_with_receipt(
+    /// Stop the owned session only if it was launched for `model_path`. The
+    /// match and the stop request happen under one registry lock, so a
+    /// successor launched for another model is never stopped.
+    pub(crate) async fn stop_if_model_with_receipt(
+        &self,
+        id: &RuntimeProfileId,
+        model_path: &Path,
+    ) -> Result<Option<(OwnedRuntimeProfileObservation, Result<bool>)>> {
+        self.stop_matching_with_receipt(id, None, Some(model_path))
+            .await
+    }
+
+    async fn stop_matching_with_receipt(
         &self,
         id: &RuntimeProfileId,
         expected_generation: Option<u64>,
+        expected_model_path: Option<&Path>,
     ) -> Result<Option<(OwnedRuntimeProfileObservation, Result<bool>)>> {
         let session = self
             .registry
@@ -609,6 +622,8 @@ impl RuntimeProfileProcessOwner {
             .get(id)
             .filter(|session| {
                 expected_generation.is_none_or(|expected| session.generation == expected)
+                    && expected_model_path
+                        .is_none_or(|expected| session.model_path.as_deref() == Some(expected))
             })
             .cloned();
         let Some(session) = session else {
@@ -1474,6 +1489,40 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn model_bound_stop_leaves_a_process_launched_for_another_model() {
+        let fixture = Fixture::new();
+        let (config, spec, guard) = fixture.launch("sleep 30 & wait");
+        let id = spec.profile_id.clone();
+        let successor = PathBuf::from("/fixture/model-b.basalt");
+        let receipt = fixture
+            .owner
+            .launch(config, spec, Some(successor.clone()), None, guard)
+            .await
+            .unwrap()
+            .observation
+            .unwrap();
+        // An unload of the earlier model must not stop model B's process.
+        assert!(fixture
+            .owner
+            .stop_if_model_with_receipt(&id, Path::new("/fixture/model-a.basalt"))
+            .await
+            .unwrap()
+            .is_none());
+        let current = fixture.owner.snapshot(&id).unwrap().unwrap();
+        assert_eq!(current.generation, receipt.generation);
+        assert_ne!(current.state, RuntimeLifecycleState::Stopping);
+        assert_ne!(current.state, RuntimeLifecycleState::Stopped);
+        let (stopped, result) = fixture
+            .owner
+            .stop_if_model_with_receipt(&id, &successor)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.generation, receipt.generation);
+        assert!(result.unwrap());
     }
 
     #[tokio::test]

@@ -142,8 +142,7 @@ fn parse_model_card_json(model_card_json: Option<&str>) -> Option<HashMap<String
     }
 }
 
-/// Model file extensions to consider for hash verification.
-const MODEL_EXTENSIONS: &[&str] = &["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"];
+use super::MODEL_FILE_EXTENSIONS as MODEL_EXTENSIONS;
 
 /// Filename for model metadata in each model directory.
 const METADATA_FILENAME: &str = "metadata.json";
@@ -7625,10 +7624,13 @@ fn find_primary_model_file_in_selection(
     let mut largest: Option<(PathBuf, u64)> = None;
     let mut largest_projector: Option<(PathBuf, u64)> = None;
 
+    // Packages keep their layout, so weights can sit at any depth
+    // (`weights/quant/model.gguf`). Hidden entries are Pumas's own or
+    // repository plumbing, never weights.
     for entry in WalkDir::new(model_dir)
         .min_depth(1)
-        .max_depth(2) // Allow one level of nesting
         .into_iter()
+        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {
@@ -8476,7 +8478,8 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
 
     for tag in metadata.tags.iter().flatten() {
         match tag.trim().to_lowercase().as_str() {
-            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "tensorrt" | "bin" => {
+            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "basalt" | "tensorrt"
+            | "bin" => {
                 formats.insert(tag.trim().to_lowercase());
             }
             _ => {}
@@ -8500,6 +8503,9 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
             }
             Some("onnx") => {
                 formats.insert("onnx".to_string());
+            }
+            Some("basalt") => {
+                formats.insert("basalt".to_string());
             }
             Some("bin") | Some("pt") | Some("pth") => {
                 formats.insert("pytorch".to_string());

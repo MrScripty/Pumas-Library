@@ -18,13 +18,14 @@
   "binding_support_matrix": "bindings/support-matrix.json",
   "channels": [
     {
-      "id": "preview",
+      "id": "stable",
       "destination": "github-releases",
-      "audience": "early adopters",
-      "stability": "preview",
+      "audience": "all users",
+      "stability": "stable",
       "maintenance_window": null,
-      "discovery": "repository releases page",
+      "discovery": "repository releases page; the newest release is marked Latest",
       "candidate_visibility": "draft",
+      "published_visibility": "full release marked Latest, not a prerelease",
       "promotion": {
         "mode": "manual",
         "authority": "repository_maintainer",

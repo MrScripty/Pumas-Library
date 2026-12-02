@@ -135,6 +135,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Importing a model folder by copying it keeps every file name and subfolder
+  exactly. Before, only Diffusers folders did; other folders had names
+  rewritten and subfolders flattened, so a sharded Transformers package's
+  `model.safetensors.index.json` became `model_safetensors_index.json` and
+  the model lost its weights. A single imported file is still renamed as
+  before.
+- Registering a folder outside the library in place is refused with a clear
+  reason and what to do instead (copy it in with `import_model`, import it as
+  a download of its source, or register a Diffusers folder where it is),
+  instead of "download recovery path is outside its verified filesystem
+  authority". In-place import still only registers folders already in the
+  library.
 - Import metadata lookups no longer guess. A GGUF is no longer matched to
   the safetensors repository it was converted from, a name match always
   requires confirmation (a reranker was matched to an unrelated mlx

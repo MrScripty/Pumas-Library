@@ -185,17 +185,24 @@ pub(crate) fn classify_diffusers_directory(model_dir: &Path) -> Option<Diffusers
     classify_diffusers_model_index_text(&text)
 }
 
-/// The task a diffusers package of `category` performs, from its recorded
-/// pipeline class: the class's own image input makes it image-conditioned.
-/// Used when re-projecting a record whose category was read from its
-/// `model_index.json`.
+/// The task a diffusers package of `category` performs, from its record:
+/// image input declared by its pipeline class, or recorded by the pipeline
+/// classification (an `image_encoder` component) for a task of the same
+/// category, makes it image-conditioned. Used when re-projecting a record
+/// whose category was read from its `model_index.json`.
 pub(crate) fn diffusers_category_task(
     category: ModelType,
     pipeline_class: Option<&str>,
+    recorded_task: Option<&str>,
+    recorded_inputs: Option<&[String]>,
 ) -> Option<&'static str> {
-    let image_input = pipeline_class
-        .map(str::to_ascii_lowercase)
-        .is_some_and(|class| contains_any(&class, IMAGE_INPUT_MARKERS));
+    let recorded_image_input = recorded_task
+        .is_some_and(|task| ModelType::from_pipeline_tag(task) == category)
+        && recorded_inputs.is_some_and(|inputs| inputs.iter().any(|input| input == "image"));
+    let image_input = recorded_image_input
+        || pipeline_class
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|class| contains_any(&class, IMAGE_INPUT_MARKERS));
     Some(match category {
         ModelType::Video if image_input => "image-to-video",
         ModelType::Video => "text-to-video",
@@ -344,17 +351,47 @@ mod tests {
     #[test]
     fn recorded_pipeline_class_refines_the_category_task() {
         assert_eq!(
-            diffusers_category_task(ModelType::Video, Some("LTX2ImageToVideoPipeline")),
+            diffusers_category_task(
+                ModelType::Video,
+                Some("LTX2ImageToVideoPipeline"),
+                None,
+                None
+            ),
             Some("image-to-video")
         );
         assert_eq!(
-            diffusers_category_task(ModelType::Video, Some("LTX2Pipeline")),
+            diffusers_category_task(ModelType::Video, Some("LTX2Pipeline"), None, None),
             Some("text-to-video")
         );
         assert_eq!(
-            diffusers_category_task(ModelType::Audio, None),
+            diffusers_category_task(ModelType::Audio, None, None, None),
             Some("text-to-audio")
         );
-        assert_eq!(diffusers_category_task(ModelType::Llm, None), None);
+        assert_eq!(
+            diffusers_category_task(ModelType::Llm, None, None, None),
+            None
+        );
+        // Image input the classification recorded from an `image_encoder`
+        // component survives re-projection; one recorded for another
+        // category's task does not.
+        let inputs = vec!["text".to_string(), "image".to_string()];
+        assert_eq!(
+            diffusers_category_task(
+                ModelType::Video,
+                Some("SkyReelsV2Pipeline"),
+                Some("image-to-video"),
+                Some(&inputs)
+            ),
+            Some("image-to-video")
+        );
+        assert_eq!(
+            diffusers_category_task(
+                ModelType::Video,
+                Some("LTX2Pipeline"),
+                Some("image-to-image"),
+                Some(&inputs)
+            ),
+            Some("text-to-video")
+        );
     }
 }

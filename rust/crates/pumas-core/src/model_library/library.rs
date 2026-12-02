@@ -6856,6 +6856,8 @@ fn strong_category_task(metadata: &ModelMetadata) -> Option<&'static str> {
         return crate::model_library::diffusers_pipeline::diffusers_category_task(
             category,
             metadata.pipeline_class.as_deref(),
+            metadata.task_type_primary.as_deref(),
+            metadata.input_modalities.as_deref(),
         );
     }
     let strong = matches!(
@@ -7724,9 +7726,28 @@ fn find_primary_model_file(model_dir: &Path) -> Option<PathBuf> {
     find_primary_model_file_in_selection(model_dir, None)
 }
 
+/// The primary file of a record written before safe formats outranked
+/// pickle: the largest model file that is not a projector. A stored hash of
+/// such a record may belong to it rather than to [`find_primary_model_file`].
+fn find_largest_model_file(model_dir: &Path) -> Option<PathBuf> {
+    find_model_file_ranked(model_dir, None, |_, size| (0, size))
+}
+
 fn find_primary_model_file_in_selection(
     model_dir: &Path,
     selected_paths: Option<&std::collections::HashSet<PathBuf>>,
+) -> Option<PathBuf> {
+    find_model_file_ranked(
+        model_dir,
+        selected_paths,
+        crate::model_library::primary_file_key,
+    )
+}
+
+fn find_model_file_ranked(
+    model_dir: &Path,
+    selected_paths: Option<&std::collections::HashSet<PathBuf>>,
+    rank: fn(&str, u64) -> (u8, u64),
 ) -> Option<PathBuf> {
     // Ranked by `primary_file_key`: a safe weight format before a
     // pickle-based one, then the largest.
@@ -7773,7 +7794,7 @@ fn find_primary_model_file_in_selection(
         }
 
         if let Ok(meta) = entry.metadata() {
-            let key = crate::model_library::primary_file_key(&filename, meta.len());
+            let key = rank(&filename, meta.len());
             let slot = if crate::runtime_profiles::mmproj::is_projector_file_name(&filename) {
                 &mut largest_projector
             } else {
@@ -8338,6 +8359,13 @@ fn verify_model_hash(
     // Find the primary model file
     let selected = super::importer::publication::acquired_primary_model_file(library, model_dir)
         .map_err(|error| error.to_string())?;
+    // A record written before safe formats outranked pickle hashed its
+    // largest file; that file is the hash's owner when the primary differs.
+    let legacy = if selected.is_some() {
+        None
+    } else {
+        find_largest_model_file(model_dir)
+    };
     let primary_file = match selected.or_else(|| find_primary_model_file(model_dir)) {
         Some(path) => path,
         None => return Ok(true), // No model file found, nothing to verify
@@ -8348,6 +8376,34 @@ fn verify_model_hash(
         Some(h) => h,
         None => return Ok(true), // No hashes stored, nothing to verify
     };
+    if let Some(legacy) = legacy.filter(|legacy| *legacy != primary_file) {
+        let matches = |path: &Path| -> std::result::Result<bool, String> {
+            if let Some(expected) = hashes.sha256.as_deref().filter(|hash| !hash.is_empty()) {
+                return match verify_sha256(path, expected) {
+                    Ok(()) => Ok(true),
+                    Err(PumasError::HashMismatch { .. }) => Ok(false),
+                    Err(e) => Err(format!("Failed to verify SHA256: {}", e)),
+                };
+            }
+            if let Some(expected) = hashes.blake3.as_deref().filter(|hash| !hash.is_empty()) {
+                return match verify_blake3(path, expected) {
+                    Ok(()) => Ok(true),
+                    Err(PumasError::HashMismatch { .. }) => Ok(false),
+                    Err(e) => Err(format!("Failed to verify BLAKE3: {}", e)),
+                };
+            }
+            Ok(true)
+        };
+        if matches(&primary_file)? || matches(&legacy)? {
+            return Ok(true);
+        }
+        tracing::warn!(
+            "Stored hash matches neither {:?} nor {:?}",
+            primary_file,
+            legacy
+        );
+        return Ok(false);
+    }
 
     // Prefer SHA256 if available, fall back to BLAKE3
     if let Some(ref expected_sha256) = hashes.sha256 {
@@ -16147,6 +16203,45 @@ mod tests {
         assert_eq!(
             find_primary_model_file(model_dir),
             Some(model_dir.join("mmproj-Q8_0.gguf"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hash_recorded_for_the_former_largest_primary_still_verifies() {
+        let (_temp, library) = setup_library().await;
+        let model_dir = library.build_model_path("audio", "whisper", "whisper-tiny");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("model.safetensors"), vec![1u8; 60]).unwrap();
+        std::fs::write(model_dir.join("pytorch_model.bin"), vec![2u8; 64]).unwrap();
+        let hash_of =
+            |name: &str| crate::model_library::compute_sha256(model_dir.join(name)).unwrap();
+        let with_hash = |sha256: String| ModelMetadata {
+            hashes: Some(crate::models::ModelHashes {
+                sha256: Some(sha256),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // Recorded before safe formats outranked pickle: the pickle's hash.
+        assert_eq!(
+            verify_model_hash(
+                &library,
+                &model_dir,
+                &with_hash(hash_of("pytorch_model.bin"))
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_model_hash(
+                &library,
+                &model_dir,
+                &with_hash(hash_of("model.safetensors"))
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_model_hash(&library, &model_dir, &with_hash("0".repeat(64))),
+            Ok(false)
         );
     }
 

@@ -105,7 +105,10 @@ pub(crate) async fn rpc_delete(state: &AppState, params: &serde_json::Value) -> 
 }
 
 async fn rpc_delete_in(store: &ArtifactStore, params: &serde_json::Value) -> serde_json::Value {
-    let id = match params.as_object().map(|object| (object.len(), object.get("id"))) {
+    let id = match params
+        .as_object()
+        .map(|object| (object.len(), object.get("id")))
+    {
         Some((1, Some(serde_json::Value::String(id)))) => id.as_str(),
         _ => return rpc_refusal("invalid_request", "params must be {\"id\"}"),
     };
@@ -293,7 +296,11 @@ mod tests {
         assert_eq!(listing["total_bytes"], json!(WEBM.len()));
         assert!(listing["retention"].is_object());
 
-        for bad in [json!({}), json!({"id": 1}), json!({"id": id, "extra": true})] {
+        for bad in [
+            json!({}),
+            json!({"id": 1}),
+            json!({"id": id, "extra": true}),
+        ] {
             assert_eq!(
                 rpc_delete_in(&store, &bad).await["error"]["code"],
                 json!("invalid_request")

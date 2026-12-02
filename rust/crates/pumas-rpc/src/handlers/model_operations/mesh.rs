@@ -536,7 +536,9 @@ impl Generation {
 
     /// Why the server must restart after this generation, if it must.
     fn memory_restart_reason(&self) -> Option<String> {
-        let rss = self.pid.and_then(crate::trellis_runtime::process_rss_bytes);
+        let rss = self
+            .pid
+            .and_then(pumas_library::system::memory::process_resident_bytes);
         let reason = self.state.trellis_runtimes.policy().restart_reason(rss);
         reason.map(|reason| format!("after a generation {reason}"))
     }
@@ -628,7 +630,9 @@ impl Generation {
     }
 
     async fn publish(&self, facts: glb::GlbFacts) -> Result<OperationResult, Failure> {
-        let rss = self.pid.and_then(crate::trellis_runtime::process_rss_bytes);
+        let rss = self
+            .pid
+            .and_then(pumas_library::system::memory::process_resident_bytes);
         let record = self
             .store
             .publish(

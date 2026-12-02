@@ -29,6 +29,24 @@ pub const TORCH_API_TOKEN_HEADER: &str = "x-pumas-torch-token";
 /// Environment variable listing the roots Torch may load model files from.
 /// Set at launch from the model library (see [`torch_model_roots`]).
 pub const TORCH_MODEL_ROOTS_ENV: &str = "PUMAS_TORCH_MODEL_ROOTS";
+/// Environment variable naming the directory Torch may write generation
+/// outputs into: the generated-artifact store's staging root (ADR 0010).
+pub const TORCH_OUTPUT_ROOT_ENV: &str = "PUMAS_TORCH_OUTPUT_ROOT";
+/// Directory under `launcher-data` holding generated artifacts.
+pub const GENERATED_ARTIFACTS_DIR_NAME: &str = "generated-artifacts";
+/// Directory under the artifact store where runtimes write unpublished output.
+pub const GENERATED_ARTIFACTS_STAGING_DIR_NAME: &str = ".staging";
+
+/// A new generated-artifact identity: 32 lowercase hexadecimal characters.
+pub fn new_generated_artifact_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// The generated-artifact store of a launcher data directory.
+pub fn generated_artifacts_dir(launcher_data: &Path) -> PathBuf {
+    launcher_data.join(GENERATED_ARTIFACTS_DIR_NAME)
+}
+
 /// Environment variable naming the launcher process the sidecar watches.
 pub const TORCH_PARENT_PID_ENV: &str = "PUMAS_TORCH_PARENT_PID";
 
@@ -123,7 +141,13 @@ pub(super) fn derive_managed_profile_launch_specs(
             env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
             pid_file: runtime_dir.join("runtime.pid"),
             log_file: runtime_dir.join("runtime.log"),
-            health_check_url: if profile.provider == crate::models::RuntimeProviderId::Torch {
+            // trellis.cpp answers `/health` while it listens, whatever its
+            // weights; serving checks the files before publishing readiness.
+            health_check_url: if matches!(
+                profile.provider,
+                crate::models::RuntimeProviderId::Torch
+                    | crate::models::RuntimeProviderId::TrellisCpp
+            ) {
                 RuntimeEndpointUrl::parse(format!(
                     "{}/health",
                     endpoint_url.as_str().trim_end_matches('/')
@@ -234,7 +258,8 @@ fn profile_runtime_env_vars(
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter
-            | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
+            | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
+            | RuntimeProfileBinaryLaunchKind::TrellisServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -292,6 +317,15 @@ fn profile_runtime_extra_args(
                 "--onnx-device-mode".to_string(),
                 onnx_device_mode_arg(profile.device.mode).to_string(),
             ]);
+            Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::TrellisServe,
+        ) => {
+            // `--models` is added per model at launch. The CPU path is not a
+            // serving mode: the server refuses to fall back to it.
+            let mut args = runtime_listener_args(endpoint_url, port)?;
+            args.push("--require-gpu".to_string());
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),

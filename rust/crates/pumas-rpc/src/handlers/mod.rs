@@ -37,6 +37,8 @@ mod serving_ollama;
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
+#[cfg(feature = "inference-plugins")]
+mod serving_trellis;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -83,6 +85,10 @@ use tracing::{debug, error, warn, Instrument};
 
 const MODEL_LIBRARY_UPDATE_STREAM_LIMIT: usize = 250;
 
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod artifacts;
+#[cfg(feature = "inference-plugins")]
+pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
@@ -1195,6 +1201,16 @@ async fn dispatch_admitted_command(
             runtime_profiles::get_runtime_providers(state).await,
         )),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::GetModelRunOptions { model_id } => state
+            .api
+            .get_model_run_options(&model_id)
+            .await
+            .map(|options| {
+                RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(
+                    options,
+                )))
+            }),
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchRuntimeOptions => {
             let vm = require_version_manager(state, "torch").await?;
             let options = vm.torch_runtime_options().await?;
@@ -1828,6 +1844,9 @@ async fn dispatch_method(
             models::import_external_diffusers_directory(state, params).await
         }
         "classify_model_import_paths" => models::classify_model_import_paths(state, params).await,
+        "plan_model_import" => models::plan_model_import(state, params).await,
+        "start_source_import" => models::start_source_import(state, params).await,
+        "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
         "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
         "lookup_hf_metadata_for_bundle_directory" => {
             models::lookup_hf_metadata_for_bundle_directory(state, params).await
@@ -2775,7 +2794,7 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 4);
+            assert_eq!(providers.len(), 5);
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

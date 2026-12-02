@@ -9406,6 +9406,32 @@
       ]
     },
     {
+      "name": "@fontsource/atkinson-hyperlegible-mono",
+      "version": "5.3.0",
+      "license_declared": "OFL-1.1",
+      "source": "https://www.npmjs.com/package/@fontsource/atkinson-hyperlegible-mono/v/5.3.0",
+      "scope": "JavaScript production dependency closure; includes tree-shaken code",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "05327050630a640eb824c8fcb7de8b2e605600d8863e4f531ca7c348239916c6"
+        }
+      ]
+    },
+    {
+      "name": "@fontsource/atkinson-hyperlegible-next",
+      "version": "5.3.0",
+      "license_declared": "OFL-1.1",
+      "source": "https://www.npmjs.com/package/@fontsource/atkinson-hyperlegible-next/v/5.3.0",
+      "scope": "JavaScript production dependency closure; includes tree-shaken code",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "474a034e99845062f661855caaa505880d0e9009deddc2727a92795eab374955"
+        }
+      ]
+    },
+    {
       "name": "@internationalized/date",
       "version": "3.12.4",
       "license_declared": "Apache-2.0",
@@ -10504,8 +10530,8 @@
     "docs/plans/torch-cross-platform-runtime-management/reports/v2.14.0-macos-cpu-rpc-restart-acceptance/runtime.json": "a280a955f040983398474af0c34f92e9172fc3c69ef22f7422ac990ed0554e26",
     "docs/plans/torch-cross-platform-runtime-management/reports/v2.14.0-windows-cpu-rpc-restart-acceptance/runtime.json": "3e2f6e67e3a4492c01232778191871e9f39543f02996349f055272f2d19fbb89",
     "electron/package.json": "faf001a3d976c252e282b85891b8f8ee789f6736338c244f5e5de2ff0bcfa33b",
-    "frontend/package.json": "8ea9c21108aeda857d090d04bae7a748896103a5a80f160ee21faccee324b2df",
-    "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
+    "frontend/package.json": "d70fdf791a41d845597d9e36f2e582bba4a3b36b51f918441535c7aaa7f05dce",
+    "pnpm-lock.yaml": "2192986e9e1e767ff1561fa1a9de43fb0e984ddb572e8c0ac9c4a6676a217f16",
     "rust/Cargo.lock": "b70557bf930f24574aca2be15b6e410db3b37dd75382803e103aa93776890385",
     "rust/Cargo.toml": "71e9e537a4f80757e8a772f1dc0e066ce588ff7781a4151ccd8f77c166b1faac",
     "rust/crates/pumas-app-manager/Cargo.toml": "5289d58c2a9d1aa8df3ddef372d640af8263ee45bc524edccc9685ca58f4cc2b",
@@ -10520,5 +10546,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "8445ae4293b209a72323ad39400075b29f2c9a74d4052c3324fc94053b33e386"
   },
-  "notices_sha256": "8bd6371f33c4bd0ae80d0f31e4a92aae673053cff5d147b79627dd3603597da8"
+  "notices_sha256": "339d180b19e2281e6a84447534a247b99a893b944ebf8e50e9d29cd109bae7f0"
 }

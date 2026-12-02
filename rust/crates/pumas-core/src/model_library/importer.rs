@@ -1471,8 +1471,10 @@ impl ModelImporter {
         // Tag the match source based on origin
         metadata.match_source = Some(in_place_match_source(spec, mode).to_string());
 
-        // Persist download provenance and HF metadata
+        // Persist download provenance and HF metadata. A record whose
+        // repository is known has nothing left to look up online.
         metadata.repo_id = spec.repo_id.clone();
+        metadata.pending_online_lookup = Some(spec.repo_id.is_none());
         if spec.download_request.is_some() {
             metadata.family = Some(spec.family.clone());
         }
@@ -1512,78 +1514,7 @@ impl ModelImporter {
         metadata.review_reasons = Some(Vec::new());
         metadata.review_status = Some("not_required".to_string());
 
-        // Resolve task semantics from source task label/signature.
-        // This path is source-first: use pipeline_tag when provided, then normalize.
-        let raw_task_signature = metadata
-            .pipeline_tag
-            .as_deref()
-            .unwrap_or("unknown->unknown");
-        let normalized = normalize_task_signature(raw_task_signature);
-
-        metadata.input_modalities = Some(normalized.input_modalities.clone());
-        metadata.output_modalities = Some(normalized.output_modalities.clone());
-
-        let active_mapping = self
-            .library
-            .index()
-            .get_active_task_signature_mapping(&normalized.signature_key)?;
-        if active_mapping.is_none() {
-            self.library.index().upsert_pending_task_signature_mapping(
-                &normalized.signature_key,
-                &normalized.input_modalities,
-                &normalized.output_modalities,
-            )?;
-        }
-
-        if let Some(pipeline_tag) = metadata
-            .pipeline_tag
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            metadata.task_type_primary = Some(pipeline_tag.to_string());
-            metadata.task_classification_source = Some("hf-pipeline-tag".to_string());
-            metadata.task_classification_confidence = Some(match normalized.normalization_status {
-                TaskNormalizationStatus::Ok => 1.0,
-                TaskNormalizationStatus::Warning => 0.8,
-                TaskNormalizationStatus::Error => 0.0,
-            });
-        } else {
-            match active_mapping {
-                Some(mapping) => {
-                    metadata.task_type_primary = Some(mapping.task_type_primary);
-                    metadata.task_classification_source =
-                        Some("task-signature-mapping".to_string());
-                    metadata.task_classification_confidence =
-                        Some(match normalized.normalization_status {
-                            TaskNormalizationStatus::Ok => 1.0,
-                            TaskNormalizationStatus::Warning => 0.8,
-                            TaskNormalizationStatus::Error => 0.0,
-                        });
-                }
-                None => {
-                    metadata.task_type_primary = Some("unknown".to_string());
-                    metadata.task_classification_source =
-                        Some("runtime-discovered-signature".to_string());
-                    metadata.task_classification_confidence = Some(0.0);
-                    metadata.metadata_needs_review = Some(true);
-                    metadata.review_status = Some("pending".to_string());
-                    push_review_reason(&mut metadata, "unknown-task-signature");
-                }
-            }
-        }
-
-        if normalized.normalization_status == TaskNormalizationStatus::Error {
-            metadata.task_type_primary = Some("unknown".to_string());
-            metadata.task_classification_source = Some("invalid-task-signature".to_string());
-            metadata.task_classification_confidence = Some(0.0);
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-            push_review_reason(&mut metadata, "invalid-task-signature");
-        } else if normalized.normalization_status == TaskNormalizationStatus::Warning {
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-        }
+        apply_pipeline_task_semantics(self.library.index(), &mut metadata, true)?;
 
         for reason in &resolved_model_type.review_reasons {
             push_review_reason(&mut metadata, reason);
@@ -1921,6 +1852,88 @@ pub struct ImportProgress {
     pub progress: f32,
     /// Status message
     pub message: String,
+}
+
+/// Derive task, modalities and review state from `metadata.pipeline_tag`, the
+/// way a download records them. Shared by download finalization and by
+/// re-identification of imported records.
+///
+/// `record_pending_mapping` registers an unknown task signature for review;
+/// a preview passes false so it leaves the index unchanged.
+pub(crate) fn apply_pipeline_task_semantics(
+    index: &crate::index::ModelIndex,
+    metadata: &mut ModelMetadata,
+    record_pending_mapping: bool,
+) -> Result<()> {
+    // Resolve task semantics from source task label/signature.
+    // This path is source-first: use pipeline_tag when provided, then normalize.
+    let raw_task_signature = metadata
+        .pipeline_tag
+        .as_deref()
+        .unwrap_or("unknown->unknown");
+    let normalized = normalize_task_signature(raw_task_signature);
+
+    metadata.input_modalities = Some(normalized.input_modalities.clone());
+    metadata.output_modalities = Some(normalized.output_modalities.clone());
+
+    let active_mapping = index.get_active_task_signature_mapping(&normalized.signature_key)?;
+    if active_mapping.is_none() && record_pending_mapping {
+        index.upsert_pending_task_signature_mapping(
+            &normalized.signature_key,
+            &normalized.input_modalities,
+            &normalized.output_modalities,
+        )?;
+    }
+
+    if let Some(pipeline_tag) = metadata
+        .pipeline_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        metadata.task_type_primary = Some(pipeline_tag.to_string());
+        metadata.task_classification_source = Some("hf-pipeline-tag".to_string());
+        metadata.task_classification_confidence = Some(match normalized.normalization_status {
+            TaskNormalizationStatus::Ok => 1.0,
+            TaskNormalizationStatus::Warning => 0.8,
+            TaskNormalizationStatus::Error => 0.0,
+        });
+    } else {
+        match active_mapping {
+            Some(mapping) => {
+                metadata.task_type_primary = Some(mapping.task_type_primary);
+                metadata.task_classification_source = Some("task-signature-mapping".to_string());
+                metadata.task_classification_confidence =
+                    Some(match normalized.normalization_status {
+                        TaskNormalizationStatus::Ok => 1.0,
+                        TaskNormalizationStatus::Warning => 0.8,
+                        TaskNormalizationStatus::Error => 0.0,
+                    });
+            }
+            None => {
+                metadata.task_type_primary = Some("unknown".to_string());
+                metadata.task_classification_source =
+                    Some("runtime-discovered-signature".to_string());
+                metadata.task_classification_confidence = Some(0.0);
+                metadata.metadata_needs_review = Some(true);
+                metadata.review_status = Some("pending".to_string());
+                push_review_reason(metadata, "unknown-task-signature");
+            }
+        }
+    }
+
+    if normalized.normalization_status == TaskNormalizationStatus::Error {
+        metadata.task_type_primary = Some("unknown".to_string());
+        metadata.task_classification_source = Some("invalid-task-signature".to_string());
+        metadata.task_classification_confidence = Some(0.0);
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+        push_review_reason(metadata, "invalid-task-signature");
+    } else if normalized.normalization_status == TaskNormalizationStatus::Warning {
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

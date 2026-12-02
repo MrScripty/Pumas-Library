@@ -22,16 +22,16 @@ describe('runtime profile draft runtime_version', () => {
     const draft = profileToDraft(pinnedProfile);
 
     expect(draft.runtime_version).toBe('b9082+cpu');
-    expect(draftToProfile(draft).runtime_version).toBe('b9082+cpu');
+    expect(draftToProfile(draft, testRuntimeProvider('llama_cpp')).runtime_version).toBe('b9082+cpu');
   });
 
   it('follows the active version when the pin is cleared or never set', () => {
     const cleared = { ...profileToDraft(pinnedProfile), runtime_version: '' };
     const unpinned = profileToDraft({ ...pinnedProfile, runtime_version: undefined });
 
-    expect(draftToProfile(cleared).runtime_version).toBeNull();
+    expect(draftToProfile(cleared, testRuntimeProvider('llama_cpp')).runtime_version).toBeNull();
     expect(unpinned.runtime_version).toBe('');
-    expect(draftToProfile(unpinned).runtime_version).toBeNull();
+    expect(draftToProfile(unpinned, testRuntimeProvider('llama_cpp')).runtime_version).toBeNull();
     expect(newProfileDraft(testRuntimeProvider('torch')).runtime_version).toBe('');
   });
 
@@ -58,6 +58,6 @@ describe('runtime profile draft runtime_version', () => {
       endpoint_url: 'http://127.0.0.1:18080',
     };
 
-    expect(draftToProfile(external).runtime_version).toBeNull();
+    expect(draftToProfile(external, testRuntimeProvider('llama_cpp')).runtime_version).toBeNull();
   });
 });

@@ -238,12 +238,12 @@ impl ModalityRequest {
             projection::valid_profile(profile)?;
         }
         if self.stream
-            && self
-                .capability
-                .is_some_and(|capability| !capability.text_generation())
+            && self.capability.is_some_and(|capability| {
+                !capability.text_generation() && !capability.artifact_generation()
+            })
         {
             return Err(Rejection::invalid(
-                "stream is only supported for chat_generation and text_generation",
+                "stream is only supported for chat_generation, text_generation, video_generation and mesh_generation",
             ));
         }
         match &self.input {
@@ -594,9 +594,19 @@ impl ModalityRequest {
         );
         projection::provider_request(&operation).map(|_| ())
     }
+    #[cfg(test)]
     pub fn resolve(
         self,
         declarations: &[CapabilityDescriptor],
+    ) -> Result<OperationRequest, Rejection> {
+        self.resolve_with(declarations, &[])
+    }
+    /// Resolve against the served model's descriptors. A part in a modality
+    /// the model declares but cannot use now is refused with that reason.
+    pub fn resolve_with(
+        self,
+        declarations: &[CapabilityDescriptor],
+        unavailable: &[UnavailableModality],
     ) -> Result<OperationRequest, Rejection> {
         let output = self.output.adapter_format().ok_or_else(|| {
             Rejection::new(
@@ -619,6 +629,20 @@ impl ModalityRequest {
             })
             .collect();
         let needs = input_modalities(&input);
+        if let Some(entry) = unavailable
+            .iter()
+            .find(|entry| needs.contains(&entry.modality))
+        {
+            return Err(Rejection::new(
+                ErrorCode::CapabilityUnavailable,
+                format!(
+                    "model \"{}\" cannot take {} input now: {}",
+                    self.model,
+                    modality_list(&[entry.modality]),
+                    entry.reason
+                ),
+            ));
+        }
         let explicit_chat = self.capability == Some(Capability::ChatGeneration)
             || self.semantic_task == Some(SemanticTask::ChatGeneration);
         let shaped: Vec<_> = selected
@@ -774,7 +798,13 @@ impl ModalityRequest {
                         "video_generation requires options {\"kind\":\"video_generation\",\"width\":...,\"height\":...,\"frames\":...}",
                     ))
                 }
-                Capability::MeshGeneration => OperationOptions::MeshGeneration { seed: None },
+                Capability::MeshGeneration => OperationOptions::MeshGeneration {
+                    seed: None,
+                    resolution: None,
+                    background_removal: None,
+                    uv_unwrap: None,
+                    texture_format: None,
+                },
             },
         };
         let input = match (capability, input) {

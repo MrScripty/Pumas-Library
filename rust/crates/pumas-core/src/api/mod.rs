@@ -12,6 +12,7 @@ pub use catalog::{
 mod conversion;
 mod declarations;
 mod hf;
+mod import_source;
 pub(crate) mod instance_shutdown;
 #[cfg(test)]
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;

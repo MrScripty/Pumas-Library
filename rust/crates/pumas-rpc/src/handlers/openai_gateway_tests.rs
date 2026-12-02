@@ -95,6 +95,10 @@ async fn gateway_test_state_with_clients(
             pumas_app_manager::OllamaHttpClients::new().unwrap(),
         ),
         onnx_session_manager,
+        trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
+            reqwest::Client::new().into(),
+            crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
+        ),
     });
     (temp_dir, state)
 }

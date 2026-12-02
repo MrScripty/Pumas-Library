@@ -125,9 +125,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   import wizard no longer turns embedded GGUF metadata into a match itself,
   and never forwards a match that needs confirmation.
 - Finished downloads no longer stay marked `pending_online_lookup`.
-
-### Fixed
-
+- Diffusers packages, sharded safetensors sets and model directories import
+  through the download of their source too. Shards match by SHA-256; configs,
+  tokenizers and shard indexes match by size and Git blob id, and matching
+  local copies are reused instead of fetched. Only what the local copy lacks
+  is fetched, with consent. A partial match is reported and needs
+  confirmation.
+- Pumas looks up the source of every imported model without one once, in the
+  background, and applies it only when the bytes confirm it. Ambiguous or
+  name-only matches are recorded for the user to confirm; models with no
+  match are marked `lookup_not_found` with when and why and are not retried
+  automatically. Offline or rate-limited lookups are retried later.
+  `get_source_lookup_status` shows the progress, and
+  `reidentify_imported_models` can retry a model or confirm one of several
+  identical repositories (`claims`).
 - When a Torch runtime cannot serve a text embedder or reranker because
   Transformers does not import, the reason now says to install that Torch
   version again or select another one. It used to ask for "an adapter that
@@ -168,6 +179,21 @@ written; they are listed here for the first time.
   "invalid selection" error.
 - The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
   `mps_tensor` capability, with a reason when it is unavailable.
+- Automatic Torch installs on Windows now use an NVIDIA GPU, as on Linux.
+  They try the CUDA builds the installed driver supports, newest first, then
+  the CPU build. When the driver is missing or too old, only the CPU build is
+  tried, and the selection says why and links NVIDIA's driver download. The
+  `preview_torch_runtime` result for `build: "auto"` lists the builds it will
+  try (`preview.automatic`).
+- Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
+  compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
+  A Torch runtime installed before this change still refuses such a model,
+  and the reason now says to install that Torch version again to add it.
+- When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
+  is left out, with its reason, and Torch image support keeps everything
+  else. Before, a missing image package left out all image support. The
+  runtime probe reports each of these packages separately (`sdnq_backend`,
+  `video_io`).
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never

@@ -34,7 +34,6 @@ pub(crate) use companion_backfill::{
     LocalWeight,
 };
 pub(crate) use lifecycle::TaskContext as DownloadInvocationContext;
-pub(crate) use types::HF_HUB_BASE;
 #[cfg(feature = "s3")]
 pub(crate) use types::{infer_pipeline_tag_from_config, HfModelConfig};
 pub use types::{
@@ -42,6 +41,7 @@ pub use types::{
     DownloadCompletionInfo,
 };
 use types::{DownloadState, REPO_CACHE_TTL_SECS};
+pub(crate) use types::{FileToDownload, HF_HUB_BASE};
 
 use download::DownloadPublicationOwner;
 use lifecycle::{DestinationExecutionOwner, DownloadTaskOwner};

@@ -57,12 +57,9 @@ export function useModelImportWorkflow({
     [entries]
   );
 
-  const lookupEntries = useMemo(
-    () => entries.filter(
-      (entry) => entry.kind === 'single_file' || entry.kind === 'external_diffusers_bundle'
-    ),
-    [entries]
-  );
+  // Every entry is looked up: files, bundles and model directories all get a
+  // backend import plan.
+  const lookupEntries = entries;
 
   const nonFileEntries = useMemo(
     () => entries.filter((entry) => entry.kind !== 'single_file'),
@@ -147,11 +144,20 @@ export function useModelImportWorkflow({
   }, []);
 
   const performMetadataLookup = useCallback(async () => {
-    const entriesToProcess = lookupEntries.map((entry) => ({
-      path: entry.path,
-      filename: entry.filename,
-      kind: entry.kind,
-    }));
+    const entriesToProcess = lookupEntries.map((entry) => {
+      const setPaths = entry.shardedSetKey
+        ? entries
+          .filter((candidate) => candidate.shardedSetKey === entry.shardedSetKey)
+          .map((candidate) => candidate.path)
+        : undefined;
+      return {
+        path: entry.path,
+        filename: entry.filename,
+        kind: entry.kind,
+        setKey: entry.shardedSetKey,
+        setPaths,
+      };
+    });
     setStep('lookup');
     setLookupProgress({ current: 0, total: entriesToProcess.length });
 
@@ -164,7 +170,7 @@ export function useModelImportWorkflow({
       setEntries,
       setLookupProgress,
     });
-  }, [lookupEntries]);
+  }, [entries, lookupEntries]);
 
   const startImport = useCallback(async () => {
     if (!allPickleAcknowledged || entries.length === 0) return;
@@ -198,45 +204,47 @@ export function useModelImportWorkflow({
       let started = 0;
       let failed = invalidFileEntries.length;
 
+      // One source import per model: the files of a shard set go together.
+      const sourceUnits = new Map<string, ImportEntryStatus[]>();
       for (const entry of sourceEntries) {
-        const plan = entry.importPlan;
+        const key = entry.shardedSetKey ?? entry.path;
+        sourceUnits.set(key, [...(sourceUnits.get(key) ?? []), entry]);
+      }
+      for (const unit of sourceUnits.values()) {
+        const [first] = unit;
+        const plan = first?.importPlan;
         const pkg = plan?.package;
-        if (!plan || !pkg) continue;
+        if (!first || !plan || !pkg) continue;
+        const unitPaths = new Set(unit.map((entry) => entry.path));
+        const markUnit = (change: Partial<ImportEntryStatus>) => setEntries((prev) => prev.map(
+          (candidate) => (unitPaths.has(candidate.path) ? { ...candidate, ...change } : candidate)
+        ));
         try {
           const response = await importAPI.startSourceImport({
-            path: entry.path,
+            path: first.path,
             repo_id: pkg.repo_id,
             revision: pkg.revision,
             fetch_missing: plan.requires_fetch_consent && fetchMissingConsent,
+            paths: first.shardedSetKey ? [...unitPaths] : [],
           });
           // A started download is not a finished import: it is counted
           // separately and shown as completing.
           started += response.success ? 1 : 0;
           failed += response.success ? 0 : 1;
           const download = response.import;
-          setEntries((prev) => prev.map((candidate) => (
-            candidate.path === entry.path
-              ? {
-                ...candidate,
-                status: response.success ? 'success' : 'error',
-                error: response.success ? undefined : response.error,
-                sourceDownload: download
-                  ? { downloadId: download.download_id, repoId: download.repo_id }
-                  : undefined,
-              }
-              : candidate
-          )));
+          markUnit({
+            status: response.success ? 'success' : 'error',
+            error: response.success ? undefined : response.error,
+            sourceDownload: download
+              ? { downloadId: download.download_id, repoId: download.repo_id }
+              : undefined,
+          });
         } catch (error) {
           failed += 1;
-          setEntries((prev) => prev.map((candidate) => (
-            candidate.path === entry.path
-              ? {
-                ...candidate,
-                status: 'error',
-                error: error instanceof Error ? error.message : 'Import failed',
-              }
-              : candidate
-          )));
+          markUnit({
+            status: 'error',
+            error: error instanceof Error ? error.message : 'Import failed',
+          });
         }
       }
 
@@ -296,9 +304,14 @@ export function useModelImportWorkflow({
     (entry) => entry.securityTier === 'pickle' && entry.securityAcknowledged
   ).length;
   const invalidFileCount = fileEntries.filter((entry) => entry.validFileType === false).length;
-  const fetchConsentCount = fileEntries.filter(
-    (entry) => entry.importPlan?.ingest === 'download' && entry.importPlan.requires_fetch_consent
-  ).length;
+  // Models (not entries) that need consent: files, shard sets (once) and
+  // directories alike.
+  const fetchConsentCount = new Set(
+    entries
+      .filter((entry) => entry.importPlan?.ingest === 'download'
+        && entry.importPlan.requires_fetch_consent)
+      .map((entry) => entry.shardedSetKey ?? entry.path)
+  ).size;
   const verifiedCount = fileEntries.filter(
     (entry) => entry.hfMetadata?.match_method === 'hash'
       && entry.hfMetadata.match_confidence === 1.0

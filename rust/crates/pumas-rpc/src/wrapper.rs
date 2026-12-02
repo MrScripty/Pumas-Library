@@ -89,6 +89,7 @@ pub fn wrap_response(method: &str, result: Value) -> Value {
         | "plan_model_import"
         | "start_source_import"
         | "reidentify_imported_models"
+        | "get_source_lookup_status"
         | "lookup_hf_metadata_for_file"
         | "lookup_hf_metadata_for_bundle_directory"
         | "detect_sharded_sets"

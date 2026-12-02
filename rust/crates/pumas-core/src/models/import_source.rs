@@ -85,7 +85,13 @@ pub struct SourceFileMatch {
     pub local_path: String,
     pub repo_path: String,
     pub size: u64,
+    /// SHA-256 of the bytes. For an LFS file it is the published digest; for
+    /// a file published outside LFS it is computed from the local bytes after
+    /// they matched the published Git blob id.
     pub sha256: String,
+    /// Published Git blob id that matched, for files published outside LFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_oid: Option<String>,
 }
 
 /// A local file that is a shorter copy of a published file of the same name.
@@ -135,6 +141,10 @@ pub struct SourceIdentification {
     pub embedded_metadata: BTreeMap<String, String>,
     #[serde(default)]
     pub reasons: Vec<String>,
+    /// A search or a candidate check failed for a transient reason, so a
+    /// negative or weak answer may change once the Hub is reachable again.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// State of one file of the planned package relative to the local files.
@@ -149,17 +159,32 @@ pub enum PlannedPackageFileState {
     Missing,
 }
 
+/// How a local copy of a package file was verified against the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlannedFileVerification {
+    /// SHA-256 equals the published LFS digest.
+    LfsSha256,
+    /// Size and Git blob id equal the published ones (files outside LFS).
+    GitBlobOid,
+}
+
 /// One file of the package a download of the confirmed source selects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedPackageFile {
     pub repo_path: String,
     #[serde(default)]
     pub size: Option<u64>,
+    /// Published SHA-256 for LFS files; for a verified local copy of a file
+    /// published outside LFS, the SHA-256 of those (identical) bytes.
     #[serde(default)]
     pub sha256: Option<String>,
     pub state: PlannedPackageFileState,
     #[serde(default)]
     pub local_path: Option<String>,
+    /// How the local copy was verified, when `state` is `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<PlannedFileVerification>,
 }
 
 /// The download a user would have made to obtain the local files.
@@ -216,9 +241,14 @@ pub struct ModelImportPlan {
 /// One path to plan, with an optional caller-claimed source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelImportPlanItem {
+    /// A file or a directory. With `paths`, the name the plan is reported under.
     pub path: String,
     #[serde(default)]
     pub repo_id: Option<String>,
+    /// Loose files that form one model (a shard set). When present they are
+    /// planned together instead of `path` alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// Start ingesting a local path through the download pipeline.
@@ -235,6 +265,9 @@ pub struct SourceImportRequest {
     /// is refused with their names.
     #[serde(default)]
     pub fetch_missing: bool,
+    /// Loose files that form one model, as in [`ModelImportPlanItem::paths`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// A started source import. Completion is observed like any download.
@@ -249,11 +282,45 @@ pub struct SourceImportStarted {
     pub fetched_files: Vec<String>,
 }
 
+/// The answer a reverse lookup reached for one library record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceLookupState {
+    /// A byte-confirmed source was applied to the record.
+    Applied,
+    /// No candidate publishes these bytes. Not retried automatically; a
+    /// manual re-identification can retry it.
+    LookupNotFound,
+    /// Only ambiguous or weaker matches exist; the user must choose. Never
+    /// applied automatically.
+    NeedsConfirmation,
+}
+
+/// Persisted outcome of a reverse lookup (`ModelMetadata::source_lookup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLookupRecord {
+    pub state: SourceLookupState,
+    /// When the lookup reached this answer (RFC 3339).
+    pub at: String,
+    /// Why, in words.
+    pub reason: String,
+    /// Repositories the user can choose from (`needs_confirmation`), or the
+    /// applied source (`applied`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
+    /// Whether the background lookup (rather than a user request) recorded it.
+    pub automatic: bool,
+}
+
 /// One existing record considered for re-identification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationItem {
     pub model_id: String,
     pub identification: SourceIdentification,
+    /// The lookup outcome recorded (or, in a dry run, that would be).
+    /// Absent when the lookup could not run (offline): nothing is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<SourceLookupRecord>,
     /// Field-level changes the confirmed source implies (`field`: [old, new]).
     #[serde(default)]
     pub changes: BTreeMap<String, [Option<String>; 2]>,
@@ -268,4 +335,58 @@ pub struct ReidentificationItem {
 pub struct ReidentificationReport {
     pub dry_run: bool,
     pub items: Vec<ReidentificationItem>,
+}
+
+/// Where one record stands in the automatic background lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundLookupState {
+    Queued,
+    Running,
+    Applied,
+    LookupNotFound,
+    NeedsConfirmation,
+    /// Offline, rate-limited or the record was busy; retried later.
+    Deferred,
+    /// Failed for a reason that is not transient; retried on the next pass.
+    Failed,
+}
+
+/// One record's progress in the background lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupModel {
+    pub model_id: String,
+    pub state: BackgroundLookupState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When a deferred record is retried (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// Counts per state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupCounts {
+    pub queued: usize,
+    pub running: usize,
+    pub applied: usize,
+    pub lookup_not_found: usize,
+    pub needs_confirmation: usize,
+    pub deferred: usize,
+    pub failed: usize,
+}
+
+/// Snapshot of the automatic background source lookup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundLookupStatus {
+    /// The background lookup runs in this instance.
+    pub enabled: bool,
+    /// Records looked up at once.
+    pub concurrency: usize,
+    pub counts: BackgroundLookupCounts,
+    /// Records this instance has queued or looked up since it started.
+    pub models: Vec<BackgroundLookupModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pass_at: Option<String>,
 }

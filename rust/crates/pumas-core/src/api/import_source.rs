@@ -19,8 +19,9 @@ use crate::model_library::source_identification::{
 use crate::model_library::{self, DownloadRequest, HuggingFaceClient, ModelLibrary};
 use crate::models::{
     ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
-    PlannedPackageFile, PlannedPackageFileState, ReidentificationItem, ReidentificationReport,
-    SourceIdentification, SourceIdentificationStatus, SourceImportRequest, SourceImportStarted,
+    PlannedFileVerification, PlannedPackageFile, PlannedPackageFileState, ReidentificationItem,
+    ReidentificationReport, SourceIdentification, SourceIdentificationStatus, SourceImportRequest,
+    SourceImportStarted,
 };
 use crate::PumasApi;
 use std::collections::BTreeMap;
@@ -58,6 +59,38 @@ async fn canonical_import_path(value: &str) -> Result<PathBuf> {
     })
 }
 
+/// The local files of one import item: a file, every file below a
+/// directory, or an explicit set of loose files (a shard set).
+async fn import_item_files(path: &Path, paths: &[String]) -> Result<Vec<LocalInputFile>> {
+    if paths.is_empty() {
+        let walk_path = path.to_path_buf();
+        return tokio::task::spawn_blocking(move || collect_local_files(&walk_path))
+            .await
+            .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))?;
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for member in paths {
+        let member = canonical_import_path(member).await?;
+        if !tokio::fs::metadata(&member)
+            .await
+            .map_err(|error| PumasError::io_with_path(error, &member))?
+            .is_file()
+        {
+            return Err(PumasError::InvalidParams {
+                message: format!("{} in paths is not a file", member.display()),
+            });
+        }
+        files.push(LocalInputFile {
+            path: member,
+            original_name: None,
+            known_sha256: None,
+        });
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.dedup_by(|left, right| left.path == right.path);
+    Ok(files)
+}
+
 async fn identify_files(
     client: &HuggingFaceClient,
     files: Vec<LocalInputFile>,
@@ -68,7 +101,55 @@ async fn identify_files(
         IdentificationInput {
             files,
             claimed_repo_id,
+            search_hints: Vec::new(),
         },
+    )
+    .await
+}
+
+/// A directory's own name is searched first: package files have generic
+/// names (`model-00001-of-00003.safetensors`, `unet/...`).
+async fn identify_import_path(
+    client: &HuggingFaceClient,
+    path: &Path,
+    files: Vec<LocalInputFile>,
+    claimed_repo_id: Option<String>,
+) -> Result<SourceIdentification> {
+    let search_hints = if tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        path.file_name()
+            .map(|name| vec![name.to_string_lossy().to_string()])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    identify_source(
+        client,
+        IdentificationInput {
+            files,
+            claimed_repo_id,
+            search_hints,
+        },
+    )
+    .await
+}
+
+/// Prepare the exact-files download of `files` at `revision`.
+async fn prepare_source_download(
+    library: &Arc<ModelLibrary>,
+    client: &Arc<HuggingFaceClient>,
+    repo_id: &str,
+    files: &[String],
+    revision: &DownloadRevision,
+) -> Result<PreparedIntentDownload> {
+    let request = source_download_request(repo_id, files);
+    PumasApi::prepare_hf_download_owned_at_revision(
+        library.clone(),
+        client.clone(),
+        &request,
+        revision.clone(),
     )
     .await
 }
@@ -101,11 +182,8 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     let client = hf_client(api)?;
     let library = api.try_primary()?.model_library.clone();
     let path = canonical_import_path(&item.path).await?;
-    let walk_path = path.clone();
-    let files = tokio::task::spawn_blocking(move || collect_local_files(&walk_path))
-        .await
-        .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
-    let identification = identify_files(&client, files, item.repo_id.clone()).await?;
+    let files = import_item_files(&path, &item.paths).await?;
+    let identification = identify_import_path(&client, &path, files, item.repo_id.clone()).await?;
     let mut plan = ModelImportPlan {
         path: path.display().to_string(),
         package: None,
@@ -143,20 +221,60 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         field: "revision".into(),
         message: format!("{commit} is not an immutable commit"),
     })?;
+    // The request names the matched weights; a download adds the shard
+    // indexes they need, as it does for a user's selection.
     let requested = source
         .matched_files
         .iter()
         .map(|file| file.repo_path.clone())
+        .filter(|path| !model_library::is_weight_index(path))
         .collect::<Vec<_>>();
-    let request = source_download_request(&source.repo_id, &requested);
-    let prepared = match PumasApi::prepare_hf_download_owned_at_revision(
-        library.clone(),
-        client.clone(),
-        &request,
-        revision.clone(),
-    )
-    .await
-    {
+    let mut prepared =
+        prepare_source_download(&library, &client, &source.repo_id, &requested, &revision).await;
+    // A diffusers package needs every pipeline component, including those
+    // without weights (tokenizer, scheduler). The files the local package
+    // holds at the published paths are the selection its user made.
+    if prepared.as_ref().is_ok_and(|prepared| {
+        prepared.request().bundle_format == Some(crate::models::BundleFormat::DiffusersDirectory)
+    }) {
+        match crate::model_library::source_identification::SourceIndex::repository_tree(
+            client.as_ref(),
+            &source.repo_id,
+            &revision,
+        )
+        .await
+        {
+            Ok(tree) => {
+                let published = tree
+                    .lfs_files
+                    .iter()
+                    .map(|file| file.filename.as_str())
+                    .chain(tree.regular_files.iter().map(String::as_str))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let mut package = requested.clone();
+                package.extend(
+                    plan.identification
+                        .local_files
+                        .iter()
+                        .map(|local| local.original_name.clone())
+                        .filter(|name| published.contains(name.as_str()))
+                        .filter(|name| !model_library::is_weight_index(name)),
+                );
+                package.sort();
+                package.dedup();
+                prepared = prepare_source_download(
+                    &library,
+                    &client,
+                    &source.repo_id,
+                    &package,
+                    &revision,
+                )
+                .await;
+            }
+            Err(error) => prepared = Err(error),
+        }
+    }
+    let prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             plan.reasons.push(format!(
@@ -204,35 +322,59 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
             .truncated_files
             .iter()
             .find(|shortfall| shortfall.repo_path == file.filename);
-        let (state, local_path) = if let Some(matched) = matched {
-            (
-                PlannedPackageFileState::Local,
-                Some(matched.local_path.clone()),
-            )
-        } else if let Some(shortfall) = truncated {
-            (
-                PlannedPackageFileState::Truncated,
-                Some(shortfall.local_path.clone()),
-            )
-        } else if let Some(local) = verified_local_companion(
-            &plan.identification,
-            &file.filename,
-            file.size,
-            file.sha256.as_deref(),
-        )
-        .await?
-        {
-            (PlannedPackageFileState::Local, Some(local))
-        } else {
-            (PlannedPackageFileState::Missing, None)
+        let regular = selection
+            .tree()
+            .regular_file_details
+            .iter()
+            .flatten()
+            .find(|published| published.filename == file.filename);
+        let verification_of = |matched: &crate::models::SourceFileMatch| {
+            if matched.git_oid.is_some() {
+                PlannedFileVerification::GitBlobOid
+            } else {
+                PlannedFileVerification::LfsSha256
+            }
         };
-        files.push(PlannedPackageFile {
-            repo_path: file.filename.clone(),
-            size: file.size,
-            sha256: file.sha256.clone(),
-            state,
-            local_path,
-        });
+        let planned = if let Some(matched) = matched {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(Some(matched.size)),
+                sha256: Some(matched.sha256.clone()),
+                state: PlannedPackageFileState::Local,
+                local_path: Some(matched.local_path.clone()),
+                verification: Some(verification_of(matched)),
+            }
+        } else if let Some(shortfall) = truncated {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size,
+                sha256: file.sha256.clone(),
+                state: PlannedPackageFileState::Truncated,
+                local_path: Some(shortfall.local_path.clone()),
+                verification: None,
+            }
+        } else if let Some(copy) =
+            verified_local_copy(&plan.identification, &file.filename, file, regular).await?
+        {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(regular.map(|published| published.size)),
+                sha256: Some(copy.sha256),
+                state: PlannedPackageFileState::Local,
+                local_path: Some(copy.path),
+                verification: Some(copy.verification),
+            }
+        } else {
+            PlannedPackageFile {
+                repo_path: file.filename.clone(),
+                size: file.size.or(regular.map(|published| published.size)),
+                sha256: file.sha256.clone(),
+                state: PlannedPackageFileState::Missing,
+                local_path: None,
+                verification: None,
+            }
+        };
+        files.push(planned);
     }
     let missing = files
         .iter()
@@ -274,42 +416,75 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     })
 }
 
-/// A local copy of a selected non-weight file whose bytes equal its published
-/// SHA-256 (an LFS companion such as a large card or tokenizer). Files the
-/// Hub publishes without a SHA-256 are fetched: the download verifies them
-/// by transferring them, so a local copy cannot stand in for them.
-async fn verified_local_companion(
+/// A verified local copy of one selected file.
+struct VerifiedLocalCopy {
+    path: String,
+    sha256: String,
+    verification: PlannedFileVerification,
+}
+
+/// A local copy of a selected file that is not one of the matched weights:
+/// a config, tokenizer, card or other companion. An LFS file must equal its
+/// published SHA-256; a file published outside LFS must equal its published
+/// size and Git blob id. The same path is preferred, then the same name.
+async fn verified_local_copy(
     identification: &SourceIdentification,
     repo_path: &str,
-    size: Option<u64>,
-    sha256: Option<&str>,
-) -> Result<Option<String>> {
-    let (Some(size), Some(sha256)) = (size, sha256) else {
-        return Ok(None);
+    selected: &crate::model_library::SelectedDownloadFile,
+    regular: Option<&crate::model_library::RegularFileInfo>,
+) -> Result<Option<VerifiedLocalCopy>> {
+    let expected_size = match (selected.size, regular) {
+        (Some(size), _) => size,
+        (None, Some(published)) => published.size,
+        (None, None) => return Ok(None),
     };
     let name = repo_path.rsplit('/').next().unwrap_or(repo_path);
-    let local = identification.local_files.iter().find(|local| {
-        local.size == size
-            && (local.original_name == repo_path
-                || local
+    let same_size = identification
+        .local_files
+        .iter()
+        .filter(|local| local.size == expected_size)
+        .collect::<Vec<_>>();
+    let ordered = same_size
+        .iter()
+        .filter(|local| local.original_name == repo_path)
+        .chain(same_size.iter().filter(|local| {
+            local.original_name != repo_path
+                && local
                     .original_name
                     .rsplit('/')
                     .next()
-                    .is_some_and(|local_name| local_name.eq_ignore_ascii_case(name)))
-    });
-    let Some(local) = local else {
-        return Ok(None);
-    };
-    let digest = match &local.sha256 {
-        Some(digest) => digest.clone(),
-        None => {
-            crate::model_library::source_identification::local_sha256(Path::new(&local.path), size)
-                .await?
+                    .is_some_and(|local_name| local_name.eq_ignore_ascii_case(name))
+        }));
+    for local in ordered {
+        let path = Path::new(&local.path);
+        if let Some(published) = selected.sha256.as_deref() {
+            let digest = match &local.sha256 {
+                Some(digest) => digest.clone(),
+                None => {
+                    crate::model_library::source_identification::local_sha256(path, expected_size)
+                        .await?
+                }
+            };
+            if digest.eq_ignore_ascii_case(published) {
+                return Ok(Some(VerifiedLocalCopy {
+                    path: local.path.clone(),
+                    sha256: digest,
+                    verification: PlannedFileVerification::LfsSha256,
+                }));
+            }
+        } else if let Some(published) = regular {
+            let (git_oid, sha256) =
+                crate::model_library::source_identification::local_git_digests(path).await?;
+            if git_oid.eq_ignore_ascii_case(&published.git_oid) {
+                return Ok(Some(VerifiedLocalCopy {
+                    path: local.path.clone(),
+                    sha256,
+                    verification: PlannedFileVerification::GitBlobOid,
+                }));
+            }
         }
-    };
-    Ok(digest
-        .eq_ignore_ascii_case(sha256)
-        .then(|| local.path.clone()))
+    }
+    Ok(None)
 }
 
 /// Local weight files of an existing record, by their recorded original
@@ -490,6 +665,12 @@ fn record_changes(
 }
 
 impl PumasApi {
+    /// Progress of the automatic background source lookup: counts per state
+    /// and each record this instance has queued or looked up.
+    pub fn source_lookup_status(&self) -> Result<crate::models::BackgroundLookupStatus> {
+        Ok(self.try_primary()?.source_lookup.status())
+    }
+
     /// Identify the repository, revision and files a local path came from.
     /// Exact evidence (SHA-256 against published LFS files) confirms a source;
     /// names only nominate candidates, which always require confirmation.
@@ -500,10 +681,8 @@ impl PumasApi {
     ) -> Result<SourceIdentification> {
         let client = hf_client(self)?;
         let path = canonical_import_path(path).await?;
-        let files = tokio::task::spawn_blocking(move || collect_local_files(&path))
-            .await
-            .map_err(|error| PumasError::Other(format!("Import path listing failed: {error}")))??;
-        identify_files(&client, files, repo_id).await
+        let files = import_item_files(&path, &[]).await?;
+        identify_import_path(&client, &path, files, repo_id).await
     }
 
     /// Plan imports: per path, the identification, the download a user would
@@ -534,6 +713,7 @@ impl PumasApi {
             &ModelImportPlanItem {
                 path: request.path.clone(),
                 repo_id: Some(request.repo_id.clone()),
+                paths: request.paths.clone(),
             },
         )
         .await?;
@@ -590,6 +770,8 @@ impl PumasApi {
                     repo_path: file.repo_path.clone(),
                     local_path: PathBuf::from(file.local_path.as_ref()?),
                     sha256: file.sha256.clone()?,
+                    size: file.size?,
+                    attested: file.verification == Some(PlannedFileVerification::GitBlobOid),
                 })
             })
             .collect::<Vec<_>>();
@@ -620,11 +802,15 @@ impl PumasApi {
 
     /// Re-identify existing records whose source is not established, without
     /// moving or copying their files. A dry run reports what would change.
-    /// Only a byte-confirmed source is applied; everything else is reported.
+    /// Only a byte-confirmed source is applied; otherwise the outcome
+    /// (`lookup_not_found`, `needs_confirmation`) is recorded on the record.
+    /// `claims` names the repository the user chose for a record, which
+    /// resolves an ambiguous match when its bytes match.
     pub async fn reidentify_imported_models(
         &self,
         model_ids: Option<Vec<String>>,
         dry_run: bool,
+        claims: BTreeMap<String, String>,
     ) -> Result<ReidentificationReport> {
         let client = hf_client(self)?;
         let library = self.try_primary()?.model_library.clone();
@@ -643,47 +829,170 @@ impl PumasApi {
             items: Vec::new(),
         };
         for model_id in ids {
-            let model_dir = library.library_root().join(&model_id);
-            let load_library = library.clone();
-            let load_dir = model_dir.clone();
-            let Some(metadata) =
-                tokio::task::spawn_blocking(move || load_library.load_metadata(&load_dir))
-                    .await
-                    .map_err(|error| {
-                        PumasError::Other(format!("Metadata load failed: {error}"))
-                    })??
-            else {
-                continue;
+            let selection = if explicit {
+                RecordSelection::Any
+            } else {
+                RecordSelection::Unidentified
             };
-            if !explicit && !needs_reidentification(&metadata) {
-                continue;
+            let options = ReidentifyOptions {
+                dry_run,
+                automatic: false,
+                claim: claims.get(&model_id).cloned(),
+                selection,
+            };
+            if let Some(item) = reidentify_record(&client, &library, &model_id, options).await? {
+                report.items.push(item);
             }
-            let files_dir = model_dir.clone();
-            let files_metadata = metadata.clone();
-            let files = tokio::task::spawn_blocking(move || {
-                recorded_local_files(&files_dir, &files_metadata)
-            })
+        }
+        Ok(report)
+    }
+}
+
+/// Which records a re-identification considers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordSelection {
+    /// Any record (an explicit request).
+    Any,
+    /// Records whose source is not established.
+    Unidentified,
+    /// Records whose source is not established and that no lookup has
+    /// answered yet (the automatic background lookup).
+    NeverLookedUp,
+}
+
+pub(super) struct ReidentifyOptions {
+    pub dry_run: bool,
+    pub automatic: bool,
+    pub claim: Option<String>,
+    pub selection: RecordSelection,
+}
+
+pub(super) fn is_selected(metadata: &ModelMetadata, selection: RecordSelection) -> bool {
+    match selection {
+        RecordSelection::Any => true,
+        RecordSelection::Unidentified => needs_reidentification(metadata),
+        RecordSelection::NeverLookedUp => {
+            needs_reidentification(metadata) && metadata.source_lookup.is_none()
+        }
+    }
+}
+
+/// Copy what re-identification establishes from `from` onto the current
+/// record, leaving every other field as concurrently written.
+fn copy_identified_fields(from: &ModelMetadata, to: &mut ModelMetadata) {
+    to.repo_id = from.repo_id.clone();
+    to.upstream_revision = from.upstream_revision.clone();
+    to.pipeline_tag = from.pipeline_tag.clone();
+    to.huggingface_evidence = from.huggingface_evidence.clone();
+    to.release_date = from.release_date.clone();
+    to.download_url = from.download_url.clone();
+    to.model_card = from.model_card.clone();
+    to.license_status = from.license_status.clone();
+    to.match_source = from.match_source.clone();
+    to.match_method = from.match_method.clone();
+    to.match_confidence = from.match_confidence;
+    to.pending_online_lookup = from.pending_online_lookup;
+    to.metadata_needs_review = from.metadata_needs_review;
+    to.review_reasons = from.review_reasons.clone();
+    to.review_status = from.review_status.clone();
+    to.task_type_primary = from.task_type_primary.clone();
+    to.task_classification_source = from.task_classification_source.clone();
+    to.task_classification_confidence = from.task_classification_confidence;
+    to.input_modalities = from.input_modalities.clone();
+    to.output_modalities = from.output_modalities.clone();
+    to.source_lookup = from.source_lookup.clone();
+    to.lookup_attempts = from.lookup_attempts;
+    to.last_lookup_attempt = from.last_lookup_attempt.clone();
+    to.updated_date = from.updated_date.clone();
+}
+
+fn lookup_record(
+    state: crate::models::SourceLookupState,
+    reason: String,
+    candidates: Vec<String>,
+    automatic: bool,
+) -> crate::models::SourceLookupRecord {
+    crate::models::SourceLookupRecord {
+        state,
+        at: chrono::Utc::now().to_rfc3339(),
+        reason,
+        candidates,
+        automatic,
+    }
+}
+
+/// Re-identify one record. `Ok(None)` when the record has no metadata or is
+/// not selected. An identification that could not run (offline) records
+/// nothing and is reported with status `unavailable`; network failures of
+/// the source snapshot are returned as errors for the caller to defer.
+pub(super) async fn reidentify_record(
+    client: &HuggingFaceClient,
+    library: &Arc<ModelLibrary>,
+    model_id: &str,
+    options: ReidentifyOptions,
+) -> Result<Option<ReidentificationItem>> {
+    use crate::models::SourceLookupState;
+
+    let model_dir = library.library_root().join(model_id);
+    let load_library = library.clone();
+    let load_dir = model_dir.clone();
+    let Some(metadata) = tokio::task::spawn_blocking(move || load_library.load_metadata(&load_dir))
+        .await
+        .map_err(|error| PumasError::Other(format!("Metadata load failed: {error}")))??
+    else {
+        return Ok(None);
+    };
+    if !is_selected(&metadata, options.selection) {
+        return Ok(None);
+    }
+    let claimed = options.claim.clone().or_else(|| metadata.repo_id.clone());
+    let files_dir = model_dir.clone();
+    let files_metadata = metadata.clone();
+    let files =
+        tokio::task::spawn_blocking(move || recorded_local_files(&files_dir, &files_metadata))
             .await
             .map_err(|error| PumasError::Other(format!("Model file listing failed: {error}")))??;
-            let identification = identify_files(&client, files, metadata.repo_id.clone()).await?;
-            let mut item = ReidentificationItem {
-                model_id: model_id.clone(),
-                changes: BTreeMap::new(),
-                applied: false,
-                reasons: Vec::new(),
-                identification,
-            };
-            let Some(source) = item.identification.source.clone() else {
-                item.reasons
-                    .push("No byte-confirmed source; the record is left unchanged".into());
-                if !dry_run
-                    && item.identification.status == SourceIdentificationStatus::Unidentified
-                {
-                    library.mark_lookup_failed(&model_id).await?;
-                }
-                report.items.push(item);
-                continue;
-            };
+    let identification = identify_files(client, files, claimed).await?;
+    let mut item = ReidentificationItem {
+        model_id: model_id.to_string(),
+        changes: BTreeMap::new(),
+        applied: false,
+        reasons: Vec::new(),
+        lookup: None,
+        identification,
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut updated = metadata.clone();
+    updated.lookup_attempts = Some(metadata.lookup_attempts.unwrap_or(0) + 1);
+    updated.last_lookup_attempt = Some(now.clone());
+
+    // A negative or weak answer reached while part of the search failed is
+    // not an answer: it is deferred like an unreachable Hub.
+    let incomplete_negative = item.identification.incomplete
+        && matches!(
+            item.identification.status,
+            SourceIdentificationStatus::Unidentified
+                | SourceIdentificationStatus::NeedsConfirmation
+        );
+    match (
+        &item.identification.status,
+        item.identification.source.clone(),
+    ) {
+        (_, None) if incomplete_negative => {
+            item.reasons.push(
+                "Part of the search failed; the answer may change, so nothing is recorded and the lookup is retried later"
+                    .into(),
+            );
+            return Ok(Some(item));
+        }
+        (SourceIdentificationStatus::Unavailable, _) => {
+            item.reasons.push(
+                "The source could not be searched now; nothing is recorded and the lookup is retried later"
+                    .into(),
+            );
+            return Ok(Some(item));
+        }
+        (_, Some(source)) => {
             let revision = DownloadRevision::from_commit(source.revision.as_deref().unwrap_or(""))
                 .map_err(|_| PumasError::Validation {
                     field: "revision".into(),
@@ -692,7 +1001,6 @@ impl PumasApi {
             let (remote, evidence) = client
                 .get_model_snapshot_at_revision(&source.repo_id, &revision)
                 .await?;
-            let mut updated = metadata.clone();
             updated.repo_id = Some(source.repo_id.clone());
             updated.upstream_revision = revision.as_persisted().map(ToOwned::to_owned);
             updated.pipeline_tag = evidence
@@ -716,19 +1024,92 @@ impl PumasApi {
             updated.metadata_needs_review = Some(false);
             updated.review_reasons = Some(Vec::new());
             updated.review_status = Some("not_required".into());
-            model_library::apply_pipeline_task_semantics(library.index(), &mut updated, !dry_run)?;
-
-            item.changes = record_changes(&metadata, &updated)?;
-            if !dry_run && !item.changes.is_empty() {
-                updated.updated_date = Some(chrono::Utc::now().to_rfc3339());
-                library.save_metadata(&model_dir, &updated).await?;
-                library.index_model_dir(&model_dir).await?;
-                item.applied = true;
-            }
-            report.items.push(item);
+            model_library::apply_pipeline_task_semantics(
+                library.index(),
+                &mut updated,
+                !options.dry_run,
+            )?;
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::Applied,
+                source.reasons.first().cloned().unwrap_or_else(|| {
+                    format!(
+                        "Every weight file equals a file {} publishes",
+                        source.repo_id
+                    )
+                }),
+                vec![source.repo_id.clone()],
+                options.automatic,
+            ));
         }
-        Ok(report)
+        (SourceIdentificationStatus::Unidentified, None) => {
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::LookupNotFound,
+                item.identification.reasons.join("; "),
+                Vec::new(),
+                options.automatic,
+            ));
+            item.reasons
+                .push("No candidate publishes these bytes; the record keeps its metadata".into());
+        }
+        (_, None) => {
+            let candidates = item
+                .identification
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    !matches!(
+                        candidate.match_kind,
+                        crate::models::SourceMatchKind::NoMatch
+                            | crate::models::SourceMatchKind::Unchecked
+                    )
+                })
+                .map(|candidate| candidate.repo_id.clone())
+                .collect::<Vec<_>>();
+            updated.source_lookup = Some(lookup_record(
+                SourceLookupState::NeedsConfirmation,
+                item.identification.reasons.join("; "),
+                candidates,
+                options.automatic,
+            ));
+            item.reasons.push(
+                "Only ambiguous or weaker matches exist; nothing is applied until a user confirms one"
+                    .into(),
+            );
+        }
     }
+    item.lookup = updated.source_lookup.clone();
+    item.changes = record_changes(&metadata, &updated)?;
+    if !options.dry_run && !item.changes.is_empty() {
+        updated.updated_date = Some(now);
+        let applied =
+            item.lookup.as_ref().map(|lookup| lookup.state) == Some(SourceLookupState::Applied);
+        // The record may have been answered (a user confirmation, another
+        // lookup) while this one searched. The background lookup writes only
+        // if the record is still unanswered; a user's request always writes.
+        let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let write = written.clone();
+        let automatic = options.automatic;
+        let selection = options.selection;
+        library
+            .update_metadata(&model_dir, move |current| {
+                if automatic && !is_selected(current, selection) {
+                    return;
+                }
+                copy_identified_fields(&updated, current);
+                write.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await?;
+        if !written.load(std::sync::atomic::Ordering::SeqCst) {
+            item.lookup = None;
+            item.reasons.push(
+                "The record was answered meanwhile; this lookup's result was discarded".into(),
+            );
+            return Ok(Some(item));
+        }
+        library.index_model_dir(&model_dir).await?;
+        item.applied = applied;
+    }
+    Ok(Some(item))
 }
 
 #[cfg(test)]

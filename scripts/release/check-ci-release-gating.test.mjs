@@ -249,7 +249,7 @@ test('release build commands never enable test-support or all-features', () => {
   assert.match(manager, /^default = \[\]$/m);
   assert.match(rpc, /^test-support = \["pumas-app-manager\?\/test-support"\]$/m);
   // S3 import ships in every release build; fixtures stay out of the defaults.
-  assert.match(rpc, /^default = \["inference-plugins", "s3"\]$/m);
+  assert.match(rpc, /^default = \["inference-plugins", "basalt", "s3"\]$/m);
 });
 
 

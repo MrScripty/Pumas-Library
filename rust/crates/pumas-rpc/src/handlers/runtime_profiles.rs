@@ -496,16 +496,17 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            pairs,
-            [
-                ("ollama", "ollama"),
-                ("llama_cpp", "llama-cpp"),
-                ("onnx_runtime", "onnx-runtime"),
-                ("torch", "torch"),
-                ("trellis_cpp", "trellis-cpp"),
-            ]
-        );
+        let mut expected = vec![
+            ("ollama", "ollama"),
+            ("llama_cpp", "llama-cpp"),
+            ("onnx_runtime", "onnx-runtime"),
+            ("torch", "torch"),
+            ("trellis_cpp", "trellis-cpp"),
+        ];
+        if pumas_library::basalt_distribution::available() {
+            expected.push(("basalt", "basalt"));
+        }
+        assert_eq!(pairs, expected);
         assert!(providers
             .iter()
             .all(|provider| provider["version_managed"] == false));

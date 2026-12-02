@@ -60,6 +60,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   credentials found.
 - S3 import is now built into every release (desktop, inference-disabled and
   headless). Before, shipped builds answered every S3 request as unavailable.
+- An S3 import now publishes exactly what a Hugging Face download of the same
+  files publishes. The model type, task, license and card come from the files
+  and the package's own `config.json` and `README.md` card, so packages the
+  first S3 import refused, such as VITS text-to-speech and Stable Diffusion
+  with a classic CLIP tokenizer, now import. A package without a card records
+  the card as absent.
+- Saved S3 sources (RPC `create_s3_source`, `list_s3_sources`,
+  `update_s3_source`, `delete_s3_source`, `start_s3_source_import`). Access
+  keys are stored only in the OS keychain (Keychain, Credential Manager or a
+  Secret Service such as GNOME Keyring); the rest of the source is ordinary
+  Pumas configuration. Where no keychain exists, saving a key is refused with
+  the reason, and profile, credential-chain and one-import keys still work.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
@@ -134,6 +146,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Importing a model folder by copying it keeps every file name and subfolder
+  exactly. Before, only Diffusers folders did; other folders had names
+  rewritten and subfolders flattened, so a sharded Transformers package's
+  `model.safetensors.index.json` became `model_safetensors_index.json` and
+  the model lost its weights. A single imported file is still renamed as
+  before.
+- Registering a folder outside the library in place is refused with a clear
+  reason and what to do instead (copy it in with `import_model`, import it as
+  a download of its source, or register a Diffusers folder where it is),
+  instead of "download recovery path is outside its verified filesystem
+  authority". In-place import still only registers folders already in the
+  library.
 - Import metadata lookups no longer guess. A GGUF is no longer matched to
   the safetensors repository it was converted from, a name match always
   requires confirmation (a reranker was matched to an unrelated mlx

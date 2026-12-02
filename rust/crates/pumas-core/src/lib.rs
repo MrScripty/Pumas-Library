@@ -31,6 +31,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod acquisition;
+pub mod basalt_distribution;
 pub mod build_info;
 pub mod cache;
 pub mod cancel;
@@ -124,6 +125,11 @@ pub use api::{
     S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress,
     S3ModelImportRequest, S3PersistedImport, S3PersistedImports, S3PersistedPhase,
     S3PrefixModelImportRequest, S3RecordedModelBinding, S3RecordedPublicationState,
+};
+#[cfg(feature = "s3")]
+pub use api::{
+    S3KeychainStatus, S3SavedSource, S3SecretUpdate, S3SourceAddressing, S3SourceConfig,
+    S3SourceCredentialMode, S3SourceSecret,
 };
 
 use std::path::PathBuf;

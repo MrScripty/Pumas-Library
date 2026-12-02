@@ -44,7 +44,9 @@ match source manifests exactly; the manifests identify `0.8.2`.
    tag. Inspect every platform result produced for that exact tag.
 5. Review the `release-candidate` workflow artifact. After the tag build
    succeeds, the Draft release workflow attaches the same files to the tag's
-   draft GitHub release. Publishing that draft is the maintainer's decision.
+   draft GitHub release. Publishing that draft is the maintainer's decision;
+   the draft is only a staging state. A published release is a full release
+   marked Latest, not a prerelease.
    The artifact contains all sixteen
    required files selected by [the artifact plan](scripts/release/artifact-plan.json):
    five full desktop installers (GUI with inference plugins), five
@@ -460,7 +462,9 @@ Only after candidate QA and acceptance evidence pass, commit the prepared
 version, push that commit, and create/push `vX.Y.Z`. Re-run the candidate workflow
 for the tag and confirm it points to the reviewed commit. Upload the accepted
 installer and metadata set into a draft release and use the reviewed notes from
-`docs/release-notes-X.Y.Z.md`. Publication remains a maintainer action.
+`docs/release-notes-X.Y.Z.md`. Publication remains a maintainer action and
+publishes a full release marked Latest (`gh release edit vX.Y.Z --draft=false
+--prerelease=false --latest`), as the artifact plan's `stable` channel says.
 
 Do not move a published tag to repair a broken release. Fix and rehearse a new
 version. Failed workflow artifacts are diagnostics, never distribution assets.

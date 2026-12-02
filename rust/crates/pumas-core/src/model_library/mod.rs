@@ -43,6 +43,7 @@ mod external_assets;
 mod hashing;
 mod hf;
 pub(crate) use hf::DownloadInvocationContext;
+mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
 pub(crate) use package_selection::is_weight_index;
 mod hf_cache;
@@ -107,6 +108,8 @@ pub use hf::{
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
+#[cfg(feature = "s3")]
+pub(crate) use importer::StagedDownloadSpec;
 pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
@@ -151,3 +154,15 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
+
+/// Model-file extensions recognized by library discovery, import and recovery.
+pub(crate) const MODEL_FILE_EXTENSIONS: &[&str] = &[
+    "gguf",
+    "safetensors",
+    "pt",
+    "pth",
+    "ckpt",
+    "bin",
+    "onnx",
+    "basalt",
+];

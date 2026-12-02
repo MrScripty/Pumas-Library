@@ -22,9 +22,9 @@ inputs. HTTP readiness does not grant model or runtime readiness.
 
 ## Distribution support
 
-The accepted [release/host decision](../plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/reports/release-and-host-contract-decision.md)
-selects immutable Rust source consumers and removes unsupported host-binding
-publication. Releases add headless RPC archives (see [Releasing](../../RELEASING.md))
+Rust consumers use Pumas from source at an immutable Git revision. No crate
+archive or host-binding bundle is published (see [Releasing](../../RELEASING.md)
+and [Native bindings](../native-bindings.md)). Releases add headless RPC archives (see [Releasing](../../RELEASING.md))
 that consume the shared discovery/build contracts; they do not admit a Python SDK. Existing native generator scripts and their older
 experimental documentation are inventory, not an accepted support tuple.
 
@@ -109,12 +109,12 @@ distribution/model/feature qualification.
 
 The copied `CapabilityDescriptor` schema is
 `scripts/consumers/contracts/capability-descriptor.schema.json`, exported from
-producer source `7ded028e232238756e7812fd0edf5651d665875c` (tree
-`f48e5cd2b0cf039306b205d8d0ba18e2d2811595`) by the schema export test in the
+producer source `b50ca5cd729c99873afcfd5da06752579f8d4e11` (tree
+`78418780e7a9efd0e8fc92a531de2071387f613b`) by the schema export test in the
 [Image-to-Text contract](image-to-text-v0.8.md). This pin identifies the schema
 and fixture contract; it does not qualify execution of that producer by this
-example. The copied schema is exactly 7,323 bytes with SHA256
-`070f85949bff2451a0ca3f3a489548afff82f7d1e3a25ddc6036370aab6f3365`.
+example. The copied schema is exactly 8,872 bytes with SHA256
+`e9d5f313e02274acb660b5ed8a82dba55cbe21ac6acb9588b19aa1f8efa79525`.
 The decoder rechecks that hash before use. To move the pin, rerun that export,
 copy `capability-descriptor.schema.json` over the file, and update
 `DESCRIPTOR_SCHEMA_SHA256` and this paragraph together.

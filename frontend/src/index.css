@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./components/calm/calm.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -24,44 +25,59 @@
   --ring: 0 0% 3.9%;
   --radius: 0.5rem;
 
-  /* Dark Grey Theme - Neutral greys matching InstallDialog */
-  /* Background hierarchy - neutral dark greys */
-  --launcher-bg-primary: 0 0% 8%;            /* #141414 - Main background (darker) */
-  --launcher-bg-secondary: 0 0% 12%;         /* #1f1f1f - Elevated panels/cards (darker) */
-  --launcher-bg-tertiary: 0 0% 15%;          /* #262626 - Tertiary background (darker) */
-  --launcher-bg-control: 0 0% 10%;           /* #1a1a1a - Controls/buttons (darker) */
-  --launcher-bg-control-hover: 0 0% 15%;     /* #262626 - Hover state (darker) */
-  --launcher-bg-elevated: 0 0% 10%;          /* #1a1a1a - Elevated elements (darker) */
-  --launcher-bg-overlay: 0 0% 12%;           /* #1f1f1f - Overlays/dropdowns (darker) */
+  /*
+   * Calm theme (docs/mockups/calm-gui). Dark "night shelf" is the default;
+   * light is a cool mineral grey. Engine hues are the only saturated colour,
+   * so colour always means "this engine". Values are HSL triplets so legacy
+   * `hsl(var(--launcher-*))` consumers follow the same palette.
+   */
+  --calm-ink: 216 27% 11%;
+  --calm-shelf: 218 27% 14%;
+  --calm-shelf-2: 218 26% 18%;
+  --calm-shelf-3: 219 25% 22%;
+  --calm-rule: 217 22% 23%;
+  --calm-rule-soft: 217 25% 18%;
+  --calm-text: 214 32% 91%;
+  --calm-text-2: 216 18% 70%;
+  --calm-text-3: 217 12% 50%;
+  --calm-focus: 221 100% 81%;
+  --calm-ok: 149 47% 68%;
+  --calm-warn: 40 74% 65%;
+  --calm-error: 0 78% 72%;
+  --calm-other: 218 21% 29%;
+  --calm-on-hue: 213 30% 9%;
+  --calm-scrim: 216 33% 5% / 0.55;
+  --calm-shadow: 0 18px 48px rgb(0 0 0 / 0.38);
+  /* Engine hues, keyed by runtime provider id. Unknown providers use --calm-hue-default. */
+  --hue-llama_cpp: 170 46% 65%;
+  --hue-ollama: 229 79% 81%;
+  --hue-onnx_runtime: 282 52% 78%;
+  --hue-torch: 20 78% 72%;
+  --calm-hue-default: 216 18% 70%;
+  color-scheme: dark;
 
-  /* Text colors - neutral greys with good contrast */
-  --launcher-text-primary: 0 0% 100%;        /* #ffffff - White for primary text */
-  --launcher-text-secondary: 0 0% 70%;       /* #b3b3b3 - gray-300 equivalent */
-  --launcher-text-muted: 0 0% 60%;           /* #999999 - gray-400 equivalent */
-
-  /* Borders - subtle neutral grey borders */
-  --launcher-border: 0 0% 27%;               /* #444444 - Default border */
-  --launcher-border-control: 0 0% 33%;       /* #555555 - Control borders */
-
-  /* Accents - Vibrant colors on neutral background */
-  /* Primary accent - bright green */
-  --launcher-accent-primary: 120 100% 66%;   /* #55ff55 - Bright green accent */
-  /* Error - bright red */
-  --launcher-accent-error: 0 100% 70%;       /* #ff6b6b - Bright red */
-  /* Success - same as primary for consistency */
-  --launcher-accent-success: 120 100% 66%;   /* #55ff55 - Bright green */
-  /* Info - bright cyan */
-  --launcher-accent-info: 180 100% 66%;      /* #55ffff - Bright cyan */
-  /* Links - bright green like success */
-  --launcher-accent-link: 120 100% 66%;      /* #55ff55 - Bright green link */
-  /* Warning - bright orange */
-  --launcher-accent-warning: 33 100% 70%;    /* #ffc266 - Bright orange */
-  /* CPU monitor - green */
-  --launcher-accent-cpu: 120 100% 66%;       /* #55ff55 - Green */
-  /* RAM monitor - cyan */
-  --launcher-accent-ram: 180 100% 66%;       /* #55ffff - Cyan */
-  /* GPU monitor - orange */
-  --launcher-accent-gpu: 33 100% 70%;        /* #ffc266 - Orange */
+  --launcher-bg-primary: var(--calm-ink);
+  --launcher-bg-secondary: var(--calm-shelf);
+  --launcher-bg-tertiary: var(--calm-shelf-2);
+  --launcher-bg-control: var(--calm-shelf);
+  --launcher-bg-control-hover: var(--calm-shelf-2);
+  --launcher-bg-elevated: var(--calm-shelf);
+  --launcher-bg-overlay: var(--calm-shelf-2);
+  --launcher-text-primary: var(--calm-text);
+  --launcher-text-secondary: var(--calm-text-2);
+  --launcher-text-muted: var(--calm-text-3);
+  --launcher-border: var(--calm-rule);
+  --launcher-border-control: var(--calm-rule);
+  /* The legacy "primary accent" becomes the neutral focus colour: colour is reserved for engines. */
+  --launcher-accent-primary: var(--calm-focus);
+  --launcher-accent-error: var(--calm-error);
+  --launcher-accent-success: var(--calm-ok);
+  --launcher-accent-info: var(--calm-text-2);
+  --launcher-accent-link: var(--calm-focus);
+  --launcher-accent-warning: var(--calm-warn);
+  --launcher-accent-cpu: var(--calm-text-2);
+  --launcher-accent-ram: var(--calm-text-2);
+  --launcher-accent-gpu: var(--calm-text-2);
 
   /* Semantic color aliases for easier theming */
   --surface-lowest: var(--launcher-bg-primary);
@@ -90,6 +106,32 @@
   --accent-warning: var(--launcher-accent-warning);
 }
 
+:root[data-theme="light"] {
+  --calm-ink: 213 26% 93%;
+  --calm-shelf: 216 38% 97%;
+  --calm-shelf-2: 213 28% 92%;
+  --calm-shelf-3: 212 26% 89%;
+  --calm-rule: 215 23% 86%;
+  --calm-rule-soft: 213 24% 91%;
+  --calm-text: 213 30% 13%;
+  --calm-text-2: 216 17% 34%;
+  --calm-text-3: 218 13% 53%;
+  --calm-focus: 221 66% 55%;
+  --calm-ok: 150 49% 36%;
+  --calm-warn: 40 84% 36%;
+  --calm-error: 0 51% 52%;
+  --calm-other: 215 20% 81%;
+  --calm-on-hue: 0 0% 100%;
+  --calm-scrim: 215 29% 17% / 0.25;
+  --calm-shadow: 0 18px 48px rgb(30 40 60 / 0.16);
+  --hue-llama_cpp: 171 51% 36%;
+  --hue-ollama: 230 51% 54%;
+  --hue-onnx_runtime: 280 37% 50%;
+  --hue-torch: 19 53% 49%;
+  --calm-hue-default: 216 17% 34%;
+  color-scheme: light;
+}
+
 .dark {
   --background: 0 0% 3.9%;
   --foreground: 0 0% 98%;
@@ -113,6 +155,8 @@
 }
 
 @theme inline {
+  --font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -188,34 +232,27 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html,
   body {
-    @apply bg-background text-foreground;
+    background: hsl(var(--calm-ink));
+    color: hsl(var(--calm-text));
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid hsl(var(--calm-focus));
+    outline-offset: 2px;
   }
 }
 
 @layer components {
-  /* Gradient background with blob effect */
-  .gradient-bg-blobs {
-    background:
-      radial-gradient(circle at 95% 20%, rgba(100, 90, 180, 0.25) 0%, transparent 50%),
-      radial-gradient(circle at 88% 60%, rgba(50, 180, 180, 0.2) 0%, transparent 50%),
-      radial-gradient(circle at 98% 80%, rgba(180, 90, 150, 0.18) 0%, transparent 40%),
-      hsl(var(--launcher-bg-primary));
-    background-attachment: fixed;
-    position: relative;
-  }
-
-  .gradient-bg-blobs::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.2' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-    opacity: 0.03;
-    pointer-events: none;
-    z-index: 1;
+  /* The calm shell's ground: one flat surface, no decoration. */
+  .calm-ground {
+    background: hsl(var(--calm-ink));
+    color: hsl(var(--calm-text));
   }
 
   /* Surface utility classes */

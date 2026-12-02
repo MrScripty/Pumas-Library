@@ -157,6 +157,126 @@ pub struct TorchArtifact {
     pub sha256: String,
 }
 
+#[cfg(test)]
+mod host_driver_tests {
+    use super::*;
+    use pumas_library::platform::nvidia_driver::{NvidiaDriverStatus, NVIDIA_DRIVER_DOWNLOAD_URL};
+
+    #[test]
+    fn a_cuda_build_without_a_driver_names_the_driver_and_its_download() {
+        let issue = torch_host_driver_issue("cu130", NvidiaDriverStatus::Missing).unwrap();
+        assert_eq!(issue.state, TorchHostDriverState::Missing);
+        assert_eq!(issue.required_cuda, "13");
+        assert_eq!(issue.driver_cuda, None);
+        assert_eq!(issue.download_url, NVIDIA_DRIVER_DOWNLOAD_URL);
+        let message = issue.message();
+        assert!(
+            message.contains("no NVIDIA driver is installed"),
+            "{message}"
+        );
+        assert!(message.contains("Pumas does not install it"), "{message}");
+        assert!(message.contains(NVIDIA_DRIVER_DOWNLOAD_URL), "{message}");
+        assert!(message.contains("CPU build"), "{message}");
+    }
+
+    #[test]
+    fn a_driver_for_an_older_cuda_major_is_too_old() {
+        let issue = torch_host_driver_issue("cu130", NvidiaDriverStatus::Supports(12_080)).unwrap();
+        assert_eq!(issue.state, TorchHostDriverState::TooOld);
+        assert_eq!(issue.driver_cuda.as_deref(), Some("12.8"));
+        assert!(issue.message().contains("supports only CUDA 12.8"));
+        let unreported = torch_host_driver_issue("cu129", NvidiaDriverStatus::Unreported).unwrap();
+        assert_eq!(unreported.state, TorchHostDriverState::Unreported);
+        assert!(unreported.message().contains("did not report"));
+    }
+
+    #[test]
+    fn a_driver_runs_every_minor_release_of_its_cuda_major_from_cuda_11() {
+        // Minor-version compatibility: a CUDA 12.0 driver runs cu129 wheels.
+        assert_eq!(
+            torch_host_driver_issue("cu129", NvidiaDriverStatus::Supports(12_000)),
+            None
+        );
+        assert_eq!(
+            torch_host_driver_issue("cu118", NvidiaDriverStatus::Supports(13_000)),
+            None
+        );
+        // Before CUDA 11 the minor version must be supported as well.
+        let old = torch_host_driver_issue("cu102", NvidiaDriverStatus::Supports(10_010)).unwrap();
+        assert_eq!(old.required_cuda, "10.2");
+        assert_eq!(
+            torch_host_driver_issue("cu102", NvidiaDriverStatus::Supports(10_020)),
+            None
+        );
+    }
+
+    #[test]
+    fn cpu_and_rocm_builds_do_not_ask_for_the_nvidia_driver() {
+        for build in ["cpu", "rocm7.2", "auto"] {
+            assert_eq!(
+                torch_host_driver_issue(build, NvidiaDriverStatus::Missing),
+                None,
+                "{build}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_explicit_cuda_build_is_refused_before_anything_is_provisioned() {
+        if !cfg!(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(
+                target_os = "windows",
+                target_arch = "x86_64",
+                target_env = "msvc"
+            )
+        )) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut manager = VersionManager::new(root.path(), AppId::Torch)
+            .await
+            .unwrap();
+        manager.nvidia_driver_override = Some(NvidiaDriverStatus::Missing);
+        let outcome = manager
+            .preview_torch_runtime("v2.14.0", "cu130", "auto", "none")
+            .await
+            .unwrap();
+        let TorchPreviewOutcome::HostDriverRequired { issue } = outcome else {
+            panic!("a CUDA build without a driver was not refused: {outcome:?}");
+        };
+        assert_eq!(issue.state, TorchHostDriverState::Missing);
+        assert!(manager.torch_install_selections.lock().await.is_empty());
+        assert!(!root.path().join("launcher-data/managed-python").exists());
+        // The CPU build needs no driver.
+        assert!(matches!(
+            manager
+                .preview_torch_runtime("v2.14.0", "cpu", "auto", "none")
+                .await
+                .unwrap(),
+            TorchPreviewOutcome::Ready { .. }
+        ));
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn macos_refuses_a_cuda_build_with_the_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = VersionManager::new(root.path(), AppId::Torch)
+            .await
+            .unwrap();
+        let outcome = manager
+            .preview_torch_runtime("v2.14.0", "cu130", "auto", "none")
+            .await
+            .unwrap();
+        let TorchPreviewOutcome::Rejected { reason, message } = outcome else {
+            panic!("macOS admitted a CUDA build");
+        };
+        assert_eq!(reason, TorchPreviewRejectionReason::Unsupported);
+        assert_eq!(message, TORCH_MACOS_CUDA_REFUSAL);
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -491,11 +611,121 @@ pub enum TorchPreviewRejectionReason {
     Inconclusive,
 }
 
+/// Why the host NVIDIA driver cannot run a CUDA selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorchHostDriverState {
+    /// No NVIDIA driver library could be loaded.
+    Missing,
+    /// The driver loaded but did not report which CUDA version it supports.
+    Unreported,
+    /// The driver supports an older CUDA version than the selection needs.
+    TooOld,
+}
+
+/// A CUDA selection the host driver cannot run. The driver belongs to the
+/// operating system: Pumas names it and links the official download, and
+/// never installs, updates or tracks it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorchHostDriverIssue {
+    pub vendor: &'static str,
+    pub state: TorchHostDriverState,
+    /// The selected Torch build, such as `cu130`.
+    pub build: String,
+    /// The CUDA version the build needs from the driver: the major version
+    /// from CUDA 11 on (minor-version compatibility), `major.minor` before.
+    pub required_cuda: String,
+    /// The newest CUDA version the driver reported, as `major.minor`.
+    pub driver_cuda: Option<String>,
+    pub download_url: &'static str,
+}
+
+impl TorchHostDriverIssue {
+    /// The reason shown to the user, naming the driver and its download.
+    pub fn message(&self) -> String {
+        let needs = format!(
+            "The Torch {} build needs an NVIDIA driver that supports CUDA {}",
+            self.build, self.required_cuda
+        );
+        let state = match (self.state, self.driver_cuda.as_deref()) {
+            (TorchHostDriverState::TooOld, Some(supported)) => {
+                format!("the installed driver supports only CUDA {supported}")
+            }
+            (TorchHostDriverState::Unreported, _) => {
+                "the installed driver did not report which CUDA version it supports".to_owned()
+            }
+            _ => "no NVIDIA driver is installed".to_owned(),
+        };
+        format!(
+            "{needs}, but {state}. The driver is part of the operating system and Pumas does \
+             not install it: install or update it from {}, or choose the CPU build.",
+            self.download_url
+        )
+    }
+}
+
+/// The CUDA version an official `cu…` channel needs from the driver, as
+/// `(major, minor)`, and whether the minor version must match too. From CUDA
+/// 11 on, a driver for a major version runs every minor release of it.
+fn cuda_channel_requirement(build: &str) -> Option<((u32, u32), bool)> {
+    let channel = build.strip_prefix("cu")?.parse::<u32>().ok()?;
+    let required = (channel / 10, channel % 10);
+    Some((required, required.0 < 11))
+}
+
+/// What keeps the host driver from running `build`, or `None` when it can
+/// (or when `build` is not a CUDA build).
+pub(super) fn torch_host_driver_issue(
+    build: &str,
+    driver: pumas_library::platform::nvidia_driver::NvidiaDriverStatus,
+) -> Option<TorchHostDriverIssue> {
+    use pumas_library::platform::nvidia_driver::{NvidiaDriverStatus, NVIDIA_DRIVER_DOWNLOAD_URL};
+    let ((major, minor), exact_minor) = cuda_channel_requirement(build)?;
+    let supported = driver.supported_cuda();
+    let state = match driver {
+        NvidiaDriverStatus::Missing => TorchHostDriverState::Missing,
+        NvidiaDriverStatus::Unreported => TorchHostDriverState::Unreported,
+        NvidiaDriverStatus::Supports(_) => {
+            let (driver_major, driver_minor) = supported?;
+            let sufficient = if exact_minor {
+                (driver_major, driver_minor) >= (major, minor)
+            } else {
+                driver_major >= major
+            };
+            if sufficient {
+                return None;
+            }
+            TorchHostDriverState::TooOld
+        }
+    };
+    Some(TorchHostDriverIssue {
+        vendor: "nvidia",
+        state,
+        build: build.to_owned(),
+        required_cuda: if exact_minor {
+            format!("{major}.{minor}")
+        } else {
+            major.to_string()
+        },
+        driver_cuda: supported.map(|(major, minor)| format!("{major}.{minor}")),
+        download_url: NVIDIA_DRIVER_DOWNLOAD_URL,
+    })
+}
+
+/// Refusal for a CUDA build on macOS, where none is published.
+pub const TORCH_MACOS_CUDA_REFUSAL: &str = "CUDA builds of Torch are not published for macOS. On Apple silicon, Torch runs on the CPU build and uses Metal (MPS), which macOS provides; choose the CPU build.";
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum TorchPreviewOutcome {
     Ready {
         preview: TorchPreview,
+    },
+    /// The selection needs a host driver that is missing or too old. Nothing
+    /// was installed or provisioned.
+    HostDriverRequired {
+        issue: TorchHostDriverIssue,
     },
     Rejected {
         reason: TorchPreviewRejectionReason,
@@ -911,6 +1141,16 @@ impl VersionManager {
         adapter: &str,
         verified_versions: bool,
     ) -> Result<TorchPreviewOutcome> {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && self.app_id == AppId::Torch
+            && build.starts_with("cu")
+            && valid_torch_channel(build)
+        {
+            return Ok(TorchPreviewOutcome::Rejected {
+                reason: TorchPreviewRejectionReason::Unsupported,
+                message: TORCH_MACOS_CUDA_REFUSAL,
+            });
+        }
         if self.app_id != AppId::Torch
             || !(build == "auto" || supported_torch_build(build))
             || !(python == "auto" || is_python_selection(python))
@@ -928,6 +1168,14 @@ impl VersionManager {
             ))
         {
             return Err(failed("Invalid Torch installation selection"));
+        }
+        // An explicit CUDA build the host driver cannot run is refused with
+        // the driver named, before any Python or package is fetched.
+        if build.starts_with("cu") {
+            let driver = self.nvidia_driver().await?;
+            if let Some(issue) = torch_host_driver_issue(build, driver) {
+                return Ok(TorchPreviewOutcome::HostDriverRequired { issue });
+            }
         }
         let extras = extras_for_adapter(adapter);
         // Refuse before any Python is provisioned, not after every attempt.
@@ -997,6 +1245,19 @@ impl VersionManager {
                 expires_in_seconds: PREVIEW_TTL.as_secs(),
             },
         })
+    }
+
+    /// What the host NVIDIA driver reports, read off the async runtime.
+    async fn nvidia_driver(
+        &self,
+    ) -> Result<pumas_library::platform::nvidia_driver::NvidiaDriverStatus> {
+        #[cfg(test)]
+        if let Some(status) = self.nvidia_driver_override {
+            return Ok(status);
+        }
+        tokio::task::spawn_blocking(pumas_library::platform::nvidia_driver::probe)
+            .await
+            .map_err(|_| failed("The NVIDIA driver check did not complete"))
     }
 
     pub(crate) async fn consume_torch_install_selection(

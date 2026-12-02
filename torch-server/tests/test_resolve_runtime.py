@@ -2174,6 +2174,88 @@ class ResolverTests(unittest.TestCase):
             self.assertIn("torchvision", resolution["omitted_modalities"]["image"])
             self.assertIn("Leaving out image support", stderr.getvalue())
 
+    def unofficial_vision_report(self, version="0.26.0"):
+        fixture = report()
+        for item in fixture["install"]:
+            if item["metadata"]["name"] == "torchvision":
+                item["metadata"]["version"] = version
+                item["download_info"]["url"] = (
+                    f"https://files.pythonhosted.org/packages/tv/torchvision-{version}"
+                    "-py3-none-manylinux_2_28_x86_64.whl"
+                )
+        return fixture
+
+    def test_a_newer_torchvision_outside_the_official_index_is_passed_over(self):
+        commands = []
+        exclusions = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            constraints = [
+                pathlib.Path(command[index + 1])
+                for index, part in enumerate(command)
+                if part == "--constraint"
+            ]
+            excluded = "".join(path.read_text() for path in constraints)
+            exclusions.append(excluded)
+            fixture = (
+                report() if "torchvision!=0.26.0" in excluded else self.unofficial_vision_report()
+            )
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(exclusions[0], "")
+        self.assertIn("torchvision!=0.26.0", exclusions[1])
+        vision = next(item for item in resolution["artifacts"] if item["name"] == "torchvision")
+        self.assertTrue(vision["url"].startswith("https://download.pytorch.org/whl/cpu/"))
+        self.assertEqual(resolution["omitted_modalities"], {})
+
+    def test_without_an_official_torchvision_image_support_is_left_out_with_its_reason(self):
+        def fake_run(command, **_kwargs):
+            constraints = [
+                pathlib.Path(command[index + 1])
+                for index, part in enumerate(command)
+                if part == "--constraint"
+            ]
+            excluded = "".join(path.read_text() for path in constraints)
+            if "torchvision!=0.26.0" in excluded:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: No matching distribution found for torchvision!=0.26.0",
+                )
+            fixture = (
+                report(modalities=("text", "audio"))
+                if "diffusers" not in command
+                else self.unofficial_vision_report()
+            )
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(resolution["modalities"], ["text", "audio"])
+        self.assertIn("official torchvision", resolution["omitted_modalities"]["image"])
+
+    def test_a_torchvision_that_never_settles_on_the_official_index_fails(self):
+        versions = iter(f"0.{26 + step}.0" for step in range(20))
+
+        def fake_run(command, **_kwargs):
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(self.unofficial_vision_report(next(versions))), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, _ = self.run_resolution(fake_run)
+        self.assertEqual(code, 3)
+
     def run_resolution(self, fake_run):
         """Run the lock phase with a fake pip; return (exit code, resolution)."""
         with tempfile.TemporaryDirectory() as directory:

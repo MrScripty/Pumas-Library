@@ -17,7 +17,15 @@ import tomllib
 
 TARGET = "x86_64-unknown-linux-gnu"
 RPC_FEATURES = ["default", "inference-plugins", "s3"]
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
+]
 SOURCE_VERSION = json.loads((Path(__file__).resolve().parents[2] / "package.json").read_text())[
     "version"
 ]

@@ -958,14 +958,7 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
             file.try_clone()
                 .map_err(|e| PumasError::io_with_path(e, &config.pid_file))?,
         ));
-        let binary = if cfg!(not(target_os = "linux"))
-            && session.spec.provider == crate::models::RuntimeProviderId::Torch
-        {
-            crate::platform::paths::venv_python(&config.version_dir)
-        } else {
-            config.binary_path.clone()
-        };
-        let mut command = Command::new(binary);
+        let mut command = Command::new(&config.binary_path);
         if let Some(arg) = &config.command {
             command.arg(arg);
         }

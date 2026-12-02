@@ -20,10 +20,6 @@ export default defineConfig({
     alias: {
       '@app-entry': path.resolve(__dirname, './src/components/LibraryOnlyApp.tsx'),
       '@runtime-route-editor': path.resolve(__dirname, './src/components/LibraryOnlyRuntimeRouteEditor.tsx'),
-      '@runtime-model-serve-action': path.resolve(
-        __dirname,
-        './src/components/LibraryOnlyRuntimeModelServeAction.tsx'
-      ),
       '@': path.resolve(__dirname, './src'),
     },
   },

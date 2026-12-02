@@ -69,17 +69,17 @@ describe('LocalModelsList', () => {
         'Resume is unavailable until current recovery information is available.'
       )).not.toBeInTheDocument();
       if (status === 'downloading' || status === 'queued') {
-        fireEvent.click(screen.getByTitle('Pause download'));
+        fireEvent.click(screen.getByRole('button', { name: 'Pause download' }));
         expect(onPauseDownload).toHaveBeenCalledWith('dl-current');
         expect(onResumeDownload).not.toHaveBeenCalled();
       } else if (status === 'paused' || status === 'error') {
-        fireEvent.click(screen.getByTitle(status === 'paused' ? 'Resume download' : 'Retry download'));
+        fireEvent.click(screen.getByRole('button', { name: status === 'paused' ? 'Resume download' : 'Retry download' }));
         expect(onResumeDownload).toHaveBeenCalledWith('dl-current');
         expect(onPauseDownload).not.toHaveBeenCalled();
       } else {
-        expect(screen.queryByTitle('Pause download')).not.toBeInTheDocument();
-        expect(screen.queryByTitle('Resume download')).not.toBeInTheDocument();
-        expect(screen.queryByTitle('Retry download')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Pause download' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Resume download' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Retry download' })).not.toBeInTheDocument();
       }
       expect(onRecoverPartialDownload).not.toHaveBeenCalled();
     }
@@ -110,7 +110,7 @@ describe('LocalModelsList', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (42%)' }));
       expect(onRecoverPartialDownload).toHaveBeenCalledWith(model);
     } else {
-      expect(screen.getByText(message)).toBeVisible();
+      expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
       const recoveryButton = screen.getByRole('button', { name: message });
       expect(recoveryButton).toBeDisabled();
       fireEvent.click(recoveryButton);
@@ -161,8 +161,8 @@ describe('LocalModelsList', () => {
 
     expect(screen.getByText('GGUF')).toBeInTheDocument();
     expect(screen.getByText('Q4_K_M')).toBeInTheDocument();
-    expect(screen.getByText('1.00 GB')).toBeInTheDocument();
-    expect(screen.getByText('Deps')).toBeInTheDocument();
+    expect(screen.getByText('1.0 GB')).toBeInTheDocument();
+    expect(screen.getByText(/with dependencies/)).toBeInTheDocument();
     expect(screen.queryByText('Format')).not.toBeInTheDocument();
     expect(screen.queryByText('Quant')).not.toBeInTheDocument();
     expect(screen.queryByText('Size')).not.toBeInTheDocument();
@@ -200,8 +200,8 @@ describe('LocalModelsList', () => {
     );
 
     expect(screen.getByText('Loaded')).toBeInTheDocument();
-    expect(screen.getByText(/http:\/\/127.0.0.1:20617\//)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /unload model/i })).toBeEnabled();
+    expect(screen.getAllByText(/http:\/\/127.0.0.1:20617\//).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /is running/i })).toBeEnabled();
   });
 
   it('retains an unavailable profile row as evidence without claiming it is loaded', () => {
@@ -224,7 +224,7 @@ describe('LocalModelsList', () => {
     );
     expect(screen.getByText('Unavailable')).toBeVisible();
     expect(screen.queryByText('Loaded')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /serve model/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Run / })).toBeEnabled();
   });
 
   it('shows pending and unavailable profile state even without a retained served row', () => {
@@ -299,7 +299,7 @@ describe('LocalModelsList', () => {
 
     expect(screen.getByText('Loading')).toBeInTheDocument();
     expect(screen.queryByText('Loaded')).not.toBeInTheDocument();
-    const openDialog = screen.getByRole('button', { name: /loading model/i });
+    const openDialog = screen.getByRole('button', { name: /is loading/i });
     expect(openDialog).toBeEnabled();
     fireEvent.click(openDialog);
     const [firstGroup] = modelGroups;
@@ -349,8 +349,8 @@ describe('LocalModelsList', () => {
 
       expect(screen.getByText('Loaded')).toBeInTheDocument();
       expect(screen.getByText('Loading')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /unload model/i })).toBeEnabled();
-      expect(screen.queryByRole('button', { name: /loading model/i })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /is running/i })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: /is loading/i })).not.toBeInTheDocument();
     }
   );
 
@@ -391,7 +391,7 @@ describe('LocalModelsList', () => {
     expect(screen.queryByText('vLLM')).not.toBeInTheDocument();
   });
 
-  it('opens the metadata modal on ctrl-click of a model name', () => {
+  it('opens the metadata modal from the details action', () => {
     render(
       <LocalModelsList
         modelGroups={modelGroups}
@@ -409,7 +409,7 @@ describe('LocalModelsList', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /test model/i }), { ctrlKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Details and notes' }));
 
     expect(screen.getByTestId('metadata-modal')).toHaveTextContent(
       'llm/llama/test-model:Test Model'

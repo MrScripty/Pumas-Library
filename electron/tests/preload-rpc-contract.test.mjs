@@ -140,6 +140,8 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     provider: 'onnx_runtime', app_id: 'onnx-runtime', version_managed: true,
     provider_modes: ['onnx_serve'], device_modes: ['auto', 'cpu', 'gpu'],
     supports_managed_profiles: true, supports_external_profiles: false,
+    artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
+    request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
   };
   const valid = { success: true, providers: [onnx] };
   harness.respondWith(valid);
@@ -148,6 +150,8 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
   for (const invalid of [
     { ...valid, providers: [{ ...onnx, app_id: undefined }] },
     { ...valid, providers: [{ ...onnx, device_modes: ['quantum'] }] },
+    { ...valid, providers: [{ ...onnx, artifact_formats: ['pickle'] }] },
+    { ...valid, providers: [{ ...onnx, request_controls: [{ provider_mode: 'onnx_serve', controls: ['warp'] }] }] },
     { ...valid, success: false },
   ]) {
     harness.respondWith(invalid);
@@ -155,6 +159,30 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
       name: 'DesktopContractError', status: 'invalid',
     });
   }
+});
+
+test('model run options send the model id and reject malformed verdicts', async () => {
+  const harness = loadCompiledPreload();
+  const valid = {
+    success: true,
+    options: {
+      model_id: 'llm/qwen', trained_context_tokens: 32768,
+      estimate: { bytes: 1024, basis: 'package_size_without_context' },
+      memory: { ram_free_bytes: 4096, ram_total_bytes: 8192, vram_free_bytes: null, vram_total_bytes: null },
+      providers: [{
+        provider: 'llama_cpp', runnable: true, refusal: null,
+        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1024, fit: 'fits' }],
+      }],
+    },
+  };
+  harness.respondWith(valid);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
+  assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  harness.respondWith({ ...valid, options: { ...valid.options, providers: [{ ...valid.options.providers[0], runnable: 'yes' }] } });
+  await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
 });
 
 test('Torch preview decodes ready and all typed rejection outcomes without reading message wording', async () => {
@@ -185,6 +213,17 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     harness.respondWith(rejected);
     assert.deepEqual(toPlainValue(await harness.api.preview_torch_runtime(request)), rejected);
   }
+  const hostDriver = {
+    status: 'rejected',
+    reason: 'host_driver',
+    message: 'The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but no NVIDIA driver is installed.',
+    hostDriver: {
+      vendor: 'nvidia', state: 'missing', build: 'cu130', requiredCuda: '13', driverCuda: null,
+      downloadUrl: 'https://www.nvidia.com/en-us/drivers/',
+    },
+  };
+  harness.respondWith(hostDriver);
+  assert.deepEqual(toPlainValue(await harness.api.preview_torch_runtime(request)), hostDriver);
 
   for (const malformed of [
     null,
@@ -192,6 +231,7 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     { status: 'rejected', reason: 'unsupported', message: 42 },
     { status: 'rejected', reason: 'unsupported', message: 'no wheel', preview: ready.preview },
     { status: 'rejected', reason: 'unsupported', message: 'no wheel', extra: true },
+    { status: 'rejected', reason: 'host_driver', message: 'no driver', hostDriver: { vendor: 'nvidia' } },
     { status: 'resolved', preview: ready.preview },
     { status: 'ready', preview: { ...ready.preview, artifacts: [], extra: true } },
     { status: 'ready', preview: { ...ready.preview, qualification: 'unexpected-value' } },
@@ -200,7 +240,7 @@ test('Torch preview decodes ready and all typed rejection outcomes without readi
     harness.respondWith(malformed);
     await assert.rejects(harness.api.preview_torch_runtime(request), { name: 'DesktopContractError' });
   }
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'preview_torch_runtime').length, 15);
+  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'preview_torch_runtime').length, 17);
 });
 
 test('installation start validates exact requests and discriminated outcomes without retry', async () => {

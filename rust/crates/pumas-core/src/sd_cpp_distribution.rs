@@ -389,6 +389,108 @@ pub fn slot_flag(slot: &str) -> Option<&'static str> {
     })
 }
 
+/// The file in a profile's runtime directory that holds the key its
+/// `sd-server` requires (`--api-key-file`).
+pub const API_KEY_FILE: &str = "sd-server.key";
+
+/// Write a fresh random key for one launch, readable only by this user.
+pub fn write_api_key(path: &Path) -> std::io::Result<String> {
+    use rand::RngExt;
+    let key = hex::encode(rand::rng().random::<[u8; 32]>());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, format!("{key}\n").as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(key)
+}
+
+/// Read the key a profile's server was launched with.
+pub fn read_api_key(runtime_dir: &Path) -> std::io::Result<String> {
+    let key = std::fs::read_to_string(runtime_dir.join(API_KEY_FILE))?;
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the stable-diffusion.cpp key file is empty",
+        ));
+    }
+    Ok(key)
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// The GPU memory kept free beyond the weights for activations, the VAE decode
+/// and the backend's own buffers: an eighth of the weights, at least
+/// [`MIN_ACTIVATION_HEADROOM_GIB`] GiB. Video VAE decodes are the largest
+/// transient allocation.
+pub const MIN_ACTIVATION_HEADROOM_GIB: u64 = 3;
+/// GPU memory left for other processes and the driver when Pumas bounds the
+/// runtime's budget.
+pub const OTHER_PROCESSES_RESERVE_GIB: u64 = 1;
+
+/// How a model's weights are placed, chosen at launch from their size and the
+/// GPU memory free at that moment, with the reason recorded in the launch log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryPlacement {
+    pub args: Vec<String>,
+    pub reason: String,
+}
+
+/// Choose the weight placement for weights of `weights_bytes` on a GPU with
+/// `free_vram_bytes` free. When every component and the activation headroom
+/// fit, the weights stay resident. Otherwise the weights live in host memory
+/// and each component is copied to the GPU while it runs and released after
+/// (`--offload-to-cpu`), so the text encoder is never resident beside the
+/// diffusion model, and the runtime's GPU budget is bounded by what is free
+/// (`--max-vram`), leaving the memory other processes hold alone.
+pub fn memory_placement(weights_bytes: u64, free_vram_bytes: Option<u64>) -> MemoryPlacement {
+    let headroom = (weights_bytes / 8).max(MIN_ACTIVATION_HEADROOM_GIB * GIB);
+    let needed = weights_bytes.saturating_add(headroom);
+    match free_vram_bytes {
+        Some(free) if needed <= free => MemoryPlacement {
+            args: Vec::new(),
+            reason: format!(
+                "the weights ({:.1} GiB) and activation headroom fit in the {:.1} GiB of free GPU \
+                 memory; they stay resident",
+                weights_bytes as f64 / GIB as f64,
+                free as f64 / GIB as f64
+            ),
+        },
+        Some(free) => {
+            let budget = free.saturating_sub(OTHER_PROCESSES_RESERVE_GIB * GIB);
+            let mut args = vec!["--offload-to-cpu".to_string()];
+            if budget >= GIB {
+                args.extend(["--max-vram".to_string(), format!("{:.1}", budget as f64 / GIB as f64)]);
+            }
+            MemoryPlacement {
+                args,
+                reason: format!(
+                    "the weights ({:.1} GiB) and activation headroom exceed the {:.1} GiB of free \
+                     GPU memory; components are kept in host memory and loaded one at a time",
+                    weights_bytes as f64 / GIB as f64,
+                    free as f64 / GIB as f64
+                ),
+            }
+        }
+        None => MemoryPlacement {
+            args: vec!["--offload-to-cpu".to_string()],
+            reason: "free GPU memory is unknown; components are kept in host memory and loaded \
+                     one at a time"
+                .to_string(),
+        },
+    }
+}
+
 /// A GNU C library version, `major.minor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GlibcVersion(pub u32, pub u32);

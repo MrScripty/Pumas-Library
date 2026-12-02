@@ -124,6 +124,27 @@ pub(super) async fn observe(
         RuntimeProviderId::Torch => fixed([Modality::Text], [Modality::Image]),
         // trellis.cpp generates a mesh from one image.
         RuntimeProviderId::TrellisCpp => fixed([Modality::Image], [Modality::Mesh]),
+        // stable-diffusion.cpp declares the model's modes and image inputs
+        // through its recipe and the loaded model (ADR 0011).
+        RuntimeProviderId::SdCpp => match super::sd_cpp::facts(state, served).await {
+            Some(facts) => {
+                let (input, output) = super::sd_cpp::modalities(&facts);
+                Observation {
+                    live: input.iter().copied().filter(|m| *m != Modality::Text).collect(),
+                    declared: ModalitySet {
+                        unavailable: Vec::new(),
+                        input,
+                        output,
+                    },
+                    decisions: false,
+                    observed: true,
+                    runtime_declared: true,
+                    speech_live: false,
+                    voices: Vec::new(),
+                }
+            }
+            None => Observation::default(),
+        },
         _ => fixed(
             [Modality::Text],
             [pooled_output(model_type, Modality::Text)],

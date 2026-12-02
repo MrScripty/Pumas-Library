@@ -254,11 +254,13 @@ fn cuda_runtime_major(file_name: &str) -> Option<u32> {
     file_name.ends_with(".dll").then(|| digits(rest)).flatten()
 }
 
-/// Why the host's NVIDIA driver cannot run an installed CUDA build, if it
-/// cannot. `driver_cuda` is the newest CUDA version the driver supports, as
-/// CUDA encodes it (`major * 1000 + minor * 10`), or `None` when no NVIDIA
-/// driver is installed. A build without a bundled CUDA runtime needs nothing.
+/// Why the host's NVIDIA driver cannot run an installed CUDA build of
+/// `runtime`, if it cannot. `driver_cuda` is the newest CUDA version the
+/// driver supports, as CUDA encodes it (`major * 1000 + minor * 10`), or
+/// `None` when no NVIDIA driver is installed. A build without a bundled CUDA
+/// runtime needs nothing. Shared by every native runtime that bundles one.
 pub fn driver_refusal(
+    runtime: &str,
     required_major: Option<u32>,
     driver_cuda: Option<i32>,
     download_url: &str,
@@ -266,14 +268,14 @@ pub fn driver_refusal(
     let required = required_major?;
     match driver_cuda {
         None => Some(format!(
-            "this trellis.cpp build needs an NVIDIA driver that supports CUDA {required}, and \
+            "this {runtime} build needs an NVIDIA driver that supports CUDA {required}, and \
              no NVIDIA driver is installed. The driver is part of the operating system and \
              Pumas does not install it: install it from {download_url}, or install the Vulkan \
              build instead"
         )),
         Some(version) if version / 1000 < i32::try_from(required).unwrap_or(i32::MAX) => {
             Some(format!(
-                "the NVIDIA driver supports CUDA {}.{}, but this trellis.cpp build bundles the \
+                "the NVIDIA driver supports CUDA {}.{}, but this {runtime} build bundles the \
                  CUDA {required} runtime, which needs a driver that supports CUDA {required}.0 \
                  or newer. The driver is part of the operating system and Pumas does not \
                  install it: update it from {download_url}",
@@ -500,13 +502,13 @@ mod tests {
     #[test]
     fn an_old_or_missing_driver_is_refused_with_the_official_download() {
         let url = "https://www.nvidia.com/en-us/drivers/";
-        let missing = driver_refusal(Some(13), None, url).unwrap();
+        let missing = driver_refusal("trellis.cpp", Some(13), None, url).unwrap();
         assert!(missing.contains("no NVIDIA driver") && missing.contains(url));
-        let old = driver_refusal(Some(13), Some(12080), url).unwrap();
+        let old = driver_refusal("trellis.cpp", Some(13), Some(12080), url).unwrap();
         assert!(old.contains("supports CUDA 12.8") && old.contains("CUDA 13.0 or newer"));
         // Minor-version compatibility: a CUDA 13.1 runtime runs on a 13.0 driver.
-        assert_eq!(driver_refusal(Some(13), Some(13000), url), None);
-        assert_eq!(driver_refusal(None, None, url), None);
+        assert_eq!(driver_refusal("trellis.cpp", Some(13), Some(13000), url), None);
+        assert_eq!(driver_refusal("trellis.cpp", None, None, url), None);
     }
 
     #[test]

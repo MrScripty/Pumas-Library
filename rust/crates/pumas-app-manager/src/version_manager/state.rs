@@ -1063,6 +1063,10 @@ impl VersionState {
                 let entry = pumas_library::trellis_cpp_distribution::entry_relative_path();
                 vec![version_path.join(entry)]
             }
+            AppId::SdCpp => {
+                let entry = pumas_library::sd_cpp_distribution::entry_relative_path();
+                vec![version_path.join(entry)]
+            }
             // The sidecar comes from the running Pumas; a runtime is its
             // environment and records. Copies left by earlier installs are unused.
             AppId::Torch => vec![

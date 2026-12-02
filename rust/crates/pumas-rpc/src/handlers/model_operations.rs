@@ -8,6 +8,7 @@ mod modality;
 mod parts;
 mod projection;
 mod runtime_modalities;
+mod sd_cpp;
 mod speech;
 #[cfg(test)]
 mod speech_tests;
@@ -482,6 +483,15 @@ pub async fn handle_model_operations(
             Rejection::invalid("options.sampling is unavailable for this provider"),
         );
     }
+    // stable-diffusion.cpp generates images and videos as runtime jobs (ADR 0011).
+    if served.provider == RuntimeProviderId::SdCpp
+        && matches!(
+            request.capability,
+            Capability::ImageGeneration | Capability::VideoGeneration
+        )
+    {
+        return sd_cpp::dispatch(state, disconnect, request, &served).await;
+    }
     // Artifact generation has its own adapter projection (ADR 0010).
     if request.capability == Capability::VideoGeneration {
         return generation::dispatch_video(state, disconnect, request, &served).await;
@@ -773,7 +783,7 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
         Capability::ImageToText => (&[Text, Image], &[Text]),
         Capability::TextEmbedding => (&[Text], &[Vector]),
         Capability::MultimodalEmbedding => (&[Text, Image, Audio], &[Vector]),
-        Capability::ImageGeneration => (&[Text], &[Image]),
+        Capability::ImageGeneration => (&[Text, Image], &[Image]),
         Capability::AudioTranscription => (&[Audio], &[Text]),
         Capability::AudioClassification => (&[Audio], &[Json]),
         Capability::Decision => (&[Text, Image, Audio], &[Json]),
@@ -847,6 +857,8 @@ async fn describe(
         speech_output: torch_work == Some(openai_gateway::TorchWork::Speech)
             || (torch_work.is_none() && speech_task),
     };
+    // What a served stable-diffusion.cpp model's runtime declared (ADR 0011).
+    let sd_facts = sd_cpp::facts(state, served).await;
     let onnx_session =
         match served.provider {
             RuntimeProviderId::OnnxRuntime => state
@@ -867,6 +879,7 @@ async fn describe(
     let runtime_ready = match served.provider {
         RuntimeProviderId::OnnxRuntime => onnx_session.is_some(),
         RuntimeProviderId::TrellisCpp => mesh::runtime_ready(state, served).await,
+        RuntimeProviderId::SdCpp => sd_facts.is_some(),
         RuntimeProviderId::Torch => torch_work.is_some(),
         _ => openai_gateway::generation_session_stop(state, served)
             .await
@@ -985,6 +998,20 @@ async fn describe(
                             .and_then(|session| session.max_input_tokens),
                     ),
                 ),
+                Capability::ImageGeneration if sd_facts.is_some() => {
+                    let facts = sd_facts.as_deref().expect("checked by the guard");
+                    let mut inputs = vec![InputFormat::Text];
+                    if sd_cpp::accepts_image(facts, capability) {
+                        inputs.push(InputFormat::Prompt);
+                    }
+                    (
+                        SemanticTask::TextToImage,
+                        inputs,
+                        vec![OutputFormat::PngBase64],
+                        None,
+                        sd_cpp::image_bounds(facts),
+                    )
+                }
                 Capability::ImageGeneration => (
                     SemanticTask::TextToImage,
                     vec![InputFormat::Text],
@@ -1076,7 +1103,10 @@ async fn describe(
                     vec![InputFormat::Text, InputFormat::Prompt],
                     vec![OutputFormat::VideoArtifact],
                     None,
-                    video_generation_bounds(video_facts.as_ref()),
+                    match sd_facts.as_deref() {
+                        Some(facts) => sd_cpp::video_bounds(facts),
+                        None => video_generation_bounds(video_facts.as_ref()),
+                    },
                 ),
                 Capability::MeshGeneration => (
                     SemanticTask::ImageTo3d,
@@ -1135,7 +1165,23 @@ async fn describe(
             )),
             _ => semantics_of(capability),
         };
-        let reason = if capability == Capability::VideoGeneration {
+        let reason = if served.provider == RuntimeProviderId::SdCpp
+            && matches!(
+                capability,
+                Capability::ImageGeneration | Capability::VideoGeneration
+            )
+        {
+            // The served model's runtime declares which modes it generates.
+            match sd_facts.as_deref() {
+                None => Some(AvailabilityReason::RuntimeUnavailable),
+                Some(facts) if !sd_cpp::supports(facts, capability) => {
+                    Some(AvailabilityReason::ModelTaskMismatch)
+                }
+                Some(_) => None,
+            }
+        } else if served.provider == RuntimeProviderId::SdCpp {
+            Some(AvailabilityReason::UnsupportedAdapter)
+        } else if capability == Capability::VideoGeneration {
             // Torch serves diffusers video pipelines (ADR 0010).
             if served.provider != RuntimeProviderId::Torch {
                 Some(AvailabilityReason::UnsupportedAdapter)
@@ -1194,13 +1240,22 @@ async fn describe(
                 .iter()
                 .copied()
                 .filter(|modality| observation.usable_input(*modality))
-                // A video pipeline takes an image only when it declares one.
+                // A video pipeline takes an image only when it declares one;
+                // a stable-diffusion.cpp model when its runtime declares
+                // reference images (editing) or a start frame.
                 .filter(|modality| {
-                    capability != Capability::VideoGeneration
-                        || *modality != Modality::Image
-                        || video_facts
-                            .as_ref()
-                            .is_some_and(|facts| facts.accepts_image)
+                    *modality != Modality::Image
+                        || match (capability, sd_facts.as_deref()) {
+                            (
+                                Capability::ImageGeneration | Capability::VideoGeneration,
+                                Some(facts),
+                            ) => sd_cpp::accepts_image(facts, capability),
+                            (Capability::VideoGeneration, None) => video_facts
+                                .as_ref()
+                                .is_some_and(|facts| facts.accepts_image),
+                            (Capability::ImageGeneration, None) => false,
+                            _ => true,
+                        }
                 })
                 // A 3D model takes text only when it declares text input.
                 .filter(|modality| {
@@ -1220,7 +1275,16 @@ async fn describe(
             input_formats,
             output_formats,
             input_modalities,
-            output_modalities: produces.to_vec(),
+            // A generated video carries sound when the runtime declares it.
+            output_modalities: produces
+                .iter()
+                .copied()
+                .chain(
+                    (capability == Capability::VideoGeneration
+                        && sd_facts.as_deref().is_some_and(|facts| facts.audio))
+                    .then_some(Modality::Audio),
+                )
+                .collect(),
             streaming: (capability.text_generation() && adapter
                 || capability.artifact_generation())
                 && reason.is_none(),

@@ -10,6 +10,7 @@ mod onnx_cuda_availability;
 mod onnx_cuda_tests;
 mod onnx_runtime_wheels;
 mod python_index;
+mod sd_cpp;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod torch_tests;
@@ -601,6 +602,7 @@ pub(crate) enum NativeRuntime {
     OnnxRuntime,
     Basalt,
     TrellisCpp,
+    SdCpp,
 }
 
 impl NativeRuntime {
@@ -610,6 +612,7 @@ impl NativeRuntime {
             AppId::OnnxRuntime => Ok(Self::OnnxRuntime),
             AppId::Basalt if pumas_library::basalt_distribution::available() => Ok(Self::Basalt),
             AppId::TrellisCpp => Ok(Self::TrellisCpp),
+            AppId::SdCpp => Ok(Self::SdCpp),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -622,6 +625,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "ONNX Runtime",
             Self::Basalt => "Basalt",
             Self::TrellisCpp => "trellis.cpp",
+            Self::SdCpp => "stable-diffusion.cpp",
         }
     }
 
@@ -633,6 +637,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "runtime.onnx-runtime",
             Self::Basalt => "runtime.basalt",
             Self::TrellisCpp => "runtime.trellis-cpp",
+            Self::SdCpp => "runtime.sd-cpp",
         }
     }
 
@@ -642,6 +647,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "onnx-runtime",
             Self::Basalt => "basalt",
             Self::TrellisCpp => "trellis-cpp",
+            Self::SdCpp => "sd-cpp",
         }
     }
 
@@ -655,6 +661,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => pumas_library::onnx_runtime_distribution::library_relative_path(),
             Self::Basalt => pumas_library::basalt_distribution::ENTRY,
             Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
+            Self::SdCpp => pumas_library::sd_cpp_distribution::entry_relative_path(),
         }
     }
 }
@@ -2160,9 +2167,11 @@ impl VersionInstaller {
     ) -> Result<()> {
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp => {
-                self.install_native_archive(tag, release, progress_tx).await
-            }
+            AppId::LlamaCpp
+            | AppId::OnnxRuntime
+            | AppId::Basalt
+            | AppId::TrellisCpp
+            | AppId::SdCpp => self.install_native_archive(tag, release, progress_tx).await,
             AppId::Torch => {
                 self.install_torch_runtime(tag, release, progress_tx, torch_selection)
                     .await
@@ -2334,7 +2343,55 @@ impl VersionInstaller {
                 })
             }
             NativeRuntime::TrellisCpp => Self::select_trellis_cpp_asset(tag, assets),
+            // A stable-diffusion.cpp build is a download set, chosen by
+            // `sd_cpp_download`.
+            NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
+                message: "stable-diffusion.cpp builds are selected as a download set".into(),
+            }),
         }
+    }
+
+    /// The verified download set of the stable-diffusion.cpp build `tag`
+    /// names: its release zips, or upstream's CUDA image layers.
+    async fn sd_cpp_download(
+        &self,
+        tag: &str,
+        release: &GitHubRelease,
+    ) -> Result<sd_cpp::SdCppDownload> {
+        let build = sd_cpp::build_of(tag)?;
+        if build == pumas_library::sd_cpp_distribution::SdBuild::Cuda {
+            let client = reqwest::Client::builder()
+                .connect_timeout(InstallationConfig::URL_FETCH_TIMEOUT)
+                .user_agent("pumas-library")
+                .build()
+                .map_err(|error| PumasError::Network {
+                    message: "Failed to create the image registry HTTP client".into(),
+                    cause: Some(error.to_string()),
+                })?;
+            return sd_cpp::image_download(&client, tag).await;
+        }
+        let github = self
+            .github_client
+            .as_ref()
+            .ok_or_else(|| PumasError::Config {
+                message: "stable-diffusion.cpp requires the configured shared GitHub asset resolver"
+                    .into(),
+            })?;
+        let publisher_tag = tag.rsplit_once('+').map_or(tag, |(publisher, _)| publisher);
+        let mut selections = Vec::new();
+        for name in sd_cpp::archive_names(tag, build, &release.assets)? {
+            selections.push(
+                github
+                    .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &name)
+                    .await
+                    .map_err(|error| PumasError::InstallationFailed {
+                        message: format!(
+                            "Could not verify stable-diffusion.cpp release asset {name}: {error}"
+                        ),
+                    })?,
+            );
+        }
+        sd_cpp::archive_download(build, selections)
     }
 
     /// Select the archive of the build a trellis.cpp tag names (`+cuda`,
@@ -2781,6 +2838,9 @@ impl VersionInstaller {
                 Self::validate_native_output(stage)
             }
             NativeRuntime::TrellisCpp => Self::extract_trellis_cpp_from(archive, stage, asset_name),
+            NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
+                message: "stable-diffusion.cpp builds are extracted as a download set".into(),
+            }),
         }
     }
 
@@ -2855,7 +2915,34 @@ impl VersionInstaller {
             None => (None, None),
         };
 
-        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if from_wheel {
+        let sd_cpp_download = if runtime == NativeRuntime::SdCpp {
+            Some(self.sd_cpp_download(tag, release).await?)
+        } else {
+            None
+        };
+        let sd_cpp_plan = sd_cpp_download
+            .as_ref()
+            .map(|download| (download.set, download.build, download.manifest.files().len()));
+
+        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if let Some(download) =
+            &sd_cpp_download
+        {
+            info!(
+                "Selected publisher-verified {runtime_name} {} download set ({} files)",
+                download.build.label(),
+                download.manifest.files().len()
+            );
+            (
+                download.manifest.clone(),
+                download
+                    .sources
+                    .first()
+                    .map(|source| source.url.clone())
+                    .unwrap_or_default(),
+                download.build.label().to_owned(),
+                None,
+            )
+        } else if from_wheel {
             let wheel = match &cuda {
                 Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
                 None => self.onnx_runtime_cpu_wheel(tag).await?,
@@ -2911,13 +2998,24 @@ impl VersionInstaller {
                 None,
             )
         };
-        let (manifest, source_urls) = match &cuda {
-            None => (runtime_manifest, vec![download_url.clone()]),
-            Some(cuda) => (
+        let plain = |urls: Vec<String>| -> Vec<AcquisitionHttpSource> {
+            urls.into_iter()
+                .map(|url| AcquisitionHttpSource {
+                    url,
+                    authorization: None,
+                })
+                .collect()
+        };
+        let (manifest, sources) = match (&cuda, sd_cpp_download) {
+            (_, Some(download)) => (runtime_manifest, download.sources),
+            (None, None) => (runtime_manifest, plain(vec![download_url.clone()])),
+            (Some(cuda), None) => (
                 onnx_cuda::composite_manifest(&runtime_manifest, cuda)?,
-                std::iter::once(download_url.clone())
-                    .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
-                    .collect(),
+                plain(
+                    std::iter::once(download_url.clone())
+                        .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
+                        .collect(),
+                ),
             ),
         };
         let total_size = manifest.total_bytes();
@@ -3147,13 +3245,7 @@ impl VersionInstaller {
                     demand,
                     manifest,
                     workspace,
-                    sources: source_urls
-                        .into_iter()
-                        .map(|url| AcquisitionHttpSource {
-                            url,
-                            authorization: None,
-                        })
-                        .collect(),
+                    sources,
                     retry,
                 };
                 let cuda_for_prepare = cuda.clone();
@@ -3169,6 +3261,12 @@ impl VersionInstaller {
                         Box::new(host),
                         move |use_set| async move {
                             let archive = use_set.open_file(0).await?;
+                            let mut sd_cpp_files = Vec::new();
+                            if let Some((_, _, count)) = sd_cpp_plan {
+                                for index in 1..count {
+                                    sd_cpp_files.push(use_set.open_file(index).await?);
+                                }
+                            }
                             let mut cuda_wheels = Vec::new();
                             if let Some(cuda) = &cuda_for_prepare {
                                 for index in 0..cuda.wheels.len() {
@@ -3196,8 +3294,13 @@ impl VersionInstaller {
                                     }
                                     std::fs::create_dir(&stage_for_extract)
                                         .map_err(|error| PumasError::io_with_path(error, &stage_for_extract))?;
-                                    match &runtime_wheel_for_prepare {
-                                        Some(wheel) => {
+                                    match (&runtime_wheel_for_prepare, sd_cpp_plan) {
+                                        (_, Some((set, build, _))) => {
+                                            let mut files = vec![archive];
+                                            files.extend(sd_cpp_files);
+                                            sd_cpp::extract(set, build, files, &stage_for_extract)?;
+                                        }
+                                        (Some(wheel), None) => {
                                             let platform = python_index::WheelPlatform::host()
                                                 .ok_or_else(|| PumasError::InstallationFailed {
                                                     message: format!(
@@ -3213,7 +3316,7 @@ impl VersionInstaller {
                                                 platform,
                                             )?;
                                         }
-                                        None => VersionInstaller::extract_native_archive_from(
+                                        (None, None) => VersionInstaller::extract_native_archive_from(
                                             runtime,
                                             archive,
                                             &stage_for_extract,

@@ -265,7 +265,8 @@ fn profile_runtime_env_vars(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
-            | RuntimeProfileBinaryLaunchKind::TrellisServe,
+            | RuntimeProfileBinaryLaunchKind::TrellisServe
+            | RuntimeProfileBinaryLaunchKind::SdServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -346,6 +347,16 @@ fn profile_runtime_extra_args(
             let mut args = runtime_listener_args(endpoint_url, port)?;
             args.push("--require-gpu".to_string());
             Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            // The component, memory and access arguments are added per model
+            // at launch. `sd-server` names its listener options differently.
+            Ok(vec![
+                "--listen-ip".to_string(),
+                runtime_host(endpoint_url)?.to_string(),
+                "--listen-port".to_string(),
+                port.value().to_string(),
+            ])
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::ExternalOnly => Ok(Vec::new()),

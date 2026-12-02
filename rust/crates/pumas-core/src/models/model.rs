@@ -482,6 +482,10 @@ pub struct ModelMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_transformers:
         Option<crate::model_library::declarations::SentenceTransformersDeclarations>,
+    /// Which file fills each of the model's runtime component slots, for
+    /// models a runtime loads from several files (ADR 0011).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub components: Option<crate::model_library::components::ModelComponents>,
     // Download provenance
     /// HuggingFace repository ID (e.g. "TheBloke/Llama-2-7B-GGUF").
     #[serde(default)]

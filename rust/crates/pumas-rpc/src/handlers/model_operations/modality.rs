@@ -954,6 +954,13 @@ impl ModalityRequest {
             Capability::VideoGeneration | Capability::MeshGeneration => {
                 projection::validate_generation_request(&operation)?
             }
+            // Editing: an image generation whose prompt carries a reference
+            // image, for a runtime that declares one (ADR 0011).
+            Capability::ImageGeneration
+                if matches!(operation.input, OperationInput::Prompt { .. }) =>
+            {
+                projection::validate_generation_request(&operation)?
+            }
             // Media chat was decoded and packed by `chat_preflight` under the
             // decoder permit; the handler reuses that body.
             Capability::ChatGeneration

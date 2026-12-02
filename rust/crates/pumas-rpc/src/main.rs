@@ -28,6 +28,8 @@ mod server;
 mod startup;
 mod startup_failure;
 #[cfg(feature = "inference-plugins")]
+mod sd_cpp_runtime;
+#[cfg(feature = "inference-plugins")]
 mod trellis_runtime;
 mod wrapper;
 

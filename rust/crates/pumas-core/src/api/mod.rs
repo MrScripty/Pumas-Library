@@ -10,6 +10,7 @@ pub use catalog::{
     CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse, InstanceProfile,
 };
 mod conversion;
+mod components;
 mod declarations;
 mod hf;
 mod import_source;

@@ -42,6 +42,8 @@ mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
 #[cfg(feature = "inference-plugins")]
+mod serving_sd_cpp;
+#[cfg(feature = "inference-plugins")]
 mod serving_trellis;
 mod shared;
 mod status;

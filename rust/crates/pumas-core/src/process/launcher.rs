@@ -251,6 +251,26 @@ impl BinaryLaunchConfig {
         }
     }
 
+    /// Create a launch config for stable-diffusion.cpp's `sd-server` from an
+    /// installed version. The listener, component and memory arguments come
+    /// from the profile's launch spec and the served model's declaration. The
+    /// server loads its ggml and CUDA libraries beside itself (`$ORIGIN`).
+    pub fn sd_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
+        let version_dir = version_dir.as_ref().to_path_buf();
+        Self {
+            tag: tag.into(),
+            binary_path: version_dir.join(crate::sd_cpp_distribution::entry_relative_path()),
+            pid_file: version_dir.join("sd-server.pid"),
+            version_dir,
+            command: None,
+            extra_args: vec![],
+            env_vars: HashMap::new(),
+            log_file: None,
+            ready_timeout: Duration::from_secs(60),
+            health_check_url: None,
+        }
+    }
+
     /// Set extra arguments.
     pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
         self.extra_args = args;

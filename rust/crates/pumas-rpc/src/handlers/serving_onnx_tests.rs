@@ -44,6 +44,7 @@ async fn serving_test_state() -> (TempDir, AppState) {
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
             ),
+            sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(reqwest::Client::new().into()),
         },
     )
 }

@@ -88,12 +88,11 @@ impl Fixture {
                 .await
                 .unwrap();
             started.send(()).unwrap();
-            let mut byte = [0];
-            assert_eq!(
-                socket.read(&mut byte).await.unwrap(),
-                0,
-                "the unfinished response must close before terminal drain"
-            );
+            crate::support::assert_peer_closed(
+                &mut socket,
+                "the unfinished response must close before terminal drain",
+            )
+            .await;
             vec![first, second]
         });
         (

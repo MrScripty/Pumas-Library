@@ -190,8 +190,7 @@ async fn serve(
     };
     if mode == 9 && head {
         held.notify_one();
-        let mut one = [0];
-        assert_eq!(socket.read(&mut one).await.unwrap(), 0);
+        crate::support::assert_peer_closed(&mut socket, "unfinished body must close").await;
         drained.notify_one();
         return;
     }
@@ -257,8 +256,7 @@ async fn serve(
         if mode == 10 {
             socket.write_all(&bytes[start..start + 4]).await.unwrap();
             held.notify_one();
-            let mut one = [0];
-            assert_eq!(socket.read(&mut one).await.unwrap(), 0);
+            crate::support::assert_peer_closed(&mut socket, "unfinished body must close").await;
             drained.notify_one();
         } else {
             let _ = socket.write_all(&bytes[start..]).await;

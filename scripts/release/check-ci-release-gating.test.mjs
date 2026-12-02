@@ -341,7 +341,11 @@ test('only the draft-release workflow writes, and only to a draft of a successfu
   assert.equal([...draft.matchAll(/contents: write/g)].length, 1);
   // It never runs repository code, never pushes and never publishes.
   assert.doesNotMatch(draft, /actions\/checkout|git push|git tag|--draft=false|--latest|gh release edit|gh release delete|secrets\./);
-  assert.match(draft, /sha256sum --check --strict checksums-sha256\.txt/);
+  // The checksums file name comes from the artifact plan.
+  const plan = JSON.parse(fs.readFileSync(path.join(root, 'scripts/release/artifact-plan.json'), 'utf8'));
+  const checksums = plan.release_metadata.required.find((entry) => entry.id === 'checksums').filename;
+  assert.equal(checksums, 'PumasLibrary_{version}_Checksums_SHA256.txt');
+  assert.ok(draft.includes('sha256sum --check --strict "PumasLibrary_${TAG#v}_Checksums_SHA256.txt"'));
   assert.match(draft, /gh release create "\$TAG" --draft --verify-tag/);
   assert.match(draft, /already published; its assets are never replaced/);
   assert.ok(draft.indexOf('[ "$tagged" = "$SOURCE" ]') < draft.indexOf('gh release upload'));

@@ -461,13 +461,9 @@ impl S3Imports {
         }
         let credentials = match request.credentials {
             Some(credentials) => {
-                // Prefix sources may be loopback HTTP; their reader is built by
-                // the same `connect` rules when the retry runs.
-                let preflight = match &retained.entries {
-                    ImportSelection::Prefix(_) => credentials.validate_only(),
-                    _ => credentials.preflight(source_config(&retained.request)),
-                };
-                if let Err(error) = preflight {
+                if let Err(error) =
+                    retry_credentials_preflight(&retained.entries, &retained.request, &credentials)
+                {
                     return Ok(S3ImportOutcome::Rejected { error });
                 }
                 Some(credentials.into_native().map_err(|_| unavailable())?)
@@ -1289,6 +1285,21 @@ fn prefix_source_config(selection: &PrefixSelection) -> S3ReaderConfig {
             operation_timeout: PREFIX_REQUEST_TIMEOUT,
         },
         None => S3ReaderConfig::aws(&selection.region, &selection.bucket, PREFIX_REQUEST_TIMEOUT),
+    }
+}
+
+/// Fresh retry credentials for a retained transfer. Prefix sources may be
+/// loopback HTTP (local MinIO); the HTTPS-only constructor preflight would
+/// refuse them, so they get shape validation here and their reader is built by
+/// `S3Reader::connect`, which applies the loopback rule, when the retry runs.
+fn retry_credentials_preflight(
+    entries: &ImportSelection,
+    request: &S3ImportParams,
+    credentials: &S3CredentialParams,
+) -> std::result::Result<(), PublicError> {
+    match entries {
+        ImportSelection::Prefix(_) => credentials.validate_only(),
+        _ => credentials.preflight(source_config(request)),
     }
 }
 

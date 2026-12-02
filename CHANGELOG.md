@@ -9,12 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
-  GitHub API (`api.github.com`) when listing or resolving runtime releases,
-  which lifts the anonymous rate limit. Pumas never stores the token, never
-  logs it, and never passes it to runtimes or other child processes. Without
-  it, requests stay anonymous as before. CI passes the job's short-lived
-  `github.token`, so no credential is committed.
 - Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
   Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
   its files, and downloads and publishes it into the library (RPC
@@ -44,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Secret Service such as GNOME Keyring); the rest of the source is ordinary
   Pumas configuration. Where no keychain exists, saving a key is refused with
   the reason, and profile, credential-chain and one-import keys still work.
+- Typed model operations accept video parts in chat messages
+  (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
+  whose runtime declares video input. Pumas checks the clip's container
+  signature and leaves decoding and frame sampling to the runtime. A video
+  part sent to a model without video input is refused, naming what the model
+  accepts. Discovery also lists the new `video_generation` and
+  `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
+  until their runtime adapters land they are reported unavailable with
+  `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
 
 ### Fixed
 
@@ -51,6 +54,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   seconds per attempt; each ranged request now has its own budget.
 - A refused S3 selection, such as a missing bucket, no longer blocks the next
   S3 import until the app restarts.
+
+## [0.8.2] - 2026-12-01
+
+See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1
+was tagged but never released: its build's dependency scan refused `url`
+2.5.8 (see Security), so no downloads were produced. 0.8.2 contains
+everything listed for it. The raw-device and Windows Torch fixes below were
+already in the 0.8.0 downloads, which were built after the 0.8.0 notes were
+written; they are listed here for the first time.
+
+### Added
+
+- Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
+  or too old is refused before anything downloads, with the reason (the CUDA
+  version the build needs and what the driver supports) and NVIDIA's driver
+  download page. The driver belongs to the operating system: Pumas names it
+  and links it, and never installs it. The refusal is a new `host_driver`
+  reason with a `hostDriver` object on the `preview_torch_runtime` result.
+  On macOS a CUDA build is refused with its reason instead of a generic
+  "invalid selection" error.
+- The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
+  `mps_tensor` capability, with a reason when it is unavailable.
+- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
+  GitHub API (`api.github.com`) when listing or resolving runtime releases,
+  which lifts the anonymous rate limit. Pumas never stores the token, never
+  logs it, and never passes it to runtimes or other child processes. Without
+  it, requests stay anonymous as before. CI passes the job's short-lived
+  `github.token`, so no credential is committed.
+
+### Changed
+
+- Release assets are named with one scheme again, the `PumasLibrary_` scheme
+  of v0.7.0:
+  `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind
+  is `Headless`, `Setup` or `Portable` and the inference build is the
+  unsuffixed default. Release metadata uses the same prefix
+  (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
+  v0.8.0 mixed four styles (`Pumas.Library-*`, `Pumas.Library.*`,
+  `pumas-library-electron_*`, `pumas-rpc-*`), so scripts that download 0.8.0
+  assets by name need the new names from 0.8.2 on.
+
+### Fixed
+
+- On Windows the Torch sidecar refused every library model ("model_path must
+  be inside an approved model root"): Pumas gave it the library root in its
+  canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
+  path. The roots now reach the sidecar in their ordinary form.
+- Linux CUDA installs of Torch 2.14.0 `cu130` failed with "Untrusted or
+  non-binary artifact for torchvision": pip preferred PyPI's newer
+  torchvision over the official index's build for that CUDA version. The
+  resolver now passes over such versions until torchvision comes from the
+  official index, and leaves image support out with its reason if the index
+  has none.
+- Downloading a sentence-transformers model (for example all-MiniLM-L6-v2
+  with its module files) no longer ends in "Required pinned package-facts
+  output is stale or unsupported" while the model is actually complete. Pumas
+  recorded the model's declarations while the download was still settling;
+  it now waits for the download to finish first.
+- A managed Torch profile set to the GPU loads models on Metal (MPS) on
+  macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
+- The Torch launch configuration names the venv's Python at its native place
+  (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
+  persistent sidecar owner no longer has to correct it per platform.
+- A Torch runtime whose Torch no longer imports as its installed version (a
+  damaged install) now says so when it refuses to start or serve, and names
+  the repair: remove the version and install it again. A damaged Torch
+  version can now be removed even while it is the selected one (a healthy
+  selected version still cannot). Afterwards your default version is
+  selected if one is installed, otherwise none is, and a reinstall of the
+  removed version must be selected again.
+- ONNX Runtime can be installed again. Since 2026-11-17 the
+  `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
+  panel failed with "GitHub API returned 404" and ONNX profiles could not
+  launch. Pumas now lists and installs ONNX Runtime from Microsoft's Python
+  wheels first (`onnxruntime` on PyPI; `onnxruntime-gpu` on PyPI and on
+  Microsoft's `onnxruntime-cuda-12` and `onnxruntime-cuda-13` feeds), and from
+  the GitHub releases only when the package indexes cannot list any. Each wheel
+  is verified against the SHA-256 its index publishes, and only its native
+  libraries (the runtime and its execution providers) and license files are
+  kept, in the same layout as before; no Python is needed. A CUDA build
+  installs the `onnxruntime-gpu` wheel whose metadata names its CUDA
+  libraries. When no source can list releases, the error names each source and
+  why it failed. Builds keep their names (`v1.32.0+cpu`), and versions already
+  installed from GitHub archives keep working without a reinstall.
 - A copied import no longer reaches the file watcher as an external change,
   so a background reclassification cannot race the import's own finalization.
   Payload proof also ignores the brief staging sibling of an atomic
@@ -76,13 +163,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   writes paths with the native `\` separator, as torchvision's Windows wheel
   does, and the second row pip appends for such a file with `/`. Parent and
   absolute paths, and any other duplicate, are still refused.
+- On Windows, stopping a runtime recorded by an earlier Pumas no longer
+  refuses a process that has already exited. Windows can still list an
+  exited process while something holds a handle to it; Pumas now checks the
+  process object's exit state before treating it as running.
+- A copied model whose folder was moved or edited by hand no longer makes
+  Pumas report an incomplete shutdown. The background check the file watcher
+  starts still refuses to adopt a publication it cannot verify and logs it;
+  that refusal is no longer counted as a failed task.
+
+### Security
+
+- `url` is updated to 2.5.9. Version 2.5.8 overflows the stack in
+  `Url::origin()` on nested `blob:` URLs (RUSTSEC-2026-0592,
+  GHSA-hrj5-67jp-wqp9), which aborts the process. It reached Pumas through
+  `reqwest` and the S3 client.
 
 ## [0.8.0] - 2026-11-13
 
 See the [release notes](docs/release-notes-0.8.0.md) for upgrade steps,
 downloads and known limitations. This release also includes the fixes from
 the 2026-11-02 audit
-([remediation plan](docs/plans/audit-remediation-2026-11/plan.md)).
+([PR #91](https://github.com/MrScripty/Pumas-Library/pull/91)).
 
 ### Added
 

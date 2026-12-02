@@ -74,15 +74,15 @@ Direction, not commitments. Each brief states what of it exists today.
 
 ## Active and Planned Work
 
-The [2026-11 audit remediation](plans/audit-remediation-2026-11/plan.md) plan
-fixes the findings of the 2026-11-02 audit; owner decisions D1-D6 are recorded
-there. These hold open acceptance gates:
+The [0.9.0 release plan](plans/release-0.9.0/plan.md) names the plans that
+gate the next minor release. These plans hold open acceptance gates:
 
+- [Standards and audit follow-ups](plans/standards-follow-ups-2026-12/plan.md): findings from the 2026-09 standards program and the 2026-11 audit (PR #91) that are still open on `main`. Each row is marked as gating 0.9.0 or not.
+- [Import via download](plans/import-via-download/plan.md), [modality primitives](plans/modality-primitives/plan.md) and [rerank and embed runtimes](plans/rerank-embed-runtimes/plan.md): active; see each plan for its status.
 - [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; Q2 (Torch wheels) implemented 2026-11-12; S3 prefix import (Q3-U) implemented 2026-12-01; AQ-HTTP, AQ-PACKAGES and AQ-S3 acceptance pending
-- [Runtime installations and model adapters](plans/runtime-installations-and-model-adapters/plan.md) — planned; R1 waits on AQ-HTTP acceptance
-- [Download-location reconciliation](plans/download-location-reconciliation/plan.md) — implemented (ADR 0003); composed and artifact evidence pending
-- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — packaged and Windows/macOS install gates open; the managed-Python license blocker is open
-- [2026-09-03 current-standards remediation program](plans/current-standards-remediation-2026-09-03/plan.md) — open issues not yet re-verified against 0.8.0. Its focused plans: [Rust library and RPC](plans/current-standards-remediation-2026-09-03/rust-library-and-rpc/plan.md), [frontend and UI](plans/current-standards-remediation-2026-09-03/frontend-and-ui/plan.md), [desktop, release, bindings and Torch](plans/current-standards-remediation-2026-09-03/desktop-release-bindings-and-torch/plan.md) and [governance and verification](plans/current-standards-remediation-2026-09-03/governance-and-verification/plan.md) (accepted)
+- [Runtime installations and model adapters](plans/runtime-installations-and-model-adapters/plan.md) — planned; R1 waits on AQ-HTTP acceptance; not in 0.9.0 scope
+- [Download-location reconciliation](plans/download-location-reconciliation/plan.md) — shipped in 0.8.0 (ADR 0003); verifying; the C1 watcher probe and C6 process-interruption probe are pending
+- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — accepted with PR #189: install, serve, restart, repair and host-driver refusal on Linux (CPU and CUDA), Windows and macOS; the managed-Python license gap is closed; packaged Windows/macOS desktop install (X7) deferred
 - [Hugging Face discovery cache readiness](plans/hf-discovery-cache/readiness.md) — deferred checklist for the shared cache
 
 An implementation invocation must name the exact focused `plan.md` and an

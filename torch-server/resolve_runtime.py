@@ -1277,6 +1277,33 @@ def requirements_from_report(
     }
 
 
+# Bounds how many newer torchvision releases from outside the official index a
+# resolution may pass over before it settles on the official one.
+MAX_UNOFFICIAL_VISION_EXCLUSIONS = 8
+
+
+def unofficial_torchvision(
+    report: dict, build: str, extras: tuple[str, ...], target: str
+) -> str | None:
+    """The torchvision version a pip report took from outside the official index.
+
+    pip picks the highest version across the official index and PyPI. When
+    PyPI carries a newer torchvision than the official index publishes for
+    this build (PyPI's is built for another CUDA version), pip selects it and
+    the lock would refuse it. Returns that version so the resolution can be
+    repeated without it, or None when torchvision is trusted or absent.
+    """
+    for item in report.get("install", []):
+        if item["metadata"]["name"].lower() != "torchvision":
+            continue
+        version = item["metadata"]["version"]
+        url = item["download_info"]["url"]
+        if trusted_wheel_url(url, build, "torchvision", extras, target, version):
+            return None
+        return version
+    return None
+
+
 def lock_line(artifact: dict) -> str:
     """One hash-locked requirement for an exact resolved wheel."""
     return f"{artifact['name']} @ {artifact['url']} --hash=sha256:{artifact['sha256']}"
@@ -1736,6 +1763,15 @@ def resolve_lock(
     except (OSError, InvalidVersion) as error:
         parser.exit(3, f"Invalid version constraints: {error}\n")
 
+    def write_vision_exclusions() -> Path:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / "unofficial-torchvision-exclusions.txt"
+        path.write_text(
+            "".join(f"torchvision!={version}\n" for version in vision_exclusions),
+            encoding="utf-8",
+        )
+        return path
+
     # Every install resolves all general modalities together. When a package
     # a modality needs, directly or through its dependencies, has no
     # compatible wheel here, that modality is left out with its reason and the
@@ -1753,6 +1789,11 @@ def resolve_lock(
                 str(report_path),
                 "--ignore-installed",
                 *(["--constraint", str(args.constraints)] if args.constraints is not None else []),
+                *(
+                    ["--constraint", str(write_vision_exclusions())]
+                    if vision_exclusions and "image" in selected
+                    else []
+                ),
                 "--only-binary=:all:",
                 "--index-url",
                 f"https://download.pytorch.org/whl/{args.build}",
@@ -1768,6 +1809,7 @@ def resolve_lock(
 
     modalities = list(MODALITIES)
     omitted = {}
+    vision_exclusions: list[str] = []
     completed = resolve(modalities)
     while completed.returncode:
         requested = requested_packages(tuple(modalities), args.extras)
@@ -1813,6 +1855,46 @@ def resolve_lock(
             break
         else:
             parser.exit(code, f"{message}\n")
+    # Torchvision must come from the official index for this build. Pass over
+    # newer releases published only elsewhere until pip settles on the
+    # official one; without one, image support is left out with its reason.
+    while "image" in modalities:
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            unofficial = unofficial_torchvision(report, args.build, args.extras, target)
+        except (KeyError, TypeError, ValueError, OSError):
+            break  # The report check below classifies an unreadable report.
+        if unofficial is None:
+            break
+        if len(vision_exclusions) >= MAX_UNOFFICIAL_VISION_EXCLUSIONS:
+            parser.exit(
+                3,
+                f"Invalid wheel resolution: torchvision kept resolving outside the official "
+                f"{args.build} index\n",
+            )
+        vision_exclusions.append(unofficial)
+        print(
+            f"Torchvision {unofficial} is not on the official {args.build} index; "
+            "resolving again without it",
+            file=sys.stderr,
+            flush=True,
+        )
+        completed = resolve(modalities)
+        if completed.returncode:
+            reason = (
+                f"No official torchvision wheel for Torch {args.version}+{args.build} "
+                "matches this Python"
+            )
+            modalities = [modality for modality in modalities if modality != "image"]
+            completed = resolve(modalities)
+            if completed.returncode:
+                requested = requested_packages(tuple(modalities), args.extras)
+                code, message = resolution_failure(
+                    completed.stderr, args.version, args.build, requested, torch_requirement
+                )
+                parser.exit(code, f"{message}\n")
+            omitted["image"] = reason
+            print(f"Leaving out image support: {reason}", file=sys.stderr, flush=True)
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         requirements, resolution = requirements_from_report(

@@ -5,7 +5,8 @@ It does not authorize feature development. 0.8.0 shipped typed served-model and
 capability discovery (see the
 [model operations contract](../contracts/model-operations-v1.md)), but not the
 unloaded-model advertisement or on-demand loading proposed here. Settle scope and
-acceptance before any implementation plan.
+acceptance before any implementation plan. As of 2026-12-01 it is still not
+started on `main` and is not in the [0.9.0 scope](../plans/release-0.9.0/plan.md).
 
 ## Intent
 

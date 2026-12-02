@@ -533,9 +533,12 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     ] {
         fixtures[key] = serde_json::to_value(TorchRuntimePreviewOutcome::Rejected {
             reason,
-            message: reason.message(),
+            message: Cow::Borrowed(reason.message()),
+            host_driver: None,
         })?;
     }
+    fixtures["torch_runtime_preview_host_driver"] =
+        serde_json::to_value(torch_runtime_preview_host_driver_fixture())?;
     for (key, value) in update_stream_fixtures()?.as_object().into_iter().flatten() {
         fixtures[key] = value.clone();
     }
@@ -903,6 +906,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         TorchRuntimePreviewArtifact,
         TorchRuntimePreviewQualification,
         TorchRuntimePreviewRejectionReason,
+        TorchRuntimeHostDriver,
+        TorchRuntimeHostDriverState,
         GetTorchRuntimeProbeParams,
         TrialTorchRuntimeParams,
         TrialTorchRuntimeOutcome,

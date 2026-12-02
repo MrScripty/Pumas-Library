@@ -1,7 +1,8 @@
 # Deferred Hugging Face discovery-cache service readiness
 
-Status: deferred planning checklist, 2026-10-03; reviewed unchanged for 0.8.0
-(2026-11-04). The local `cache:` browse and demand-driven detail hydration shipped
+Status: deferred planning checklist, 2026-10-03. Reviewed unchanged for 0.8.0
+(2026-11-04), and reviewed again on 2026-12-01: still deferred, not started, and
+not in the [0.9.0 scope](../release-0.9.0/plan.md). The local `cache:` browse and demand-driven detail hydration shipped
 in 0.8.0 (see the brief); the shared/bulk service below is not started. Revisit
 when a shared or bulk discovery cache is selected as product work. This checklist
 does not start search implementation or authorize external resources.

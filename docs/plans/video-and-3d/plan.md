@@ -1,0 +1,143 @@
+# Plan: Video and 3D, end to end
+
+**Plan status:** `Active`
+
+**Current phase:** S1, primitives and grammar (2026-12-01)
+
+**Next slice:** S1: `video` and `mesh` primitives, the generation
+capabilities, `prompt` input and artifact outputs in the grammar and
+discovery, with refusals naming the declared modalities.
+
+**Acceptance status:** `pending`
+
+**Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
+on [ADR 0005](../../adr/0005-modality-primitives.md), whose
+[plan](../modality-primitives/plan.md) is closed out in parallel by the audio
+work. This plan adds primitives to that layer; it does not change the audio or
+image primitives.
+
+## Objective
+
+Release 0.9.0 serves video and 3D end to end through the typed model
+operations, on this machine's RTX 5090 Laptop GPU (24 GB):
+
+- a VL model answers questions about a video clip;
+- a video model generates a clip from text, or from text and an image;
+- an image-to-3D model generates a GLB mesh from an image.
+
+The backend owns all of it. The desktop projects it through
+`/v1/served-models`, `/v1/model-operations` and `/v1/artifacts`.
+
+## Candidate models
+
+Chosen on 2026-12-01 from current open weights. All are acquired through
+Pumas into the library. Check `df` before each download and keep at least
+60 GB free afterwards.
+
+| Use | Model | License | Disk | VRAM | Runtime |
+| --- | --- | --- | --- | --- | --- |
+| Video understanding | Qwen3-VL-2B-Instruct GGUF (Q8_0) and its mmproj | Apache-2.0 | ~3 GB | ~4 GB plus frame tokens | llama.cpp b12099 |
+| Video understanding, larger | Qwen3-VL-8B-Instruct GGUF (Q4_K_M) and its mmproj | Apache-2.0 | ~6 GB | ~8 GB plus frame tokens | llama.cpp b12099 |
+| Text/image to video | `Wan-AI/Wan2.2-TI2V-5B-Diffusers` | Apache-2.0 | 34 GB (fp32 transformer) | 24 GB with model CPU offload | Torch, diffusers `WanPipeline` / `WanImageToVideoPipeline` |
+| Text to video, fallback | `kandinskylab/Kandinsky-5.0-T2V-Lite-distilled16steps-5s-Diffusers` | MIT | 29 GB | fits 24 GB | Torch, diffusers `Kandinsky5T2VPipeline` |
+| Image to 3D (shape) | `VAST-AI/TripoSG` | MIT | 8 GB | ≥8 GB | Torch extra (family package) |
+| Image to 3D (textured) | `microsoft/TRELLIS.2-4B` | MIT, with gated DINOv3 and Bria background-removal components | 16 GB | ≥24 GB | Torch extra; CUDA extensions |
+
+Notes:
+
+- The ADR's generic diffusers adapter is not specific to Wan. Any diffusers
+  video pipeline whose classes the installed diffusers implements qualifies.
+- TRELLIS.2 is not the default: its CuMesh extension produces fragmented
+  meshes on sm_120 (CuMesh issue #27, open), it sits at the 24 GB limit, and two
+  of its components carry non-MIT licenses.
+- TripoSG's background remover (`briaai/RMBG-1.4`) carries the Bria license.
+  The adapter takes an image with an alpha channel, or runs a declared MIT
+  remover (`ZhengPeng7/BiRefNet`) instead.
+
+## Objective acceptance
+
+| ID | Observable criterion | Kind | Environment | Mode | Status | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| A1 | `GET /v1/served-models` reports `video` in the modalities of a loaded Qwen3-VL GGUF with its projector, and `chat_generation` accepts `video`. With `ffmpeg` absent from the runtime's `PATH`, `video` is reported unavailable with that reason. | `system` | `required-real` | `automated` | `pending` | pending |
+| A2 | Qwen3-VL-2B answers a question about a synthetic clip (a red square moving left to right, made with ffmpeg's `lavfi` sources) through `/v1/model-operations`: it names the colour and the direction. | `system` | `required-real` | `automated` | `pending` | pending |
+| A3 | A video part sent to a text-only or image-only model is refused with `unsupported_modality` naming the declared set. A clip whose bytes do not match its declared container is refused with `invalid_request`. | `contract` | `simulated` | `automated` | `pending` | pending |
+| A4 | Wan2.2-TI2V-5B generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `pending` | pending |
+| A5 | The same model generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `pending` | pending |
+| A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `pending` | pending |
+| A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `pending` | pending |
+| A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `pending` | pending |
+| A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `pending` | pending |
+
+## Scope
+
+In scope: the primitives and grammar in ADR 0010; the llama.cpp video
+encoder and readiness; the generic diffusers video adapter; the artifact store
+and its routes; streamed generation progress; one image-to-3D adapter; contract,
+changelog and release-note updates; live qualification on this machine.
+
+Out of scope: Torch/transformers video understanding; 3D input; durable
+generation jobs; frontend work (the GUI agent projects these routes); audio
+tracks in generated video.
+
+## Constraints
+
+- Contract v1 changes are additive. Refusals name the declared modalities or
+  the specific missing fact.
+- No runtime pins. New Torch packages (`av` for video encoding, `trimesh` for
+  GLB) join the general modality sets in `resolve_runtime.py` without
+  versions. The 3D family package is an extra, like Nunchaku.
+- No per-model code. Adapters read the package's declarations
+  (`model_index.json`, component configs).
+- `ffmpeg` and `ffprobe` are host tools. Pumas detects them and does not
+  install them.
+- Build through `~/.cache/pumas-agents/build-slot.sh`; live GPU sessions through
+  `~/.cache/pumas-agents/gpu.sh`; library mutations through
+  `~/.cache/pumas-agents/library.sh`.
+
+## Slices
+
+| Slice | Content | Write set | Gate | Status |
+| --- | --- | --- | --- | --- |
+| S0 | ADR 0010 and this plan | `docs/adr/0010-*`, `docs/plans/video-and-3d/` | Review | Done (this PR) |
+| S1 | Primitives and grammar: `video` part with container check and budget; `mesh` modality; `video_generation` and `mesh_generation` capabilities, semantic tasks, options and descriptors; `prompt` input; `video_artifact`/`mesh_artifact` outputs and result shapes; `multiple_of` bounds; served-model unavailable-modality reasons; refusals. Generation capabilities report `unsupported_adapter` until S3/S4 | `pumas-rpc` `model_operations*`, `docs/contracts/model-operations-v1.md`, contract schema export | `cargo test -p pumas-rpc model_operations`, schema export | Planned |
+| S2 | llama.cpp video: chat encoder packs `input_video`; readiness from the loaded session plus `ffmpeg`/`ffprobe` detection; `video_fps` bound from the profile. Live A1–A2 | `model_operations/parts.rs`, `runtime_modalities.rs`, llama.cpp launch args if needed | Unit tests, live GPU session | Planned |
+| S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Planned |
+| S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `video` modality packages, `TorchClient` method, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Planned |
+| S5 | Image-to-3D: one family adapter as a Torch extra, `POST /api/meshes/generate`, GLB validation. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
+| S6 | Docs, changelog, release notes; close the plan | docs | Review | Planned |
+
+## Decisions pending owner
+
+- **D1, artifact retention.** Generated artifacts are kept until a caller
+  deletes them; Pumas evicts nothing. Alternative: a byte budget the user sets,
+  evicting the oldest. Reversible: eviction can be added later.
+- **D2, 3D family package.** 3D generation needs a model family's own code.
+  Proposed: TripoSG (MIT, shape only, 8 GB) as a Torch install extra built from
+  its published repository, whose current commit the install records (a record,
+  not a pin). TRELLIS.2 (textured) waits for the sm_120 CuMesh fix. If the owner
+  declines executing family code, `mesh_generation` stays unavailable with
+  `unsupported_adapter` and 3D is cut from 0.9.0.
+- **D3, durable generation jobs.** 0.9.0 streams progress over the request and
+  cancels on disconnect. Detached jobs that survive the GUI closing are
+  deferred.
+- **D4, text-to-3D.** It is a two-operation composition by the caller
+  (`image_generation` then `mesh_generation`), not a Pumas pipeline.
+- **D5, output container.** Video artifacts are WebM (VP9) when the installed
+  PyAV encoder lacks H.264, MP4 (H.264) otherwise; the result's `media_type`
+  says which. This avoids requiring a GPL or patent-encumbered encoder.
+- **D6, primitive name.** The 3D primitive is `mesh` (glTF binary), not `3d`.
+
+## Re-plan triggers
+
+- llama.cpp's video part shape or readiness reporting differs from the ADR on
+  b12099 (S2 live check).
+- Wan2.2-TI2V-5B cannot run in 24 GB with CPU offload at its native size.
+- The owner rejects D1 or D2.
+- The audio work changes the shared primitive layer's shape.
+
+## Links
+
+- Execution ledger: created with the first implementation slice.
+- Contracts: [model operations](../../contracts/model-operations-v1.md),
+  [Torch provider protocol](../../contracts/torch-provider-protocol.md),
+  [generation lifetime](../../contracts/generation-lifetime.md).

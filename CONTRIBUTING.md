@@ -83,6 +83,7 @@ Run the smallest evidence set that proves the change. Common baselines are:
 | Launcher | `npm run test:launcher` |
 | Torch | Ruff checks plus `python3 -m unittest discover -s torch-server/tests` |
 | Release startup | `./launcher.sh --build-release` and `--release-smoke` |
+| Release attribution | `python3 scripts/release/generate-notices.py` (and `--features s3`) after a dependency change; it writes ignored build output and fails on a dependency the license policy rejects. Never commit the output. |
 
 [Development](docs/DEVELOPMENT.md#permanent-verification-inventory) owns the
 exact claims, proof limits, blocking authority, environments, and schedules of

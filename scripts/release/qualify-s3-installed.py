@@ -750,7 +750,6 @@ def package_inputs(binary):
         (binary, "pumas-rpc"),
         (ROOT / "LICENSE", "LICENSE.txt"),
         (directory / "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt"),
-        (directory / "README.md", "ATTRIBUTION-README.md"),
         (directory / "inventory.json", "ATTRIBUTION-inventory.json"),
     ]
 
@@ -770,7 +769,6 @@ def stage_verified_inputs(stage, binary, provenance):
         "pumas-rpc": provenance["binary_sha256"],
         "LICENSE.txt": digest(ROOT / "LICENSE"),
         "THIRD-PARTY-NOTICES.txt": hashes["THIRD-PARTY-NOTICES.txt"],
-        "ATTRIBUTION-README.md": hashes["README.md"],
         "ATTRIBUTION-inventory.json": hashes["inventory.json"],
     }
     for original, name in package_inputs(binary):

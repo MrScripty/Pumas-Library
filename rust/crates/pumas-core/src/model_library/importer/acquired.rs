@@ -11,46 +11,13 @@ pub(super) fn recovery_required(message: &str) -> PumasError {
     }
 }
 
-/// Which integrity evidence an acquired model set must carry.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AcquiredDigestPolicy {
-    /// Every selected file declared a publisher SHA-256 before transfer.
-    Declared,
-    /// Files without a declared digest are admitted on the SHA-256 the shared
-    /// acquisition owner computed at custody, recorded in each verified-file
-    /// receipt and re-checked when the copy is published.
-    Custody,
-}
-
 impl ModelImporter {
     fn validate_acquired_model_intent(
         acquired: &AcquiredArtifactUse,
         receipt: &AcquisitionConsumerReceipt,
         spec: &ModelImportSpec,
     ) -> Result<()> {
-        Self::validate_acquired_model_intent_with(
-            acquired,
-            receipt,
-            spec,
-            AcquiredDigestPolicy::Declared,
-        )
-    }
-
-    fn validate_acquired_model_intent_with(
-        acquired: &AcquiredArtifactUse,
-        receipt: &AcquisitionConsumerReceipt,
-        spec: &ModelImportSpec,
-        policy: AcquiredDigestPolicy,
-    ) -> Result<()> {
         let record = acquired.record();
-        let missing_evidence = |file: &crate::acquisition::ArtifactFile| match policy {
-            AcquiredDigestPolicy::Declared => file.expected_sha256().is_none(),
-            AcquiredDigestPolicy::Custody => {
-                file.expected_sha256().is_none()
-                    && file.verification()
-                        == crate::acquisition::FileVerificationRequirement::Sha256
-            }
-        };
         if record.files.is_empty()
             || record.files.len() != record.manifest.files().len()
             || !record
@@ -58,8 +25,11 @@ impl ModelImporter {
                 .files()
                 .iter()
                 .any(|file| file.logical_path() == spec.path)
-            || record.manifest.files().iter().any(missing_evidence)
-            || record.files.iter().any(|file| file.sha256.len() != 64)
+            || record
+                .manifest
+                .files()
+                .iter()
+                .any(|file| file.expected_sha256().is_none())
             || receipt.payload != serde_json::to_value(spec)?
         {
             return Err(PumasError::Validation {
@@ -108,63 +78,6 @@ impl ModelImporter {
                     .unwrap_or_else(|| "Acquired model import was refused".into()),
             })
         }
-    }
-
-    /// Like [`Self::import_acquired_model`], for a selection whose files may
-    /// lack a publisher digest (for example an S3 prefix without stored
-    /// checksums). Integrity then rests on the SHA-256 computed at custody from
-    /// bytes read under the source's pinned validator; the copied output is
-    /// verified against that receipt digest before publication.
-    pub async fn import_acquired_model_custody_verified(
-        &self,
-        acquired: &AcquiredArtifactUse,
-        receipt: &AcquisitionConsumerReceipt,
-        spec: &ModelImportSpec,
-    ) -> Result<ModelImportResult> {
-        Self::validate_acquired_model_intent_with(
-            acquired,
-            receipt,
-            spec,
-            AcquiredDigestPolicy::Custody,
-        )?;
-        if !matches!(
-            acquired.record().phase,
-            crate::acquisition::AcquisitionPhase::Using { .. }
-        ) {
-            return Err(recovery_required(
-                "An adopted model operation cannot be imported again",
-            ));
-        }
-        acquired.require_issued_receipt(receipt).await?;
-        let result = self.import_acquired_owned(acquired, receipt, spec).await?;
-        if result.success {
-            Ok(result)
-        } else {
-            Err(PumasError::ImportFailed {
-                message: result
-                    .error
-                    .unwrap_or_else(|| "Acquired model import was refused".into()),
-            })
-        }
-    }
-
-    /// Read-only reconciliation counterpart of
-    /// [`Self::import_acquired_model_custody_verified`].
-    pub async fn reconcile_acquired_model_custody_verified(
-        &self,
-        acquired: &AcquiredArtifactUse,
-        receipt: &AcquisitionConsumerReceipt,
-        spec: &ModelImportSpec,
-        model_id: &str,
-    ) -> Result<ModelImportResult> {
-        Self::validate_acquired_model_intent_with(
-            acquired,
-            receipt,
-            spec,
-            AcquiredDigestPolicy::Custody,
-        )?;
-        self.observe_acquired_output(acquired, receipt, spec, model_id)
-            .await
     }
 
     /// Read-only proof of the existing exact receipt-bound publication. Use as

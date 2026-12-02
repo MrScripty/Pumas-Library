@@ -241,10 +241,14 @@ impl ModelImporter {
             &normalize_name(&spec.official_name),
         );
         // Preflight the whole filename mapping before a stage is created.
+        // File names and layout inside a package are part of its format
+        // (`model.safetensors.index.json`, `tokenizer/...`, shard names), so a
+        // directory is copied exactly as it is; only a lone file's name is
+        // normalized.
         let plan = match if let Some(input) = acquired {
             CopyPlan::verified_set(input.files)
         } else {
-            CopyPlan::open(&source_path, diffusers)
+            CopyPlan::open(&source_path, diffusers || source_metadata.is_dir())
         } {
             Err(PumasError::Validation { message, .. }) => {
                 return Ok(refused(spec, &message, security_tier))
@@ -339,6 +343,7 @@ impl ModelImporter {
                 });
                 self.create_metadata(spec, &type_info, &files, hashes)?
             };
+            record_copied_custom_code(&stage, &files, &mut metadata);
             if acquired_directory && !diffusers {
                 metadata.entry_path = Some(target_path.display().to_string());
                 metadata.expected_files =
@@ -650,13 +655,50 @@ fn settle_unpublished(
     }
 }
 
+/// Record the code that the copied files and their root `config.json`
+/// `auto_map` name, as an in-place import does, so a copied model's
+/// `requires_custom_code` is right from the start. Best effort: a config that
+/// cannot be read leaves the flag as created.
+fn record_copied_custom_code(
+    stage: &DownloadRecoveryDestination,
+    files: &[ModelFileInfo],
+    metadata: &mut ModelMetadata,
+) {
+    use crate::model_library::companion_files::{CompanionInventory, CompanionRecord};
+    use std::io::Read as _;
+    let config = files
+        .iter()
+        .find(|file| file.name == "config.json")
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            let read = stage.open_import_file("config.json").and_then(|config| {
+                config
+                    .take(file.size.unwrap_or(u64::MAX))
+                    .read_to_end(&mut bytes)
+            });
+            match read {
+                Ok(_) => Some(bytes),
+                Err(error) => {
+                    tracing::warn!("Could not read the copied config.json: {error}");
+                    None
+                }
+            }
+        });
+    let inventory = CompanionInventory::default().with_added(
+        files
+            .iter()
+            .map(|file| (file.name.clone(), file.size.unwrap_or_default())),
+        config.as_deref(),
+    );
+    CompanionRecord::custom_code(inventory).apply(metadata);
+}
+
 fn is_model_file(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|ext| {
-            ["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"]
-                .contains(&ext.to_ascii_lowercase().as_str())
+            crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
         })
 }
 
@@ -765,6 +807,16 @@ impl CopyPlan {
             } else {
                 normalize_filename(&original)
             };
+            // A kept name must be storable on every supported filesystem;
+            // refuse it here, before any workspace exists, rather than when
+            // the staged file is created.
+            if preserve_layout
+                && !crate::model_library::download_recovery::is_portable_relative_path(&original)
+            {
+                return Err(invalid_filename(&format!(
+                    "Import source file name {original:?} cannot be stored portably (for example ':' or a reserved device name); rename it and import again"
+                )));
+            }
             if !names.insert(normalized.clone()) {
                 return Err(invalid_filename(
                     "Distinct source files have the same normalized import filename",

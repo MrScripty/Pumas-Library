@@ -908,6 +908,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         TorchRuntimePreviewRejectionReason,
         TorchRuntimeHostDriver,
         TorchRuntimeHostDriverState,
+        TorchRuntimeAutomaticBuilds,
         GetTorchRuntimeProbeParams,
         TrialTorchRuntimeParams,
         TrialTorchRuntimeOutcome,

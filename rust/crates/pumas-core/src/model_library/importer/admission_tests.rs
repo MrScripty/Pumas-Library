@@ -198,6 +198,13 @@ async fn assert_preflight_metadata_refusal(case: &str) {
                 .len(),
             crate::model_library::download_recovery::IMPORT_DOCUMENT_MAX_BYTES + 1,
         );
+    } else if matches!(case, "outside_root" | "directory_symlink") {
+        // A directory that resolves outside the library is refused before
+        // any of its bytes are read, naming what to do instead.
+        assert!(
+            matches!(&error, PumasError::Validation { field, .. } if field == "model_dir"),
+            "{case}: {error}"
+        );
     } else {
         assert!(matches!(&error, PumasError::Io { .. }), "{case}: {error}");
     }

@@ -43,6 +43,9 @@ mod external_assets;
 mod hashing;
 mod hf;
 pub(crate) use hf::DownloadInvocationContext;
+mod basalt_pack;
+pub(crate) use hf::FileToDownload as SelectedDownloadFile;
+pub(crate) use package_selection::is_weight_index;
 mod hf_cache;
 mod identifier;
 mod importer;
@@ -95,8 +98,8 @@ pub(crate) use hf::gguf_header::GgufHeaderEvidence;
 pub(crate) use hf::gguf_header::{HttpGgufHeaderReader, ScriptedGgufHeaderReader};
 pub(crate) use hf::IntentDownloadObservation;
 pub(crate) use hf::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    LocalWeight,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
 };
 pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
@@ -104,6 +107,8 @@ pub use hf::{
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
+#[cfg(feature = "s3")]
+pub(crate) use importer::StagedDownloadSpec;
 pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
@@ -112,6 +117,7 @@ pub use importer::{
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
 pub use library::license_status_unresolved;
+pub(crate) use library::MetadataRewrite;
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,
@@ -147,3 +153,15 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
+
+/// Model-file extensions recognized by library discovery, import and recovery.
+pub(crate) const MODEL_FILE_EXTENSIONS: &[&str] = &[
+    "gguf",
+    "safetensors",
+    "pt",
+    "pth",
+    "ckpt",
+    "bin",
+    "onnx",
+    "basalt",
+];

@@ -30,16 +30,18 @@ mod types;
 
 pub use auth::HfAuthStatus;
 pub(crate) use companion_backfill::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    LocalWeight,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
 };
 pub(crate) use lifecycle::TaskContext as DownloadInvocationContext;
-pub(crate) use types::HF_HUB_BASE;
+#[cfg(feature = "s3")]
+pub(crate) use types::{infer_pipeline_tag_from_config, HfModelConfig};
 pub use types::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
     DownloadCompletionInfo,
 };
 use types::{DownloadState, REPO_CACHE_TTL_SECS};
+pub(crate) use types::{FileToDownload, HF_HUB_BASE};
 
 use download::DownloadPublicationOwner;
 use lifecycle::{DestinationExecutionOwner, DownloadTaskOwner};

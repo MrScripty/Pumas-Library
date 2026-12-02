@@ -32,6 +32,7 @@ const PROVIDER_IDS: Record<RuntimeProviderId, true> = {
   onnx_runtime: true,
   torch: true,
   trellis_cpp: true,
+  basalt: true,
 };
 const PROVIDERS = new Set<string>(Object.keys(PROVIDER_IDS));
 const LOAD_STATES = new Set(['requested', 'loading', 'loaded', 'unloading', 'unloaded', 'failed']);

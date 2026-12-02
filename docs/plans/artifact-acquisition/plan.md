@@ -9,7 +9,11 @@ public-bucket evidence is sufficient); AQ-HTTP and AQ-PACKAGES are not
 accepted; Q4 is `Planned`.
 **Objective acceptance status:** `partial` — AQ-S3 accepted on the live MinIO
 runs and the anonymous AWS run against `jumpstart-cache-prod-us-east-1`
-(ledger, 2026-12-01 Q3-U and AQ-S3 entries); every other claim is pending.
+(ledger, 2026-12-01 Q3-U, pipeline and AQ-S3 entries); every other claim is
+pending. Since PR #208, S3 is only a transport into the same download pipeline
+as Hugging Face (library-private stage, then `finalize_staged_download`); its
+MinIO runs were repeated on that path, while the anonymous AWS run was recorded
+on the Q3-U path before it.
 **Current phase:** acceptance evidence. AQ-HTTP needs current-head evidence.
 **Exactly one next slice:** AQ-HTTP acceptance on current `main` (pending
 AC01–AC10, AC15, AC16, AC18 and the deployed retained-state inventory); runtime
@@ -144,29 +148,29 @@ Q3-U adds one backend-owned path, specified in
 [contract §6 "Prefix model import"](../../contracts/artifact-acquisition.md#prefix-model-import-s3bucketprefix):
 `s3://bucket/prefix` → layout detection from names and declarations →
 per-object strong-ETag (and VersionId) pins → the same manifest, acquisition
-owner, custody and receipt-bound publication. Integrity is a stored
+owner and custody → a library-private stage → the in-place download
+finalization every Hugging Face download uses (owner decision 2026-12-01: "S3
+is just another protocol for fetching the files"). Integrity is a stored
 whole-object SHA-256 checksum when present, otherwise SHA-256 computed at
 custody. Credentials are explicitly selected (anonymous, explicit, AWS default
 chain, named profile) and never stored. `aws-config` is admitted for the
 credential chain only, over Pumas' reqwest transport (its default HTTPS client
-stays excluded and the dependency check enforces that). The earlier pin/digest
-contracts are unchanged.
+stays excluded and the dependency check enforces that). Saved sources keep
+non-secret configuration in Pumas configuration and secrets only in the OS
+keychain (owner decision 2026-12-01). The earlier pin/digest contracts are
+unchanged and still use the bounded acquired-package qualifier.
 
 ## Decisions pending owner
 
 Reversible choices made to keep Q3-U moving; each is recorded in the contract.
 
-1. **Stored per-source secrets.** Pumas does not store S3 secrets. A saved
-   source should name an AWS shared-config profile (or the default chain);
-   secrets stay in the user's AWS credentials/SSO cache. An OS-keychain store
-   (`keyring`: Secret Service / Keychain / Credential Manager) is the
-   alternative; it adds a platform dependency and a headless-Linux failure mode.
-   No saved-source registry is implemented yet.
+1. **Stored per-source secrets.** Decided 2026-12-01: OS keychain through
+   `keyring`; refused with a reason where no keychain exists. Implemented.
 2. **Custody digest as model integrity.** Files without a stored SHA-256
    checksum are admitted on the SHA-256 computed at custody from bytes read
-   under If-Match on the pinned strong ETag
-   (`import_acquired_model_custody_verified`). Requiring declared digests would
-   make most real buckets unusable.
+   under If-Match on the pinned strong ETag, as Hugging Face files without an
+   LFS digest are. Requiring declared digests would make most real buckets
+   unusable.
 3. **Plaintext signing.** Signed HTTP is admitted only to literal loopback
    origins (local MinIO). LAN stores without TLS (e.g. `http://192.168.x.y`)
    are refused; widening to private ranges is an owner call.
@@ -174,14 +178,18 @@ Reversible choices made to keep Q3-U moving; each is recorded in the contract.
    the largest object (10 min + 1 s per 256 KiB; 5 attempts + 1 per GiB) and
    use 4 × 16 MiB ranged GETs with a 120 s per-request budget. These are tuning
    defaults, not caps on model size.
-5. **Acquired-package qualification breadth** (cross-lane, model importer). Live
-   runs showed S3 transfer completing but publication refused by the bounded
-   acquired-package qualifier: a VITS safetensors package (`model_type` outside
-   its eight-family list) and a Stable Diffusion package whose CLIP tokenizer
-   ships `vocab.json`/`merges.txt` without `tokenizer.json`. ADR 0007 asks for
-   declaration-driven qualification; widening it, or routing S3 packages through
-   the in-place importer HF uses, is for the importer owner. Q3-U only stopped
-   the qualifier refusing well-formed non-object JSON (`modules.json`).
+5. **Acquired-package qualification breadth.** Decided 2026-12-01: prefix
+   imports go through the download finalization, not the qualifier; live VITS
+   and CLIP-tokenizer Stable Diffusion packages now publish. Still open: the
+   0.8.0 explicit-pin S3 imports (`start_s3_model_import`,
+   `start_s3_model_bundle_import`) and the public
+   `ModelImporter::import_acquired_*` API keep the bounded qualifier; migrating
+   or retiring them is a separate public-API decision.
+6. **Placement for files-only classification.** A package whose files do not
+   declare its type lands where the resolver puts it (for example a
+   GGUF embedding without a card resolves `llm`; Hugging Face used the
+   requester's `feature-extraction` hint). A per-import model-type hint on
+   `start_s3_prefix_import` would match the Hub request field; not added.
 
 ## Milestones and release gates
 

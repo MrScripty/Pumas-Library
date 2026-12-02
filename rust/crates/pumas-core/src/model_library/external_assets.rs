@@ -635,10 +635,25 @@ pub(crate) fn is_supported_text_to_image_pipeline(class_name: &str) -> bool {
     true
 }
 
+/// Bytes of the package's own files. Pumas's control documents
+/// (`metadata.json`, `overrides.json`, hidden markers and receipts) are not
+/// part of the package, and which of them exist depends on how the package
+/// arrived, so they are not counted.
 fn calculate_directory_size(path: &Path) -> u64 {
     WalkDir::new(path)
         .into_iter()
         .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .path()
+                .strip_prefix(path)
+                .ok()
+                .and_then(Path::to_str)
+                .map(|relative| relative.replace('\\', "/"))
+                .is_some_and(|relative| {
+                    !crate::model_library::companion_files::is_reserved_model_path(&relative)
+                })
+        })
         .filter_map(|entry| entry.metadata().ok())
         .filter(|metadata| metadata.is_file())
         .map(|metadata| metadata.len())

@@ -44,6 +44,8 @@ mod s3_discovery;
 mod s3_persisted;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_prefix;
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
+mod s3_sources;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -51,6 +53,7 @@ pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
 pub(crate) use s3_persisted::*;
 pub(crate) use s3_prefix::*;
+pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
 
@@ -290,6 +293,19 @@ pub(crate) enum RpcCommand {
     },
     StartS3PrefixImport {
         request: Box<S3PrefixImportParams>,
+    },
+    ListS3Sources,
+    CreateS3Source {
+        request: Box<S3SourceSaveParams>,
+    },
+    UpdateS3Source {
+        request: Box<S3SourceUpdateParams>,
+    },
+    DeleteS3Source {
+        id: String,
+    },
+    StartS3SourceImport {
+        request: Box<S3SourceImportParams>,
     },
     StartAuthenticatedS3PrefixDiscovery {
         request: S3AuthenticatedDiscoveryParams,
@@ -583,6 +599,11 @@ impl RpcCommand {
         match self {
             Self::StartS3PrefixDiscovery { .. } => "start_s3_prefix_discovery",
             Self::StartS3PrefixImport { .. } => "start_s3_prefix_import",
+            Self::ListS3Sources => "list_s3_sources",
+            Self::CreateS3Source { .. } => "create_s3_source",
+            Self::UpdateS3Source { .. } => "update_s3_source",
+            Self::DeleteS3Source { .. } => "delete_s3_source",
+            Self::StartS3SourceImport { .. } => "start_s3_source_import",
             Self::InspectPersistedS3Imports => "inspect_persisted_s3_imports",
             Self::GetS3TransferRetry { .. } => "get_s3_transfer_retry",
             Self::RetryS3ModelTransfer { .. } => "retry_s3_model_transfer",
@@ -737,6 +758,7 @@ pub(crate) enum RpcOutcome {
     S3Import(S3ImportOutcome),
     S3BundleImport(S3BundleImportObservation),
     S3ImportCancel(S3ImportCancelOutcome),
+    S3Sources(S3SourcesOutcome),
     Health(HealthOutcome),
     Shutdown(ShutdownOutcome),
     Status(Box<StatusResponse>),
@@ -871,6 +893,7 @@ impl RpcOutcome {
             Self::S3Import(value) => serde_json::to_value(value),
             Self::S3BundleImport(value) => serde_json::to_value(value),
             Self::S3ImportCancel(value) => serde_json::to_value(value),
+            Self::S3Sources(value) => serde_json::to_value(value),
             Self::Health(value) => serde_json::to_value(value),
             Self::Shutdown(value) => serde_json::to_value(value),
             Self::Status(value) => serde_json::to_value(value),
@@ -4822,6 +4845,29 @@ pub(crate) struct TorchRuntimePreview {
     artifacts: Vec<TorchRuntimePreviewArtifact>,
     qualification: TorchRuntimePreviewQualification,
     expires_in_seconds: u64,
+    /// For `build: "auto"`: the builds the install tries, and why only the
+    /// CPU build when that is all it tries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    automatic: Option<TorchRuntimeAutomaticBuilds>,
+}
+
+/// The builds an automatic Torch selection tries, decided from the host.
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct TorchRuntimeAutomaticBuilds {
+    /// Up to four CUDA channels the host driver runs, newest first, then
+    /// `cpu`; only `cpu` when no CUDA channel can run on this host.
+    candidates: Vec<String>,
+    /// Why no CUDA channel is tried, when only the CPU build is.
+    cpu_only_reason: Option<String>,
+    /// The NVIDIA driver state behind `cpuOnlyReason`, when the driver is it.
+    driver_state: Option<TorchRuntimeHostDriverState>,
+    /// The newest CUDA version the driver reported, as `major.minor`.
+    driver_cuda: Option<String>,
+    /// NVIDIA's driver download page, when the driver is the reason.
+    download_url: Option<String>,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -4874,6 +4920,7 @@ fn torch_runtime_preview_fixture() -> TorchRuntimePreview {
         }],
         qualification: TorchRuntimePreviewQualification::Qualified,
         expires_in_seconds: 1800,
+        automatic: None,
     }
 }
 
@@ -4924,6 +4971,24 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreview> for TorchRuntimeP
                 .collect(),
             qualification,
             expires_in_seconds: preview.expires_in_seconds,
+            automatic: preview
+                .automatic
+                .map(|automatic| TorchRuntimeAutomaticBuilds {
+                    candidates: automatic.candidates,
+                    cpu_only_reason: automatic.cpu_only_reason,
+                    driver_state: automatic.driver_state.map(|state| {
+                        use pumas_app_manager::version_manager::TorchHostDriverState;
+                        match state {
+                            TorchHostDriverState::Missing => TorchRuntimeHostDriverState::Missing,
+                            TorchHostDriverState::Unreported => {
+                                TorchRuntimeHostDriverState::Unreported
+                            }
+                            TorchHostDriverState::TooOld => TorchRuntimeHostDriverState::TooOld,
+                        }
+                    }),
+                    driver_cuda: automatic.driver_cuda,
+                    download_url: automatic.download_url.map(str::to_owned),
+                }),
         })
     }
 }
@@ -5138,6 +5203,47 @@ mod torch_preview_contract_tests {
 
     #[cfg(feature = "inference-plugins")]
     #[test]
+    fn an_automatic_selection_projects_its_builds_and_cpu_reason() {
+        use pumas_app_manager::version_manager::{
+            TorchAutomaticBuilds, TorchHostDriverState, TorchPreview, TorchPreviewOutcome,
+        };
+        let preview = TorchPreview {
+            preview_id: "automatic".into(),
+            tag: "v2.14.0".into(),
+            build: "auto".into(),
+            python: "auto".into(),
+            adapter: "none".into(),
+            extras: Vec::new(),
+            artifacts: Vec::new(),
+            qualification: "unverified".into(),
+            expires_in_seconds: 1800,
+            automatic: Some(TorchAutomaticBuilds {
+                candidates: vec!["cpu".into()],
+                cpu_only_reason: Some("Automatic selection uses the CPU build".into()),
+                driver_state: Some(TorchHostDriverState::Missing),
+                driver_cuda: None,
+                download_url: Some("https://www.nvidia.com/en-us/drivers/"),
+            }),
+        };
+        let value = serde_json::to_value(
+            TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview }).unwrap(),
+        )
+        .unwrap();
+        let automatic = &value["preview"]["automatic"];
+        assert_eq!(automatic["candidates"], serde_json::json!(["cpu"]));
+        assert_eq!(automatic["driverState"], "missing");
+        assert_eq!(
+            automatic["downloadUrl"],
+            "https://www.nvidia.com/en-us/drivers/"
+        );
+        assert_eq!(
+            automatic["cpuOnlyReason"],
+            "Automatic selection uses the CPU build"
+        );
+    }
+
+    #[cfg(feature = "inference-plugins")]
+    #[test]
     fn manager_ready_selection_keeps_empty_artifacts_and_unverified_qualification() {
         use pumas_app_manager::version_manager::{TorchPreview, TorchPreviewOutcome};
 
@@ -5151,6 +5257,7 @@ mod torch_preview_contract_tests {
             artifacts: Vec::new(),
             qualification: "unverified".into(),
             expires_in_seconds: 1800,
+            automatic: None,
         };
         let projected =
             TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview }).unwrap();
@@ -5272,6 +5379,7 @@ mod torch_preview_contract_tests {
                 artifacts: Vec::new(),
                 qualification: source.into(),
                 expires_in_seconds: 1800,
+                automatic: None,
             };
             let projected =
                 TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview })
@@ -5291,6 +5399,7 @@ mod torch_preview_contract_tests {
             artifacts: Vec::new(),
             qualification: "unexpected qualification".into(),
             expires_in_seconds: 1800,
+            automatic: None,
         };
         assert!(
             TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview }).is_err()
@@ -7135,6 +7244,36 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "inspect_persisted_s3_imports" => {
             empty()?;
             Ok(RpcCommand::InspectPersistedS3Imports)
+        }
+        "list_s3_sources" => {
+            empty()?;
+            Ok(RpcCommand::ListS3Sources)
+        }
+        "create_s3_source" => {
+            let request = parse_params::<S3SourceSaveParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::CreateS3Source {
+                request: Box::new(request),
+            })
+        }
+        "update_s3_source" => {
+            let request = parse_params::<S3SourceUpdateParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::UpdateS3Source {
+                request: Box::new(request),
+            })
+        }
+        "delete_s3_source" => {
+            let request = parse_params::<S3SourceIdParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::DeleteS3Source { id: request.id })
+        }
+        "start_s3_source_import" => {
+            let request = parse_params::<S3SourceImportParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::StartS3SourceImport {
+                request: Box::new(request),
+            })
         }
         "start_s3_prefix_import" => {
             let request = parse_params::<S3PrefixImportParams>(params)?;

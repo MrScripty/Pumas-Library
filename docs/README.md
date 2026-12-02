@@ -53,10 +53,10 @@ in the plans below.
 
 ## Release Evidence
 
-- [0.8.0 attribution](release-attribution/0.8.0/README.md) and its
-  [S3 profile](release-attribution/0.8.0-s3/README.md): the third-party notices
-  and inventories that packages embed, checked by
-  `scripts/release/check-attribution.cjs`
+- Third-party notices are generated during each release build, embedded in
+  every artifact and attached to the GitHub release; they are not kept in the
+  tree. [Releasing](../RELEASING.md#third-party-notices) describes the
+  generator, its profiles and the license gate.
 
 Vulnerability results are not kept in the tree: each CI run produces the
 `current-vulnerability-results` artifact (see [Security](SECURITY.md#dependency-scans)).

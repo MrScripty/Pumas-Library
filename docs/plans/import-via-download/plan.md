@@ -115,6 +115,19 @@ each now a regression test:
 
 ### Live evidence (2026-12-01, real huggingface.co)
 
+- **S7 diffusers.** The real library's `cc-nms/tiny-sd-turbo` package, read
+  only, with no claim. It was confirmed through the directory-name search at
+  `046d65c3`. All 3 fp16 weights (SHA-256) and all 9 configs, tokenizer
+  files and `model_index.json` (Git blob id) were reused from disk; only the
+  README was fetched. A fresh download of the same request in a second
+  scratch root produced an equal record in all 66 fields, timestamps excepted
+  (`bundle_format: diffusers_directory`, `size_bytes` 2 419 224 082 on
+  both).
+- **S7 partial match.** The library's May copy of
+  `ibm-granite/granite-speech-4.1-2b-plus` (claimed) was **not** confirmed:
+  the repository changed since (D4). It is reported as `needs_confirmation`
+  with per-shard reasons and nothing is applied.
+
 - **A1.** Source: the real library's
   `mradermacher/Qwen3-Reranker-0.6B-GGUF` file
   `Qwen3-Reranker-0.6B.Q8_0.gguf` (639 MB), read only. `plan_model_import`

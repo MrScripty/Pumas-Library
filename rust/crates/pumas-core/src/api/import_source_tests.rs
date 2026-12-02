@@ -1196,7 +1196,13 @@ async fn live_import_record_equals_download_record() {
     // search cannot find. It only nominates; the bytes still decide.
     let claim = std::env::var("PUMAS_LIVE_CLAIM").ok();
     std::fs::create_dir(&scratch).expect("PUMAS_LIVE_SCRATCH must be a new directory");
-    let limit = Duration::from_secs(3600);
+    // A large package on a slow link can take hours; the operator sets it.
+    let limit = Duration::from_secs(
+        std::env::var("PUMAS_LIVE_WAIT_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(3600),
+    );
 
     let importer = recovery_api_fixture(&scratch.join("import"), None).await;
     let plan = importer

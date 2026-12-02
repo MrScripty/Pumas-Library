@@ -84,12 +84,16 @@ describe('TryPanel', () => {
       descriptor('mesh_generation', { input_formats: ['png_base64'], output_formats: ['mesh_artifact'], input_modalities: ['image'],
         option_choices: [{ option: 'background_removal', values: ['auto', 'matting', 'threshold'], default: 'auto' }] }),
       descriptor('video_generation', { availability: { state: 'unavailable', reason: 'unsupported_adapter' } }),
+      descriptor('rerank', { availability: { state: 'unavailable', reason: 'model_task_mismatch',
+        detail: "the model's recorded task does not support this capability" } }),
     ));
     render(<TryPanel model="served" profile="p" />);
     const removal = await screen.findByLabelText(/Background removal/);
     expect(within(removal).getAllByRole('option').map((option) => option.textContent)).toEqual(['Default', 'auto', 'matting', 'threshold']);
     expect(screen.getByText('Not available for this model')).toBeInTheDocument();
+    // Without the backend's words, the code is shown; with them, the words lead.
     expect(screen.getByText('unsupported_adapter')).toBeInTheDocument();
+    expect(screen.getByText("The model's recorded task does not support this capability.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Image is needed.');
     expect(runOperation).not.toHaveBeenCalled();

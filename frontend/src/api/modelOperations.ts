@@ -17,7 +17,8 @@ export interface OperationFailure {
   message: string;
 }
 
-export type Availability = { state: 'available' } | { state: 'unavailable'; reason: string };
+/** `detail` is the reason in words (absent from backends before it was added). */
+export type Availability = { state: 'available' } | { state: 'unavailable'; reason: string; detail?: string };
 
 export interface OptionBound {
   option: string;
@@ -117,7 +118,7 @@ function fail(message: string): never {
 
 /** Fields these envelopes carry; any other field is ignored. */
 type Field =
-  | 'state' | 'reason' | 'option' | 'minimum' | 'maximum' | 'multiple_of' | 'offset' | 'default' | 'values'
+  | 'state' | 'reason' | 'detail' | 'option' | 'minimum' | 'maximum' | 'multiple_of' | 'offset' | 'default' | 'values'
   | 'capability' | 'semantic_task' | 'input_formats' | 'output_formats' | 'input_modalities' | 'output_modalities'
   | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'model' | 'profile' | 'max_request_bytes'
   | 'capabilities' | 'id' | 'media_type' | 'bytes' | 'sha256' | 'kind' | 'text' | 'finish_reason' | 'vectors'
@@ -180,7 +181,11 @@ export function operationFailure(value: unknown): OperationFailure | null {
 function availability(value: unknown, what: string): Availability {
   const raw = record(value, what);
   if (raw.state === 'available') return { state: 'available' };
-  if (raw.state === 'unavailable') return { state: 'unavailable', reason: str(raw.reason, `${what}.reason`) };
+  if (raw.state === 'unavailable') {
+    const unavailable: Availability = { state: 'unavailable', reason: str(raw.reason, `${what}.reason`) };
+    if (raw.detail !== undefined && raw.detail !== null) unavailable.detail = str(raw.detail, `${what}.detail`);
+    return unavailable;
+  }
   return fail(`${what}.state is not available or unavailable`);
 }
 

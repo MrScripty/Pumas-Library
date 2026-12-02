@@ -7,19 +7,22 @@ import { projectEngines } from './engines';
 const { getRunOptions, serveModel, profileState, actionState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
   serveModel: vi.fn(),
-  profileState: { profiles: [] as RuntimeProfileConfig[] },
-  actionState: { phase: 'idle' },
+  profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
+  actionState: { phase: 'idle', message: null as string | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
 vi.mock('../../api/adapter', () => ({
   getElectronAPI: () => ({ get_model_run_options: getRunOptions }),
   isAPIAvailable: () => true,
+  api: {
+    get_model_capabilities: () => Promise.resolve({ error: { code: 'model_not_found', message: 'not served in this test' } }),
+  },
 }));
 vi.mock('../../hooks/useRuntimeProfiles', () => ({
   useRuntimeProfiles: () => ({
     profiles: profileState.profiles,
     routes: [],
-    statuses: [],
+    statuses: profileState.statuses,
     defaultProfileId: null,
     isLoading: false,
     error: null,
@@ -40,9 +43,9 @@ vi.mock('../model-serve/useModelServingActions', () => ({
     isLoading: false,
     isUnavailable: false,
     isSubmitting: false,
-    message: null,
+    message: actionState.message,
     serveError: null,
-    servedStatus: null,
+    servedStatus: actionState.servedStatus,
     serveModel,
     unloadModel: vi.fn(),
   }),
@@ -123,6 +126,20 @@ describe('RunPanel', () => {
     getRunOptions.mockReset().mockResolvedValue({ success: true, options: options('fits') });
     serveModel.mockReset().mockResolvedValue(undefined);
     actionState.phase = 'idle';
+    actionState.message = null;
+    actionState.servedStatus = null;
+    profileState.statuses = [];
+  });
+
+  it('names the preset and runtime version of a running model instead of its instance id', async () => {
+    profileState.profiles = [{ ...preset('runtime-1796236216807', 'gpu'), name: 'Fast GPU' }];
+    profileState.statuses = [{ profile_id: 'runtime-1796236216807', state: 'running', runtime_version: 'b4120' }];
+    actionState.message = 'Loaded on runtime-1796236216807';
+    actionState.servedStatus = { model_id: 'llm/qwen', provider: 'llama_cpp', profile_id: 'runtime-1796236216807', load_state: 'loaded', device_mode: 'gpu', keep_loaded: true };
+    mount();
+    expect(await screen.findByText('Running on llama.cpp')).toBeInTheDocument();
+    expect(screen.getByText('Preset Fast GPU, llama.cpp b4120')).toBeInTheDocument();
+    expect(screen.queryByText(/Loaded on runtime-/)).not.toBeInTheDocument();
   });
 
   it('blocks another run while the last request is unconfirmed', async () => {

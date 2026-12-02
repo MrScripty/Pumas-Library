@@ -413,7 +413,8 @@ export function RunPanel({
           {errorText}
         </p>
       )}
-      {actions.message && !errorText && (
+      {/* While running, the card above already names the preset serving it. */}
+      {actions.message && !errorText && phase !== 'running' && (
         <p className="message" role="status">
           {actions.message}
         </p>
@@ -428,6 +429,13 @@ export function RunPanel({
 
   if (phase !== 'setup' && engine && selectedProfile) {
     const endpoint = servedRow?.endpoint_url ?? engine.endpointUrl;
+    // The preset serving this model, by its name, and the runtime version its
+    // running instance launched from (the profile status reports it).
+    const servingProfile =
+      runtimeProfiles.profiles.find((profile) => profile.profile_id === served?.profile_id) ?? selectedProfile;
+    const runtimeVersion = runtimeProfiles.statuses.find(
+      (status) => status.profile_id === servingProfile.profile_id
+    )?.runtime_version;
     return (
       <aside className={`drawer${variant === 'embedded' ? ' embedded' : ''}`} aria-labelledby={titleId}>
         {head}
@@ -448,6 +456,12 @@ export function RunPanel({
                   ? 'Reading weights into memory.'
                   : `Starting ${engine.name} first, then loading the model.`}
             </div>
+            {phase === 'running' && (
+              <p className="note" style={{ margin: '4px 0 0' }}>
+                Preset {servingProfile.name}
+                {runtimeVersion ? `, ${engine.name} ${runtimeVersion}` : ''}
+              </p>
+            )}
             {phase === 'loading' && (
               <div className="loadbar" style={{ marginTop: 14 }} aria-hidden="true">
                 <div />
@@ -470,10 +484,10 @@ export function RunPanel({
               </>
             )}
           </div>
+          {messages}
           {phase === 'running' && served && (
             <TryPanel model={served.model_alias ?? model.id} profile={served.profile_id} />
           )}
-          {messages}
         </div>
         <div className="dr-foot" style={hue}>
           {phase === 'running' ? (

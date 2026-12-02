@@ -195,7 +195,11 @@ fn mesh_generation_takes_an_image_and_defaults_its_options() {
     assert_eq!(operation.capability, Capability::MeshGeneration);
     assert!(matches!(
         operation.options,
-        OperationOptions::MeshGeneration { seed: None }
+        OperationOptions::MeshGeneration {
+            seed: None,
+            resolution: None,
+            ..
+        }
     ));
 }
 

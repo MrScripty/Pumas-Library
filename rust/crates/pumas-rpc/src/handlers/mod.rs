@@ -37,6 +37,8 @@ mod serving_ollama;
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
+#[cfg(feature = "inference-plugins")]
+mod serving_trellis;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -661,6 +663,22 @@ async fn dispatch_admitted_command(
                 let _ = operation_id;
                 Ok(RpcOutcome::S3Discovery(
                     crate::contract::S3DiscoveryOutcome::Unavailable,
+                ))
+            }
+        }
+        RpcCommand::StartS3PrefixImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                state
+                    .s3_imports
+                    .admit_prefix(*request)
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
                 ))
             }
         }
@@ -1399,6 +1417,7 @@ async fn source_commands_report_unavailable_without_s3_feature() {
         RpcCommand::StartAuthenticatedS3PrefixDiscovery { request: serde_json::from_value(serde_json::json!({"source":discovery,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret","session_token":null}})).unwrap() },
         RpcCommand::GetS3PrefixDiscovery { operation_id: Some(id.into()) },
         RpcCommand::CancelS3PrefixDiscovery { operation_id: id.into() },
+        RpcCommand::StartS3PrefixImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"uri":"s3://fixture-bucket/models/","family":"fixture","official_name":"Fixture"})).unwrap()) },
         RpcCommand::StartS3ModelBundleImport {request:serde_json::from_value(bundle.clone()).unwrap()},
         RpcCommand::StartAuthenticatedS3ModelBundleImport {request:serde_json::from_value(serde_json::json!({"source":bundle,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret"}})).unwrap()},
 
@@ -2742,7 +2761,7 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 4);
+            assert_eq!(providers.len(), 5);
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

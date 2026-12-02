@@ -113,6 +113,7 @@ pub use importer::{
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
+pub use library::license_status_unresolved;
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,

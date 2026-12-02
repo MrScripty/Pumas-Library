@@ -6,6 +6,8 @@ import type {
   RuntimeProfileUpdateFeed as DesktopRuntimeProfileUpdateFeed,
   RuntimeProviderDescriptor as DesktopRuntimeProviderDescriptor,
   RuntimeProvidersOutcome as DesktopRuntimeProvidersOutcome,
+  RuntimeProviderId as DesktopRuntimeProviderId,
+  RuntimeProviderMode as DesktopRuntimeProviderMode,
   ModelRunOptionsOutcome as DesktopModelRunOptionsOutcome,
   ModelRunOptions as DesktopModelRunOptions,
   ProviderRunOption as DesktopProviderRunOption,
@@ -15,14 +17,11 @@ import type {
 } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
-export type RuntimeProviderId = 'ollama' | 'llama_cpp' | 'onnx_runtime' | 'torch';
+// Declared once by the backend (`RuntimeProviderId`, `RuntimeProviderMode`) and
+// generated, so a provider the backend adds reaches every exhaustive table here.
+export type RuntimeProviderId = DesktopRuntimeProviderId;
 
-export type RuntimeProviderMode =
-  | 'ollama_serve'
-  | 'llama_cpp_router'
-  | 'llama_cpp_dedicated'
-  | 'onnx_serve'
-  | 'torch_serve';
+export type RuntimeProviderMode = DesktopRuntimeProviderMode;
 
 export type RuntimeManagementMode = 'managed' | 'external';
 

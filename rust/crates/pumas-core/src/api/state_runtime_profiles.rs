@@ -193,6 +193,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost) => {
             onnx_host_launch_config(tag, version_dir)?
         }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::TrellisServe,
+        ) => BinaryLaunchConfig::trellis_server(tag, version_dir),
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => {
             return Err(PumasError::InvalidParams {
                 message: "in-process runtime profiles are not launched as binary processes"
@@ -301,6 +304,52 @@ async fn prepare_runtime_profile_launch_spec(
                 crate::runtime_profiles::TORCH_OUTPUT_ROOT_ENV.to_string(),
                 staging.to_string_lossy().into_owned(),
             );
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::TrellisServe,
+        ) => {
+            let Some(model_id) = model_id else {
+                return Err(PumasError::InvalidParams {
+                    message: "model_id is required to launch a trellis.cpp profile".to_string(),
+                });
+            };
+            if primary.model_library.get_model(model_id).await?.is_none() {
+                return Err(PumasError::ModelNotFound {
+                    model_id: model_id.to_string(),
+                });
+            }
+            // Resolved from the model's id at every launch: the library may
+            // have moved the model since it was last served.
+            let model_dir = primary.model_library.library_root().join(model_id);
+            let models_dir = tokio::task::spawn_blocking(move || {
+                crate::trellis_cpp_distribution::find_models_dir(&model_dir)
+            })
+            .await
+            .map_err(|err| PumasError::Other(format!("model directory check failed: {err}")))?
+            .map_err(|message| PumasError::InvalidParams { message })?;
+            launch_spec.extra_args.extend([
+                "--models".to_string(),
+                models_dir.to_string_lossy().into_owned(),
+            ]);
+            // The server stages each request's image and output under the
+            // temporary directory. It is this profile's own scratch, emptied
+            // at every launch: no earlier process can still be writing it.
+            let scratch = launch_spec.runtime_dir.join("work");
+            if async_fs::try_exists(&scratch).await? {
+                async_fs::remove_dir_all(&scratch)
+                    .await
+                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            }
+            async_fs::create_dir_all(&scratch)
+                .await
+                .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            let scratch = scratch.to_string_lossy().into_owned();
+            for variable in ["TMPDIR", "TMP", "TEMP"] {
+                launch_spec
+                    .env_vars
+                    .insert(variable.to_string(), scratch.clone());
+            }
+            selected_model_path = Some(models_dir);
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::OllamaServe | RuntimeProfileBinaryLaunchKind::OnnxHost,

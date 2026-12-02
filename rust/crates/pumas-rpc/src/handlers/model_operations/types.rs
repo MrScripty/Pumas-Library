@@ -942,20 +942,32 @@ pub enum InputFormat {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Availability {
     Available,
-    Unavailable { reason: AvailabilityReason },
+    Unavailable {
+        reason: AvailabilityReason,
+        /// The reason in words, for people; callers branch on `reason`.
+        detail: &'static str,
+    },
 }
 impl Availability {
+    /// Unavailable for `reason`, with its explanation.
+    pub fn unavailable(reason: AvailabilityReason) -> Self {
+        Self::Unavailable {
+            reason,
+            detail: reason.explanation(),
+        }
+    }
     pub fn available(&self) -> bool {
         matches!(self, Self::Available)
     }
     pub fn reason_text(&self) -> &'static str {
         match self {
             Self::Available => "available",
-            Self::Unavailable { reason } => reason.description(),
+            Self::Unavailable { reason, .. } => reason.description(),
         }
     }
 }
 impl AvailabilityReason {
+    /// The code and its explanation, as logs and refusals report them.
     pub fn description(&self) -> &'static str {
         match self {
             Self::UnsupportedAdapter => {
@@ -971,6 +983,13 @@ impl AvailabilityReason {
                 "runtime_unavailable: the serving runtime is not ready for this model"
             }
         }
+    }
+    /// The explanation alone (the `detail` of an unavailable descriptor).
+    pub fn explanation(&self) -> &'static str {
+        let description = self.description();
+        description
+            .split_once(": ")
+            .map_or(description, |(_, explanation)| explanation)
     }
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -1047,6 +1066,36 @@ pub enum OptionName {
     Guidance,
     /// Geometry resolution of a generated mesh.
     Resolution,
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    #[test]
+    fn an_unavailable_descriptor_carries_its_reason_in_words() {
+        for reason in [
+            AvailabilityReason::UnsupportedAdapter,
+            AvailabilityReason::UnknownModelTask,
+            AvailabilityReason::ModelTaskMismatch,
+            AvailabilityReason::RuntimeUnavailable,
+        ] {
+            let value = serde_json::to_value(Availability::unavailable(reason)).unwrap();
+            let code = serde_json::to_value(reason).unwrap();
+            assert_eq!(value["state"], "unavailable");
+            assert_eq!(value["reason"], code);
+            let detail = value["detail"].as_str().unwrap();
+            assert!(!detail.is_empty() && !detail.contains(code.as_str().unwrap()));
+            assert_eq!(
+                reason.description(),
+                format!("{}: {detail}", code.as_str().unwrap())
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(Availability::Available).unwrap(),
+            serde_json::json!({"state": "available"})
+        );
+    }
 }
 
 #[cfg(test)]

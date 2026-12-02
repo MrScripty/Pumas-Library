@@ -100,7 +100,8 @@ async fn a_torch_speech_slot_speaks_and_does_not_transcribe() {
     let transcription = descriptor(&caps, "audio_transcription");
     assert_eq!(
         transcription["availability"],
-        json!({"state":"unavailable","reason":"model_task_mismatch"})
+        json!({"state":"unavailable","reason":"model_task_mismatch",
+            "detail":"the model's recorded task does not support this capability"})
     );
 
     // The text resolves to speech by the output it asks for; 16-bit output is

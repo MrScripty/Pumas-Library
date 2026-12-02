@@ -732,8 +732,10 @@ mod torch_tests {
 
         let roots = torch_model_roots(&library).await.unwrap();
         let listed = std::env::split_paths(&roots).collect::<Vec<_>>();
-        assert!(listed.contains(&library.library_root().to_path_buf()));
-        assert!(listed.contains(&external));
+        // Roots reach the sidecar in their ordinary form (no `\\?\` prefix on
+        // Windows; see join_model_roots), so compare in that form.
+        assert!(listed.contains(&crate::platform::child_process_path(library.library_root())));
+        assert!(listed.contains(&crate::platform::child_process_path(&external)));
 
         // The sidecar's own validator accepts the library and external model
         // and refuses a path outside both.

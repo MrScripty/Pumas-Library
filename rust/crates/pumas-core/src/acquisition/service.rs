@@ -2168,6 +2168,19 @@ impl AcquisitionConsumer {
         &self.owner
     }
 
+    /// Whether an unfinished transfer for `demand` is retained, so a retry of
+    /// the same operation can resume it in its workspace.
+    #[cfg(feature = "s3")]
+    pub(crate) fn retained_transfer(&self, demand: &AcquisitionDemand) -> Result<bool> {
+        Ok(self.service.store().acquisitions()?.values().any(|record| {
+            record.demand == *demand
+                && matches!(
+                    record.phase,
+                    AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady
+                )
+        }))
+    }
+
     /// Read and validate this consumer's completion receipt for an exact
     /// retained record. This grants no filesystem or settlement authority;
     /// adopted consumers use it to verify their own published output before

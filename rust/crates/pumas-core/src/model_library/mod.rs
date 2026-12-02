@@ -103,6 +103,8 @@ pub use hf::{
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
+#[cfg(feature = "s3")]
+pub(crate) use importer::StagedDownloadSpec;
 pub(crate) use importer::TEMP_IMPORT_PREFIX;
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,

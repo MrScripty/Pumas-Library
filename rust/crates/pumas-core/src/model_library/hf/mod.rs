@@ -35,6 +35,8 @@ pub(crate) use companion_backfill::{
 };
 pub(crate) use lifecycle::TaskContext as DownloadInvocationContext;
 pub(crate) use types::HF_HUB_BASE;
+#[cfg(feature = "s3")]
+pub(crate) use types::{infer_pipeline_tag_from_config, HfModelConfig};
 pub use types::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
     DownloadCompletionInfo,

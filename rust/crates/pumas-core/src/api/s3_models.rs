@@ -7,7 +7,7 @@ use crate::{
         S3Credentials, S3ManifestEntry, S3PrefixError, S3Reader, S3ReaderConfig, S3ReaderError,
         S3ReaderOptions, S3RefusalReason, Sha256Evidence,
     },
-    model_library::{ModelImportResult, ModelImportSpec, ModelImporter},
+    model_library::{ModelImportResult, ModelImportSpec, ModelImporter, StagedDownloadSpec},
     PumasApi, PumasError,
 };
 use serde::{Deserialize, Serialize};
@@ -585,6 +585,13 @@ impl PumasApi {
 /// Objects are pinned by strong ETag (and VersionId on versioned buckets) and
 /// read with If-Match; files without a stored SHA-256 checksum are verified by
 /// the SHA-256 computed at custody. Credentials are never persisted.
+///
+/// The files are acquired into a library-private stage named for
+/// `operation_id` (a retry of the same operation resumes in it), published as
+/// the model directory and finalized by the same in-place download
+/// finalization a Hugging Face download uses. Classification and metadata
+/// come from the files and the package's own declarations; there is no remote
+/// model card, so none is recorded.
 pub struct S3PrefixModelImportRequest {
     pub operation_id: uuid::Uuid,
     pub source: S3ReaderConfig,
@@ -597,7 +604,6 @@ pub struct S3PrefixModelImportRequest {
     pub family: String,
     pub official_name: String,
     pub tags: Option<Vec<String>>,
-    pub workspace: AcquisitionWorkspace,
     /// `None` derives the budget from the largest selected object: ten minutes
     /// plus one second per 256 KiB, and five attempts plus one per GiB. Each
     /// attempt resumes from the bytes already written.
@@ -807,15 +813,14 @@ impl PumasApi {
         let retry = request
             .retry
             .unwrap_or_else(|| derived_s3_retry_policy(largest));
-        let spec = ModelImportSpec {
-            path: selected.primary().to_owned(),
-            family: request.family,
-            official_name: request.official_name,
-            repo_id: None,
-            model_type: None,
-            subtype: None,
-            tags: request.tags,
-            security_acknowledged: None,
+        let source_uri = if request.follow_aws_region {
+            format!("s3://{bucket}/{}", request.prefix)
+        } else {
+            format!(
+                "{}/{bucket}/{}",
+                endpoint.trim_end_matches('/'),
+                request.prefix
+            )
         };
         let selection = selected.into_selection();
         control.0.bundle_progress.send_modify(|progress| {
@@ -826,31 +831,87 @@ impl PumasApi {
                 .iter()
                 .try_fold(0_u64, |sum, file| sum.checked_add(file.expected_size()?));
         });
-        control.phase(S3ModelImportPhase::Acquiring);
-        let prepared_spec = spec.clone();
         let importer = self.primary().model_importer.clone();
-        consumer
+        let stage = importer
+            .open_acquisition_stage(prefix_stage_name(&demand.operation), true)
+            .await?
+            .ok_or_else(|| PumasError::Other("S3 acquisition stage was not created".into()))?;
+        let workspace = stage.acquisition_workspace(Arc::new(()))?;
+        control.phase(S3ModelImportPhase::Acquiring);
+        let payload = serde_json::json!({ "source": source_uri, "files": paths_owned(&selection) });
+        let finalizing = control.clone();
+        let acquired = consumer
             .acquire_s3_manifest(
                 AcquisitionS3ManifestRequest {
-                    demand,
+                    demand: demand.clone(),
                     selection,
-                    workspace: request.workspace,
+                    workspace,
                     retry,
                 },
                 Box::new(Host(control.clone())),
                 move |acquired| async move {
-                    control.begin_finalization()?;
-                    Ok((acquired, serde_json::to_value(prepared_spec)?))
+                    finalizing.begin_finalization()?;
+                    let digests: std::collections::BTreeMap<String, String> = acquired
+                        .record()
+                        .files
+                        .iter()
+                        .map(|file| (file.path.clone(), file.sha256.clone()))
+                        .collect();
+                    Ok((digests, payload))
                 },
-                move |acquired, receipt| async move {
-                    importer
-                        .import_acquired_model_custody_verified(&acquired, &receipt, &spec)
-                        .await
+                // Verified files stay in the stage; publication follows under
+                // the model library's own guard, like any finished download.
+                |digests, _receipt| async move { Ok(digests) },
+            )
+            .await;
+        let file_sha256 = match acquired {
+            Ok(digests) => digests,
+            Err(error) => {
+                if !retained_transfer(consumer, &demand) {
+                    let _ = importer.remove_acquisition_stage(stage).await;
+                }
+                return Err(S3ModelImportError::Operation(error));
+            }
+        };
+        importer
+            .finalize_staged_download(
+                stage,
+                StagedDownloadSpec {
+                    official_name: request.official_name,
+                    family: request.family,
+                    source_uri,
+                    file_sha256,
                 },
             )
             .await
             .map_err(S3ModelImportError::Operation)
     }
+}
+
+/// Library stage for one prefix-import operation; stable across retries.
+fn prefix_stage_name(operation: &str) -> String {
+    use sha2::Digest;
+    format!(
+        "s3-{}",
+        &hex::encode(sha2::Sha256::digest(operation.as_bytes()))[..16]
+    )
+}
+
+fn paths_owned(selection: &crate::acquisition::S3ManifestSelection) -> Vec<String> {
+    selection
+        .manifest()
+        .files()
+        .iter()
+        .map(|file| file.logical_path().to_owned())
+        .collect()
+}
+
+/// Whether an unfinished transfer for this demand is retained for a retry.
+fn retained_transfer(
+    consumer: &crate::acquisition::AcquisitionConsumer,
+    demand: &AcquisitionDemand,
+) -> bool {
+    consumer.retained_transfer(demand).unwrap_or(true)
 }
 
 #[cfg(test)]

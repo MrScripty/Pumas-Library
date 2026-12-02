@@ -216,13 +216,14 @@ pub(super) fn plan_layout(
                         .ok_or_else(ambiguous)?
                 }
             };
-            // A Transformers package lives in the primary's directory; nested
-            // directories (sentence-transformers modules, serving code) are not
-            // part of it. Diffusers components are nested by declaration.
-            let directory = primary.rsplit_once('/').map(|(dir, _)| dir);
+            // The package is the primary's directory tree (its nested modules,
+            // such as sentence-transformers `1_Pooling/`, included); sibling
+            // directories hold other models. Diffusers components are nested
+            // by declaration from the package root.
+            let directory = primary.rsplit_once('/').map(|(dir, _)| format!("{dir}/"));
             let in_package = |path: &str| {
                 layout == S3ModelLayout::Diffusers
-                    || path.rsplit_once('/').map(|(dir, _)| dir) == directory
+                    || directory.as_deref().is_none_or(|dir| path.starts_with(dir))
             };
             let mut selected: Vec<String> = auxiliaries().filter(|p| in_package(p)).collect();
             selected.extend(
@@ -518,11 +519,10 @@ mod tests {
     }
 
     #[test]
-    fn transformers_package_excludes_nested_modules_and_code() {
+    fn transformers_package_keeps_nested_modules_but_not_sibling_models() {
         let (layout, primary, selected) = plan(
             &[
                 "1_Pooling/config.json",
-                "code/requirements.txt",
                 "config.json",
                 "model.safetensors",
                 "modules.json",
@@ -537,12 +537,23 @@ mod tests {
         assert_eq!(
             selected,
             [
+                "1_Pooling/config.json",
                 "config.json",
                 "model.safetensors",
                 "modules.json",
                 "tokenizer.json"
             ]
         );
+        let (_, _, selected) = plan(
+            &[
+                "a/config.json",
+                "a/model.safetensors",
+                "b/config.json",
+                "b/model.safetensors",
+            ],
+            Some("a/model.safetensors"),
+        );
+        assert_eq!(selected, ["a/config.json", "a/model.safetensors"]);
     }
 
     #[test]

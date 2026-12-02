@@ -302,11 +302,12 @@ pub async fn handle_model_operations(
         Ok(model) => model,
         Err(rejection) => return reject(id, rejection),
     };
-    let declarations = match operation_descriptors(&state, &served, disconnect.as_ref()).await {
-        Ok(declarations) => declarations,
-        Err(code) => return reject(id, code),
-    };
-    let request = match request.resolve(&declarations) {
+    let (modalities, declarations) =
+        match operation_descriptors(&state, &served, disconnect.as_ref()).await {
+            Ok(described) => described,
+            Err(code) => return reject(id, code),
+        };
+    let request = match request.resolve_with(&declarations, &modalities.unavailable) {
         Ok(request) => request,
         Err(rejection) => return reject(id, rejection),
     };
@@ -509,12 +510,12 @@ async fn operation_descriptors(
     state: &AppState,
     served: &ServedModelStatus,
     disconnect: Option<&Extension<RequestDisconnect>>,
-) -> Result<Vec<CapabilityDescriptor>, ErrorCode> {
+) -> Result<(ModalitySet, Vec<CapabilityDescriptor>), ErrorCode> {
     tokio::select! {
         biased;
         () = state.shutdown_request.clone().requested() => Err(ErrorCode::TransportLost),
         () = async { match disconnect { Some(Extension(signal)) => signal.clone().disconnected().await, None => std::future::pending().await } } => Err(ErrorCode::TransportLost),
-        declarations = descriptors(state, served) => Ok(declarations),
+        described = describe(state, served) => Ok(described),
     }
 }
 
@@ -641,6 +642,7 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
     }
 }
 
+#[cfg(test)]
 async fn descriptors(state: &AppState, served: &ServedModelStatus) -> Vec<CapabilityDescriptor> {
     describe(state, served).await.1
 }
@@ -799,7 +801,7 @@ async fn describe(
                         served.context_size,
                         declared_image,
                         declared_audio,
-                        observation.declares_input(Modality::Video),
+                        observation.usable_input(Modality::Video),
                     ),
                 ),
                 Capability::TextGeneration => (
@@ -986,7 +988,7 @@ async fn describe(
             accepts
                 .iter()
                 .copied()
-                .filter(|modality| observation.declares_input(*modality))
+                .filter(|modality| observation.usable_input(*modality))
                 .collect()
         } else {
             // Undeclared runtime: the capability is unavailable for that

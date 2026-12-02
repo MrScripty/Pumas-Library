@@ -337,7 +337,13 @@ advertise `total_video_bytes`, the decoded video a request can carry within the
 request bound. Clip length is bounded by the model's context, which the
 runtime enforces with its reason. A served model's `modalities` may add
 `unavailable`: a list of declared modalities that cannot be used now, each
-with a `reason` (for example, a host tool the runtime needs is missing).
+with a `reason`. llama.cpp (b9562 and later) serves video for GGUF vision
+models whose projector declares it, as its `input_video` part; it decodes clips
+by running the host's `ffmpeg` and `ffprobe`. When either is missing from the
+`PATH` Pumas gives its runtimes, `video` is listed unavailable with that reason,
+chat does not advertise it, and a video part is refused with
+`capability_unavailable` naming the missing tool. FFmpeg is a host tool; Pumas
+does not install it.
 
 `prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
 text and media parts, for example text and a conditioning image.

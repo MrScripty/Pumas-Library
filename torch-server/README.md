@@ -21,6 +21,11 @@ generation, device, responsiveness, and shutdown evidence.
   ([provider protocol](../docs/contracts/torch-provider-protocol.md));
   Nunchaku and Klein with an FP8 text encoder
   passed real Tuldok generation, display and save
+- `POST /api/videos/generate`: private video generation through the generic
+  Diffusers video adapter (`model_type` `diffusers-video`), streamed as NDJSON
+  progress plus one terminal line; the host `ffmpeg` encodes the clip into a
+  staging directory under `PUMAS_TORCH_OUTPUT_ROOT`
+  ([provider protocol](../docs/contracts/torch-provider-protocol.md))
 - `/api/*`: Pumas load, unload, status, and device controls
 - `/health`: process health with the provider protocol version and capabilities
 
@@ -80,7 +85,7 @@ library refusal), `out_of_memory`, `cancelled` and `internal_error`.
 
 `/api/load` accepts `model_type` only from the implemented set
 (`text-generation`, `dllm`, `sherry`, `cohere-asr`, `nunchaku-z-image-turbo`,
-`flux2-klein-9b-kv-fp8`); omitting it detects a text type from `config.json`.
+`flux2-klein-9b-kv-fp8`, `diffusers-video`, `text-embedding`, `text-rerank`); omitting it detects a text type from `config.json`.
 `pipeline_path` is required by, and only accepted with, an image adapter, and
 `vae_path` only with Klein. `model_path`, `pipeline_path` and `vae_path` are
 resolved (symlinks followed) and must sit inside a root listed in

@@ -29,6 +29,24 @@ pub const TORCH_API_TOKEN_HEADER: &str = "x-pumas-torch-token";
 /// Environment variable listing the roots Torch may load model files from.
 /// Set at launch from the model library (see [`torch_model_roots`]).
 pub const TORCH_MODEL_ROOTS_ENV: &str = "PUMAS_TORCH_MODEL_ROOTS";
+/// Environment variable naming the directory Torch may write generation
+/// outputs into: the generated-artifact store's staging root (ADR 0010).
+pub const TORCH_OUTPUT_ROOT_ENV: &str = "PUMAS_TORCH_OUTPUT_ROOT";
+/// Directory under `launcher-data` holding generated artifacts.
+pub const GENERATED_ARTIFACTS_DIR_NAME: &str = "generated-artifacts";
+/// Directory under the artifact store where runtimes write unpublished output.
+pub const GENERATED_ARTIFACTS_STAGING_DIR_NAME: &str = ".staging";
+
+/// A new generated-artifact identity: 32 lowercase hexadecimal characters.
+pub fn new_generated_artifact_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// The generated-artifact store of a launcher data directory.
+pub fn generated_artifacts_dir(launcher_data: &Path) -> PathBuf {
+    launcher_data.join(GENERATED_ARTIFACTS_DIR_NAME)
+}
+
 /// Environment variable naming the launcher process the sidecar watches.
 pub const TORCH_PARENT_PID_ENV: &str = "PUMAS_TORCH_PARENT_PID";
 

@@ -79,7 +79,9 @@ def _install_optional_dependency_stubs() -> None:
                 self.content = content
 
         class StreamingResponse:
-            pass
+            def __init__(self, content, media_type=None, **_kwargs):
+                self.body_iterator = content
+                self.media_type = media_type
 
         fastapi_module.APIRouter = APIRouter
         fastapi_module.FastAPI = FastAPI

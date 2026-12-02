@@ -238,12 +238,12 @@ impl ModalityRequest {
             projection::valid_profile(profile)?;
         }
         if self.stream
-            && self
-                .capability
-                .is_some_and(|capability| !capability.text_generation())
+            && self.capability.is_some_and(|capability| {
+                !capability.text_generation() && !capability.artifact_generation()
+            })
         {
             return Err(Rejection::invalid(
-                "stream is only supported for chat_generation and text_generation",
+                "stream is only supported for chat_generation, text_generation, video_generation and mesh_generation",
             ));
         }
         match &self.input {

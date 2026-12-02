@@ -154,7 +154,7 @@ platform and desktop owners.
 | --- | --- | --- |
 | M0 | Contract and bounded design | Accepted (2026-09-24) |
 | M1 | Native resolver, manager and process lifecycle | Accepted: implementation on main; three-OS native acceptance in run 43533436826 |
-| M1b | Managed stable CPython | Accepted: provisioning, identity, license supersets (the missing declared CPython license texts are supplied from pinned sources; [report](reports/managed-python-license-collection/missing-declared-license-references.md)) |
+| M1b | Managed stable CPython | Accepted: provisioning and identity. CPython license supersets are no longer collected: Pumas downloads CPython from upstream and does not redistribute it, so release notices omit it (owner decision 2026-12-01; the former evidence is in Git history at `fcda237e`) |
 | M2 | Native acceptance and inventory | Accepted: hosted runs 46616859434 (Linux, macOS) and 46625802551 (Windows); local CUDA report |
 | M3 | Host driver refusal; serving, restart and repair acceptance (2026-12-01) | Accepted with PR #189 |
 
@@ -257,7 +257,6 @@ The plan-hygiene review (PR #179) moved these into this plan:
 - [Automatic builds, compressed-tensors and image components (PR #201)](reports/v2.14.0-auto-build-and-components-acceptance/README.md)
 - [Official target and wheel research](reports/target-wheel-research.md)
 - [Managed Python provider admission](reports/managed-python-provider.md)
-- [Managed Python license collection](reports/managed-python-license-collection/README.md)
 - Historical acceptance reports under [reports/](reports/) (v2.14.0 CPU RPC,
   packaged Linux backend, Linux AppImage UI)
 - Standards applied (snapshot `snapshot:v1:bf03df32-b383-4505-bd9e-f2228d6d674f`):

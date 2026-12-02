@@ -64,6 +64,11 @@ bucket that only a fallback supports (moving out of `unknown/` is allowed);
 the reason says so, and a person settles the category with
 `set_model_category`.
 
+A model is not relocated while application links (`ModelMapper`) point
+into its directory, nor when an index row already holds its target ID, nor
+when its finding changed between the check and the repair; each refusal says
+which.
+
 Then empty directories are removed (an `rmdir` that refuses any directory
 holding a file), while no download holds the library root.
 

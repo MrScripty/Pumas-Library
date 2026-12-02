@@ -2301,6 +2301,29 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(resolution["modalities"], ["text", "audio"])
         self.assertIn("official torchvision", resolution["omitted_modalities"]["image"])
 
+    def test_a_network_failure_while_passing_over_torchvision_keeps_image_support(self):
+        def fake_run(command, **_kwargs):
+            constraints = [
+                pathlib.Path(command[index + 1])
+                for index, part in enumerate(command)
+                if part == "--constraint"
+            ]
+            if "torchvision!=0.26.0" in "".join(path.read_text() for path in constraints):
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: Could not install packages due to a connection error: "
+                    "HTTPSConnectionPool(host='download.pytorch.org', port=443): Read timed out.",
+                )
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(self.unofficial_vision_report()), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertNotEqual(code, 0)
+        self.assertIsNone(resolution)
+
     def test_a_torchvision_that_never_settles_on_the_official_index_fails(self):
         versions = iter(f"0.{26 + step}.0" for step in range(20))
 

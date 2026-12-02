@@ -1931,6 +1931,17 @@ def resolve_lock(
         )
         completed = resolve(modalities)
         if completed.returncode:
+            # Only a conclusive missing torchvision leaves image support out;
+            # a network or other inconclusive failure stops the install.
+            code, message = resolution_failure(
+                completed.stderr,
+                args.version,
+                args.build,
+                requested_packages(tuple(modalities), args.extras),
+                torch_requirement,
+            )
+            if code != 2 or "torchvision" not in missing_requirement_names(completed.stderr):
+                parser.exit(code, f"{message}\n")
             reason = (
                 f"No official torchvision wheel for Torch {args.version}+{args.build} "
                 "matches this Python"

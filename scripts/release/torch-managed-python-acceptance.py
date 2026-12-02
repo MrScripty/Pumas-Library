@@ -3016,6 +3016,13 @@ def run_backend_session(binary: Path, root: Path, log_path: Path, action):
 
 
 def main() -> None:
+    # The POSIX bounded runner waits with os.waitid, which CPython provides on
+    # macOS only from 3.13 (scripts/release/acceptance.python-version pins it).
+    require(
+        hasattr(os, "waitid") or os.name == "nt",
+        "acceptance-tool CPython with os.waitid (3.13+ on macOS)",
+        sys.version,
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path)
     parser.add_argument("--evidence-dir", type=Path, help="retain concise acceptance reports")

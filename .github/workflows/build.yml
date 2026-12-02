@@ -543,6 +543,12 @@ jobs:
       - name: Test ranking-head derivation script
         if: matrix.shard == 'torch'
         run: python -m unittest discover -s rust/crates/pumas-core/src/conversion/script_tests
+      # The acceptance tooling waits on process groups with os.waitid, which
+      # CPython provides on macOS only from 3.13; the repository runtime stays
+      # on .python-version. One exact pin serves both acceptance jobs.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: scripts/release/acceptance.python-version
       - name: Self-test native Torch acceptance script
         if: matrix.shard == 'torch'
         run: python scripts/release/torch-managed-python-acceptance.py --self-test
@@ -585,9 +591,10 @@ jobs:
         with:
           workspaces: rust -> target
           key: torch-native-e2e-${{ runner.os }}
+      # CPython 3.13+ for os.waitid on macOS; see the torch-quality pin.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version-file: .python-version
+          python-version-file: scripts/release/acceptance.python-version
       - name: Build native RPC for Torch acceptance
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
       - name: Accept v2.14 CPU/Core via native RPC (${{ runner.os }})

@@ -189,6 +189,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Windows the Torch sidecar could refuse a library model with "model_path
+  must be inside an approved model root" when it received the model's path in
+  Windows' canonical `\\?\C:\…` form. It now compares model paths and roots
+  in their ordinary form, so the drive-letter prefix no longer matters.
 - On Windows, importing a model folder with subfolders (a Diffusers package,
   for example) as a download of its source failed with "Access is denied".
   The staged copy still held its subfolders open when it was moved into the

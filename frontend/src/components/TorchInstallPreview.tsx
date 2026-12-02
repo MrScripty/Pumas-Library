@@ -1,7 +1,62 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Loader2 } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Loader2 } from 'lucide-react';
+import type { TorchRuntimeAutomaticBuilds, TorchRuntimeHostDriverState } from '@pumas/desktop-contract';
 import { api } from '../api/adapter';
 import type { TorchRuntimeOptions, TorchRuntimePreviewOutcome, TorchRuntimePreviewRejectReason, TorchVerifiedRuntime } from '../types/torch-install';
+
+/** A ready automatic selection, held until the user confirms the plan. */
+interface AutomaticPlan {
+  previewId: string;
+  automatic: TorchRuntimeAutomaticBuilds;
+  /** When the backend's selection token stops being accepted (ms since epoch). */
+  expiresAt: number;
+}
+
+function driverStateLabel(state: TorchRuntimeHostDriverState): string {
+  switch (state) {
+    case 'missing': return 'No NVIDIA driver is installed';
+    case 'too_old': return 'The NVIDIA driver is too old';
+    case 'unreported': return 'The NVIDIA driver did not report its CUDA version';
+  }
+}
+
+function DriverDownload({ url }: { url: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => void api.open_url(url)}
+      className="mt-2 inline-flex items-center gap-1 rounded border px-3 py-1.5 text-sm"
+    >
+      <ExternalLink aria-hidden="true" size={14} />
+      NVIDIA driver download
+    </button>
+  );
+}
+
+/**
+ * The builds an automatic install will try, newest first, as the backend
+ * planned them for this computer, and why it is CPU-only when it is.
+ */
+function AutomaticPlanView({ automatic }: { automatic: TorchRuntimeAutomaticBuilds }) {
+  return (
+    <div role="group" aria-label="Automatic build plan" className="space-y-2 rounded border p-3 text-sm">
+      <p className="font-medium">Automatic build plan</p>
+      <p className="text-xs text-[hsl(var(--text-secondary))]">The install tries these builds in order and keeps the first that installs:</p>
+      <ol className="list-decimal space-y-1 pl-5" aria-label="Builds to try">
+        {automatic.candidates.map((candidate) => <li key={candidate} className="font-mono">{candidate}</li>)}
+      </ol>
+      {automatic.cpuOnlyReason ? (
+        <div role="note" className="rounded border border-[hsl(var(--accent-warning))] p-2">
+          {automatic.driverState && <p className="font-medium">{driverStateLabel(automatic.driverState)}</p>}
+          <p>{automatic.cpuOnlyReason}</p>
+          {automatic.downloadUrl && <DriverDownload url={automatic.downloadUrl} />}
+        </div>
+      ) : automatic.driverCuda ? (
+        <p className="text-xs text-[hsl(var(--text-secondary))]">The installed NVIDIA driver supports CUDA {automatic.driverCuda}.</p>
+      ) : null}
+    </div>
+  );
+}
 
 interface TorchInstallPreviewProps {
   tag: string;
@@ -45,6 +100,8 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
   const [useVerifiedVersions, setUseVerifiedVersions] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [driverDownloadUrl, setDriverDownloadUrl] = useState<string | null>(null);
+  const [plan, setPlan] = useState<AutomaticPlan | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requestNumber = useRef(0);
 
@@ -59,6 +116,8 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
     setExtraChoices([]);
     setUseVerifiedVersions(false);
     setError(null);
+    setDriverDownloadUrl(null);
+    setPlan(null);
 
     void api.get_torch_runtime_options().then((options) => {
       if (active) {
@@ -107,6 +166,8 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
     const pinVerified = useVerifiedVersions && selectedVerified !== undefined;
     setStarting(true);
     setError(null);
+    setDriverDownloadUrl(null);
+    setPlan(null);
 
     try {
       const outcome: TorchRuntimePreviewOutcome = await api.preview_torch_runtime({
@@ -119,6 +180,7 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
       if (requestNumber.current !== currentRequest) return;
       if (outcome.status === 'rejected') {
         setError(`${reasonLabel(outcome.reason)}: ${outcome.message}`);
+        setDriverDownloadUrl(outcome.hostDriver?.downloadUrl ?? null);
         setStarting(false);
         return;
       }
@@ -129,6 +191,16 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
         setStarting(false);
         return;
       }
+      // An automatic selection shows its plan first; the user confirms it.
+      if (selection.automatic) {
+        setPlan({
+          previewId: selection.previewId,
+          automatic: selection.automatic,
+          expiresAt: Date.now() + selection.expiresInSeconds * 1000,
+        });
+        setStarting(false);
+        return;
+      }
       onInstall(selection.previewId);
     } catch (cause) {
       if (requestNumber.current === currentRequest) {
@@ -136,6 +208,21 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
         setStarting(false);
       }
     }
+  };
+
+  // A plan answers one selection; any change of choice asks again.
+  useEffect(() => {
+    setPlan(null);
+  }, [buildChoice, pythonChoice, extraChoices, useVerifiedVersions]);
+
+  const confirmPlan = () => {
+    if (!plan) return;
+    if (Date.now() >= plan.expiresAt) {
+      // The selection token expired; plan again instead of sending a stale one.
+      void startInstallation();
+      return;
+    }
+    onInstall(plan.previewId);
   };
 
   return (
@@ -207,15 +294,19 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
           </details>
         </>}
         {starting && <p role="status" className="flex items-center gap-2 text-sm text-[hsl(var(--text-primary))]"><Loader2 aria-hidden="true" size={16} className="animate-spin" />Starting installation…</p>}
-        {error && <p role="alert" className="text-sm text-[hsl(var(--accent-error))]">{error}</p>}
+        {plan && <AutomaticPlanView automatic={plan.automatic} />}
+        {error && <div role="alert" className="text-sm text-[hsl(var(--accent-error))]">
+          <p>{error}</p>
+          {driverDownloadUrl && <DriverDownload url={driverDownloadUrl} />}
+        </div>}
         {error && !runtimeOptions && !loadingOptions && <button type="button" onClick={() => setAttempt((value) => value + 1)} className="rounded border px-3 py-2 text-sm">Retry Torch choices</button>}
       </div>
       <div className="shrink-0 border-t border-[hsl(var(--border-default))] bg-[hsl(var(--surface-low))] px-4 py-3">
-        <button type="button" aria-describedby="torch-install-hint" disabled={!runtimeOptions || starting} onClick={() => void startInstallation()} className="rounded border border-[hsl(var(--accent-success))] bg-[hsl(var(--accent-success))] px-4 py-2 text-sm font-semibold text-[hsl(var(--surface-lowest))] transition-colors hover:bg-[hsl(var(--accent-success)/0.85)] active:bg-[hsl(var(--accent-success)/0.7)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))] disabled:cursor-not-allowed disabled:opacity-50">
-          {starting ? 'Starting installation…' : 'Install Torch'}
+        <button type="button" aria-describedby="torch-install-hint" disabled={!runtimeOptions || starting} onClick={() => (plan ? confirmPlan() : void startInstallation())} className="rounded border border-[hsl(var(--accent-success))] bg-[hsl(var(--accent-success))] px-4 py-2 text-sm font-semibold text-[hsl(var(--surface-lowest))] transition-colors hover:bg-[hsl(var(--accent-success)/0.85)] active:bg-[hsl(var(--accent-success)/0.7)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))] disabled:cursor-not-allowed disabled:opacity-50">
+          {starting ? 'Starting installation…' : plan ? 'Install with this plan' : 'Install Torch'}
         </button>
         <p id="torch-install-hint" className="mt-2 text-xs text-[hsl(var(--text-secondary))]">
-          {loadingOptions ? 'Loading local Torch choices.' : starting ? 'Starting the install task.' : 'Confirm to start package resolution and installation.'}
+          {loadingOptions ? 'Loading local Torch choices.' : starting ? 'Starting the install task.' : plan ? 'Review the builds above, then confirm to start installation.' : 'Confirm to start package resolution and installation.'}
         </p>
       </div>
     </section>

@@ -20,6 +20,11 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
   const ipcMain = new EventEmitter();
   const handlers = new Map();
   ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); };
+  const schemes = { privileged: [], handlers: new Map() };
+  const protocol = {
+    registerSchemesAsPrivileged(entries) { schemes.privileged.push(...entries); },
+    handle(scheme, handler) { schemes.handlers.set(scheme, handler); },
+  };
   const timers = new Set();
   const windows = [];
   const exits = [];
@@ -114,7 +119,7 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
     clearTimeout(callback) { timers.delete(callback); },
     require(specifier) {
       if (specifier === 'electron') return {
-        app, BrowserWindow, ipcMain, shell, Menu,
+        app, BrowserWindow, ipcMain, shell, Menu, protocol,
       };
       if (specifier === 'electron-log') return logger;
       if (specifier === './python-bridge' && bridgeRuntime) return bridgeRuntime.module;
@@ -135,7 +140,7 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
   };
   return {
     app, ipcMain, handlers, timers, windows, ready, exits, errors,
-    appEntryUrl, createContents, externalOpens, appSender, menus,
+    appEntryUrl, createContents, externalOpens, appSender, menus, schemes,
   };
 }
 

@@ -130,6 +130,14 @@ has `capability`, `semantic_task`, `input_formats`, `output_formats`,
 `input_modalities`, `output_modalities`, `streaming`, `availability`, and
 `option_bounds`. Availability is tagged as
 `{"state":"available"}` or `{"state":"unavailable","reason":"..."}`.
+An option bound may add `default`, the value the runtime uses when the
+option is omitted, when the adapter declares one (a loaded video pipeline's
+own width, height, frames and frame rate). A descriptor may add
+`option_choices`: options that take one of a set of named values, each
+`{"option", "values", "default"?}` with the values the serving adapter
+accepts (trellis.cpp's `background_removal`, `uv_unwrap` and
+`texture_format`). Both are additive: consumers that do not read them see the
+same contract.
 Explicit source-task evidence takes precedence over broad modality signatures.
 Availability requires both compatible semantics and the selected runtime's
 actual adapter/readiness checks. It is a current observation; admission checks
@@ -639,6 +647,14 @@ The desktop reaches the same operations over JSON-RPC: `run_model_operation`
 route's JSON body as its result, including the typed error envelope. A JSON-RPC
 reply is one value, so `stream: true` is refused there (`invalid_request`,
 `not_admitted`); stream through `POST /v1/model-operations`.
+
+Generated artifacts are listed with `list_generated_artifacts` (no params; the
+`GET /v1/artifacts` body) and deleted with `delete_generated_artifact`
+(`{"id"}`; `{"deleted": true}`). Either answers `{"error": {code, message}}`
+with the reason when it cannot (`invalid_request`, `artifact_not_found`,
+`artifact_store_unavailable`). The desktop reads an artifact's bytes through
+its main process, which streams `GET /v1/artifacts/{id}` to the renderer as
+`pumas-artifact://<id>` and saves one where the user chooses.
 
 ## Basalt generation defaults
 

@@ -312,6 +312,14 @@ pub struct SourceLookupRecord {
     pub automatic: bool,
 }
 
+/// The lookup answer a library record holds (`ModelMetadata::source_lookup`),
+/// with the record it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedSourceLookup {
+    pub model_id: String,
+    pub lookup: SourceLookupRecord,
+}
+
 /// One existing record considered for re-identification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationItem {

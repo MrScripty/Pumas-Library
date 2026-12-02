@@ -122,6 +122,15 @@ export interface DesktopBridgeRuntimeAPI {
   // Local Runtime Profiles
   get_runtime_providers(): Promise<RuntimeProvidersResponse>;
   get_model_run_options(modelId: string): Promise<ModelRunOptionsResponse>;
+
+  // Typed model operations and generated artifacts. Replies are the
+  // backend's model-operation envelopes and stay unknown until decoded
+  // (`frontend/src/api/modelOperations.ts`).
+  run_model_operation(request: Record<string, unknown>): Promise<unknown>;
+  get_model_capabilities(model: string, profile?: string | null): Promise<unknown>;
+  list_generated_artifacts(): Promise<unknown>;
+  delete_generated_artifact(id: string): Promise<unknown>;
+  save_generated_artifact(id: string, name?: string | null): Promise<unknown>;
   get_runtime_profiles_snapshot(): Promise<RuntimeProfilesSnapshotResponse>;
   list_runtime_profile_updates_since(
     cursor?: string | null,

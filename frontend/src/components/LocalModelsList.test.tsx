@@ -118,6 +118,24 @@ describe('LocalModelsList', () => {
     }
   });
 
+  it('offers a running model to try beside its stop control', () => {
+    const onServeModel = vi.fn();
+    render(<LocalModelsList
+      modelGroups={modelGroups}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onServeModel={onServeModel}
+      servedModels={[{ model_id: 'llm/llama/test-model', provider: 'llama_cpp', profile_id: 'llama',
+        load_state: 'loaded', device_mode: 'gpu', keep_loaded: true }]}
+      engineInfo={() => ({ name: 'llama.cpp', iconSrc: '' })}
+      renderStopControl={() => <button type="button">Stop Test Model</button>}
+    />);
+    expect(screen.getByRole('button', { name: 'Stop Test Model' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try Test Model' }));
+    expect(onServeModel).toHaveBeenCalledWith(expect.objectContaining({ id: 'llm/llama/test-model' }));
+  });
+
   it('renders cached models as display-only without model action controls', () => {
     const callback = vi.fn();
     render(<LocalModelsList

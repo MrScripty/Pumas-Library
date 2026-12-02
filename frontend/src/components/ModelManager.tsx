@@ -31,6 +31,9 @@ import { ModelConversionDialog, formatConversionDirection } from './ModelConvers
 import { LinkHealthStatus } from './LinkHealthStatus';
 import { MigrationReportsPanel } from './MigrationReportsPanel';
 import { LibraryCompanionBackfillPanel } from './LibraryCompanionBackfillPanel';
+import { SourceLookupPanel } from './SourceLookupPanel';
+import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
+import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
 import { HuggingFaceAuthDialog } from './HuggingFaceAuthDialog';
 import { NetworkStatusBanner } from './NetworkStatusBanner';
 import {
@@ -395,12 +398,15 @@ export function ModelManager({
       <section className="section" aria-labelledby="library-maintenance" style={{ marginTop: 32 }}>
         <div className="sec-h">
           <h2 id="library-maintenance">Library maintenance</h2>
-          <p>Links into engine folders, migration reports and model card backfill.</p>
+          <p>Links into engine folders, migration reports, model card backfill, source lookups, saved S3 sources and generated files.</p>
         </div>
         <div className="panel" style={{ display: 'grid', gap: 12 }}>
           <LinkHealthStatus activeVersion={activeVersion} />
           <MigrationReportsPanel />
           <LibraryCompanionBackfillPanel />
+          <SourceLookupPanel onChanged={onModelsImported} />
+          <S3SavedSourcesPanel onImported={onModelsImported} />
+          <GeneratedArtifactsPanel />
         </div>
       </section>
     </>

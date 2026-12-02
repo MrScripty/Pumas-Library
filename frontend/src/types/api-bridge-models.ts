@@ -2,6 +2,7 @@ import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/d
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
+import type { S3SourceConfig, S3SourceImportParams, S3SourceSecret, S3SourcesOutcome } from './api-s3-sources';
 import type { CompanionBackfillReport, ModelDocumentsResponse } from './api-companion-files';
 import type {
   CheckFilesWritableResponse,
@@ -67,6 +68,11 @@ export interface DesktopBridgeModelAPI {
   start_s3_model_import(request: S3ImportParams): Promise<S3ImportOutcome>;
   get_s3_model_import(operationId?: string): Promise<S3ImportOutcome>;
   cancel_s3_model_import(operationId: string): Promise<S3ImportCancelOutcome>;
+  list_s3_sources(): Promise<S3SourcesOutcome>;
+  create_s3_source(config: S3SourceConfig, credentials?: S3SourceSecret | null): Promise<S3SourcesOutcome>;
+  update_s3_source(id: string, config: S3SourceConfig, credentials?: S3SourceSecret | null): Promise<S3SourcesOutcome>;
+  delete_s3_source(id: string): Promise<S3SourcesOutcome>;
+  start_s3_source_import(request: S3SourceImportParams): Promise<S3ImportOutcome>;
   // ========================================
   // Model Management
   // ========================================
@@ -263,6 +269,17 @@ export interface DesktopBridgeModelAPI {
    * Progress of the automatic background source lookup.
    */
   get_source_lookup_status(): Promise<SourceLookupStatusResponse>;
+
+  /**
+   * Re-identify records from their recorded bytes. `dryRun` writes nothing;
+   * `claims` maps a model ID to the repository the user chose for it.
+   * The reply stays unknown until decoded.
+   */
+  reidentify_imported_models(
+    modelIds: string[] | null,
+    dryRun: boolean,
+    claims?: Record<string, string>
+  ): Promise<unknown>;
 
   /**
    * Get network status including circuit breaker state

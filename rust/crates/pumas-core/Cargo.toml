@@ -115,7 +115,7 @@ aws-credential-types = { version = "=1.2.14", optional = true }
 # credential providers use Pumas' own reqwest transport.
 aws-config = { version = "=1.8.18", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
 aws-smithy-runtime-api = { version = "=1.12.3", features = ["client", "http-1x"], optional = true }
-aws-smithy-types = { version = "=1.5.0", features = ["http-body-1-x"], optional = true }
+aws-smithy-types = { version = "=1.9.5", features = ["http-body-1-x"], optional = true }
 http = { version = "=1.5.0", optional = true }
 http-body = { version = "=1.1.0", optional = true }
 http-body-util = { version = "=0.1.5", optional = true }

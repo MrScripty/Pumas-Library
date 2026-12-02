@@ -664,6 +664,22 @@ async fn dispatch_admitted_command(
                 ))
             }
         }
+        RpcCommand::StartS3PrefixImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                state
+                    .s3_imports
+                    .admit_prefix(*request)
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
+                ))
+            }
+        }
         RpcCommand::StartS3ModelBundleImport { request } => {
             #[cfg(feature = "s3")]
             {
@@ -1399,6 +1415,7 @@ async fn source_commands_report_unavailable_without_s3_feature() {
         RpcCommand::StartAuthenticatedS3PrefixDiscovery { request: serde_json::from_value(serde_json::json!({"source":discovery,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret","session_token":null}})).unwrap() },
         RpcCommand::GetS3PrefixDiscovery { operation_id: Some(id.into()) },
         RpcCommand::CancelS3PrefixDiscovery { operation_id: id.into() },
+        RpcCommand::StartS3PrefixImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"uri":"s3://fixture-bucket/models/","family":"fixture","official_name":"Fixture"})).unwrap()) },
         RpcCommand::StartS3ModelBundleImport {request:serde_json::from_value(bundle.clone()).unwrap()},
         RpcCommand::StartAuthenticatedS3ModelBundleImport {request:serde_json::from_value(serde_json::json!({"source":bundle,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret"}})).unwrap()},
 

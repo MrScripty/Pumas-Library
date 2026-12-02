@@ -284,6 +284,9 @@ impl ModelImporter {
                 metadata
             };
             let mut metadata = record_stored_companions_blocking(&stage_dir, metadata, None);
+            // A repository the caller names is a claim, not fetched Hub
+            // metadata: the one automatic online lookup still confirms it.
+            metadata.pending_online_lookup = Some(true);
             if vision.is_some() {
                 // This is caller-declared semantic intent, not Hugging Face
                 // pipeline evidence; leave pipeline_tag absent.

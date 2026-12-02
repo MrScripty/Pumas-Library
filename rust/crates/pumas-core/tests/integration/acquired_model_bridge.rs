@@ -198,6 +198,8 @@ enum Fault {
     ChangedBytes,
     ReplacedPath,
     Cancel,
+    /// The caller names an upstream repository in its import spec.
+    ClaimedRepo,
 }
 
 async fn import(files: Files, primary: &str, fault: Fault) -> (bool, Option<String>) {
@@ -216,10 +218,18 @@ async fn import(files: Files, primary: &str, fault: Fault) -> (bool, Option<Stri
 
 /// Import with no fault and return the published record.
 async fn import_record(files: Files, primary: &str) -> pumas_library::models::ModelMetadata {
+    import_record_with(files, primary, Fault::None).await
+}
+
+async fn import_record_with(
+    files: Files,
+    primary: &str,
+    fault: Fault,
+) -> pumas_library::models::ModelMetadata {
     let root = tempfile::TempDir::new().unwrap();
     let staging = tempfile::TempDir::new().unwrap();
     let api = api(root.path()).await;
-    let result = acquire(&api, staging.path(), files, primary, Fault::None).await;
+    let result = acquire(&api, staging.path(), files, primary, fault).await;
     let id = result.unwrap().model_id.unwrap();
     let path = api
         .model_library()
@@ -280,7 +290,10 @@ async fn acquire(
         .unwrap();
     let importer = ModelImporter::new(api.model_library().clone());
     let publish = importer.clone();
-    let spec = spec(primary);
+    let mut spec = spec(primary);
+    if matches!(fault, Fault::ClaimedRepo) {
+        spec.repo_id = Some("fixture-owner/fixture-model".into());
+    }
     let prepare_spec = spec.clone();
     let publish_spec = spec.clone();
     let prepared = Arc::new(AtomicBool::new(false));
@@ -610,4 +623,19 @@ async fn incomplete_shard_sets_non_weight_primaries_and_unacknowledged_pickle_re
     let path = "model.onnx";
     let onnx = b"\x08\x09\x12\x04onnx\x3a\x00".to_vec();
     assert!(import(vec![(path.into(), onnx)], path, Fault::None).await.0);
+}
+
+#[tokio::test]
+async fn a_claimed_repository_is_recorded_and_still_looked_up_once() {
+    let record = import_record_with(
+        vec![("weights.safetensors".into(), tensor("weight"))],
+        "weights.safetensors",
+        Fault::ClaimedRepo,
+    )
+    .await;
+    assert_eq!(
+        record.repo_id.as_deref(),
+        Some("fixture-owner/fixture-model")
+    );
+    assert_eq!(record.pending_online_lookup, Some(true));
 }

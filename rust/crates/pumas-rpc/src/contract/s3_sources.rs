@@ -42,6 +42,16 @@ pub(crate) struct S3SourceImportParams {
     pub primary: Option<String>,
     pub family: String,
     pub official_name: String,
+    /// Optional model-type hint (`llm`, `embedding`, ...), taken the way
+    /// `start_model_download_from_hf` takes `model_type`: file facts outrank
+    /// it and the record keeps it as the requested type.
+    #[serde(default)]
+    pub model_type: Option<String>,
+    /// Optional task hint, a Hugging Face `pipeline_tag` such as
+    /// `feature-extraction`. A task the package's own model card declares
+    /// outranks it.
+    #[serde(default)]
+    pub pipeline_tag: Option<String>,
 }
 
 impl S3SourceIdParams {
@@ -75,6 +85,10 @@ impl S3SourceImportParams {
         validate_s3_id(&self.source_id)?;
         validate_s3_text("family", &self.family, 255)?;
         validate_s3_text("official_name", &self.official_name, 255)?;
+        super::s3_prefix::validate_import_hints(
+            self.model_type.as_deref(),
+            self.pipeline_tag.as_deref(),
+        )?;
         if let Some(primary) = &self.primary {
             validate_s3_text("primary", primary, 1024)?;
         }
@@ -111,5 +125,31 @@ mod tests {
                 .is_err()
         );
         assert!(S3SourceIdParams { id: "nope".into() }.validate().is_err());
+    }
+
+    #[test]
+    fn import_hints_are_optional_and_bounded() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let params = |hints: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "operation_id": id, "source_id": id, "family": "f", "official_name": "n"
+            });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(hints.as_object().unwrap().clone());
+            serde_json::from_value::<S3SourceImportParams>(value).unwrap()
+        };
+        let hinted = params(
+            serde_json::json!({"model_type": "embedding", "pipeline_tag": "feature-extraction"}),
+        );
+        assert!(hinted.validate().is_ok());
+        assert_eq!(hinted.model_type.as_deref(), Some("embedding"));
+        assert!(params(serde_json::json!({"model_type": " "}))
+            .validate()
+            .is_err());
+        assert!(params(serde_json::json!({"pipeline_tag": "x".repeat(256)}))
+            .validate()
+            .is_err());
     }
 }

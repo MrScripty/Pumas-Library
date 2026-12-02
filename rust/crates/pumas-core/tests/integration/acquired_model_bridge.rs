@@ -1,4 +1,5 @@
-//! Owned tiny format fixtures exercise import qualification, never inference.
+//! Owned tiny format fixtures exercise acquired publication through the
+//! download pipeline, never inference.
 use pumas_library::{
     acquisition::*,
     model_library::ModelImporter,
@@ -211,6 +212,23 @@ async fn import(files: Files, primary: &str, fault: Fault) -> (bool, Option<Stri
     }
     api.shutdown_instance().await.unwrap();
     (success, id)
+}
+
+/// Import with no fault and return the published record.
+async fn import_record(files: Files, primary: &str) -> pumas_library::models::ModelMetadata {
+    let root = tempfile::TempDir::new().unwrap();
+    let staging = tempfile::TempDir::new().unwrap();
+    let api = api(root.path()).await;
+    let result = acquire(&api, staging.path(), files, primary, Fault::None).await;
+    let id = result.unwrap().model_id.unwrap();
+    let path = api
+        .model_library()
+        .library_root()
+        .join(id)
+        .join("metadata.json");
+    let record = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    api.shutdown_instance().await.unwrap();
+    record
 }
 
 async fn acquire(
@@ -449,106 +467,6 @@ async fn complete_diffusers_package_preserves_components_and_reconciles() {
     );
 }
 #[tokio::test]
-async fn malformed_or_incomplete_packages_acquire_bytes_but_never_publish() {
-    let primary = "model-00001-of-00002.safetensors";
-    for missing in [
-        "config.json",
-        "tokenizer_config.json",
-        "tokenizer.json",
-        "model.safetensors.index.json",
-        "model-00002-of-00002.safetensors",
-    ] {
-        let mut files = transformer();
-        files.retain(|(path, _)| path != missing);
-        assert!(
-            !import(files, primary, Fault::None).await.0,
-            "accepted missing {missing}"
-        );
-    }
-    for bad in [
-        "config.json",
-        "tokenizer.json",
-        "model.safetensors.index.json",
-        primary,
-    ] {
-        let mut files = transformer();
-        files.iter_mut().find(|(path, _)| path == bad).unwrap().1 = b"not a model".to_vec();
-        assert!(
-            !import(files, primary, Fault::None).await.0,
-            "accepted malformed {bad}"
-        );
-    }
-    for map in [
-        serde_json::json!({"a":"model-00002-of-00002.safetensors","b":"model-00001-of-00002.safetensors"}),
-        serde_json::json!({"absent":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}),
-    ] {
-        let mut files = transformer();
-        files
-            .iter_mut()
-            .find(|(path, _)| path == "model.safetensors.index.json")
-            .unwrap()
-            .1 = json(serde_json::json!({"weight_map":map}));
-        assert!(!import(files, primary, Fault::None).await.0);
-    }
-}
-#[tokio::test]
-async fn diffusers_requires_whole_declared_and_standard_components() {
-    for missing in [
-        "scheduler/scheduler_config.json",
-        "unet/config.json",
-        "vae/model.safetensors",
-        "tokenizer/tokenizer.json",
-    ] {
-        let mut files = diffusers();
-        files.retain(|(path, _)| path != missing);
-        assert!(!import(files, "unet/model.safetensors", Fault::None).await.0);
-    }
-    let mut files = diffusers();
-    let index = &mut files
-        .iter_mut()
-        .find(|(path, _)| path == "model_index.json")
-        .unwrap()
-        .1;
-    let mut value: serde_json::Value = serde_json::from_slice(index).unwrap();
-    value.as_object_mut().unwrap().remove("vae");
-    *index = json(value);
-    assert!(!import(files, "unet/model.safetensors", Fault::None).await.0);
-}
-#[tokio::test]
-async fn required_processor_and_custom_code_policy_are_enforced() {
-    let primary = "model-00001-of-00002.safetensors";
-    let mut files = transformer();
-    files
-        .iter_mut()
-        .find(|(path, _)| path == "config.json")
-        .unwrap()
-        .1 = json(serde_json::json!({"model_type":"whisper"}));
-    assert!(!import(files.clone(), primary, Fault::None).await.0);
-    files.push(("preprocessor_config.json".into(), b"{}".to_vec()));
-    assert!(!import(files.clone(), primary, Fault::None).await.0);
-    files.last_mut().unwrap().1 = json(
-        serde_json::json!({"feature_extractor_type":"WhisperFeatureExtractor","feature_size":80}),
-    );
-    assert!(import(files, primary, Fault::None).await.0);
-    for code in [false, true] {
-        let mut files = transformer();
-        if code {
-            files.push((
-                "modeling_custom.py".into(),
-                b"raise Exception('never execute')".to_vec(),
-            ));
-        } else {
-            files
-                .iter_mut()
-                .find(|(path, _)| path == "config.json")
-                .unwrap()
-                .1 = b"{\"model_type\":\"llama\",\"auto_map\":{\"AutoModel\":\"custom.Model\"}}"
-                .to_vec();
-        }
-        assert!(!import(files, primary, Fault::None).await.0);
-    }
-}
-#[tokio::test]
 async fn custody_receipt_mismatch_refuses_publication() {
     assert!(
         !import(
@@ -585,21 +503,6 @@ async fn cancelled_sharded_transfer_has_no_receipt_or_publication() {
     );
 }
 #[tokio::test]
-async fn unknown_onnx_and_pickle_remain_byte_acquisition_only() {
-    for (path, bytes) in [
-        ("unknown.dat", b"arbitrary data".as_slice()),
-        ("model.onnx", b"\x08\x09\x12\x04onnx\x3a\x00".as_slice()),
-        ("model.pt", b"\x80\x02N.".as_slice()),
-    ] {
-        assert!(
-            !import(vec![(path.into(), bytes.to_vec())], path, Fault::None)
-                .await
-                .0
-        );
-    }
-}
-
-#[tokio::test]
 async fn changed_acquisition_path_is_refused_before_descriptor_handoff() {
     assert!(
         !import(
@@ -613,93 +516,98 @@ async fn changed_acquisition_path_is_refused_before_descriptor_handoff() {
 }
 
 #[tokio::test]
-async fn safetensors_data_and_header_closure_are_required() {
-    let mut truncated = tensor("weight");
-    truncated.pop();
-    let mut trailing = tensor("weight");
-    trailing.push(0);
-    let bad_header = br#"{"x":{"dtype":"F32","shape":[2],"data_offsets":[0,4]}}"#;
-    let shape = [
-        (bad_header.len() as u64).to_le_bytes().as_slice(),
-        bad_header.as_slice(),
-        0_f32.to_le_bytes().as_slice(),
-    ]
-    .concat();
-    let duplicate=br#"{"x":{"dtype":"F32","shape":[1],"data_offsets":[0,4]},"x":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
-    let duplicate = [
-        (duplicate.len() as u64).to_le_bytes().as_slice(),
-        duplicate.as_slice(),
-        0_f32.to_le_bytes().as_slice(),
-    ]
-    .concat();
-    for bytes in [truncated, trailing, shape, duplicate] {
+async fn packages_are_recorded_from_their_own_declarations_like_downloads() {
+    let primary = "model-00001-of-00002.safetensors";
+    // Neither a tokenizer nor a known Transformers model type is required.
+    for missing in [
+        "config.json",
+        "tokenizer_config.json",
+        "tokenizer.json",
+        "model.safetensors.index.json",
+    ] {
+        let mut files = transformer();
+        files.retain(|(path, _)| path != missing);
         assert!(
-            !import(
-                vec![("weights.safetensors".into(), bytes)],
-                "weights.safetensors",
-                Fault::None
-            )
-            .await
-            .0
+            import(files, primary, Fault::None).await.0,
+            "refused a package without {missing}"
         );
     }
+    let mut files = transformer();
+    files.retain(|(path, _)| !path.starts_with("tokenizer"));
+    files
+        .iter_mut()
+        .find(|(path, _)| path == "config.json")
+        .unwrap()
+        .1 = json(serde_json::json!({"model_type":"vits","architectures":["VitsModel"]}));
+    files.push((
+        "README.md".into(),
+        b"---\nlicense: cc-by-nc-4.0\npipeline_tag: text-to-speech\n---\n# Card\n".to_vec(),
+    ));
+    let record = import_record(files, primary).await;
+    assert_eq!(record.pipeline_tag.as_deref(), Some("text-to-speech"));
+    assert_eq!(record.model_type.as_deref(), Some("audio"));
+    assert_eq!(record.config_model_type.as_deref(), Some("vits"));
+    assert_eq!(record.license_status.as_deref(), Some("cc-by-nc-4.0"));
+    assert!(record.model_card.is_some());
+    assert!(record.model_card_artifact.is_some());
+    assert_eq!(record.match_source.as_deref(), Some("download"));
+    // No repository is known, so the one automatic online lookup is pending.
+    assert_eq!(record.pending_online_lookup, Some(true));
 }
 
 #[tokio::test]
-async fn malformed_component_tokenizer_and_split_indexes_are_refused() {
-    for signature in [
-        serde_json::json!(["diffusers"]),
-        serde_json::json!(["diffusers", 42]),
-    ] {
-        let mut files = diffusers();
-        let index = &mut files
-            .iter_mut()
-            .find(|(path, _)| path == "model_index.json")
-            .unwrap()
-            .1;
-        let mut value: serde_json::Value = serde_json::from_slice(index).unwrap();
-        value["unet"] = signature;
-        *index = json(value);
-        assert!(!import(files, "unet/model.safetensors", Fault::None).await.0);
-    }
-    for merges in [
-        serde_json::json!([42]),
-        serde_json::json!([["missing", "token"]]),
-        serde_json::json!([["a", 42, "b"]]),
-        serde_json::json!([["a", null, "b"]]),
-    ] {
-        let mut files = transformer();
-        files
-            .iter_mut()
-            .find(|(path, _)| path == "tokenizer.json")
-            .unwrap()
-            .1 = json(
-            serde_json::json!({"version":"1.0","model":{"type":"BPE","vocab":{"a":0,"b":1,"ab":2},"merges":merges}}),
-        );
-        assert!(
-            !import(files, "model-00001-of-00002.safetensors", Fault::None)
-                .await
-                .0
-        );
-    }
-    let mut files = diffusers();
-    files.retain(|(path, _)| path != "unet/model.safetensors");
-    for name in ["a", "b"] {
-        files.push((format!("unet/{name}.safetensors"), tensor(name)));
-    }
-    files.push((
-        "model.safetensors.index.json".into(),
-        json(serde_json::json!({"weight_map":{"a":"unet/a.safetensors","b":"unet/b.safetensors"}})),
-    ));
-    assert!(!import(files, "unet/a.safetensors", Fault::None).await.0);
+async fn package_code_is_recorded_and_never_executed() {
+    let primary = "model-00001-of-00002.safetensors";
     let mut files = transformer();
-    files.retain(|(path, _)| !path.contains("safetensors"));
-    for name in ["a", "b"] {
-        files.push((format!("{name}.safetensors"), tensor(name)));
-        files.push((
-            format!("{name}.safetensors.index.json"),
-            json(serde_json::json!({"weight_map":{name:format!("{name}.safetensors")}})),
-        ));
+    files
+        .iter_mut()
+        .find(|(path, _)| path == "config.json")
+        .unwrap()
+        .1 = json(
+        serde_json::json!({"model_type":"llama","auto_map":{"AutoModel":"modeling_custom.Model"}}),
+    );
+    files.push((
+        "modeling_custom.py".into(),
+        b"raise Exception('never execute')".to_vec(),
+    ));
+    let record = import_record(files, primary).await;
+    assert_eq!(record.requires_custom_code, Some(true));
+    assert_eq!(
+        record.custom_code_sources,
+        Some(vec!["modeling_custom.py".to_string()])
+    );
+}
+
+#[tokio::test]
+async fn diffusers_layouts_follow_the_download_classification() {
+    let record = import_record(diffusers(), "unet/model.safetensors").await;
+    assert_eq!(record.model_type.as_deref(), Some("diffusion"));
+    assert_eq!(record.pipeline_tag.as_deref(), Some("text-to-image"));
+    // An incomplete layout is not a diffusers bundle; it imports as files.
+    let mut files = diffusers();
+    files.retain(|(path, _)| path != "vae/model.safetensors");
+    assert!(import(files, "unet/model.safetensors", Fault::None).await.0);
+}
+
+#[tokio::test]
+async fn incomplete_shard_sets_non_weight_primaries_and_unacknowledged_pickle_refuse() {
+    let primary = "model-00001-of-00002.safetensors";
+    let mut files = transformer();
+    files.retain(|(path, _)| path != "model-00002-of-00002.safetensors");
+    assert!(!import(files, primary, Fault::None).await.0);
+    for (path, bytes) in [
+        ("unknown.dat", b"arbitrary data".as_slice()),
+        ("model.pt", b"\x80\x02N.".as_slice()),
+    ] {
+        assert!(
+            !import(vec![(path.into(), bytes.to_vec())], path, Fault::None)
+                .await
+                .0,
+            "accepted {path}"
+        );
     }
-    assert!(!import(files, "a.safetensors", Fault::None).await.0);
+    // ONNX graphs are not parsed for admission; the file imports as a model.
+    let path = "model.onnx";
+    let onnx = b"\x08\x09\x12\x04onnx\x3a\x00".to_vec();
+    assert!(import(vec![(path.into(), onnx)], path, Fault::None).await.0);
 }

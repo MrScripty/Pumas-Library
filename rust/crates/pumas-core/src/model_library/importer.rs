@@ -29,7 +29,7 @@ use crate::model_library::types::{
 use crate::model_library::{
     normalize_artifact_path_slug, normalize_task_signature, push_review_reason,
     resolve_model_type_with_rules, validate_metadata_v2_with_index, AuxFilesCompleteInfo,
-    DownloadCompletionInfo, SelectedArtifactIdentity, TaskNormalizationStatus,
+    DownloadCompletionInfo, ModelTypeResolution, SelectedArtifactIdentity, TaskNormalizationStatus,
 };
 use crate::models::resolve_inference_settings;
 use serde::{Deserialize, Serialize};
@@ -80,17 +80,15 @@ mod acquired;
 mod acquired_vision;
 mod acquired_vision_gguf;
 pub use acquired_vision::{AcquiredGgufVisionSpec, AcquiredGgufVisionTask};
-mod acquired_onnx;
-mod acquired_package;
 #[cfg(test)]
 mod acquisition_integration_tests;
 #[cfg(test)]
 mod admission_tests;
 pub(super) mod publication;
 mod recovery;
-#[cfg(feature = "s3")]
 mod staged_download;
 mod staging;
+pub(crate) use staged_download::DownloadHints;
 #[cfg(feature = "s3")]
 pub(crate) use staged_download::StagedDownloadSpec;
 
@@ -221,40 +219,145 @@ async fn record_stored_companions(
     repo_id: Option<&str>,
     revision: &DownloadRevision,
 ) -> Result<ModelMetadata> {
-    let source = repo_id
+    let source = companion_source(repo_id, revision);
+    let model_dir = model_dir.to_path_buf();
+    library
+        .run_import_blocking("record stored companion files", move || {
+            record_stored_companions_blocking(&model_dir, metadata, source.as_ref())
+        })
+        .await
+}
+
+fn companion_source(
+    repo_id: Option<&str>,
+    revision: &DownloadRevision,
+) -> Option<super::companion_files::CompanionSource> {
+    repo_id
         .zip(revision.as_persisted())
         .map(
             |(repo_id, commit)| super::companion_files::CompanionSource {
                 repo_id: repo_id.to_string(),
                 revision: commit.to_string(),
             },
+        )
+}
+
+/// Blocking body of [`record_stored_companions`]. `model_dir` is where the
+/// files are read; the recorded references are relative to it.
+fn record_stored_companions_blocking(
+    model_dir: &Path,
+    metadata: ModelMetadata,
+    source: Option<&super::companion_files::CompanionSource>,
+) -> ModelMetadata {
+    // Best effort: an unreadable card or license must not fail the import of
+    // the weights it travels with. The record is retried by the companion
+    // backfill, which reports its own reasons.
+    let mut recorded = metadata.clone();
+    match super::companion_files::scan_companions(model_dir).and_then(|inventory| {
+        super::companion_files::record_companions(model_dir, &mut recorded, &inventory, source)
+    }) {
+        Ok(_) => recorded,
+        Err(error) => {
+            tracing::warn!(
+                "Could not record the model card, license or code stored in {}: {error}",
+                model_dir.display()
+            );
+            metadata
+        }
+    }
+}
+
+/// Facts a finalized download of a diffusers bundle records over the
+/// layout-derived base record.
+fn apply_bundle_download_finalization(
+    metadata: &mut ModelMetadata,
+    spec: &InPlaceImportSpec,
+    revision: &DownloadRevision,
+) {
+    metadata.huggingface_evidence = spec.huggingface_evidence.clone();
+    metadata.release_date = spec.release_date.clone();
+    metadata.download_url = spec.download_url.clone();
+    metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
+    metadata.license_status = spec
+        .license_status
+        .clone()
+        .or_else(|| Some("license_unknown".into()));
+    if let Some(request) = &spec.download_request {
+        apply_download_artifact_metadata_at_revision(
+            metadata,
+            request,
+            spec.huggingface_evidence.as_ref(),
+            revision,
         );
-    let model_dir = model_dir.to_path_buf();
-    library
-        .run_import_blocking("record stored companion files", move || {
-            // Best effort: an unreadable card or license must not fail the
-            // import of the weights it travels with. The record is retried by
-            // the companion backfill, which reports its own reasons.
-            let mut recorded = metadata.clone();
-            match super::companion_files::scan_companions(&model_dir).and_then(|inventory| {
-                super::companion_files::record_companions(
-                    &model_dir,
-                    &mut recorded,
-                    &inventory,
-                    source.as_ref(),
-                )
-            }) {
-                Ok(_) => recorded,
-                Err(error) => {
-                    tracing::warn!(
-                        "Could not record the model card, license or code stored in {}: {error}",
-                        model_dir.display()
-                    );
-                    metadata
-                }
-            }
-        })
-        .await
+    }
+}
+
+/// Facts an in-place import records over the file-derived base record:
+/// provenance, the package's declarations, the model-type resolution and the
+/// task semantics. A download from a source other than the Hub records the
+/// facts its own files declare.
+fn apply_in_place_facts(
+    index: &crate::index::ModelIndex,
+    metadata: &mut ModelMetadata,
+    spec: &InPlaceImportSpec,
+    mode: InPlaceImportMode,
+    revision: &DownloadRevision,
+    resolved_model_type: &ModelTypeResolution,
+) -> Result<()> {
+    // Tag the match source based on origin
+    metadata.match_source = Some(in_place_match_source(spec, mode).to_string());
+
+    // Persist download provenance and HF metadata. A record whose
+    // repository is known has nothing left to look up online.
+    metadata.repo_id = spec.repo_id.clone();
+    metadata.pending_online_lookup = Some(spec.repo_id.is_none());
+    if spec.download_request.is_some() {
+        metadata.family = Some(spec.family.clone());
+    }
+    metadata.expected_files = spec.expected_files.clone();
+    metadata.pipeline_tag = spec.pipeline_tag.clone();
+    metadata.huggingface_evidence = spec.huggingface_evidence.clone();
+    if let Some(download_request) = spec.download_request.as_ref() {
+        apply_download_artifact_metadata_at_revision(
+            metadata,
+            download_request,
+            spec.huggingface_evidence.as_ref(),
+            revision,
+        );
+    } else if mode == InPlaceImportMode::FinalizeDownload {
+        let evidence = spec.huggingface_evidence.as_ref();
+        metadata.config_model_type = evidence.and_then(|value| value.config_model_type.clone());
+        metadata.architecture_family = Some(
+            crate::model_library::artifact_identity::infer_architecture_family(
+                evidence,
+                &[Some(spec.official_name.as_str())],
+                &spec.family,
+            ),
+        );
+    }
+    metadata.release_date = spec.release_date.clone();
+    metadata.download_url = spec.download_url.clone();
+    metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
+    metadata.license_status = spec
+        .license_status
+        .clone()
+        .or_else(|| Some("license_unknown".to_string()));
+    metadata.model_type_resolution_source = Some(resolved_model_type.source.clone());
+    metadata.model_type_resolution_confidence = Some(resolved_model_type.confidence);
+    metadata.metadata_needs_review = Some(false);
+    metadata.review_reasons = Some(Vec::new());
+    metadata.review_status = Some("not_required".to_string());
+
+    apply_pipeline_task_semantics(index, metadata, true)?;
+
+    for reason in &resolved_model_type.review_reasons {
+        push_review_reason(metadata, reason);
+    }
+    if !resolved_model_type.review_reasons.is_empty() {
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+    }
+    Ok(())
 }
 
 impl ModelImporter {
@@ -421,22 +524,7 @@ impl ModelImporter {
         };
         let mut metadata = build_diffusers_bundle_metadata(&metadata_spec, validation, &model_id);
         if mode == InPlaceImportMode::FinalizeDownload {
-            metadata.huggingface_evidence = spec.huggingface_evidence.clone();
-            metadata.release_date = spec.release_date.clone();
-            metadata.download_url = spec.download_url.clone();
-            metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
-            metadata.license_status = spec
-                .license_status
-                .clone()
-                .or_else(|| Some("license_unknown".into()));
-            if let Some(request) = &spec.download_request {
-                apply_download_artifact_metadata_at_revision(
-                    &mut metadata,
-                    request,
-                    spec.huggingface_evidence.as_ref(),
-                    revision,
-                );
-            }
+            apply_bundle_download_finalization(&mut metadata, spec, revision);
         }
         let metadata = record_stored_companions(
             &self.library,
@@ -1468,61 +1556,14 @@ impl ModelImporter {
 
         let mut metadata = self.create_metadata(&import_spec, &type_info, &files, hashes)?;
 
-        // Tag the match source based on origin
-        metadata.match_source = Some(in_place_match_source(spec, mode).to_string());
-
-        // Persist download provenance and HF metadata. A record whose
-        // repository is known has nothing left to look up online.
-        metadata.repo_id = spec.repo_id.clone();
-        metadata.pending_online_lookup = Some(spec.repo_id.is_none());
-        if spec.download_request.is_some() {
-            metadata.family = Some(spec.family.clone());
-        }
-        metadata.expected_files = spec.expected_files.clone();
-        metadata.pipeline_tag = spec.pipeline_tag.clone();
-        metadata.huggingface_evidence = spec.huggingface_evidence.clone();
-        if let Some(download_request) = spec.download_request.as_ref() {
-            apply_download_artifact_metadata_at_revision(
-                &mut metadata,
-                download_request,
-                spec.huggingface_evidence.as_ref(),
-                revision,
-            );
-        } else if mode == InPlaceImportMode::FinalizeDownload {
-            // A download from another source has no Hub request; the facts its
-            // own files declare still apply.
-            let evidence = spec.huggingface_evidence.as_ref();
-            metadata.config_model_type = evidence.and_then(|value| value.config_model_type.clone());
-            metadata.architecture_family = Some(
-                crate::model_library::artifact_identity::infer_architecture_family(
-                    evidence,
-                    &[Some(spec.official_name.as_str())],
-                    &spec.family,
-                ),
-            );
-        }
-        metadata.release_date = spec.release_date.clone();
-        metadata.download_url = spec.download_url.clone();
-        metadata.model_card = parse_model_card_json(spec.model_card_json.as_deref());
-        metadata.license_status = spec
-            .license_status
-            .clone()
-            .or_else(|| Some("license_unknown".to_string()));
-        metadata.model_type_resolution_source = Some(resolved_model_type.source.clone());
-        metadata.model_type_resolution_confidence = Some(resolved_model_type.confidence);
-        metadata.metadata_needs_review = Some(false);
-        metadata.review_reasons = Some(Vec::new());
-        metadata.review_status = Some("not_required".to_string());
-
-        apply_pipeline_task_semantics(self.library.index(), &mut metadata, true)?;
-
-        for reason in &resolved_model_type.review_reasons {
-            push_review_reason(&mut metadata, reason);
-        }
-        if !resolved_model_type.review_reasons.is_empty() {
-            metadata.metadata_needs_review = Some(true);
-            metadata.review_status = Some("pending".to_string());
-        }
+        apply_in_place_facts(
+            self.library.index(),
+            &mut metadata,
+            spec,
+            mode,
+            revision,
+            &resolved_model_type,
+        )?;
         let metadata = record_stored_companions(
             &self.library,
             model_dir,

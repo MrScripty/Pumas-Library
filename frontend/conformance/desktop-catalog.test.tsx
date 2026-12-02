@@ -1061,9 +1061,9 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     expect(screen.getByText('complete', { exact: true })).toBeVisible();
     expect(screen.getByText('partial', { exact: true })).toBeVisible();
-    expect(screen.getByText('PARTIAL 50%')).toBeVisible();
-    expect(screen.getAllByText('ISSUE')).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Show related' })).toBeEnabled();
+    expect(screen.getByText('Partial download, 50%')).toBeVisible();
+    expect(screen.getAllByText('Damaged file')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Show related models' })).toBeEnabled();
     const resume = screen.getByRole('button', { name: 'Resume partial download (50%)' });
     fireEvent.click(resume);
     await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
@@ -1081,13 +1081,13 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     expect(screen.getAllByText('partial', { exact: true })).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (50%)' }));
-    await waitFor(() => expect(screen.getByTitle('Pause download')).toBeVisible());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pause download' })).toBeVisible());
     expect(screen.getAllByText('partial', { exact: true })).toHaveLength(1);
     await act(async () => { listeners.get('model-download:update')?.({}, fixture['download_push']); });
     expect(screen.getAllByText('partial', { exact: true })).toHaveLength(1);
-    expect(screen.getByText('PARTIAL 50%')).toBeVisible();
+    expect(screen.getByRole('progressbar', { name: 'partial download' })).toHaveAttribute('aria-valuetext', 'Paused at 50%');
     expect(screen.queryByText('Download activity · paused')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTitle('Resume download'));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume download' }));
     await waitFor(() => expect(requests.find(request => request.method === 'resume_model_download')?.params)
       .toEqual({ download_id: 'fixture-download' }));
   });
@@ -1096,7 +1096,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
     installActualPreload('recovery_outcome', listeners);
     render(<LauncherRootRecoveryProvider><LiveDownloadLibrary /></LauncherRootRecoveryProvider>);
-    await waitFor(() => expect(screen.getByTitle('Resume download')).toBeVisible());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Resume download' })).toBeVisible());
     expect(screen.getAllByText('partial', { exact: true })).toHaveLength(1);
     const invalid = structuredClone(fixture['download_push']);
     if (!isFixtureRecord(invalid) || !isFixtureRecord(invalid['snapshot']) || !Array.isArray(invalid['snapshot']['downloads'])) throw new ValidationError('Invalid producer fixture', 'producer-fixtures');
@@ -1106,7 +1106,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     entry['progress'] = 0.9;
     await act(async () => { listeners.get('model-download:update')?.({}, invalid); });
     expect(screen.getAllByText('partial', { exact: true })).toHaveLength(1);
-    expect(screen.getByText('PARTIAL 50%')).toBeVisible();
+    expect(screen.getByRole('progressbar', { name: 'partial download' })).toHaveAttribute('aria-valuetext', 'Paused at 50%');
   });
 
   it('shows the bounded busy outcome without starting a download', async () => {
@@ -1115,7 +1115,8 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     render(<LauncherRootRecoveryProvider><Library onStarted={onStarted} /></LauncherRootRecoveryProvider>);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (50%)' }));
-    await waitFor(() => expect(screen.getByText('The partial download could not be resumed.')).toBeVisible());
+    await waitFor(() => expect(screen.getAllByText('The partial download could not be resumed.')
+      .find((element) => element.closest('.row-extra'))).toBeVisible());
     expect(onStarted).not.toHaveBeenCalled();
     expect(requests.find((request) => request.method === 'resume_partial_download')?.params)
       .toEqual(fixture['recovery_request']);

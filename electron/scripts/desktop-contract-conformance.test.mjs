@@ -346,6 +346,30 @@ test('runtime-provider discovery decodes producer descriptors and rejects malfor
   }
 });
 
+test('model run options decode producer verdicts and placements and reject malformed ones', () => {
+  for (const key of ['model_run_options', 'model_run_options_unsampled']) {
+    const result = contract.decodeModelRunOptionsOutcome(fixtures[key]);
+    assert.equal(result.status, 'valid', key);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);
+  }
+  const { options } = fixtures.model_run_options;
+  const onnx = options.providers.find((entry) => entry.provider === 'onnx_runtime');
+  assert.equal(onnx.runnable, false);
+  assert.equal(onnx.refusal.code, 'invalid_format');
+  assert.ok(options.providers.find((entry) => entry.provider === 'llama_cpp').runnable);
+  const [first] = options.providers;
+  for (const patch of [{ runnable: 'yes' }, { refusal: 'no' }, { provider: 'warp' },
+    { placements: [{ device_mode: 'gpu', vram_bytes: 1, ram_bytes: 0, fit: 'maybe' }] }, { extra: true }]) {
+    const providers = [{ ...first, ...patch }];
+    const value = { ...fixtures.model_run_options, options: { ...options, providers } };
+    assert.equal(contract.decodeModelRunOptionsOutcome(value).status, 'invalid');
+  }
+  for (const patch of [{ estimate: { bytes: 1, basis: 'guess' } }, { memory: null }, { extra: true }]) {
+    const value = { ...fixtures.model_run_options, options: { ...options, ...patch } };
+    assert.equal(contract.decodeModelRunOptionsOutcome(value).status, 'invalid');
+  }
+});
+
 test('cache-status decoding preserves actual full and compact snapshots without partial mixtures', () => {
   for (const key of ['github_cache_status_populated', 'github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_no_manager']) {
     const result = contract.decodeGithubCacheStatusOutcome(fixtures[key]);

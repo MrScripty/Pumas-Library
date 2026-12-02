@@ -31,7 +31,7 @@ real path when that plan lands on `main`.
 | ID | 0.9.0 requires | Owning plan and claim | Gating | Status |
 | --- | --- | --- | --- | --- |
 | R-IMPORT | Import via download is accepted | [Import via download](../import-via-download/plan.md) | Yes | pending |
-| R-RERANK | Rerankers and embedders are accepted | [Rerank and embed runtimes](../rerank-embed-runtimes/plan.md) | Yes | pending |
+| R-RERANK | Rerankers and embedders are accepted | Rerank and embed runtimes plan, accepted (A1-A8) and retired in PR #184; decision in [ADR 0006](../../adr/0006-derived-ranking-heads.md), ledger in Git history (`git log -- docs/plans/rerank-embed-runtimes`) | Yes | pending (recheck on the release candidate's source) |
 | R-MODALITY | Modality primitives are closed | [Modality primitives](../modality-primitives/plan.md) | Yes | pending |
 | R-AUDIO | End-to-end audio: speech-to-text and text-to-speech | Audio plan *(placeholder, not yet written; no path yet)*, building on modality primitives | Yes | pending |
 | R-VIDEO-3D | End-to-end video and 3D modalities | Video/3D ADR and plan *(placeholder, not yet written; no path yet)* | Yes | pending |

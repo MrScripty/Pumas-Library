@@ -12,7 +12,6 @@ const {
   refreshRuntimeProfilesMock,
   runtimeProfileState,
   saveModelRuntimeRouteMock,
-  serveDialogMock,
 } = vi.hoisted(() => ({
   clearModelRuntimeRouteMock: vi.fn(),
   refreshRuntimeProfilesMock: vi.fn(),
@@ -21,7 +20,6 @@ const {
     routes: [] as ModelRuntimeRoute[],
   },
   saveModelRuntimeRouteMock: vi.fn(),
-  serveDialogMock: vi.fn(),
 }));
 
 vi.mock('../hooks/useRuntimeProfiles', () => ({
@@ -41,13 +39,6 @@ vi.mock('../hooks/useRuntimeProfiles', () => ({
 vi.mock('./model-serve/runtimeRouteMutations', () => ({
   clearModelRuntimeRoute: clearModelRuntimeRouteMock,
   saveModelRuntimeRoute: saveModelRuntimeRouteMock,
-}));
-
-vi.mock('./ModelServeDialog', () => ({
-  ModelServeDialog: (props: unknown) => {
-    serveDialogMock(props);
-    return <div>Serve page</div>;
-  },
 }));
 
 function llamaProfile(): RuntimeProfileConfig {
@@ -142,19 +133,8 @@ describe('ModelRuntimeRouteEditor', () => {
     });
   });
 
-  it('opens serving options with the selected profile provider filter', async () => {
-    const user = userEvent.setup();
+  it('leaves running the model to the run panel', () => {
     renderEditor();
-
-    await user.selectOptions(screen.getByLabelText('Runtime Profile'), 'onnx-cpu');
-    await user.click(screen.getByRole('button', { name: 'Serve' }));
-
-    expect(screen.getByText('Serve page')).toBeInTheDocument();
-    expect(serveDialogMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        initialProfileId: 'onnx-cpu',
-        providerFilter: 'onnx_runtime',
-      })
-    );
+    expect(screen.queryByRole('button', { name: 'Serve' })).not.toBeInTheDocument();
   });
 });

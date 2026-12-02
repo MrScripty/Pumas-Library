@@ -51,6 +51,110 @@ impl PreparedIntentDownload {
     pub(crate) fn selected_artifact_id(&self) -> &str {
         &self.selected_artifact.artifact_id
     }
+
+    pub(crate) fn request(&self) -> &model_library::DownloadRequest {
+        &self.request
+    }
+
+    pub(crate) fn model_type(&self) -> &str {
+        &self.model_type
+    }
+
+    pub(crate) fn architecture_family(&self) -> &str {
+        &self.architecture_family
+    }
+}
+
+/// A verified local copy of one selected download file.
+#[derive(Debug, Clone)]
+pub(crate) struct DownloadSeed {
+    pub repo_path: String,
+    pub local_path: std::path::PathBuf,
+    pub sha256: String,
+    pub size: u64,
+    /// The file is published outside LFS; `sha256` was computed from a local
+    /// copy whose size and Git blob id equal the published ones.
+    pub attested: bool,
+}
+
+/// Copy `seeds` into a private stage, checking each copy's SHA-256 while it
+/// is written, then publish the stage as the (absent) destination directory.
+fn place_download_seeds(
+    library: &model_library::ModelLibrary,
+    dest_dir: &std::path::Path,
+    seeds: &[DownloadSeed],
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    if dest_dir.exists() {
+        return Err(PumasError::Validation {
+            field: "import.destination".into(),
+            message: format!(
+                "{} already exists; resume or remove the download there before importing these files",
+                dest_dir.display()
+            ),
+        });
+    }
+    let authority = library.mutation_authority()?;
+    let stage = authority.root().create_import_stage()?;
+    let copied = (|| -> Result<()> {
+        for seed in seeds {
+            let mut input = std::fs::File::open(&seed.local_path)
+                .map_err(|error| PumasError::io_with_path(error, &seed.local_path))?;
+            let mut output = stage
+                .create_import_file(&seed.repo_path)
+                .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0_u8; 8 * 1024 * 1024];
+            loop {
+                let read = input
+                    .read(&mut buffer)
+                    .map_err(|error| PumasError::io_with_path(error, &seed.local_path))?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+            }
+            output
+                .sync_all()
+                .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+            let actual = hex::encode(hasher.finalize());
+            if !actual.eq_ignore_ascii_case(&seed.sha256) {
+                return Err(PumasError::HashMismatch {
+                    expected: seed.sha256.to_lowercase(),
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = copied {
+        if let Err(cleanup) = stage.remove_model_directory_all() {
+            warn!(
+                "Could not remove the import seed stage {}: {cleanup}",
+                stage.display_path().display()
+            );
+        }
+        return Err(error);
+    }
+    let target = authority.root().resolve(dest_dir)?;
+    library.notify_owned_move_destination(dest_dir);
+    stage.rename_model_directory_noreplace(&target)
+}
+
+fn remove_download_seeds(
+    library: &model_library::ModelLibrary,
+    dest_dir: &std::path::Path,
+) -> Result<()> {
+    let authority = library.mutation_authority()?;
+    authority
+        .root()
+        .resolve(dest_dir)?
+        .remove_model_directory_all()
 }
 
 async fn start_recovered_download(
@@ -80,34 +184,6 @@ async fn start_recovered_download(
         license_status: None,
     };
     client.start_recovered_download(&request, dest).await
-}
-
-async fn load_hf_model_snapshot(
-    library: Arc<model_library::ModelLibrary>,
-    model_dir: std::path::PathBuf,
-    model_id: String,
-) -> Result<(Option<models::ModelMetadata>, Option<std::path::PathBuf>)> {
-    tokio::task::spawn_blocking(move || {
-        let metadata = library.load_metadata(&model_dir)?;
-        let primary_file = library.get_primary_model_file(&model_id);
-        Ok((metadata, primary_file))
-    })
-    .await
-    .map_err(|err| PumasError::Other(format!("Failed to join HF model snapshot task: {}", err)))?
-}
-
-async fn load_model_metadata_or_default(
-    library: Arc<model_library::ModelLibrary>,
-    model_dir: std::path::PathBuf,
-) -> Result<models::ModelMetadata> {
-    tokio::task::spawn_blocking(move || Ok(library.load_metadata(&model_dir)?.unwrap_or_default()))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!(
-                "Failed to join HF metadata refresh load task: {}",
-                err
-            ))
-        })?
 }
 
 async fn canonicalize_local_lookup_path(value: &str, field: &str) -> Result<std::path::PathBuf> {
@@ -609,18 +685,44 @@ impl PumasApi {
         prepared: PreparedIntentDownload,
         expected: Option<&models::PumasModelRef>,
     ) -> Result<String> {
+        Self::start_prepared_hf_download_seeded(library, client, prepared, expected, Vec::new())
+            .await
+    }
+
+    /// Start a prepared download whose destination is first seeded with
+    /// verified local copies of some selected files. The download then runs
+    /// exactly as any other: it verifies every seeded file against the
+    /// published SHA-256 before reusing it, fetches only the rest, and
+    /// finalizes through the same importer. A seeded destination must not
+    /// exist yet; an earlier download there is resumed or removed instead.
+    pub(crate) async fn start_prepared_hf_download_seeded(
+        library: Arc<model_library::ModelLibrary>,
+        client: Arc<model_library::HuggingFaceClient>,
+        prepared: PreparedIntentDownload,
+        expected: Option<&models::PumasModelRef>,
+        seeds: Vec<DownloadSeed>,
+    ) -> Result<String> {
         let expected = expected.cloned();
         let invocation_client = client.clone();
         client
             .run_download_invocation(move |context| async move {
+                let seed_library = library.clone();
                 validate_prepared_download(&library, &prepared, expected.as_ref())?;
-                let selection = invocation_client
+                let mut selection = invocation_client
                     .resolve_download_selection_in_invocation(
                         &context,
                         &prepared.request,
                         prepared.revision.clone(),
                     )
                     .await?;
+                let attested = seeds
+                    .iter()
+                    .filter(|seed| seed.attested)
+                    .map(|seed| (seed.repo_path.clone(), (seed.size, seed.sha256.clone())))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                if !attested.is_empty() {
+                    selection.attest_regular_file_digests(&attested)?;
+                }
                 let destination_type = prepared.model_type.clone();
                 let architecture_family = prepared.architecture_family.clone();
                 let artifact_id = prepared.selected_artifact.artifact_id.clone();
@@ -646,14 +748,44 @@ impl PumasApi {
                         dest_dir.display()
                     );
                 }
-                invocation_client
+                let seeded = !seeds.is_empty();
+                if seeded {
+                    let seed_library = seed_library.clone();
+                    let seed_dir = dest_dir.clone();
+                    context
+                        .run_fallible_blocking_named("seed download destination", move || {
+                            place_download_seeds(&seed_library, &seed_dir, &seeds)
+                        })
+                        .await
+                        .map_err(|error| {
+                            error.into_pumas_error("Download seeding observation failed")
+                        })??;
+                }
+                let started = invocation_client
                     .start_download_with_selection_in_invocation(
                         &context,
                         selection,
                         &dest_dir,
                         prepared.evidence,
                     )
-                    .await
+                    .await;
+                if started.is_err() && seeded {
+                    // Admission refused the seeded destination before any
+                    // download owned it; the seeded copies are ours to remove.
+                    let cleanup_dir = dest_dir.clone();
+                    let cleanup = context
+                        .run_fallible_blocking_named("remove unadmitted download seeds", move || {
+                            remove_download_seeds(&seed_library, &cleanup_dir)
+                        })
+                        .await;
+                    if !matches!(cleanup, Ok(Ok(()))) {
+                        warn!(
+                            "Seeded destination {} was not admitted and could not be removed",
+                            dest_dir.display()
+                        );
+                    }
+                }
+                started
             })
             .await
     }
@@ -1231,138 +1363,24 @@ impl PumasApi {
 
     /// Refetch metadata for a library model from HuggingFace.
     ///
-    /// Uses the stored `repo_id` if available, otherwise falls back to
-    /// filename-based lookup via `lookup_metadata()`. Returns the updated
-    /// metadata on success.
+    /// Uses the stored `repo_id` if available. Otherwise the source is
+    /// identified from the record's bytes and original file names, and the
+    /// refetch is refused with the reasons when no source is byte-confirmed.
+    /// Returns the updated metadata on success.
     pub async fn refetch_metadata_from_hf(&self, model_id: &str) -> Result<models::ModelMetadata> {
         self.try_primary()?;
-        let primary = self.primary();
-        let hf_client = primary
-            .hf_client
-            .as_ref()
-            .ok_or_else(|| PumasError::Config {
-                message: "HuggingFace client not initialized".to_string(),
-            })?;
-        let library = &primary.model_library;
-
-        // Handle download-in-progress models: extract repo_id and fetch directly
-        if let Some(repo_id) = model_id.strip_prefix("download:") {
-            let model = hf_client.get_model_info(repo_id).await?;
-            let model_type = resolve_model_type_from_hints_async(
-                library.index().clone(),
-                vec![Some(model.kind.clone()), None, None],
-            )
-            .await?;
-            return Ok(models::ModelMetadata {
-                repo_id: Some(model.repo_id),
-                official_name: Some(model.name),
-                model_type,
-                download_url: Some(model.url),
-                release_date: model.release_date,
-                model_card: model.model_card,
-                license_status: model
-                    .license
-                    .or_else(|| Some("license_unknown".to_string())),
-                match_source: Some("hf".to_string()),
-                match_method: Some("repo_id".to_string()),
-                match_confidence: Some(1.0),
-                ..Default::default()
-            });
-        }
-
-        // Load current metadata
-        let model_dir = library.library_root().join(model_id);
-        let (current, primary_file) =
-            load_hf_model_snapshot(library.clone(), model_dir.clone(), model_id.to_string())
-                .await?;
-
-        let repo_id = current
-            .as_ref()
-            .and_then(|m| m.repo_id.clone())
-            .or_else(|| {
-                // model_id is "{type}/{owner}/{name}" — extract "{owner}/{name}" as repo_id
-                let parts: Vec<&str> = model_id.splitn(3, '/').collect();
-                if parts.len() == 3 {
-                    Some(format!("{}/{}", parts[1], parts[2]))
-                } else {
-                    None
-                }
-            });
-
-        let hf_result = if let Some(ref repo_id) = repo_id {
-            // Fetch model info directly by repo_id (bypasses search cache)
-            let model = hf_client.get_model_info(repo_id).await?;
-            let translated_model_type = resolve_model_type_from_hints_async(
-                library.index().clone(),
-                vec![Some(model.kind.clone()), None, None],
-            )
-            .await?;
-            model_library::HfMetadataResult {
-                repo_id: model.repo_id,
-                official_name: Some(model.name),
-                family: None,
-                model_type: translated_model_type,
-                subtype: None,
-                variant: None,
-                precision: None,
-                tags: vec![],
-                base_model: None,
-                download_url: Some(model.url),
-                release_date: model.release_date,
-                model_card_json: serialize_model_card_json(model.model_card.as_ref()),
-                license_status: model
-                    .license
-                    .or_else(|| Some("license_unknown".to_string())),
-                description: None,
-                match_confidence: 1.0,
-                match_method: "repo_id".to_string(),
-                requires_confirmation: false,
-                hash_mismatch: false,
-                matched_filename: None,
-                pending_full_verification: false,
-                fast_hash: None,
-                expected_sha256: None,
-            }
-        } else {
-            // Fallback: use filename-based lookup
-            let file_path = primary_file.ok_or_else(|| PumasError::NotFound {
-                resource: format!("primary model file for: {}", model_id),
-            })?;
-            let filename = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            hf_client
-                .lookup_metadata(filename, Some(&file_path), None)
-                .await?
-                .ok_or_else(|| PumasError::NotFound {
-                    resource: format!("HuggingFace metadata for: {}", model_id),
-                })?
-        };
-
-        // Update stored metadata (force=true to bypass manual guard)
-        library
-            .update_metadata_from_hf(model_id, &hf_result, true)
-            .await?;
-
-        // Return the freshly-updated metadata
-        let updated = load_model_metadata_or_default(library.clone(), model_dir).await?;
-        Ok(updated)
+        super::state_hf::refetch_metadata_from_hf(self.primary(), model_id).await
     }
 
-    /// Look up HuggingFace metadata for a local file.
+    /// Look up HuggingFace metadata for a local file. A byte-confirmed source
+    /// is reported as `hash` at confidence 1.0; anything weaker requires
+    /// confirmation.
     pub async fn lookup_hf_metadata_for_file(
         &self,
         file_path: &str,
     ) -> Result<Option<model_library::HfMetadataResult>> {
         self.try_primary()?;
-        if let Some(ref client) = self.primary().hf_client {
-            let path = validate_existing_local_file_lookup_path(file_path, "file_path").await?;
-            let filename = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(file_path);
-            client.lookup_metadata(filename, Some(&path), None).await
-        } else {
-            Ok(None)
-        }
+        super::state_hf::lookup_hf_metadata_for_file(self.primary(), file_path).await
     }
 
     /// Look up HuggingFace metadata for a local diffusers bundle directory.
@@ -4491,6 +4509,7 @@ pub(super) mod tests {
                 Duration::ZERO,
             )),
             watcher_write_suppressor: Arc::new(WatcherWriteSuppressor::new(Duration::from_secs(1))),
+            source_lookup: crate::api::source_lookup::SourceLookupService::new(),
             server_handle: Mutex::new(None),
             registry: None,
             instance_claim: Mutex::new(None),

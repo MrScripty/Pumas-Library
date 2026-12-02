@@ -7,6 +7,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `get_runtime_providers` reports each engine's artifact formats, serving
+  tasks, which modes start on the first request, and which serve-request
+  fields each mode accepts per load. New `get_model_run_options` answers,
+  for one library model, which engines can run it (with the refusal reason
+  for the rest) and how much GPU and system memory each placement would add
+  against the memory free now. The estimate covers the weights only and
+  says so.
+- Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
+  Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
+  its files, and downloads and publishes it into the library (RPC
+  `start_s3_prefix_import`). It works with AWS S3 and S3-compatible stores
+  (MinIO, Cloudflare R2, Backblaze B2, Wasabi, Ceph) using path or
+  virtual-host addressing, custom endpoints and regions, and follows an AWS
+  bucket's real region. Credentials can come from the standard AWS chain
+  (environment, shared profile, SSO, instance metadata), a named profile,
+  keys typed for one import, or none for public buckets; Pumas never stores
+  them. Large files download over several parallel ranged connections and
+  continue from where they stopped after a dropped connection. Files are
+  checked against the store's SHA-256 checksum when it has one and otherwise
+  hashed as they arrive. Refusals now say why: access denied, wrong secret,
+  expired key, wrong region, clock skew, missing bucket, throttling or no
+  credentials found.
+- S3 import is now built into every release (desktop, inference-disabled and
+  headless). Before, shipped builds answered every S3 request as unavailable.
+- Typed model operations accept video parts in chat messages
+  (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
+  whose runtime declares video input. Pumas checks the clip's container
+  signature and leaves decoding and frame sampling to the runtime. A video
+  part sent to a model without video input is refused, naming what the model
+  accepts. llama.cpp serves video for GGUF vision models such as Qwen3-VL,
+  using the host's FFmpeg; when `ffmpeg` or `ffprobe` is missing, video is
+  reported unavailable with that reason. Discovery also lists the new `video_generation` and
+  `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
+  until their runtime adapters land they are reported unavailable with
+  `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+- Video generation through Torch for diffusers video pipeline packages, for
+  example LTX-2.3 in SDNQ int4 on a 24 GB GPU: `video_generation` takes a
+  prompt, and a conditioning image when the installed diffusers has an
+  image-to-video pipeline for the package. It reports the pipeline's size and
+  frame rules as bounds, accepts optional `steps` and `guidance`, can stream
+  per-step progress, and returns the clip as a generated artifact. Packages
+  that declare their quantization (SDNQ, bitsandbytes, torchao and others)
+  load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
+  is encoded with the host's FFmpeg. Generated artifacts are listed,
+  downloaded and deleted through `/v1/artifacts`, and are evicted by age and
+  total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
+  `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
+  volume and 30 days), with each eviction reported.
+- Image-to-3D generation through trellis.cpp, a new managed native runtime
+  (`trellis-cpp`): its current releases install through the version manager
+  (CUDA 13, CUDA 12 for Pascal/Volta, Vulkan and ROCm builds, the one that
+  fits the GPU listed first; no macOS build exists). A `trellis_cpp` runtime
+  profile serves an `image-to-3d` model such as the TRELLIS.2 GGUFs, and
+  `mesh_generation` turns an image into a textured GLB mesh in the artifact
+  store, with its vertex and face counts. Options are `resolution`
+  (512/1024/1536), `seed` (random and reported when omitted),
+  `background_removal`, `uv_unwrap` and `texture_format`. Streamed requests
+  report the runtime's pipeline stages as progress. trellis.cpp runs one
+  generation at a time, so a second request is refused as busy, and a
+  cancelled generation restarts the runtime. The runtime is also restarted
+  after a generation that leaves it above `PUMAS_TRELLIS_MAX_RSS_BYTES` of
+  memory (by default half of the host's memory). Serving refuses an NVIDIA
+  driver too old for the build's CUDA version, with the official download.
+  `/v1/served-models` and `/v1/capabilities` report the license the library
+  records for each model.
+
+### Changed
+
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
+- A local import can now be a download whose bytes are already on disk.
+  `plan_model_import` searches backwards from the files to the repository,
+  revision and files they came from: GGUF embedded metadata, the original
+  file names and Hugging Face search nominate candidates, and a candidate is
+  confirmed only when every weight file equals a published file by SHA-256.
+  `start_source_import` then runs the download of that source with the
+  local bytes in place, so the record is the one a download makes (repo,
+  revision, Hugging Face evidence, task, license, model card, artifact ID).
+  Files the local copy lacks, such as the model card or config, are fetched
+  only with consent, and are named when it is withheld. The import wizard
+  offers this for verified files.
+- `reidentify_imported_models` re-identifies existing imported records in
+  place, from their recorded digests and original file names. It is a dry
+  run unless asked otherwise and applies only byte-confirmed sources.
+
+### Fixed
+
+- Import metadata lookups no longer guess. A GGUF is no longer matched to
+  the safetensors repository it was converted from, a name match always
+  requires confirmation (a reranker was matched to an unrelated mlx
+  repository without it), lookups use the recorded original file name, and
+  a refetch without a recorded repository identifies the model by its bytes
+  instead of deriving an owner from the model ID's family segment. The
+  import wizard no longer turns embedded GGUF metadata into a match itself,
+  and never forwards a match that needs confirmation.
+- Finished downloads no longer stay marked `pending_online_lookup`.
+- Diffusers packages, sharded safetensors sets and model directories import
+  through the download of their source too. Shards match by SHA-256; configs,
+  tokenizers and shard indexes match by size and Git blob id, and matching
+  local copies are reused instead of fetched. Only what the local copy lacks
+  is fetched, with consent. A partial match is reported and needs
+  confirmation.
+- Pumas looks up the source of every imported model without one once, in the
+  background, and applies it only when the bytes confirm it. Ambiguous or
+  name-only matches are recorded for the user to confirm; models with no
+  match are marked `lookup_not_found` with when and why and are not retried
+  automatically. Offline or rate-limited lookups are retried later.
+  `get_source_lookup_status` shows the progress, and
+  `reidentify_imported_models` can retry a model or confirm one of several
+  identical repositories (`claims`).
+- When a Torch runtime cannot serve a text embedder or reranker because
+  Transformers does not import, the reason now says to install that Torch
+  version again or select another one. It used to ask for "an adapter that
+  includes Transformers", but Torch installs no longer have adapters. A
+  runtime refused for another reason, such as a protocol mismatch, now
+  reports that reason instead.
+- A Torch embedder or reranker whose weights need a quantization package the
+  install lacks, such as the NVFP4 `compressed-tensors` packages, is now
+  refused with the method and format it declares. It used to fail with
+  "Torch runtime failed to load model; inspect its log".
+- An ONNX embedder whose output holds NaN or infinity now fails with that
+  reason, naming the input and suggesting the CPU or another precision. Such
+  output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
+  It used to surface as "The ONNX provider could not complete the request".
+- Large S3 files no longer fail when one download takes longer than about 30
+  seconds per attempt; each ranged request now has its own budget.
+- A refused S3 selection, such as a missing bucket, no longer blocks the next
+  S3 import until the app restarts.
+- Third-party notices are generated during each release build from the locked
+  dependency inputs, embedded in every package and archive, and attached to the
+  GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.
+  The repository no longer carries the generated notices and inventories
+  (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
+  when a shipped dependency has no license text or declares a license outside
+  `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+- The notices now cover only what Pumas ships: the bundled Rust crates,
+  JavaScript and Electron. They no longer reproduce the licenses of runtimes
+  Pumas downloads from upstream on request (managed CPython and uv, ONNX
+  Runtime), which Pumas does not redistribute. The Torch acceptance run no
+  longer downloads the CPython full archive to collect its licenses.
+
 ## [0.8.2] - 2026-12-01
 
 See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1
@@ -18,6 +169,31 @@ written; they are listed here for the first time.
 
 ### Added
 
+- Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
+  or too old is refused before anything downloads, with the reason (the CUDA
+  version the build needs and what the driver supports) and NVIDIA's driver
+  download page. The driver belongs to the operating system: Pumas names it
+  and links it, and never installs it. The refusal is a new `host_driver`
+  reason with a `hostDriver` object on the `preview_torch_runtime` result.
+  On macOS a CUDA build is refused with its reason instead of a generic
+  "invalid selection" error.
+- The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
+  `mps_tensor` capability, with a reason when it is unavailable.
+- Automatic Torch installs on Windows now use an NVIDIA GPU, as on Linux.
+  They try the CUDA builds the installed driver supports, newest first, then
+  the CPU build. When the driver is missing or too old, only the CPU build is
+  tried, and the selection says why and links NVIDIA's driver download. The
+  `preview_torch_runtime` result for `build: "auto"` lists the builds it will
+  try (`preview.automatic`).
+- Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
+  compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
+  A Torch runtime installed before this change still refuses such a model,
+  and the reason now says to install that Torch version again to add it.
+- When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
+  is left out, with its reason, and Torch image support keeps everything
+  else. Before, a missing image package left out all image support. The
+  runtime probe reports each of these packages separately (`sdnq_backend`,
+  `video_io`).
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never
@@ -39,6 +215,33 @@ written; they are listed here for the first time.
 
 ### Fixed
 
+- On Windows the Torch sidecar refused every library model ("model_path must
+  be inside an approved model root"): Pumas gave it the library root in its
+  canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
+  path. The roots now reach the sidecar in their ordinary form.
+- Linux CUDA installs of Torch 2.14.0 `cu130` failed with "Untrusted or
+  non-binary artifact for torchvision": pip preferred PyPI's newer
+  torchvision over the official index's build for that CUDA version. The
+  resolver now passes over such versions until torchvision comes from the
+  official index, and leaves image support out with its reason if the index
+  has none.
+- Downloading a sentence-transformers model (for example all-MiniLM-L6-v2
+  with its module files) no longer ends in "Required pinned package-facts
+  output is stale or unsupported" while the model is actually complete. Pumas
+  recorded the model's declarations while the download was still settling;
+  it now waits for the download to finish first.
+- A managed Torch profile set to the GPU loads models on Metal (MPS) on
+  macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
+- The Torch launch configuration names the venv's Python at its native place
+  (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
+  persistent sidecar owner no longer has to correct it per platform.
+- A Torch runtime whose Torch no longer imports as its installed version (a
+  damaged install) now says so when it refuses to start or serve, and names
+  the repair: remove the version and install it again. A damaged Torch
+  version can now be removed even while it is the selected one (a healthy
+  selected version still cannot). Afterwards your default version is
+  selected if one is installed, otherwise none is, and a reinstall of the
+  removed version must be selected again.
 - ONNX Runtime can be installed again. Since 2026-11-17 the
   `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
   panel failed with "GitHub API returned 404" and ONNX profiles could not

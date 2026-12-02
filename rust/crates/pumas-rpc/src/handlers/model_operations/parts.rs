@@ -31,6 +31,10 @@ const MAX_AUDIO_SECONDS: u64 = 30;
 const MAX_TOTAL_AUDIO_BYTES: usize = 16 * 1024 * 1024;
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 192_000;
+/// Decoded bytes of video a request can carry: its clips' base64 must fit the
+/// request bound. Pumas sets no per-clip or duration limit of its own; clip
+/// length is bounded by the served model's context, which its runtime enforces.
+const MAX_TOTAL_VIDEO_BYTES: usize = MAX_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct Budget {
@@ -98,6 +102,16 @@ pub(super) fn audio_bounds() -> Vec<super::types::OptionBound> {
             f64::from(MAX_SAMPLE_RATE),
         ),
     ]
+}
+
+/// The video bounds advertised by capabilities that accept video parts.
+pub(super) fn video_bounds() -> Vec<super::types::OptionBound> {
+    use super::types::OptionName;
+    vec![super::bound(
+        OptionName::TotalVideoBytes,
+        1.,
+        MAX_TOTAL_VIDEO_BYTES as f64,
+    )]
 }
 
 impl Budget {
@@ -235,6 +249,18 @@ pub(super) fn provider_messages(input: &OperationInput) -> Result<Value, Rejecti
                             };
                             input_audio_part(&clip, &mut budget)?
                         }
+                        ContentPart::Video {
+                            encoding: _,
+                            data_base64,
+                        } => {
+                            if !matches!(message.role, Role::User) {
+                                return Err(Rejection::invalid(
+                                    "video parts are accepted in user messages only",
+                                ));
+                            }
+                            user_media = true;
+                            input_video_part(data_base64)
+                        }
                     });
                 }
                 let role = match message.role {
@@ -305,11 +331,23 @@ pub(super) fn embedding_items(input: &OperationInput) -> Result<Value, Rejection
                     },
                     &mut budget,
                 )?,
+                ContentPart::Video { .. } => {
+                    return Err(Rejection::new(
+                        ErrorCode::UnsupportedModality,
+                        "multimodal_embedding does not accept video parts",
+                    ))
+                }
             });
         }
         output.push(json!({ "content": content }));
     }
     Ok(Value::Array(output))
+}
+
+/// Check one conditioning image with the shared image primitive (decode
+/// bounds and container checks) before it reaches a generation adapter.
+pub(super) fn checked_image(encoding: ImageEncoding, data_base64: &str) -> Result<(), Rejection> {
+    image_part(encoding, data_base64, &mut Budget::default()).map(|_| ())
 }
 
 /// Data URLs for decision-model images, after the same bounded validation.
@@ -341,6 +379,13 @@ pub(super) fn decision_files(clips: &[AudioClip]) -> Result<Vec<String>, Rejecti
             ))
         })
         .collect()
+}
+
+/// A chat content part: llama.cpp's `input_video`, the encoded clip as the
+/// caller sent it. The grammar has already checked its base64 and container
+/// signature; llama.cpp decodes and samples it with ffmpeg.
+fn input_video_part(data_base64: &str) -> Value {
+    json!({"type":"input_video", "input_video":{"data": data_base64}})
 }
 
 /// A chat or embedding content part: llama.cpp's `input_audio`.

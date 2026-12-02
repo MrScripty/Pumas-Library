@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Exercise a native CPU Torch install through a real, isolated pumas-rpc binary.
+"""Exercise a native Torch install through a real, isolated pumas-rpc binary.
 
-Usage: torch-managed-python-acceptance.py /path/to/pumas-rpc
-This downloads a managed Python and Torch wheels into a disposable launcher root.
+Usage: torch-managed-python-acceptance.py /path/to/pumas-rpc [--build cu130 --device gpu]
+This downloads a managed Python, Torch wheels and a small embedder into a
+disposable launcher root, through three backend sessions on that root:
+
+1. a CUDA selection gets the host-driver answer this host owes (a refusal
+   with the driver's download page and no install attempt where no driver
+   exists); then install from scratch, probe, trial, download the embedder
+   through Pumas and serve it through the Torch sidecar;
+2. restart: the persisted install, profile and interpreter serve again;
+3. repair: a damaged install refuses to start with its repair, and removing
+   and reinstalling it restores serving.
 """
 
 import argparse
-from contextlib import contextmanager
 import errno
 import hashlib
-import importlib.util
 import io
 import json
 import ntpath
@@ -22,11 +29,11 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import time
 from urllib.parse import unquote, urlsplit
+import urllib.error
 import urllib.request
 import unittest
 from unittest.mock import patch
@@ -35,61 +42,12 @@ from unittest.mock import patch
 TAG = "v2.14.0"
 PROFILE_ID = "torch-managed-python-acceptance"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-REVIEWED_PBS_RELEASE = "20260901"
-MAPPING_AUTHORITY_URL = (
-    "https://github.com/astral-sh/python-build-standalone/blob/20260901/src/release.rs"
-)
-FULL_FLAVORS = {
-    "x86_64-unknown-linux-gnu": "pgo+lto",
-    "aarch64-apple-darwin": "pgo+lto",
-    "x86_64-pc-windows-msvc": "pgo",
-}
-SUPPLEMENTAL_LICENSE_DIR = Path(__file__).resolve().parent / "licenses/managed-python-supplemental"
-MAX_RELEASE_JSON_BYTES = 8 * 1024 * 1024
-MAX_FULL_ARCHIVE_BYTES = 200 * 1024 * 1024
-MAX_LICENSE_BYTES = 16 * 1024 * 1024
-MAX_LICENSE_TOTAL_BYTES = 64 * 1024 * 1024
-MAX_ARCHIVE_MEMBERS = 200_000
-MAX_UNCOMPRESSED_TAR_STREAM_BYTES = 2 * 1024 * 1024 * 1024
-DOWNLOAD_DEADLINE_SECONDS = 300
 RELEASE_OPTIONS_RPC_TIMEOUT_SECONDS = 900
 VERSION_PREFLIGHT_MAX_ATTEMPTS = 3
 VERSION_PREFLIGHT_BUDGET_SECONDS = 1800
-
-
-class HTTPSOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, newurl):
-        require(urlsplit(newurl).scheme == "https", "HTTPS-only download redirect", newurl)
-        return super().redirect_request(request, fp, code, msg, headers, newurl)
-
-
-DOWNLOAD_HTTP = urllib.request.build_opener(HTTPSOnlyRedirectHandler())
-
-
-def load_supplemental_module():
-    """Load the shared supplemental-license rules without relying on sys.path."""
-    path = Path(__file__).resolve().with_name("managed_python_supplemental.py")
-    spec = importlib.util.spec_from_file_location("managed_python_supplemental", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-SUPPLEMENTAL = load_supplemental_module()
-
-
-class GitHubApiRedirectHandler(HTTPSOnlyRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, newurl):
-        target = urlsplit(newurl)
-        require(
-            target.scheme == "https" and target.netloc == "api.github.com",
-            "GitHub API same-origin redirect",
-            newurl,
-        )
-        return super().redirect_request(request, fp, code, msg, headers, newurl)
-
-
-GITHUB_API_HTTP = urllib.request.build_opener(GitHubApiRedirectHandler())
+# The selected build and device. CPU on every hosted runner; a local GPU run
+# passes an explicit CUDA build and the GPU device (see --build/--device).
+SETTINGS = {"build": "cpu", "device": "cpu", "host_driver": "auto"}
 
 
 def backend_environment(root: Path) -> dict[str, str]:
@@ -407,7 +365,8 @@ class InstallSelectionFixture(unittest.TestCase):
             path = runtime / "resolution.json"
             path.write_text(json.dumps(resolution), encoding="utf-8")
             self.assertEqual(
-                installed_resolution_evidence(root, "python3.14"), {"artifact_count": 1}
+                installed_resolution_evidence(root, "python3.14"),
+                {"artifact_count": 1, "installed_build": "cpu", "omitted_packages": {}},
             )
             resolution["artifacts"][0]["sha256"] = "invalid"
             path.write_text(json.dumps(resolution), encoding="utf-8")
@@ -435,7 +394,8 @@ class InstallSelectionFixture(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(
-                installed_resolution_evidence(root, "python3.14"), {"artifact_count": 1}
+                installed_resolution_evidence(root, "python3.14"),
+                {"artifact_count": 1, "installed_build": "cpu", "omitted_packages": {}},
             )
 
     def test_install_failure_log_capture_is_bounded_to_launcher_logs(self):
@@ -666,38 +626,21 @@ class EvidenceCollectionFixture(unittest.TestCase):
             (runtime / "wheel.whl").write_text("excluded", encoding="utf-8")
             (runtime / "venv").mkdir()
             result = {"success": True, "cpython_version": "3.14.0"}
-
-            def fake_full_collector(_root: Path, evidence: Path) -> None:
-                destination = evidence / "managed-python-licenses"
-                destination.mkdir()
-                (destination / "full-archive-manifest.json").write_text(
-                    '{"scope":"fixture_full_archive"}', encoding="utf-8"
-                )
-
-            with patch.object(
-                sys.modules[__name__],
-                "export_full_archive_licenses",
-                side_effect=fake_full_collector,
-            ) as collector:
-                collect_evidence(root, output, result, install_succeeded=True)
-            collector.assert_called_once_with(root, output)
+            collect_evidence(root, output, result, install_succeeded=True)
+            # Pumas downloads CPython at run time and does not redistribute it,
+            # so acceptance collects no CPython license evidence.
             self.assertEqual(
                 {item.name for item in output.iterdir()},
                 {
                     "initial-backend-session.txt",
                     "restart-backend-session.txt",
                     "acceptance.json",
-                    "managed-python-licenses",
                     *INSTALL_REPORTS,
                 },
             )
             self.assertEqual(json.loads((output / "acceptance.json").read_text()), result)
             self.assertEqual((output / "initial-backend-session.txt").read_text(), "backend log")
             self.assertEqual((output / "restart-backend-session.txt").read_text(), "restart log")
-            manifest = json.loads(
-                (output / "managed-python-licenses" / "full-archive-manifest.json").read_text()
-            )
-            self.assertEqual(manifest["scope"], "fixture_full_archive")
 
     def test_failure_retains_log_without_install_reports(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1553,577 +1496,6 @@ class RestartAcceptanceFixture(unittest.TestCase):
         )
 
 
-class FullArchiveLicenseFixture(unittest.TestCase):
-    @staticmethod
-    def source_url(
-        target: str, *, release: str = REVIEWED_PBS_RELEASE, flavor: str = "install_only_stripped"
-    ) -> str:
-        return (
-            "https://releases.astral.sh/github/python-build-standalone/releases/download/"
-            f"{release}/cpython-3.14.7%2B{release}-{target}-{flavor}.tar.gz"
-        )
-
-    @staticmethod
-    def asset(name: str, content: bytes = b"archive") -> dict:
-        encoded_name = name.replace("+", "%2B")
-        return {
-            "id": 456,
-            "name": name,
-            "state": "uploaded",
-            "size": len(content),
-            "digest": "sha256:" + hashlib.sha256(content).hexdigest(),
-            "browser_download_url": (
-                "https://github.com/astral-sh/python-build-standalone/releases/download/"
-                f"{REVIEWED_PBS_RELEASE}/{encoded_name}"
-            ),
-        }
-
-    @classmethod
-    def collector_asset(cls, *, target: str = "x86_64-unknown-linux-gnu") -> dict:
-        source_url = cls.source_url(target)
-        name = full_archive_name(source_url, "3.14.7", target)
-        encoded_name = name.replace("+", "%2B")
-        return {
-            "name": name,
-            "url": (
-                "https://github.com/astral-sh/python-build-standalone/releases/download/"
-                f"{REVIEWED_PBS_RELEASE}/{encoded_name}"
-            ),
-            "source_url": source_url,
-            "version": "3.14.7",
-            "target": target,
-            "sha256": "a" * 64,
-            "size": 1,
-            "release_id": 123,
-            "asset_id": 456,
-        }
-
-    @staticmethod
-    def archive(
-        path: Path,
-        *,
-        missing: bool = False,
-        unsafe: bool = False,
-        symlink: bool = False,
-        duplicate: bool = False,
-        oversized_declared: bool = False,
-        pax_bytes: int = 0,
-        zstd: bool = False,
-        metadata_overrides: dict | None = None,
-        declared_absent: tuple[str, ...] = (),
-    ) -> None:
-        metadata = {
-            "version": "8",
-            "license_path": "licenses/LICENSE.cpython.txt",
-            "python_version": "3.14.7",
-            "target_triple": "x86_64-unknown-linux-gnu",
-            "build_options": "pgo+lto",
-            "python_implementation_name": "cpython",
-        }
-        metadata.update(metadata_overrides or {})
-        if declared_absent:
-            # Mirrors PBS 20260901: PYTHON.json names files the archive omits.
-            metadata["build_info"] = {
-                "extensions": {"_zstd": [{"license_paths": list(declared_absent)}]}
-            }
-        entries = [
-            ("python/PYTHON.json", json.dumps(metadata).encode()),
-            ("python/licenses/LICENSE.cpython.txt", b"CPython license"),
-        ]
-        if missing:
-            metadata["license_path"] = "licenses/MISSING.txt"
-            entries[0] = ("python/PYTHON.json", json.dumps(metadata).encode())
-        if unsafe:
-            entries.append(("python/licenses/../../escape", b"escape"))
-        if duplicate:
-            entries.append(entries[1])
-        if oversized_declared:
-            metadata["build_info"] = {"extensions": {"sample": {"license_path": "lib/EXTRA.txt"}}}
-            entries[0] = ("python/PYTHON.json", json.dumps(metadata).encode())
-            entries.append(("python/lib/EXTRA.txt", b"X" * 1024))
-        archive_format = tarfile.PAX_FORMAT if pax_bytes else tarfile.DEFAULT_FORMAT
-        mode = "w:zst" if zstd else "w"
-        with tarfile.open(path, mode, format=archive_format) as tar:
-            for index, (name, content) in enumerate(entries):
-                member = tarfile.TarInfo(name)
-                member.size = len(content)
-                if pax_bytes and index == 0:
-                    member.pax_headers = {"comment": "x" * pax_bytes}
-                tar.addfile(member, io.BytesIO(content))
-            if symlink:
-                member = tarfile.TarInfo("python/licenses/LINK.txt")
-                member.type = tarfile.SYMTYPE
-                member.linkname = "../../escape"
-                tar.addfile(member)
-
-    def test_reviewed_target_mappings_and_unknown_variants(self) -> None:
-        for target, flavor in FULL_FLAVORS.items():
-            with self.subTest(target=target):
-                name = full_archive_name(self.source_url(target), "3.14.7", target)
-                self.assertEqual(
-                    name,
-                    f"cpython-3.14.7+{REVIEWED_PBS_RELEASE}-{target}-{flavor}-full.tar.zst",
-                )
-        target = "x86_64-unknown-linux-gnu"
-        rejected = (
-            (self.source_url(target, release="20260902"), "3.14.7", target),
-            (self.source_url(target), "3.14.7", "aarch64-unknown-linux-gnu"),
-            (self.source_url(target, flavor="debug"), "3.14.7", target),
-            (self.source_url(target), "3.14.8", target),
-        )
-        for source, version, requested_target in rejected:
-            with self.subTest(source=source, target=requested_target, version=version):
-                with self.assertRaises(RuntimeError):
-                    full_archive_name(source, version, requested_target)
-
-    def test_official_asset_requires_unique_digest_size_and_url(self) -> None:
-        name = full_archive_name(
-            self.source_url("x86_64-unknown-linux-gnu"), "3.14.7", "x86_64-unknown-linux-gnu"
-        )
-        asset = self.asset(name)
-        release = {"id": 123, "tag_name": REVIEWED_PBS_RELEASE, "assets": [asset]}
-        selected = select_full_asset(release, name)
-        self.assertEqual(selected["size"], len(b"archive"))
-        self.assertEqual((selected["release_id"], selected["asset_id"]), (123, 456))
-        self.assertEqual(selected["url"], asset["browser_download_url"])
-        self.assertIn("%2B", selected["url"])
-        self.assertNotIn("+", urlsplit(selected["url"]).path)
-        for bad in (
-            {**release, "tag_name": "20260902"},
-            {**release, "id": None},
-            {**release, "assets": [asset, asset]},
-            {**release, "assets": [{**asset, "id": None}]},
-            {**release, "assets": [{**asset, "digest": None}]},
-            {**release, "assets": [{**asset, "size": None}]},
-            {**release, "assets": [{**asset, "size": MAX_FULL_ARCHIVE_BYTES + 1}]},
-            {
-                **release,
-                "assets": [{**asset, "browser_download_url": "https://example.invalid/asset"}],
-            },
-        ):
-            with self.subTest(bad=bad):
-                with self.assertRaises(RuntimeError):
-                    select_full_asset(bad, name)
-
-    def test_download_rejects_corrupt_digest_and_size(self) -> None:
-        payload = b"verified archive"
-        asset = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
-        with tempfile.TemporaryDirectory() as temporary:
-            destination = Path(temporary) / "archive.tar.zst"
-            with self.assertRaises(RuntimeError):
-                write_verified_archive(io.BytesIO(b"tampered archive"), destination, asset)
-            destination.unlink()
-            with self.assertRaises(RuntimeError):
-                write_verified_archive(io.BytesIO(payload[:-1]), destination, asset)
-            destination.unlink()
-            with self.assertRaises(RuntimeError):
-                write_verified_archive(io.BytesIO(payload + b"x"), destination, asset)
-            destination.unlink()
-            with self.assertRaises(RuntimeError):
-                write_verified_archive(
-                    io.BytesIO(payload),
-                    destination,
-                    asset,
-                    deadline=time.monotonic() - 1,
-                )
-
-    def test_download_file_is_private_and_http_redirect_is_rejected(self) -> None:
-        payload = b"verified archive"
-        asset = {"size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
-        with tempfile.TemporaryDirectory() as temporary:
-            destination = Path(temporary) / "archive.tar.zst"
-            write_verified_archive(io.BytesIO(payload), destination, asset)
-            if os.name != "nt":
-                self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
-            request = urllib.request.Request("https://github.com/asset")
-            with self.assertRaises(RuntimeError):
-                HTTPSOnlyRedirectHandler().redirect_request(
-                    request, None, 302, "Found", {}, "http://example.invalid/asset"
-                )
-
-    def test_release_api_token_stays_out_of_backend_and_off_other_origins(self) -> None:
-        class Response(io.BytesIO):
-            def geturl(self) -> str:
-                return "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/20260901"
-
-            def read1(self, size: int) -> bytes:
-                return self.read(size)
-
-        with (
-            patch.dict(os.environ, {"PUMAS_RELEASE_API_TOKEN": "fixture-secret"}),
-            patch.object(GITHUB_API_HTTP, "open", return_value=Response(b"{}")) as opened,
-        ):
-            self.assertEqual(worker_fetch_release(), b"{}")
-            request = opened.call_args.args[0]
-            self.assertEqual(request.get_header("Authorization"), "Bearer fixture-secret")
-            self.assertNotIn("PUMAS_RELEASE_API_TOKEN", backend_environment(Path("/tmp")))
-            with self.assertRaises(RuntimeError):
-                GitHubApiRedirectHandler().redirect_request(
-                    request, None, 302, "Found", {}, "https://example.invalid/release"
-                )
-
-    def test_body_read_uses_remaining_deadline_for_socket_timeout(self) -> None:
-        class Socket:
-            timeout = None
-
-            def settimeout(self, value: float) -> None:
-                self.timeout = value
-
-        class Response:
-            def __init__(self) -> None:
-                self.fp = type("Buffered", (), {"raw": type("Raw", (), {"_sock": Socket()})()})()
-
-            def read1(self, limit: int) -> bytes:
-                return b"x"[:limit]
-
-        response = Response()
-        self.assertEqual(socket_read1_before_deadline(response, 1, time.monotonic() + 0.2), b"x")
-        self.assertGreater(response.fp.raw._sock.timeout, 0)
-        self.assertLessEqual(response.fp.raw._sock.timeout, 0.2)
-        with self.assertRaises(RuntimeError):
-            socket_read1_before_deadline(response, 1, time.monotonic() - 1)
-
-    def test_header_trickle_cannot_extend_worker_deadline(self) -> None:
-        # A synthetic HTTPResponse emits one header byte at a time. Its
-        # internal readline can exceed a resettable socket timeout.
-        trickle = """
-import http.client
-import io
-import time
-class Raw(io.RawIOBase):
-    body = iter(b'HTTP/1.1 200 OK\\r\\nContent-Length: 1\\r\\n\\r\\nx')
-    def readable(self): return True
-    def readinto(self, buffer):
-        time.sleep(0.025)
-        try: buffer[0] = next(self.body)
-        except StopIteration: return 0
-        return 1
-class Socket:
-    def makefile(self, mode): return io.BufferedReader(Raw())
-http.client.HTTPResponse(Socket()).begin()
-"""
-        started = time.monotonic()
-        with self.assertRaisesRegex(RuntimeError, "exceeded 0.25s deadline"):
-            run_bounded_command([sys.executable, "-c", trickle], b"", timeout=0.25)
-        self.assertLess(time.monotonic() - started, 2)
-
-    def test_streaming_archive_collects_declared_license(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            archive = base / "archive.tar"
-            self.archive(archive)
-            asset = self.collector_asset()
-            asset["size"] = archive.stat().st_size
-            extract_full_archive_licenses(archive, base / "evidence", asset, mode="r|")
-            manifest = json.loads(
-                (base / "evidence/managed-python-licenses/full-archive-manifest.json").read_text()
-            )
-            self.assertEqual(manifest["target"], asset["target"])
-            self.assertEqual(manifest["source_url"], asset["source_url"])
-            self.assertEqual(manifest["archive_url"], asset["url"])
-            self.assertEqual(manifest["mapping_authority"], MAPPING_AUTHORITY_URL)
-            self.assertEqual((manifest["release_id"], manifest["asset_id"]), (123, 456))
-            metadata_bytes = (
-                base / "evidence/managed-python-licenses/full-archive/PYTHON.json"
-            ).read_bytes()
-            self.assertEqual(json.loads(metadata_bytes)["python_version"], "3.14.7")
-            self.assertEqual(manifest["python_json"]["path"], "PYTHON.json")
-            self.assertEqual(
-                manifest["python_json"]["sha256"], hashlib.sha256(metadata_bytes).hexdigest()
-            )
-            self.assertEqual(manifest["files"][0]["path"], "licenses/LICENSE.cpython.txt")
-            self.assertEqual(
-                (
-                    base
-                    / "evidence/managed-python-licenses/full-archive/licenses/LICENSE.cpython.txt"
-                ).read_bytes(),
-                b"CPython license",
-            )
-
-    def test_archive_rejects_unsafe_missing_duplicate_and_symlink_members(self) -> None:
-        for kind in ("missing", "unsafe", "duplicate", "symlink"):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                archive = base / "archive.tar"
-                self.archive(archive, **{kind: True})
-                asset = self.collector_asset()
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(archive, base / "evidence", asset, mode="r|")
-
-    def test_archive_metadata_must_match_selected_distribution(self) -> None:
-        mismatches = (
-            {"version": "9"},
-            {"python_version": "3.14.8"},
-            {"target_triple": "aarch64-apple-darwin"},
-            {"build_options": "pgo"},
-            {"python_implementation_name": "pypy"},
-        )
-        for mismatch in mismatches:
-            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                archive = base / "archive.tar"
-                self.archive(archive, metadata_overrides=mismatch)
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(
-                        archive, base / "evidence", self.collector_asset(), mode="r|"
-                    )
-
-    def test_member_and_license_byte_bounds(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            archive = base / "archive.tar"
-            self.archive(archive)
-            with patch.object(sys.modules[__name__], "MAX_ARCHIVE_MEMBERS", 1):
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(
-                        archive, base / "members", self.collector_asset(), mode="r|"
-                    )
-            with patch.object(sys.modules[__name__], "MAX_LICENSE_TOTAL_BYTES", 1):
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(
-                        archive, base / "bytes", self.collector_asset(), mode="r|"
-                    )
-            with patch.object(sys.modules[__name__], "MAX_UNCOMPRESSED_TAR_STREAM_BYTES", 1):
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(
-                        archive, base / "uncompressed", self.collector_asset(), mode="r|"
-                    )
-
-    def test_uncompressed_bound_counts_pax_metadata(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            plain = base / "plain.tar"
-            pax = base / "pax.tar"
-            self.archive(plain)
-            self.archive(pax, pax_bytes=8192)
-            with patch.object(sys.modules[__name__], "MAX_UNCOMPRESSED_TAR_STREAM_BYTES", 12_000):
-                extract_full_archive_licenses(
-                    plain, base / "plain-evidence", self.collector_asset(), mode="r|"
-                )
-                with self.assertRaisesRegex(RuntimeError, "bounded uncompressed tar stream"):
-                    extract_full_archive_licenses(
-                        pax, base / "pax-evidence", self.collector_asset(), mode="r|"
-                    )
-
-    @unittest.skipUnless(sys.version_info >= (3, 14), "zstd is in the stdlib from CPython 3.14")
-    def test_zstd_bound_counts_decompressed_pax_metadata(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            plain = base / "plain.tar.zst"
-            pax = base / "pax.tar.zst"
-            self.archive(plain, zstd=True)
-            self.archive(pax, pax_bytes=8192, zstd=True)
-            with patch.object(sys.modules[__name__], "MAX_UNCOMPRESSED_TAR_STREAM_BYTES", 12_000):
-                extract_full_archive_licenses(
-                    plain, base / "plain-evidence", self.collector_asset()
-                )
-                with self.assertRaisesRegex(RuntimeError, "bounded uncompressed tar stream"):
-                    extract_full_archive_licenses(
-                        pax, base / "pax-evidence", self.collector_asset()
-                    )
-
-    def test_oversized_declared_license_outside_license_directory_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            archive = base / "archive.tar"
-            self.archive(archive, oversized_declared=True)
-            with patch.object(sys.modules[__name__], "MAX_LICENSE_BYTES", 512):
-                with self.assertRaises(RuntimeError):
-                    extract_full_archive_licenses(
-                        archive, base / "evidence", self.collector_asset(), mode="r|"
-                    )
-            self.assertFalse((base / "evidence/managed-python-licenses/full-archive").exists())
-
-    def test_temporary_download_is_removed_after_success_or_failure(self) -> None:
-        for fail in (False, True):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary) / "launcher"
-                (root / "tmp").mkdir(parents=True)
-                runtime = root / "torch-versions" / TAG
-                runtime.mkdir(parents=True)
-                asset = self.collector_asset()
-                (runtime / "runtime.json").write_text(
-                    json.dumps(
-                        {
-                            "managed_python": {
-                                "distribution": {
-                                    "sourceUrl": asset["source_url"],
-                                    "targetTriple": asset["target"],
-                                    "version": asset["version"],
-                                }
-                            }
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-
-                def fake_download(_asset: dict, destination: Path) -> None:
-                    destination.write_bytes(b"verified fixture")
-                    if fail:
-                        raise RuntimeError("fixture download failure")
-
-                with (
-                    patch.object(sys, "version_info", (3, 14)),
-                    patch.object(sys.modules[__name__], "fetch_full_asset", return_value=asset),
-                    patch.object(
-                        sys.modules[__name__], "download_full_archive", side_effect=fake_download
-                    ),
-                    patch.object(sys.modules[__name__], "extract_full_archive_licenses"),
-                ):
-                    if fail:
-                        with self.assertRaises(RuntimeError):
-                            export_full_archive_licenses(root, Path(temporary) / "evidence")
-                    else:
-                        export_full_archive_licenses(root, Path(temporary) / "evidence")
-                self.assertFalse((root / "tmp/selected-managed-python-full.tar.zst").exists())
-
-    @staticmethod
-    def supplemental(
-        directory: Path,
-        declared_path: str,
-        content: bytes,
-        *,
-        targets: tuple[str, ...] = ("x86_64-unknown-linux-gnu",),
-        recorded: bytes | None = None,
-    ) -> dict:
-        directory.mkdir(parents=True, exist_ok=True)
-        component = declared_path.removeprefix("licenses/LICENSE.").removesuffix(".txt")
-        name = f"{component}-1.0-LICENSE"
-        (directory / name).write_bytes(content)
-        signed = content if recorded is None else recorded
-        record = {
-            "schema_version": 1,
-            "declared_path": declared_path,
-            "supplemental_reason": SUPPLEMENTAL.REASON,
-            "note": "Fixture text supplied outside the archive.",
-            "python_build_standalone_release": REVIEWED_PBS_RELEASE,
-            "pin_authority": (
-                "https://github.com/astral-sh/python-build-standalone/blob/"
-                f"{REVIEWED_PBS_RELEASE}/pythonbuild/downloads.py"
-            ),
-            "targets": sorted(targets),
-            "component": component,
-            "version": "1.0",
-            "license": "BSD-3-Clause",
-            "source_archive": {
-                "url": f"https://example.invalid/{component}-1.0.tar.gz",
-                "size": 10,
-                "sha256": "b" * 64,
-            },
-            "path_in_source_archive": f"{component}-1.0/LICENSE",
-            "file": name,
-            "size": len(signed),
-            "sha256": hashlib.sha256(signed).hexdigest(),
-        }
-        (directory / f"{name}{SUPPLEMENTAL.RECORD_SUFFIX}").write_text(
-            json.dumps(record), encoding="utf-8"
-        )
-        return record
-
-    def test_absent_declared_licenses_use_verified_supplemental_texts(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            archive = base / "archive.tar"
-            absent = ("licenses/LICENSE.zlib-ng.txt", "licenses/LICENSE.zstd.txt")
-            self.archive(archive, declared_absent=absent)
-            supplemental = base / "supplemental"
-            for path in absent:
-                self.supplemental(supplemental, path, f"text for {path}\n".encode())
-            extract_full_archive_licenses(
-                archive,
-                base / "evidence",
-                self.collector_asset(),
-                mode="r|",
-                supplemental_dir=supplemental,
-            )
-            evidence = base / "evidence/managed-python-licenses"
-            manifest = json.loads((evidence / "full-archive-manifest.json").read_text())
-            self.assertEqual(
-                [item["path"] for item in manifest["files"]], ["licenses/LICENSE.cpython.txt"]
-            )
-            self.assertEqual(
-                manifest["declared_license_sources"],
-                {"archive": ["licenses/LICENSE.cpython.txt"], "supplemental": list(absent)},
-            )
-            self.assertEqual(
-                [item["path"] for item in manifest["supplemental_files"]], list(absent)
-            )
-            for item in manifest["supplemental_files"]:
-                self.assertEqual(item["supplemental_reason"], SUPPLEMENTAL.REASON)
-                self.assertTrue(item["provenance"].startswith(SUPPLEMENTAL.DIRECTORY + "/"))
-                self.assertEqual(
-                    hashlib.sha256((evidence / item["evidence_path"]).read_bytes()).hexdigest(),
-                    item["sha256"],
-                )
-            self.assertEqual(
-                sorted(path.name for path in (evidence / "full-archive/licenses").iterdir()),
-                ["LICENSE.cpython.txt"],
-            )
-
-    def test_supplemental_text_with_mismatched_hash_is_refused(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            archive = base / "archive.tar"
-            self.archive(archive, declared_absent=("licenses/LICENSE.zstd.txt",))
-            supplemental = base / "supplemental"
-            self.supplemental(
-                supplemental, "licenses/LICENSE.zstd.txt", b"altered\n", recorded=b"original\n"
-            )
-            with self.assertRaisesRegex(RuntimeError, "Changed managed CPython supplemental"):
-                extract_full_archive_licenses(
-                    archive,
-                    base / "evidence",
-                    self.collector_asset(),
-                    mode="r|",
-                    supplemental_dir=supplemental,
-                )
-            self.assertFalse((base / "evidence").exists())
-
-    def test_absent_declared_license_without_matching_supplemental_still_fails(self) -> None:
-        cases = {
-            "no supplemental texts": (),
-            "other declared path only": (
-                ("licenses/LICENSE.zlib-ng.txt", ("x86_64-unknown-linux-gnu",)),
-            ),
-            "other target only": (("licenses/LICENSE.zstd.txt", ("x86_64-pc-windows-msvc",)),),
-        }
-        for case, records in cases.items():
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
-                base = Path(temporary)
-                archive = base / "archive.tar"
-                self.archive(archive, declared_absent=("licenses/LICENSE.zstd.txt",))
-                supplemental = base / "supplemental"
-                for path, targets in records:
-                    self.supplemental(supplemental, path, b"text\n", targets=targets)
-                with self.assertRaisesRegex(RuntimeError, "LICENSE.zstd.txt"):
-                    extract_full_archive_licenses(
-                        archive,
-                        base / "evidence",
-                        self.collector_asset(),
-                        mode="r|",
-                        supplemental_dir=supplemental,
-                    )
-                self.assertFalse((base / "evidence").exists())
-
-    def test_checked_in_supplemental_texts_cover_reviewed_targets(self) -> None:
-        records = SUPPLEMENTAL.load_records(
-            SUPPLEMENTAL_LICENSE_DIR, REVIEWED_PBS_RELEASE, set(FULL_FLAVORS)
-        )
-        cpython = "licenses/LICENSE.cpython.txt"
-        zstd = "licenses/LICENSE.zstd.txt"
-        zlib_ng = "licenses/LICENSE.zlib-ng.txt"
-        expected = {
-            "x86_64-pc-windows-msvc": [zstd],
-            "x86_64-unknown-linux-gnu": [zlib_ng, zstd],
-            "aarch64-apple-darwin": [zlib_ng, zstd],
-        }
-        for target, absent in expected.items():
-            selected = SUPPLEMENTAL.select(
-                records, target, {cpython, *absent}, {cpython}, strict=True
-            )
-            self.assertEqual([record["declared_path"] for record in selected], absent)
-
-
 INSTALL_REPORTS = (
     "runtime.json",
     "resolution.json",
@@ -2132,579 +1504,12 @@ INSTALL_REPORTS = (
 )
 
 
-def full_archive_name(source_url: str, version: str, target: str) -> str:
-    """Admit only the reviewed install-only to full-archive relationship."""
-    source = urlsplit(source_url)
-    parts = source.path.split("/")
-    require(
-        source.scheme == "https"
-        and source.netloc == "releases.astral.sh"
-        and not source.query
-        and not source.fragment
-        and len(parts) == 7
-        and parts[1:5] == ["github", "python-build-standalone", "releases", "download"]
-        and parts[5] == REVIEWED_PBS_RELEASE
-        and target in FULL_FLAVORS
-        and re.fullmatch(r"\d+\.\d+\.\d+", version) is not None,
-        "reviewed managed Python full-archive mapping",
-        {"source_url": source_url, "version": version, "target": target},
-    )
-    install_name = unquote(parts[6])
-    allowed = {
-        f"cpython-{version}+{REVIEWED_PBS_RELEASE}-{target}-install_only.tar.gz",
-        f"cpython-{version}+{REVIEWED_PBS_RELEASE}-{target}-install_only_stripped.tar.gz",
-    }
-    require(install_name in allowed, "reviewed install-only archive flavor", install_name)
-    return f"cpython-{version}+{REVIEWED_PBS_RELEASE}-{target}-{FULL_FLAVORS[target]}-full.tar.zst"
-
-
-def select_full_asset(release: dict, name: str) -> dict:
-    require(
-        release.get("tag_name") == REVIEWED_PBS_RELEASE,
-        "official release tag",
-        release.get("tag_name"),
-    )
-    release_id = release.get("id")
-    require(type(release_id) is int and release_id > 0, "official release ID", release_id)
-    assets = release.get("assets")
-    require(isinstance(assets, list), "official release assets", type(assets).__name__)
-    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
-    require(
-        len(matches) == 1, "unique official full archive", {"name": name, "matches": len(matches)}
-    )
-    asset = matches[0]
-    digest = asset.get("digest")
-    size = asset.get("size")
-    asset_id = asset.get("id")
-    url = asset.get("browser_download_url")
-    parsed = urlsplit(url) if isinstance(url, str) else None
-    require(
-        asset.get("state") == "uploaded"
-        and type(asset_id) is int
-        and asset_id > 0
-        and isinstance(digest, str)
-        and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is not None
-        and type(size) is int
-        and 0 < size <= MAX_FULL_ARCHIVE_BYTES
-        and parsed is not None
-        and parsed.scheme == "https"
-        and parsed.netloc == "github.com"
-        and not parsed.query
-        and not parsed.fragment
-        and unquote(parsed.path)
-        == f"/astral-sh/python-build-standalone/releases/download/{REVIEWED_PBS_RELEASE}/{name}",
-        "official full-archive digest, size, and URL",
-        {"name": name, "digest": digest, "size": size, "url": url},
-    )
-    return {
-        "name": name,
-        "url": url,
-        "size": size,
-        "sha256": digest.removeprefix("sha256:"),
-        "release_id": release_id,
-        "asset_id": asset_id,
-    }
-
-
-def fetch_full_asset(name: str) -> dict:
-    body = run_network_worker("release", {}, timeout=60)
-    require(len(body) <= MAX_RELEASE_JSON_BYTES, "bounded official release response", len(body))
-    return select_full_asset(json.loads(body), name)
-
-
-def socket_read1_before_deadline(response, limit: int, deadline: float) -> bytes:
-    remaining = deadline - time.monotonic()
-    require(remaining > 0, "HTTPS body deadline", limit)
-    stream = getattr(response, "fp", None)
-    sock = getattr(getattr(stream, "raw", None), "_sock", None)
-    if sock is not None:
-        sock.settimeout(min(30.0, remaining))
-    chunk = response.read1(limit)
-    require(time.monotonic() <= deadline, "HTTPS body deadline", limit)
-    return chunk
-
-
-def run_bounded_command(command: list[str], payload: bytes, *, timeout: int | float) -> bytes:
-    try:
-        # subprocess.run kills and reaps a timed-out child. OS scheduling can add
-        # a brief kill/reap delay beyond the requested network deadline.
-        completed = subprocess.run(
-            command, input=payload, capture_output=True, timeout=timeout, check=False
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"HTTPS worker exceeded {timeout}s deadline") from error
-    require(
-        completed.returncode == 0,
-        "HTTPS worker",
-        {
-            "returncode": completed.returncode,
-            "stderr": completed.stderr[-500:].decode(errors="replace"),
-        },
-    )
-    return completed.stdout
-
-
-def run_network_worker(operation: str, payload: dict, *, timeout: int) -> bytes:
-    return run_bounded_command(
-        [sys.executable, str(Path(__file__).resolve()), "--network-worker", operation],
-        json.dumps(payload).encode(),
-        timeout=timeout,
-    )
-
-
-def worker_fetch_release() -> bytes:
-    url = (
-        "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/"
-        + REVIEWED_PBS_RELEASE
-    )
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Pumas-release-acceptance"}
-    token = os.environ.get("PUMAS_RELEASE_API_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
-    deadline = time.monotonic() + 60
-    with GITHUB_API_HTTP.open(
-        request, timeout=min(30, max(0.001, deadline - time.monotonic()))
-    ) as response:
-        require(
-            urlsplit(response.geturl()).scheme == "https",
-            "HTTPS official release response",
-            response.geturl(),
-        )
-        chunks = []
-        size = 0
-        while True:
-            chunk = socket_read1_before_deadline(
-                response, min(1024 * 1024, MAX_RELEASE_JSON_BYTES + 1 - size), deadline
-            )
-            if not chunk:
-                break
-            size += len(chunk)
-            require(size <= MAX_RELEASE_JSON_BYTES, "bounded official release response", size)
-            chunks.append(chunk)
-        body = b"".join(chunks)
-    require(len(body) <= MAX_RELEASE_JSON_BYTES, "bounded official release response", len(body))
-    return body
-
-
-def write_verified_archive(
-    source, destination: Path, asset: dict, *, deadline: float | None = None
-) -> None:
-    if deadline is None:
-        deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
-    digest = hashlib.sha256()
-    size = 0
-    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "wb") as output:
-        while True:
-            require(time.monotonic() <= deadline, "full-archive download deadline", size)
-            chunk = socket_read1_before_deadline(source, 1024 * 1024, deadline)
-            require(time.monotonic() <= deadline, "full-archive download deadline", size)
-            if not chunk:
-                break
-            size += len(chunk)
-            require(
-                size <= asset["size"] and size <= MAX_FULL_ARCHIVE_BYTES,
-                "bounded full-archive download",
-                size,
-            )
-            digest.update(chunk)
-            output.write(chunk)
-    require(
-        size == asset["size"] and digest.hexdigest() == asset["sha256"],
-        "full-archive size and SHA-256",
-        {"size": size, "sha256": digest.hexdigest()},
-    )
-
-
-def download_full_archive(asset: dict, destination: Path) -> None:
-    run_network_worker(
-        "archive",
-        {"asset": asset, "destination": str(destination)},
-        timeout=DOWNLOAD_DEADLINE_SECONDS,
-    )
-
-
-def worker_download_full_archive(asset: dict, destination: Path) -> None:
-    request = urllib.request.Request(
-        asset["url"], headers={"User-Agent": "Pumas-release-acceptance"}
-    )
-    deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
-    with DOWNLOAD_HTTP.open(
-        request, timeout=min(30, max(0.001, deadline - time.monotonic()))
-    ) as response:
-        require(
-            urlsplit(response.geturl()).scheme == "https",
-            "HTTPS full-archive response",
-            response.geturl(),
-        )
-        write_verified_archive(response, destination, asset, deadline=deadline)
-
-
-def safe_archive_path(name: str) -> str:
-    normalized = name.rstrip("/")
-    parts = normalized.split("/")
-    require(
-        normalized
-        and not normalized.startswith("/")
-        and "\\" not in normalized
-        and all(part not in ("", ".", "..") and ":" not in part for part in parts),
-        "safe full-archive member path",
-        name,
-    )
-    return normalized
-
-
-def declared_license_paths(metadata: dict) -> set[str]:
-    paths = set()
-
-    def visit(value) -> None:
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key in ("license_path", "license_paths") and item is not None:
-                    values = [item] if isinstance(item, str) else item
-                    require(
-                        isinstance(values, list) and all(isinstance(path, str) for path in values),
-                        "PYTHON.json license references",
-                        item,
-                    )
-                    for path in values:
-                        safe_archive_path(path)
-                        paths.add("python/" + path)
-                else:
-                    visit(item)
-        elif isinstance(value, list):
-            for item in value:
-                visit(item)
-
-    require(isinstance(metadata, dict), "PYTHON.json object", type(metadata).__name__)
-    require(isinstance(metadata.get("license_path"), str), "distribution license_path", metadata)
-    visit(metadata)
-    require(bool(paths), "declared full-archive licenses", metadata.get("license_path"))
-    return paths
-
-
-class DeclaredLicensePathsFixture(unittest.TestCase):
-    def test_nested_plural_references_are_required(self) -> None:
-        metadata = {
-            "license_path": "licenses/LICENSE.cpython.txt",
-            "build_info": {
-                "extensions": {"_zstd": [{"license_paths": ["licenses/LICENSE.zstd.txt"]}]}
-            },
-        }
-        self.assertEqual(
-            declared_license_paths(metadata),
-            {"python/licenses/LICENSE.cpython.txt", "python/licenses/LICENSE.zstd.txt"},
-        )
-
-    def test_plural_references_reject_escaping_paths_and_invalid_types(self) -> None:
-        for references in (["../LICENSE.txt"], [42], {"path": "LICENSE.txt"}):
-            with self.subTest(references=references), self.assertRaises(RuntimeError):
-                declared_license_paths(
-                    {"license_path": "licenses/LICENSE.cpython.txt", "license_paths": references}
-                )
-
-
-def validate_full_archive_metadata(metadata: dict, asset: dict) -> None:
-    expected_name = full_archive_name(asset["source_url"], asset["version"], asset["target"])
-    require(asset["name"] == expected_name, "selected full-archive identity", asset["name"])
-    require(
-        metadata.get("version") == "8"
-        and metadata.get("python_version") == asset["version"]
-        and metadata.get("target_triple") == asset["target"]
-        and metadata.get("build_options") == FULL_FLAVORS[asset["target"]]
-        and metadata.get("python_implementation_name") == "cpython",
-        "PYTHON.json selected distribution identity",
-        {
-            key: metadata.get(key)
-            for key in (
-                "version",
-                "python_version",
-                "target_triple",
-                "build_options",
-                "python_implementation_name",
-            )
-        },
-    )
-
-
-class BoundedReader:
-    """Count every decompressed tar byte consumed, including PAX metadata."""
-
-    def __init__(self, source, limit: int) -> None:
-        self.source = source
-        self.limit = limit
-        self.bytes_read = 0
-
-    def read(self, size: int = -1) -> bytes:
-        remaining = self.limit - self.bytes_read
-        requested = remaining + 1 if size is None or size < 0 else min(size, remaining + 1)
-        content = self.source.read(requested)
-        self.bytes_read += len(content)
-        require(
-            self.bytes_read <= self.limit,
-            "bounded uncompressed tar stream",
-            self.bytes_read,
-        )
-        return content
-
-    def close(self) -> None:
-        self.source.close()
-
-
-@contextmanager
-def open_bounded_tar(archive: Path, mode: str):
-    """Open only the tested tar stream modes with a decompressed-byte bound."""
-    if mode == "r|zst":
-        from compression import zstd
-
-        source = zstd.open(archive, "rb")
-    elif mode == "r|":
-        source = archive.open("rb")
-    else:
-        raise RuntimeError(f"Unsupported managed-Python archive mode: {mode}")
-    with source:
-        reader = BoundedReader(source, MAX_UNCOMPRESSED_TAR_STREAM_BYTES)
-        with tarfile.open(fileobj=reader, mode="r|") as tar:
-            yield tar
-
-
-def supplemental_licenses(
-    target: str, declared: set[str], members: set[str], directory: Path
-) -> list[dict]:
-    """Verified supplemental texts for declared paths that the archive omits.
-
-    Any declared path that is missing and lacks a byte-verified record for this
-    exact path, target and reviewed release still fails acceptance.
-    """
-    missing = declared - members
-    if not missing:
-        return []
-    relative = {path.removeprefix("python/") for path in members if path.startswith("python/")}
-    try:
-        records = SUPPLEMENTAL.load_records(directory, REVIEWED_PBS_RELEASE, set(FULL_FLAVORS))
-        return SUPPLEMENTAL.select(
-            records,
-            target,
-            {path.removeprefix("python/") for path in declared},
-            relative,
-            strict=False,
-        )
-    except (OSError, ValueError) as error:
-        detail = {"missing": sorted(missing), "supplemental": str(error)}
-        raise RuntimeError(
-            f"declared full-archive license members failed: {json.dumps(detail)[:1200]}"
-        ) from error
-
-
-def extract_full_archive_licenses(
-    archive: Path,
-    output: Path,
-    asset: dict,
-    *,
-    mode: str = "r|zst",
-    supplemental_dir: Path | None = None,
-) -> None:
-    members = set()
-    regular_sizes = {}
-    candidates = set()
-    metadata = None
-    metadata_bytes = None
-    license_bytes = 0
-    with open_bounded_tar(archive, mode) as tar:
-        for member in tar:
-            name = safe_archive_path(member.name)
-            require(name not in members, "unique full-archive member", name)
-            members.add(name)
-            require(
-                len(members) <= MAX_ARCHIVE_MEMBERS, "bounded full-archive members", len(members)
-            )
-            require(member.size >= 0, "nonnegative full-archive member size", name)
-            if member.isfile():
-                regular_sizes[name] = member.size
-            if name == "python/PYTHON.json":
-                require(
-                    member.isfile() and 0 < member.size <= MAX_LICENSE_BYTES,
-                    "PYTHON.json member",
-                    name,
-                )
-                extracted = tar.extractfile(member)
-                require(extracted is not None, "PYTHON.json body", name)
-                body = extracted.read(MAX_LICENSE_BYTES + 1)
-                require(len(body) == member.size, "complete PYTHON.json", name)
-                metadata = json.loads(body)
-                metadata_bytes = body
-            if name.startswith("python/licenses/"):
-                require(
-                    member.isfile() or member.isdir(), "regular full-archive license member", name
-                )
-                if member.isfile():
-                    require(
-                        0 < member.size <= MAX_LICENSE_BYTES,
-                        "bounded full-archive license member",
-                        name,
-                    )
-                    license_bytes += member.size
-                    require(
-                        license_bytes <= MAX_LICENSE_TOTAL_BYTES,
-                        "bounded full-archive licenses",
-                        license_bytes,
-                    )
-                    candidates.add(name)
-    require(
-        metadata is not None and metadata_bytes is not None,
-        "full-archive PYTHON.json",
-        asset["name"],
-    )
-    validate_full_archive_metadata(metadata, asset)
-    declared = declared_license_paths(metadata)
-    require(bool(candidates), "full-archive license directory", asset["name"])
-    supplemental = supplemental_licenses(
-        asset["target"],
-        declared,
-        members,
-        SUPPLEMENTAL_LICENSE_DIR if supplemental_dir is None else supplemental_dir,
-    )
-    archive_declared = declared - {"python/" + record["declared_path"] for record in supplemental}
-    wanted = candidates | archive_declared
-    require(
-        archive_declared <= members,
-        "declared full-archive license members",
-        sorted(archive_declared - members),
-    )
-    require(len(wanted) <= MAX_ARCHIVE_MEMBERS, "bounded selected licenses", len(wanted))
-    selected_bytes = 0
-    for name in wanted:
-        size = regular_sizes.get(name)
-        require(
-            size is not None and 0 < size <= MAX_LICENSE_BYTES,
-            "bounded selected full-archive license member",
-            {"path": name, "size": size},
-        )
-        selected_bytes += size
-        require(
-            selected_bytes <= MAX_LICENSE_TOTAL_BYTES,
-            "bounded selected full-archive licenses",
-            selected_bytes,
-        )
-    files = []
-    found = set()
-    destination = output / "managed-python-licenses" / "full-archive"
-    with open_bounded_tar(archive, mode) as tar:
-        for member in tar:
-            name = safe_archive_path(member.name)
-            if name not in wanted:
-                continue
-            require(name not in found, "unique selected license member", name)
-            require(
-                member.isfile() and 0 < member.size <= MAX_LICENSE_BYTES,
-                "full-archive license text",
-                name,
-            )
-            extracted = tar.extractfile(member)
-            require(extracted is not None, "full-archive license body", name)
-            content = extracted.read(MAX_LICENSE_BYTES + 1)
-            require(len(content) == member.size, "complete full-archive license text", name)
-            relative = Path(name).relative_to("python")
-            copied = destination / relative
-            copied.parent.mkdir(parents=True, exist_ok=True)
-            copied.write_bytes(content)
-            files.append(
-                {
-                    "path": relative.as_posix(),
-                    "sha256": hashlib.sha256(content).hexdigest(),
-                    "declared": name in declared,
-                }
-            )
-            found.add(name)
-    require(found == wanted, "all selected full-archive licenses", sorted(wanted - found))
-    supplemental_files = []
-    for record in supplemental:
-        # Kept apart from full-archive/: these texts are not archive members.
-        content = record["text_path"].read_bytes()
-        require(
-            hashlib.sha256(content).hexdigest() == record["sha256"],
-            "verified supplemental license text",
-            record["file"],
-        )
-        copied = output / "managed-python-licenses" / "supplemental" / record["file"]
-        copied.parent.mkdir(parents=True, exist_ok=True)
-        copied.write_bytes(content)
-        supplemental_files.append(
-            {
-                "path": record["declared_path"],
-                "sha256": record["sha256"],
-                "size": record["size"],
-                "evidence_path": f"supplemental/{record['file']}",
-                "provenance": f"{SUPPLEMENTAL.DIRECTORY}/{record['record_path'].name}",
-                "supplemental_reason": record["supplemental_reason"],
-                "component": record["component"],
-                "version": record["version"],
-                "license": record["license"],
-                "source_archive": record["source_archive"],
-                "path_in_source_archive": record["path_in_source_archive"],
-            }
-        )
-    (destination / "PYTHON.json").write_bytes(metadata_bytes)
-    (output / "managed-python-licenses" / "full-archive-manifest.json").write_text(
-        json.dumps(
-            {
-                "scope": "selected_full_archive_license_directory_and_declared_references",
-                "source_url": asset["source_url"],
-                "target": asset["target"],
-                "archive_name": asset["name"],
-                "archive_url": asset["url"],
-                "mapping_authority": MAPPING_AUTHORITY_URL,
-                "archive_sha256": asset["sha256"],
-                "archive_size": asset["size"],
-                "release_id": asset["release_id"],
-                "asset_id": asset["asset_id"],
-                "python_json": {
-                    "path": "PYTHON.json",
-                    "sha256": hashlib.sha256(metadata_bytes).hexdigest(),
-                    "size": len(metadata_bytes),
-                },
-                "files": sorted(files, key=lambda item: item["path"]),
-                "supplemental_files": supplemental_files,
-                "declared_license_sources": {
-                    "archive": sorted(path.removeprefix("python/") for path in archive_declared),
-                    "supplemental": [item["path"] for item in supplemental_files],
-                },
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-
-def export_full_archive_licenses(root: Path, output: Path) -> None:
-    require(sys.version_info >= (3, 14), "acceptance-tool CPython 3.14 for zstd", sys.version)
-    recipe = json.loads(
-        (root / "torch-versions" / TAG / "runtime.json").read_text(encoding="utf-8")
-    )
-    distribution = recipe["managed_python"]["distribution"]
-    source_url = distribution["sourceUrl"]
-    target = distribution["targetTriple"]
-    name = full_archive_name(source_url, distribution["version"], target)
-    asset = fetch_full_asset(name)
-    asset["source_url"] = source_url
-    asset["target"] = target
-    asset["version"] = distribution["version"]
-    archive = root / "tmp" / "selected-managed-python-full.tar.zst"
-    try:
-        download_full_archive(asset, archive)
-        extract_full_archive_licenses(archive, output, asset)
-    finally:
-        archive.unlink(missing_ok=True)
-
-
 def collect_evidence(root: Path, output: Path, result: dict, *, install_succeeded: bool) -> None:
     output.mkdir(parents=True, exist_ok=False)
     for source_name, evidence_name in (
         ("rpc.log", "initial-backend-session.txt"),
         ("rpc-restart.log", "restart-backend-session.txt"),
+        ("rpc-repair.log", "repair-backend-session.txt"),
     ):
         log = root / source_name
         if log.is_file():
@@ -2712,6 +1517,9 @@ def collect_evidence(root: Path, output: Path, result: dict, *, install_succeede
     cpu_failure = root / "restart-cpu-operation-failure.json"
     if cpu_failure.is_file():
         shutil.copyfile(cpu_failure, output / cpu_failure.name)
+    native_tests = root / "native-sidecar-tests.txt"
+    if native_tests.is_file():
+        shutil.copyfile(native_tests, output / native_tests.name)
     install_failure = root / "install-failure-tail.txt"
     if install_failure.is_file():
         shutil.copyfile(install_failure, output / install_failure.name)
@@ -2721,7 +1529,6 @@ def collect_evidence(root: Path, output: Path, result: dict, *, install_succeede
             report = runtime / name
             if report.is_file():
                 shutil.copyfile(report, output / name)
-        export_full_archive_licenses(root, output)
     (output / "acceptance.json").write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -2806,7 +1613,17 @@ def managed_python_evidence(root: Path, expected_python: str | None) -> dict:
         "managed CPython distribution",
         distribution,
     )
-    full_archive_name(source_url, python_version, target)
+    # The selected install-only archive is a python-build-standalone asset for
+    # this exact CPython version and target; its release is resolved, not pinned.
+    selected = urlsplit(source_url)
+    selected_name = unquote(selected.path.rsplit("/", 1)[-1])
+    require(
+        selected.scheme == "https"
+        and selected_name.startswith(f"cpython-{python_version}+")
+        and f"-{target}-install_only" in selected_name,
+        "managed CPython install-only source",
+        source_url,
+    )
     path_value = executable.get("path")
     recorded_hash = executable.get("sha256")
     require(
@@ -3359,14 +2176,14 @@ def request_install_selection(base: str, *, rpc_call=None) -> dict:
     preview_result = rpc_call(
         base,
         "preview_torch_runtime",
-        {"tag": TAG, "build": "cpu", "python": "auto", "adapter": "none"},
+        {"tag": TAG, "build": SETTINGS["build"], "python": "auto", "adapter": "none"},
         timeout=900,
     )
     require(preview_result.get("status") == "ready", "Torch selection", preview_result)
     preview = preview_result["preview"]
     require(
         preview.get("tag") == TAG
-        and preview.get("build") == "cpu"
+        and preview.get("build") == SETTINGS["build"]
         and preview.get("adapter") == "none"
         and preview.get("python") == "auto"
         and preview.get("qualification") == "unverified"
@@ -3378,7 +2195,50 @@ def request_install_selection(base: str, *, rpc_call=None) -> dict:
         "ready Torch selection",
         preview,
     )
+    if SETTINGS["build"] == "auto":
+        SETTINGS["automatic"] = check_automatic_builds(preview.get("automatic"))
     return preview
+
+
+def check_automatic_builds(automatic) -> dict:
+    """The builds an automatic selection tries must follow this host's driver.
+
+    Without a usable NVIDIA driver (hosted Linux and Windows) only the CPU
+    build is tried, with the reason and NVIDIA's download page; macOS tries
+    the CPU build with its Metal reason; a working driver puts CUDA channels
+    it runs first, then the CPU build.
+    """
+    expectation = SETTINGS["host_driver"]
+    if expectation == "auto":
+        expectation = "macos" if sys.platform == "darwin" else "missing"
+    automatic = automatic if isinstance(automatic, dict) else {}
+    candidates = automatic.get("candidates")
+    reason = automatic.get("cpuOnlyReason") or ""
+    if expectation == "missing":
+        ok = (
+            candidates == ["cpu"]
+            and automatic.get("driverState") in {"missing", "unreported", "too_old"}
+            and automatic.get("downloadUrl") == NVIDIA_DRIVER_DOWNLOAD_URL
+            and NVIDIA_DRIVER_DOWNLOAD_URL in reason
+            and "does not install" in reason
+        )
+    elif expectation == "macos":
+        ok = candidates == ["cpu"] and "MPS" in reason and automatic.get("downloadUrl") is None
+    else:
+        ok = (
+            isinstance(candidates, list)
+            and len(candidates) >= 2
+            and all(build.startswith("cu") for build in candidates[:-1])
+            and candidates[-1] == "cpu"
+            and automatic.get("cpuOnlyReason") is None
+        )
+    require(ok, "automatic build candidates for this host", automatic)
+    return {
+        "candidates": candidates,
+        "cpu_only_reason": automatic.get("cpuOnlyReason"),
+        "driver_state": automatic.get("driverState"),
+        "download_url": automatic.get("downloadUrl"),
+    }
 
 
 GENERAL_MODALITIES = frozenset({"text", "image", "audio"})
@@ -3409,7 +2269,11 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
     artifacts = resolution.get("artifacts")
     require(
         resolution.get("release") == TAG.removeprefix("v")
-        and resolution.get("build") == "cpu"
+        and (
+            resolution.get("build") in SETTINGS["automatic"]["candidates"]
+            if SETTINGS["build"] == "auto"
+            else resolution.get("build") == SETTINGS["build"]
+        )
         and general_install_resolution(resolution)
         and resolution.get("python") == python.removeprefix("python")
         and isinstance(artifacts, list)
@@ -3426,7 +2290,11 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
         "installed Torch resolution",
         resolution,
     )
-    return {"artifact_count": len(artifacts)}
+    return {
+        "artifact_count": len(artifacts),
+        "installed_build": resolution["build"],
+        "omitted_packages": resolution.get("omitted_packages", {}),
+    }
 
 
 def exercise(base: str, root: Path, state: dict) -> dict:
@@ -3461,6 +2329,37 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "installed sidecar dependencies",
         probe,
     )
+    if SETTINGS["device"] == "gpu" and sys.platform != "darwin":
+        require(
+            capabilities.get("cuda_tensor", {}).get("status") == "passed",
+            "installed Torch CUDA tensor probe",
+            probe,
+        )
+    state["gpu_probe"] = gpu_probe_evidence(probe)
+    # Every install carries the text stack, compressed-tensors included; each
+    # image component imports or names why the install left it out.
+    # The text modality's import probe covers compressed_tensors; the lock
+    # records the package itself.
+    locked = json.loads(
+        (root / "torch-versions" / TAG / "resolution.json").read_text(encoding="utf-8")
+    )
+    require(
+        capabilities.get("text_modality", {}).get("status") in {"passed", "inconclusive"}
+        and any(item.get("name") == "compressed-tensors" for item in locked.get("artifacts", [])),
+        "text modality with compressed-tensors",
+        {"text_modality": capabilities.get("text_modality")},
+    )
+    components = {name: capabilities.get(name, {}) for name in ("sdnq_backend", "video_io")}
+    require(
+        all(
+            entry.get("status") in {"passed", "inconclusive"}
+            or (entry.get("status") == "unavailable" and entry.get("reason"))
+            for entry in components.values()
+        ),
+        "image components import or name why they were left out",
+        components,
+    )
+    state["components"] = {name: entry.get("status") for name, entry in components.items()}
 
     selected = rpc(base, "switch_version", {"appId": "torch", "tag": TAG})
     require(selected.get("success") is True, "Torch selection", selected)
@@ -3471,7 +2370,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "management_mode": "managed",
         "name": "Native CPU acceptance",
         "enabled": True,
-        "device": {"mode": "cpu"},
+        "device": {"mode": SETTINGS["device"]},
     }
     upserted = rpc(base, "upsert_runtime_profile", {"profile": profile})
     require(upserted.get("success") is True, "managed CPU profile", upserted)
@@ -3500,7 +2399,8 @@ def exercise(base: str, root: Path, state: dict) -> dict:
     return {
         "version_preflight": state["version_preflight"],
         "release": TAG,
-        "build": "cpu",
+        "build": SETTINGS["build"],
+        **({"automatic": SETTINGS["automatic"]} if "automatic" in SETTINGS else {}),
         "python": selected_python,
         **python_evidence,
         **resolution_evidence,
@@ -3532,7 +2432,7 @@ def exercise_restart(base: str, root: Path, first: dict) -> dict:
         and matching[0].get("provider_mode") == "torch_serve"
         and matching[0].get("management_mode") == "managed"
         and matching[0].get("enabled") is True
-        and matching[0].get("device", {}).get("mode") == "cpu",
+        and matching[0].get("device", {}).get("mode") == SETTINGS["device"],
         "persisted managed CPU profile after restart",
         snapshot,
     )
@@ -3604,6 +2504,559 @@ def exercise_restart(base: str, root: Path, first: dict) -> dict:
     }
 
 
+NVIDIA_DRIVER_DOWNLOAD_URL = "https://www.nvidia.com/en-us/drivers/"
+# A CUDA build requested only to observe the host-driver answer; nothing installs.
+DRIVER_CHECK_BUILD = "cu130"
+# A small real embedder, acquired through Pumas with its sentence-transformers
+# module files, so serving applies the declarations Pumas records for it.
+EMBEDDER_REQUEST = {
+    "repo_id": "sentence-transformers/all-MiniLM-L6-v2",
+    "family": "bert",
+    "official_name": "all-MiniLM-L6-v2",
+    "pipeline_tag": "sentence-similarity",
+    "filenames": [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "vocab.txt",
+        "modules.json",
+        "sentence_bert_config.json",
+        "config_sentence_transformers.json",
+        "1_Pooling/config.json",
+    ],
+}
+EMBEDDER_DIMENSIONS = 384
+EMBEDDER_ALIAS = "torch-acceptance-embedder"
+EMBEDDER_SENTENCES = (
+    "A man is playing a guitar.",
+    "Someone plays the guitar on a stage.",
+    "The central bank raised interest rates again.",
+)
+TAMPER_MARKER = "# truncated by the Torch acceptance repair check\n"
+
+
+def post_json(base: str, path: str, body: dict, timeout: float = 300) -> dict:
+    request = urllib.request.Request(
+        base + path,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with HTTP.open(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read(4096).decode("utf-8", errors="replace")
+        raise RuntimeError(f"POST {path} returned {error.code}: {detail}") from error
+
+
+def installed_runtime_dirs(root: Path) -> list[str]:
+    versions = root / "torch-versions"
+    if not versions.is_dir():
+        return []
+    return sorted(entry.name for entry in versions.iterdir() if not entry.name.startswith("."))
+
+
+def check_host_driver_answer(base: str, root: Path, *, rpc_call=None) -> dict:
+    """Request a CUDA build and require the host-driver answer this host owes.
+
+    Hosts without an NVIDIA driver (every hosted runner) must refuse with the
+    driver named and NVIDIA's download page, before anything is provisioned.
+    macOS refuses every CUDA build with its reason. A host with a working
+    driver admits the selection; its token is left to expire unused.
+    """
+    if rpc_call is None:
+        rpc_call = rpc
+    before = installed_runtime_dirs(root)
+    answer = rpc_call(
+        base,
+        "preview_torch_runtime",
+        {"tag": TAG, "build": DRIVER_CHECK_BUILD, "python": "auto", "adapter": "none"},
+        timeout=120,
+    )
+    expectation = SETTINGS["host_driver"]
+    if expectation == "auto":
+        expectation = "macos" if sys.platform == "darwin" else "missing"
+    if expectation == "macos":
+        require(
+            answer.get("status") == "rejected"
+            and answer.get("reason") == "unsupported"
+            and "macOS" in answer.get("message", "")
+            and "MPS" in answer.get("message", "")
+            and "hostDriver" not in answer,
+            "macOS CUDA refusal with its reason",
+            answer,
+        )
+        observed = "refused_on_macos"
+    elif expectation == "missing":
+        driver = answer.get("hostDriver") or {}
+        message = answer.get("message", "")
+        require(
+            answer.get("status") == "rejected"
+            and answer.get("reason") == "host_driver"
+            and driver.get("vendor") == "nvidia"
+            and driver.get("state") in {"missing", "unreported", "too_old"}
+            and driver.get("build") == DRIVER_CHECK_BUILD
+            and driver.get("downloadUrl") == NVIDIA_DRIVER_DOWNLOAD_URL
+            and NVIDIA_DRIVER_DOWNLOAD_URL in message
+            and "does not install" in message,
+            "host driver refusal with reason and download link",
+            answer,
+        )
+        observed = "refused_host_driver"
+    else:
+        require(
+            answer.get("status") == "ready"
+            and answer.get("preview", {}).get("build") == DRIVER_CHECK_BUILD,
+            "CUDA selection admitted by a working host driver",
+            answer,
+        )
+        observed = "admitted"
+    # A refusal is not an install attempt: no Python, no runtime, no task.
+    if observed != "admitted":
+        progress = rpc_call(base, "get_installation_progress", {"appId": "torch"})
+        require(
+            not (root / "launcher-data" / "managed-python").exists()
+            and installed_runtime_dirs(root) == before
+            and not (isinstance(progress, dict) and progress.get("tag")),
+            "no install attempt after a refused CUDA selection",
+            {"runtimes": installed_runtime_dirs(root), "progress": progress},
+        )
+    return {
+        "build": DRIVER_CHECK_BUILD,
+        "outcome": observed,
+        "reason": answer.get("reason"),
+        "state": (answer.get("hostDriver") or {}).get("state"),
+        "download_url": (answer.get("hostDriver") or {}).get("downloadUrl"),
+        "message": answer.get("message"),
+    }
+
+
+def acquire_embedder(base: str, *, rpc_call=None, deadline_seconds: int = 900) -> dict:
+    """Download the small embedder through Pumas into the isolated library."""
+    if rpc_call is None:
+        rpc_call = rpc
+    started = rpc_call(base, "start_model_download_from_hf", EMBEDDER_REQUEST)
+    require(
+        started.get("success") is True and isinstance(started.get("download_id"), str),
+        "embedder download start",
+        started,
+    )
+    deadline = time.monotonic() + deadline_seconds
+    model_id = None
+    status = {}
+    while time.monotonic() < deadline:
+        status = rpc_call(
+            base, "get_model_download_status", {"download_id": started["download_id"]}
+        )
+        model_id = status.get("libraryModelId") or model_id
+        if status.get("status") in {"completed", "error", "cancelled"}:
+            break
+        time.sleep(2)
+    require(
+        status.get("status") == "completed" and isinstance(model_id, str),
+        "embedder download through Pumas",
+        status,
+    )
+    models = rpc_call(base, "get_models").get("models", {})
+    record = models.get(model_id, {})
+    require(
+        record.get("modelType") == "embedding"
+        and record.get("artifact", {}).get("state") == "complete"
+        and record.get("integrity", {}).get("state") == "clean",
+        "embedder library record",
+        record,
+    )
+    return {
+        "model_id": model_id,
+        "repo_id": EMBEDDER_REQUEST["repo_id"],
+        "size_bytes": record.get("sizeBytes"),
+    }
+
+
+def cosine(left: list, right: list) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm = (sum(a * a for a in left) * sum(b * b for b in right)) ** 0.5
+    return dot / norm
+
+
+def serve_and_embed(base: str, model_id: str, *, rpc_call=None, post=None) -> dict:
+    """Serve the embedder through the Torch sidecar, embed, check meaning, unload."""
+    if rpc_call is None:
+        rpc_call = rpc
+    if post is None:
+        post = post_json
+    config = {
+        "provider": "torch",
+        "profile_id": PROFILE_ID,
+        "device_mode": SETTINGS["device"],
+        "keep_loaded": True,
+        "model_alias": EMBEDDER_ALIAS,
+    }
+    loaded = rpc_call(
+        base, "serve_model", {"request": {"model_id": model_id, "config": config}}, timeout=300
+    )
+    require(loaded.get("loaded") is True, "embedder served by the Torch sidecar", loaded)
+    try:
+        response = post(
+            base,
+            "/v1/embeddings",
+            {"model": EMBEDDER_ALIAS, "input": list(EMBEDDER_SENTENCES)},
+        )
+        vectors = [item.get("embedding") for item in response.get("data", [])]
+        require(
+            len(vectors) == len(EMBEDDER_SENTENCES)
+            and all(
+                isinstance(vector, list)
+                and len(vector) == EMBEDDER_DIMENSIONS
+                and all(
+                    type(x) in (int, float) and x == x and abs(x) != float("inf") for x in vector
+                )
+                for vector in vectors
+            ),
+            "finite embeddings of the declared width",
+            {"count": len(vectors), "widths": [len(v or []) for v in vectors]},
+        )
+        similar = cosine(vectors[0], vectors[1])
+        unrelated = cosine(vectors[0], vectors[2])
+        norms = [sum(x * x for x in vector) ** 0.5 for vector in vectors]
+        require(
+            similar > unrelated + 0.2 and all(abs(norm - 1.0) < 1e-3 for norm in norms),
+            "embeddings rank the paraphrase above the unrelated sentence",
+            {"similar": similar, "unrelated": unrelated, "norms": norms},
+        )
+    finally:
+        unloaded = rpc_call(
+            base,
+            "unserve_model",
+            {
+                "request": {
+                    "model_id": model_id,
+                    "provider": "torch",
+                    "profile_id": PROFILE_ID,
+                    "model_alias": EMBEDDER_ALIAS,
+                }
+            },
+        )
+    require(unloaded.get("unloaded") is True, "embedder unloaded", unloaded)
+    return {
+        "device_mode": SETTINGS["device"],
+        "dimensions": EMBEDDER_DIMENSIONS,
+        "cosine_paraphrase": round(similar, 4),
+        "cosine_unrelated": round(unrelated, 4),
+        "unloaded": True,
+    }
+
+
+def tamper_installed_runtime(root: Path) -> Path:
+    """Truncate one installed Torch file, as a damaged install would.
+
+    Pumas checks an installed runtime's identity (Torch imports as its
+    resolved version) before it starts; it does not rehash every file.
+    """
+    runtime = root / "torch-versions" / TAG / "venv"
+    candidates = sorted(runtime.glob("**/site-packages/torch/version.py"))
+    require(len(candidates) == 1, "installed torch/version.py", [str(p) for p in candidates])
+    target = candidates[0]
+    target.write_text(TAMPER_MARKER, encoding="utf-8")
+    return target
+
+
+def wait_for_reinstall(base: str, root: Path, started_at: float) -> None:
+    """Wait for the new install, not a progress record left by the first one."""
+    resolution = root / "torch-versions" / TAG / "resolution.json"
+    deadline = time.monotonic() + 2700
+    while time.monotonic() < deadline:
+        if resolution.is_file() and resolution.stat().st_mtime >= started_at:
+            wait_for_install(base, root)
+            return
+        progress = rpc(base, "get_installation_progress", {"appId": "torch"})
+        if isinstance(progress, dict) and (
+            progress.get("success") is False or progress.get("error")
+        ):
+            capture_install_failure_log(root, progress)
+            raise RuntimeError(f"Torch reinstall failed: {json.dumps(progress)[:1200]}")
+        time.sleep(2)
+    raise RuntimeError("Torch reinstall timed out")
+
+
+def exercise_repair(base: str, root: Path, model_id: str) -> dict:
+    """A damaged runtime refuses to start with its repair; remove and reinstall repairs it."""
+    target = tamper_installed_runtime(root)
+    trial = rpc(base, "trial_torch_runtime", {"tag": TAG, "profileId": PROFILE_ID}, timeout=100)
+    require(
+        trial.get("success") is False
+        and "install it again" in (trial.get("error") or "")
+        and trial.get("generation") is None,
+        "damaged runtime refuses to start, naming the repair",
+        trial,
+    )
+    refused = rpc(
+        base,
+        "serve_model",
+        {
+            "request": {
+                "model_id": model_id,
+                "config": {
+                    "provider": "torch",
+                    "profile_id": PROFILE_ID,
+                    "device_mode": SETTINGS["device"],
+                    "keep_loaded": True,
+                    "model_alias": EMBEDDER_ALIAS,
+                },
+            }
+        },
+        timeout=120,
+    )
+    require(
+        refused.get("loaded") is False
+        and "install it again" in json.dumps(refused.get("load_error")),
+        "damaged runtime does not serve, naming the repair",
+        refused,
+    )
+    removed = rpc(base, "remove_version", {"appId": "torch", "tag": TAG}, timeout=300)
+    require(removed.get("success") is True, "damaged runtime removal", removed)
+    require(not target.exists(), "damaged runtime files removed", str(target))
+    started_at = time.time()
+    began = time.monotonic()
+    preview = request_install_selection(base)
+    started = rpc(
+        base,
+        "install_version",
+        {"appId": "torch", "tag": TAG, "previewId": preview["previewId"]},
+    )
+    require(started.get("success") is True, "reinstallation start", started)
+    wait_for_reinstall(base, root, started_at)
+    reinstall_seconds = round(time.monotonic() - began, 1)
+    restored = sorted(
+        (root / "torch-versions" / TAG / "venv").glob("**/site-packages/torch/version.py")
+    )
+    require(
+        len(restored) == 1 and "__version__" in restored[0].read_text(encoding="utf-8"),
+        "reinstalled runtime files",
+        [str(p) for p in restored],
+    )
+    selected = rpc(base, "switch_version", {"appId": "torch", "tag": TAG})
+    require(selected.get("success") is True, "repaired Torch selection", selected)
+    served = serve_and_embed(base, model_id)
+    return {
+        "damaged": "torch/version.py truncated",
+        "trial_refusal": trial.get("error"),
+        "serve_refused": True,
+        "removed": True,
+        "reinstall_seconds": reinstall_seconds,
+        "served_after_repair": served,
+    }
+
+
+def run_native_sidecar_tests(root: Path) -> dict:
+    """Run torch-server/tests_native in the installed runtime and keep its summary."""
+    runtime = root / "torch-versions" / TAG
+    python = (
+        runtime / "venv" / "Scripts" / "python.exe"
+        if os.name == "nt"
+        else runtime / "venv" / "bin" / "python"
+    )
+    tests = Path(__file__).resolve().parents[2] / "torch-server" / "tests_native"
+    require(python.is_file() and tests.is_dir(), "native sidecar test inputs", str(tests))
+    try:
+        completed = run_bounded_subprocess(
+            [str(python), "-I", "-B", "-m", "unittest", "discover", "-s", str(tests), "-v"],
+            cwd=root,
+            env=backend_environment(root),
+            timeout=900,
+        )
+        returncode = completed.returncode
+        tail = completed.stderr
+    except subprocess.CalledProcessError as error:
+        returncode = error.returncode
+        tail = error.stderr or b""
+    tail = tail.decode("utf-8", errors="replace") if isinstance(tail, bytes) else str(tail)
+    (root / "native-sidecar-tests.txt").write_text(tail, encoding="utf-8")
+    summary = re.search(r"Ran (\d+) tests?", tail)
+    return {
+        "returncode": returncode,
+        "ran": int(summary[1]) if summary else None,
+        "result": tail.strip().splitlines()[-1] if tail.strip() else "",
+    }
+
+
+def gpu_probe_evidence(probe: dict) -> dict:
+    """What the installed runtime's probe found about the GPU (CUDA or MPS)."""
+    capabilities = probe.get("capabilities", {})
+    environment = probe.get("environment", {})
+    return {
+        "cuda_tensor": capabilities.get("cuda_tensor"),
+        "mps_tensor": capabilities.get("mps_tensor"),
+        "build": environment.get("build"),
+    }
+
+
+class HostDriverAndServingFixture(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(SETTINGS)
+
+    def tearDown(self):
+        SETTINGS.clear()
+        SETTINGS.update(self.saved)
+
+    def refusal(self):
+        return {
+            "status": "rejected",
+            "reason": "host_driver",
+            "message": "The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but "
+            "no NVIDIA driver is installed. The driver is part of the operating system and "
+            f"Pumas does not install it: install or update it from {NVIDIA_DRIVER_DOWNLOAD_URL}, "
+            "or choose the CPU build.",
+            "hostDriver": {
+                "vendor": "nvidia",
+                "state": "missing",
+                "build": "cu130",
+                "requiredCuda": "13",
+                "driverCuda": None,
+                "downloadUrl": NVIDIA_DRIVER_DOWNLOAD_URL,
+            },
+        }
+
+    def test_a_missing_driver_is_refused_with_its_link_and_nothing_installs(self):
+        SETTINGS["host_driver"] = "missing"
+        answers = {
+            "preview_torch_runtime": self.refusal(),
+            "get_installation_progress": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+        self.assertEqual(evidence["outcome"], "refused_host_driver")
+        self.assertEqual(evidence["download_url"], NVIDIA_DRIVER_DOWNLOAD_URL)
+
+    def test_a_refusal_without_the_download_link_fails(self):
+        SETTINGS["host_driver"] = "missing"
+        answer = self.refusal()
+        answer["message"] = "no driver"
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answer,
+            )
+
+    def test_an_install_task_after_a_refusal_fails(self):
+        SETTINGS["host_driver"] = "missing"
+        answers = {
+            "preview_torch_runtime": self.refusal(),
+            "get_installation_progress": {"tag": TAG, "stage": "download"},
+        }
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+
+    def test_macos_refuses_cuda_with_its_reason(self):
+        SETTINGS["host_driver"] = "macos"
+        answers = {
+            "preview_torch_runtime": {
+                "status": "rejected",
+                "reason": "unsupported",
+                "message": "CUDA builds of Torch are not published for macOS. On Apple silicon, "
+                "Torch runs on the CPU build and uses Metal (MPS), which macOS provides; "
+                "choose the CPU build.",
+            },
+            "get_installation_progress": None,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = check_host_driver_answer(
+                "http://backend",
+                Path(directory),
+                rpc_call=lambda _base, method, _params=None, timeout=120: answers[method],
+            )
+        self.assertEqual(evidence["outcome"], "refused_on_macos")
+
+    def embed(self, vectors):
+        calls = []
+
+        def fake_rpc(_base, method, params=None, timeout=120):
+            calls.append((method, params))
+            return {"serve_model": {"loaded": True}, "unserve_model": {"unloaded": True}}[method]
+
+        def fake_post(_base, path, body):
+            calls.append((path, body))
+            return {"data": [{"embedding": vector} for vector in vectors]}
+
+        return calls, serve_and_embed(
+            "http://backend", "embedding/m", rpc_call=fake_rpc, post=fake_post
+        )
+
+    @staticmethod
+    def unit(index, other=0.0):
+        vector = [0.0] * EMBEDDER_DIMENSIONS
+        vector[index] = (1.0 - other * other) ** 0.5
+        vector[index + 1] = other
+        return vector
+
+    def test_automatic_builds_follow_the_hosts_driver(self):
+        SETTINGS["host_driver"] = "missing"
+        reason = (
+            "Automatic selection uses the CPU build: no NVIDIA driver is installed. To use an "
+            f"NVIDIA GPU, install or update the driver from {NVIDIA_DRIVER_DOWNLOAD_URL}; it is "
+            "part of the operating system and Pumas does not install it."
+        )
+        cpu = {
+            "candidates": ["cpu"],
+            "cpuOnlyReason": reason,
+            "driverState": "missing",
+            "driverCuda": None,
+            "downloadUrl": NVIDIA_DRIVER_DOWNLOAD_URL,
+        }
+        self.assertEqual(check_automatic_builds(cpu)["candidates"], ["cpu"])
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds({**cpu, "candidates": ["cu130", "cpu"]})
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds({**cpu, "cpuOnlyReason": "CPU"})
+        SETTINGS["host_driver"] = "present"
+        gpu = {"candidates": ["cu134", "cu132", "cu130", "cu129", "cpu"], "cpuOnlyReason": None}
+        self.assertEqual(check_automatic_builds(gpu)["candidates"][0], "cu134")
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds(cpu)
+        SETTINGS["host_driver"] = "macos"
+        mac = {"candidates": ["cpu"], "cpuOnlyReason": "Torch uses Metal (MPS)"}
+        self.assertEqual(check_automatic_builds(mac)["candidates"], ["cpu"])
+        with self.assertRaises(RuntimeError):
+            check_automatic_builds(None)
+
+    def test_embeddings_must_rank_the_paraphrase_first(self):
+        calls, evidence = self.embed([self.unit(0), self.unit(0, 0.5), self.unit(10)])
+        self.assertGreater(evidence["cosine_paraphrase"], evidence["cosine_unrelated"])
+        self.assertEqual(
+            [call[0] for call in calls], ["serve_model", "/v1/embeddings", "unserve_model"]
+        )
+        self.assertEqual(calls[0][1]["request"]["config"]["provider"], "torch")
+        with self.assertRaises(RuntimeError):
+            self.embed([self.unit(0), self.unit(10), self.unit(0, 0.5)])
+
+    def test_a_failed_embedding_still_unloads(self):
+        calls = []
+
+        def fake_rpc(_base, method, params=None, timeout=120):
+            calls.append(method)
+            return {"serve_model": {"loaded": True}, "unserve_model": {"unloaded": True}}[method]
+
+        with self.assertRaises(RuntimeError):
+            serve_and_embed(
+                "http://backend",
+                "embedding/m",
+                rpc_call=fake_rpc,
+                post=lambda *_args: {"data": [{"embedding": [0.0, 1.0]}]},
+            )
+        self.assertEqual(calls, ["serve_model", "unserve_model"])
+
+
 def stop_backend(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         require(process.returncode == 0, "backend exit", {"returncode": process.returncode})
@@ -3671,25 +3124,46 @@ def run_backend_session(binary: Path, root: Path, log_path: Path, action):
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "--network-worker":
-        payload = json.load(sys.stdin)
-        if sys.argv[2] == "release":
-            sys.stdout.buffer.write(worker_fetch_release())
-        elif sys.argv[2] == "archive":
-            worker_download_full_archive(payload["asset"], Path(payload["destination"]))
-        else:
-            raise RuntimeError("Unknown HTTPS worker operation")
-        return
+    # The POSIX bounded runner waits with os.waitid, which CPython provides on
+    # macOS only from 3.13 (scripts/release/acceptance.python-version pins it).
+    require(
+        hasattr(os, "waitid") or os.name == "nt",
+        "acceptance-tool CPython with os.waitid (3.13+ on macOS)",
+        sys.version,
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path)
     parser.add_argument("--evidence-dir", type=Path, help="retain concise acceptance reports")
     parser.add_argument("--self-test", action="store_true", help="run script fixtures")
+    parser.add_argument(
+        "--build",
+        default="auto",
+        help="Torch build to install: auto (default; the host driver decides), cpu, or an "
+        "explicit CUDA build such as cu130",
+    )
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "gpu", "auto"),
+        default="cpu",
+        help="profile and serving device (gpu is CUDA on Linux/Windows, MPS on macOS)",
+    )
+    parser.add_argument(
+        "--native-tests",
+        action="store_true",
+        help="also run torch-server/tests_native in the repaired runtime (recorded, not gating)",
+    )
+    parser.add_argument(
+        "--host-driver",
+        choices=("auto", "missing", "present", "macos"),
+        default="auto",
+        help="what this host's NVIDIA driver must answer for a CUDA selection "
+        "(auto: macOS refuses CUDA, other hosts have no driver)",
+    )
     args = parser.parse_args()
     if args.self_test:
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(fixture)
             for fixture in (
-                DeclaredLicensePathsFixture,
                 WindowsCanonicalPathFixture,
                 FailureSummaryFixture,
                 InstallSelectionFixture,
@@ -3697,7 +3171,7 @@ def main() -> None:
                 EvidenceCollectionFixture,
                 LauncherRootFinalizationFixture,
                 RestartAcceptanceFixture,
-                FullArchiveLicenseFixture,
+                HostDriverAndServingFixture,
             )
         )
         result = unittest.TestResult()
@@ -3707,6 +3181,7 @@ def main() -> None:
         return
     if args.binary is None:
         parser.error("a pumas-rpc binary is required")
+    SETTINGS.update(build=args.build, device=args.device, host_driver=args.host_driver)
     binary = args.binary.resolve()
     if binary.is_dir():
         binary /= "pumas-rpc.exe" if os.name == "nt" else "pumas-rpc"
@@ -3722,20 +3197,42 @@ def main() -> None:
     success_ready = False
     try:
         (root / "tmp").mkdir()
-        result = run_backend_session(
-            binary, root, root / "rpc.log", lambda base: exercise(base, root, state)
-        )
-        restart = run_backend_session(
+
+        def first_session(base: str) -> dict:
+            host_driver = check_host_driver_answer(base, root)
+            installed = exercise(base, root, state)
+            embedder = acquire_embedder(base)
+            served = serve_and_embed(base, embedder["model_id"])
+            return {
+                **installed,
+                "host_driver": host_driver,
+                "gpu_probe": state.get("gpu_probe"),
+                "components": state.get("components"),
+                "embedder": embedder,
+                "served": served,
+            }
+
+        def restart_session(base: str) -> dict:
+            restarted = exercise_restart(base, root, result)
+            return {**restarted, "served": serve_and_embed(base, result["embedder"]["model_id"])}
+
+        result = run_backend_session(binary, root, root / "rpc.log", first_session)
+        restart = run_backend_session(binary, root, root / "rpc-restart.log", restart_session)
+        repair = run_backend_session(
             binary,
             root,
-            root / "rpc-restart.log",
-            lambda base: exercise_restart(base, root, result),
+            root / "rpc-repair.log",
+            lambda base: exercise_repair(base, root, result["embedder"]["model_id"]),
         )
+        native_tests = run_native_sidecar_tests(root) if args.native_tests else None
         acceptance = {
             "success": True,
             "cleanup_safe": True,
+            "device": SETTINGS["device"],
+            **({"native_sidecar_tests": native_tests} if native_tests else {}),
             **result,
             "restart": {"same_launcher_root": True, "shutdown": "graceful", **restart},
+            "repair": {"same_launcher_root": True, "shutdown": "graceful", **repair},
         }
         success_ready = True
     finally:

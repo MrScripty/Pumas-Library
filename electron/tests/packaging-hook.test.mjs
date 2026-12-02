@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-test('desktop packages stage notices for the current source version', () => {
-  const workspace = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+test('desktop packages embed the notices generated for this build', () => {
   const desktop = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const notices = desktop.build.extraResources.filter(resource => resource.to === 'THIRD-PARTY-NOTICES.txt');
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0].from, `../docs/release-attribution/${workspace.version}/THIRD-PARTY-NOTICES.txt`);
+  const electron = fileURLToPath(new URL('..', import.meta.url));
+  const hook = createRequire(import.meta.url)('../build/check-attribution.cjs');
+  for (const config of [desktop.build, createRequire(import.meta.url)('../electron-builder.no-inference.cjs')]) {
+    const notices = config.extraResources.filter(resource => resource.to === 'THIRD-PARTY-NOTICES.txt');
+    assert.equal(notices.length, 1);
+    // The beforePack hook validates exactly the collection that is embedded.
+    assert.equal(path.resolve(electron, notices[0].from), path.join(hook.attributionDirectory(), 'THIRD-PARTY-NOTICES.txt'));
+    assert.equal(config.beforePack, './build/check-attribution.cjs');
+  }
 });
 
 test('attribution hook accepts Electron Builder beforePack context', () => {
@@ -22,7 +29,10 @@ test('attribution hook accepts Electron Builder beforePack context', () => {
       .then(hook => hook({ appOutDir: '/tmp/pumas-package', electronPlatformName: 'linux', arch: 'x64' }))
       .catch(error => { console.error(error); process.exitCode = 1; });
   `], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
+  // Packaging passes only with a current generated collection; without one the
+  // hook refuses with the command that generates it.
+  if (result.status !== 0) assert.match(result.stderr, /run python3 scripts\/release\/generate-notices\.py/);
+  assert.doesNotMatch(result.stderr, /is not a function|Cannot find module/);
 });
 
 test('packages ship compiled JavaScript without source maps or declarations', () => {

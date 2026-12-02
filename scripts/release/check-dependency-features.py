@@ -170,9 +170,11 @@ def check(s3=False):
                     scope = f"{target} {package} s3=True headless={headless}"
                     check_ort_features(tree, scope)
                     names = {line.split()[0] for line in tree.splitlines() if line.strip()}
+                    # aws-config supplies only the credential-provider chain;
+                    # its default HTTPS client stays excluded so every request,
+                    # credential lookups included, uses Pumas' reqwest transport.
                     if "aws-sdk-s3" not in names or names & {
                         "object_store",
-                        "aws-config",
                         "aws-smithy-http-client",
                     }:
                         raise RuntimeError(

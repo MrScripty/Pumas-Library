@@ -1,10 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { importAPI } from '../../api/import';
 import { getLogger } from '../../utils/logger';
-import {
-  buildEmbeddedMetadataMatch,
-  extractEmbeddedRepoId,
-} from './modelImportWorkflowHelpers';
+import type { ModelImportPlan } from '../../types/api';
 import type { ImportEntryKind, ImportEntryStatus } from './modelImportWorkflowTypes';
 
 const logger = getLogger('ModelImportDialog');
@@ -13,6 +10,9 @@ export interface MetadataLookupEntry {
   filename: string;
   kind: ImportEntryKind;
   path: string;
+  /** Shard set this file belongs to, and every file of the set. */
+  setKey?: string;
+  setPaths?: string[];
 }
 
 interface RunMetadataLookupOptions {
@@ -26,12 +26,48 @@ export async function runMetadataLookup({
   setEntries,
   setLookupProgress,
 }: RunMetadataLookupOptions) {
+  // One backend plan per model: a shard set is planned once, for all its files.
+  const setPlans = new Map<string, Promise<ModelImportPlan | null>>();
+  const planFor = (entry: MetadataLookupEntry) => {
+    if (!entry.setKey || !entry.setPaths) {
+      return importAPI.planModelImport(entry.path);
+    }
+    let plan = setPlans.get(entry.setKey);
+    if (!plan) {
+      plan = importAPI.planModelImport(entry.setPaths[0] ?? entry.path, entry.setPaths);
+      setPlans.set(entry.setKey, plan);
+    }
+    return plan;
+  };
+  const attachPlan = async (entry: MetadataLookupEntry) => {
+    const plan = await planFor(entry);
+    setEntries((prev) => prev.map((candidate) => (
+      candidate.path === entry.path ? { ...candidate, importPlan: plan } : candidate
+    )));
+    return plan;
+  };
+
   for (let index = 0; index < entriesToProcess.length; index += 1) {
     const entry = entriesToProcess[index];
     if (!entry) continue;
 
     try {
+      if (entry.kind === 'directory_model') {
+        const plan = await attachPlan(entry);
+        setEntries((prev) => prev.map((candidate) => (
+          candidate.path === entry.path
+            ? {
+              ...candidate,
+              metadataStatus: plan?.identification.status === 'confirmed' ? 'found' : 'not_found',
+            }
+            : candidate
+        )));
+        setLookupProgress({ current: index + 1, total: entriesToProcess.length });
+        continue;
+      }
+
       if (entry.kind === 'external_diffusers_bundle') {
+        await attachPlan(entry);
         const result = await importAPI.lookupHFMetadataForBundleDirectory(entry.path);
         setEntries((prev) => prev.map((candidate) => {
           if (candidate.path !== entry.path) return candidate;
@@ -68,45 +104,24 @@ export async function runMetadataLookup({
         continue;
       }
 
-      let skipHfSearch = false;
-      let embeddedRepoId: string | null = null;
-
       if (typeResult.detected_type === 'gguf' || typeResult.detected_type === 'safetensors') {
+        // Embedded metadata is shown to the user; identification is the backend's.
         try {
           const embeddedResult = await importAPI.getEmbeddedMetadata(entry.path);
-
           if (embeddedResult.success && embeddedResult.metadata) {
             const metadata = embeddedResult.metadata;
-            setEntries((prev) => prev.map((candidate) => {
-              if (candidate.path !== entry.path) return candidate;
-              return {
-                ...candidate,
-                embeddedMetadata: metadata,
-                embeddedMetadataStatus: 'loaded',
-              };
-            }));
-            embeddedRepoId = extractEmbeddedRepoId(metadata);
-            if (embeddedRepoId) {
-              skipHfSearch = true;
-            }
+            setEntries((prev) => prev.map((candidate) => (
+              candidate.path === entry.path
+                ? { ...candidate, embeddedMetadata: metadata, embeddedMetadataStatus: 'loaded' }
+                : candidate
+            )));
           }
         } catch (error) {
-          logger.debug('Failed to extract embedded metadata early', { error });
+          logger.debug('Failed to read embedded metadata', { error });
         }
       }
 
-      if (skipHfSearch && embeddedRepoId) {
-        setEntries((prev) => prev.map((candidate) => {
-          if (candidate.path !== entry.path) return candidate;
-          return {
-            ...candidate,
-            hfMetadata: buildEmbeddedMetadataMatch(candidate, embeddedRepoId),
-            metadataStatus: 'found',
-          };
-        }));
-        setLookupProgress({ current: index + 1, total: entriesToProcess.length });
-        continue;
-      }
+      await attachPlan(entry);
 
       const result = await importAPI.lookupHFMetadata(entry.filename, entry.path);
       setEntries((prev) => prev.map((candidate) => {

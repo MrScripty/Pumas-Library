@@ -1088,6 +1088,14 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Hold the metadata write lock, as a concurrent writer would.
+    #[cfg(test)]
+    pub(crate) async fn hold_metadata_write_lock_for_test(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
+    }
+
     /// Save metadata to a model directory.
     ///
     /// # Arguments
@@ -6815,7 +6823,10 @@ fn normalize_confidence_score(confidence: f64) -> f64 {
     }
 }
 
-fn license_status_unresolved(status: Option<&str>) -> bool {
+/// Whether a recorded `license_status` names no license: absent, empty, or a
+/// placeholder such as `license_unknown`, `pending` or `unresolved` that the
+/// library writes while the license is unknown.
+pub fn license_status_unresolved(status: Option<&str>) -> bool {
     let Some(value) = status.map(|s| s.trim().to_lowercase()) else {
         return true;
     };

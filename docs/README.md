@@ -53,10 +53,10 @@ in the plans below.
 
 ## Release Evidence
 
-- [0.8.0 attribution](release-attribution/0.8.0/README.md) and its
-  [S3 profile](release-attribution/0.8.0-s3/README.md): the third-party notices
-  and inventories that packages embed, checked by
-  `scripts/release/check-attribution.cjs`
+- Third-party notices are generated during each release build, embedded in
+  every artifact and attached to the GitHub release; they are not kept in the
+  tree. [Releasing](../RELEASING.md#third-party-notices) describes the
+  generator, its profiles and the license gate.
 
 Vulnerability results are not kept in the tree: each CI run produces the
 `current-vulnerability-results` artifact (see [Security](SECURITY.md#dependency-scans)).
@@ -78,11 +78,12 @@ The [0.9.0 release plan](plans/release-0.9.0/plan.md) names the plans that
 gate the next minor release. These plans hold open acceptance gates:
 
 - [Standards and audit follow-ups](plans/standards-follow-ups-2026-12/plan.md): findings from the 2026-09 standards program and the 2026-11 audit (PR #91) that are still open on `main`. Each row is marked as gating 0.9.0 or not.
-- [Import via download](plans/import-via-download/plan.md), [modality primitives](plans/modality-primitives/plan.md) and [rerank and embed runtimes](plans/rerank-embed-runtimes/plan.md): active; see each plan for its status.
-- [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; AQ-HTTP and AQ-S3 acceptance pending; Q2 not started
+- [Import via download](plans/import-via-download/plan.md) and [modality primitives](plans/modality-primitives/plan.md): active; see each plan for its status.
+- Rerank and embed runtimes: accepted and retired in PR #184; its decision is [ADR 0006](adr/0006-derived-ranking-heads.md) and its ledger is in Git history (`git log -- docs/plans/rerank-embed-runtimes`).
+- [Artifact acquisition](plans/artifact-acquisition/plan.md) — Q1 (HTTP) and Q3 (S3) ship in 0.8.0; Q2 (Torch wheels) implemented 2026-11-12; S3 prefix import (Q3-U) implemented 2026-12-01; AQ-HTTP, AQ-PACKAGES and AQ-S3 acceptance pending
 - [Runtime installations and model adapters](plans/runtime-installations-and-model-adapters/plan.md) — planned; R1 waits on AQ-HTTP acceptance; not in 0.9.0 scope
 - [Download-location reconciliation](plans/download-location-reconciliation/plan.md) — shipped in 0.8.0 (ADR 0003); verifying; the C1 watcher probe and C6 process-interruption probe are pending
-- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — packaged and Windows/macOS install gates open; the managed-Python license blocker is open
+- [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) — accepted with PR #189: install, serve, restart, repair and host-driver refusal on Linux (CPU and CUDA), Windows and macOS; the managed-Python license gap is closed; packaged Windows/macOS desktop install (X7) deferred
 - [Hugging Face discovery cache readiness](plans/hf-discovery-cache/readiness.md) — deferred checklist for the shared cache
 
 An implementation invocation must name the exact focused `plan.md` and an

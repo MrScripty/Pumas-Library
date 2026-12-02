@@ -77,6 +77,15 @@ pub const TORCH_TEXT_EMBEDDING_MODEL_TYPE: &str = "text-embedding";
 /// Sidecar model type of a text reranker slot.
 pub const TORCH_TEXT_RERANK_MODEL_TYPE: &str = "text-rerank";
 
+/// Capability advertised by Torch sidecars that serve diffusers video pipelines.
+pub const TORCH_VIDEO_GENERATION_CAPABILITY: &str = "video_generation";
+
+/// Sidecar model type of a diffusers video pipeline slot (ADR 0010).
+pub const TORCH_VIDEO_MODEL_TYPE: &str = "diffusers-video";
+
+/// Upper bound for one NDJSON event line from the video endpoint.
+const MAX_VIDEO_EVENT_BYTES: usize = 64 * 1024;
+
 /// Upper bound for a sidecar embeddings or rerank response body, the model
 /// operations response bound.
 const MAX_TEXT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -251,6 +260,79 @@ pub struct ModelSlot {
     /// Model type (e.g., "text-generation", "dllm", "sherry").
     #[serde(default)]
     pub model_type: Option<String>,
+    /// Generation facts a video pipeline slot declares (ADR 0010).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<VideoGenerationFacts>,
+}
+
+/// What a loaded video pipeline declares about the clips it can generate,
+/// derived by the sidecar from the package's own components.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoGenerationFacts {
+    /// Width and height must be multiples of this.
+    pub dimension_multiple: u32,
+    /// `frames - 1` must be a multiple of this.
+    pub frame_multiple: u32,
+    /// The pipeline takes a conditioning image.
+    pub accepts_image: bool,
+    #[serde(default)]
+    pub default_fps: Option<u32>,
+    #[serde(default)]
+    pub default_frames: Option<u32>,
+    #[serde(default)]
+    pub default_width: Option<u32>,
+    #[serde(default)]
+    pub default_height: Option<u32>,
+    pub memory_policy: String,
+}
+
+/// One video generation request to the private endpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoGenerationRequest {
+    pub model_id: String,
+    pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<serde_json::Value>,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+    /// Denoising steps; omitted, the pipeline's own default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// Guidance scale, finite and non-negative; omitted, the pipeline's own
+    /// default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<f64>,
+    /// A staging directory inside the sidecar's output root.
+    pub output_dir: String,
+}
+
+/// Progress of an admitted video generation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct VideoProgress {
+    pub phase: String,
+    pub step: u32,
+    pub total_steps: u32,
+}
+
+/// The sidecar's terminal result: the file it wrote and the clip's facts.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct VideoGenerationResult {
+    pub file: String,
+    pub media_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub fps: u32,
+    pub seed: u32,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub memory_policy: Option<String>,
 }
 
 /// Library-resolved components for a concrete image adapter.
@@ -624,6 +706,9 @@ pub enum TorchOperationError {
     InvalidBackendResult,
     /// The sidecar could not be reached or its body could not be read.
     Transport,
+    /// The sidecar lacks something the operation needs (a host encoder, its
+    /// output root), with its reason.
+    Unavailable(String),
 }
 
 impl TorchOperationError {
@@ -639,6 +724,7 @@ impl TorchOperationError {
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
             Self::Transport => "transport",
+            Self::Unavailable(_) => "unavailable",
         }
     }
 }
@@ -647,6 +733,7 @@ impl std::fmt::Display for TorchOperationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidRequest(reason) => write!(f, "invalid_request: {reason}"),
+            Self::Unavailable(reason) => write!(f, "unavailable: {reason}"),
             other => f.write_str(other.code()),
         }
     }
@@ -686,7 +773,37 @@ fn decode_operation_error(status: reqwest::StatusCode, body: &[u8]) -> TorchOper
         ),
         Some("out_of_memory") => TorchOperationError::OutOfMemory,
         Some("cancelled") => TorchOperationError::Cancelled,
+        Some("encoder_unavailable" | "output_unavailable" | "package_unavailable") => {
+            TorchOperationError::Unavailable(
+                field("message")
+                    .unwrap_or("the Torch runtime cannot write this output")
+                    .chars()
+                    .take(512)
+                    .collect(),
+            )
+        }
         _ => TorchOperationError::BackendFailure,
+    }
+}
+
+/// One NDJSON event from the video endpoint.
+#[derive(Debug, PartialEq)]
+enum VideoEvent {
+    Progress(VideoProgress),
+    Result(VideoGenerationResult),
+    Error(TorchOperationError),
+}
+
+fn decode_video_event(line: &[u8]) -> Option<VideoEvent> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    match value.get("event")?.as_str()? {
+        "progress" => serde_json::from_value(value).ok().map(VideoEvent::Progress),
+        "result" => serde_json::from_value(value).ok().map(VideoEvent::Result),
+        "error" => Some(VideoEvent::Error(decode_operation_error(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::to_vec(&serde_json::json!({"detail": value})).ok()?,
+        ))),
+        _ => None,
     }
 }
 
@@ -1208,6 +1325,85 @@ impl TorchClient {
         decode_transcription(&bytes)
     }
 
+    /// Load a diffusers video pipeline package (the directory holding its
+    /// `model_index.json`) into a slot.
+    pub async fn load_video_model(
+        &self,
+        package_dir: &str,
+        model_name: &str,
+        device: &ComputeDevice,
+    ) -> Result<ModelSlot> {
+        self.load_request(
+            package_dir,
+            model_name,
+            device,
+            Some(TORCH_VIDEO_MODEL_TYPE),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Generate one clip. Progress events reach `on_progress` as they arrive;
+    /// the result names the file the sidecar wrote into the request's
+    /// `output_dir`. A stream that ends without a terminal event is a
+    /// transport loss: the outcome is unknown.
+    pub async fn generate_video(
+        &self,
+        request: &VideoGenerationRequest,
+        mut on_progress: impl FnMut(VideoProgress),
+    ) -> std::result::Result<VideoGenerationResult, TorchOperationError> {
+        let url = format!("{}/api/videos/generate", self.base_url);
+        debug!(
+            "Torch video generation for model '{}' at {}",
+            request.model_id, url
+        );
+        let response = self
+            .image_client
+            .post(&url)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| TorchOperationError::Transport)?;
+        let status = response.status();
+        let mut stream = response.bytes_stream();
+        let mut pending = Vec::new();
+        if !status.is_success() {
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| TorchOperationError::Transport)?;
+                if pending.len().saturating_add(chunk.len()) > MAX_VIDEO_EVENT_BYTES {
+                    return Err(TorchOperationError::InvalidBackendResult);
+                }
+                pending.extend_from_slice(&chunk);
+            }
+            return Err(decode_operation_error(status, &pending));
+        }
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| TorchOperationError::Transport)?;
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                if end > MAX_VIDEO_EVENT_BYTES {
+                    return Err(TorchOperationError::InvalidBackendResult);
+                }
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let line = &line[..line.len() - 1];
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                match decode_video_event(line) {
+                    Some(VideoEvent::Progress(progress)) => on_progress(progress),
+                    Some(VideoEvent::Result(result)) => return Ok(result),
+                    Some(VideoEvent::Error(error)) => return Err(error),
+                    None => return Err(TorchOperationError::InvalidBackendResult),
+                }
+            }
+            if pending.len() > MAX_VIDEO_EVENT_BYTES {
+                return Err(TorchOperationError::InvalidBackendResult);
+            }
+        }
+        Err(TorchOperationError::Transport)
+    }
+
     /// Embed texts with a loaded text embedder. The result is the sidecar's
     /// OpenAI-shaped body (`data[{index, embedding}]`, `usage`), for the
     /// caller's typed projection to check.
@@ -1625,6 +1821,135 @@ mod tests {
     }
 
     const EMPTY_SLOTS: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"slots\":[]}";
+
+    fn video_request() -> VideoGenerationRequest {
+        VideoGenerationRequest {
+            model_id: "video/wan".into(),
+            prompt: "a kingfisher".into(),
+            image: None,
+            width: 832,
+            height: 480,
+            frames: 49,
+            fps: Some(16),
+            seed: Some(7),
+            steps: None,
+            guidance: None,
+            output_dir: "/staging/x".into(),
+        }
+    }
+
+    #[test]
+    fn video_request_sends_sampling_options_only_when_requested() {
+        let omitted = serde_json::to_value(video_request()).unwrap();
+        assert!(omitted.get("steps").is_none() && omitted.get("guidance").is_none());
+        let requested = VideoGenerationRequest {
+            steps: Some(8),
+            guidance: Some(3.5),
+            ..video_request()
+        };
+        let value = serde_json::to_value(requested).unwrap();
+        assert_eq!(value["steps"], 8);
+        assert_eq!(value["guidance"], 3.5);
+    }
+
+    fn http_response(status: &str, content_type: &str, body: &str) -> &'static str {
+        Box::leak(
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        )
+    }
+
+    #[tokio::test]
+    async fn video_generation_reports_progress_then_its_result() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let body = concat!(
+            "{\"event\":\"progress\",\"phase\":\"denoising\",\"step\":1,\"total_steps\":2}\n",
+            "{\"event\":\"progress\",\"phase\":\"denoising\",\"step\":2,\"total_steps\":2}\n",
+            "{\"event\":\"result\",\"file\":\"video.mp4\",\"media_type\":\"video/mp4\",",
+            "\"width\":832,\"height\":480,\"frames\":49,\"fps\":16,\"seed\":7}\n"
+        );
+        let backend = serve_once(
+            listener,
+            http_response("200 OK", "application/x-ndjson", body),
+        )
+        .await;
+        let mut steps = Vec::new();
+        let result = TorchClient::new(Some(&endpoint))
+            .generate_video(&video_request(), |progress| steps.push(progress.step))
+            .await
+            .unwrap();
+        assert_eq!(steps, [1, 2]);
+        assert_eq!(
+            (result.file.as_str(), result.frames, result.fps),
+            ("video.mp4", 49, 16)
+        );
+        let request = backend.await.unwrap();
+        assert!(request.starts_with("post /api/videos/generate "));
+        assert!(request.contains("\"output_dir\":\"/staging/x\""));
+    }
+
+    #[tokio::test]
+    async fn video_generation_without_a_terminal_event_is_an_unknown_outcome() {
+        for (body, expected) in [
+            (
+                "{\"event\":\"progress\",\"phase\":\"denoising\",\"step\":1,\"total_steps\":2}\n",
+                TorchOperationError::Transport,
+            ),
+            (
+                "{\"event\":\"error\",\"code\":\"out_of_memory\",\"message\":\"OOM\"}\n",
+                TorchOperationError::OutOfMemory,
+            ),
+            (
+                "{\"event\":\"surprise\"}\n",
+                TorchOperationError::InvalidBackendResult,
+            ),
+            // One complete line over the event bound is refused, not decoded.
+            (
+                &*Box::leak(format!("{}\n", " ".repeat(70_000)).into_boxed_str()),
+                TorchOperationError::InvalidBackendResult,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let backend = serve_once(
+                listener,
+                http_response("200 OK", "application/x-ndjson", body),
+            )
+            .await;
+            let error = TorchClient::new(Some(&endpoint))
+                .generate_video(&video_request(), |_| {})
+                .await
+                .unwrap_err();
+            assert_eq!(error, expected, "{body}");
+            backend.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn video_generation_refusals_before_streaming_keep_their_reason() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let body =
+            "{\"detail\":{\"code\":\"encoder_unavailable\",\"message\":\"ffmpeg is not on PATH\"}}";
+        let backend = serve_once(
+            listener,
+            http_response("503 Service Unavailable", "application/json", body),
+        )
+        .await;
+        let error = TorchClient::new(Some(&endpoint))
+            .generate_video(&video_request(), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TorchOperationError::Unavailable("ffmpeg is not on PATH".into())
+        );
+        backend.await.unwrap();
+    }
 
     #[tokio::test]
     async fn owned_sidecar_requests_carry_the_launch_token() {

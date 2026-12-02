@@ -69,6 +69,16 @@
           "const": "rerank",
           "description": "Relevance of each document to a query, scored by a reranker\n(llama.cpp `/v1/rerank`).",
           "type": "string"
+        },
+        {
+          "const": "video_generation",
+          "description": "A video clip generated from a prompt, returned as an artifact.",
+          "type": "string"
+        },
+        {
+          "const": "mesh_generation",
+          "description": "A 3D mesh (glTF binary) generated from an image, returned as an artifact.",
+          "type": "string"
         }
       ]
     },
@@ -92,7 +102,12 @@
         },
         {
           "const": "messages_multimodal",
-          "description": "Messages whose parts include audio.",
+          "description": "Messages whose parts include audio or video.",
+          "type": "string"
+        },
+        {
+          "const": "prompt",
+          "description": "One prompt of text and media parts.",
           "type": "string"
         }
       ]
@@ -118,6 +133,11 @@
           "const": "vector",
           "description": "Embedding vectors.",
           "type": "string"
+        },
+        {
+          "const": "mesh",
+          "description": "A 3D asset as a glTF 2.0 binary (`model/gltf-binary`).",
+          "type": "string"
         }
       ]
     },
@@ -130,6 +150,22 @@
         "minimum": {
           "format": "double",
           "type": "number"
+        },
+        "multiple_of": {
+          "description": "Accepted values are multiples of this, when the adapter declares one.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "With `multiple_of`: accepted values are `offset + k * multiple_of`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "option": {
           "$ref": "#/$defs/OptionName"
@@ -206,19 +242,58 @@
           "const": "sample_rate",
           "description": "Sample rate of an audio clip, in Hz.",
           "type": "string"
+        },
+        {
+          "const": "total_video_bytes",
+          "description": "Encoded bytes of all video clips in one request.",
+          "type": "string"
+        },
+        {
+          "const": "frames",
+          "description": "Frames of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "fps",
+          "description": "Playback frames per second of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "steps",
+          "description": "Denoising steps of a generated clip.",
+          "type": "string"
+        },
+        {
+          "const": "guidance",
+          "description": "Guidance scale of a generated clip.",
+          "type": "string"
         }
       ]
     },
     "OutputFormat": {
-      "enum": [
-        "text",
-        "embeddings_float32",
-        "png_base64",
-        "labels",
-        "decisions",
-        "relevance_scores"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "text",
+            "embeddings_float32",
+            "png_base64",
+            "labels",
+            "decisions",
+            "relevance_scores"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "video_artifact",
+          "description": "A generated video, returned as an artifact reference.",
+          "type": "string"
+        },
+        {
+          "const": "mesh_artifact",
+          "description": "A generated glTF binary mesh, returned as an artifact reference.",
+          "type": "string"
+        }
+      ]
     },
     "SemanticTask": {
       "enum": [
@@ -231,7 +306,9 @@
         "image_to_text",
         "multimodal_embedding",
         "decision",
-        "rerank"
+        "rerank",
+        "text_to_video",
+        "image_to_3d"
       ],
       "type": "string"
     }

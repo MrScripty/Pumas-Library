@@ -110,6 +110,10 @@ notify = { workspace = true }
 # Explicit S3 SDK protocol owner; transport stays on the existing reqwest pool.
 aws-sdk-s3 = { version = "=1.137.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
 aws-credential-types = { version = "=1.2.14", optional = true }
+# Standard AWS credential chain (env, shared profile, SSO, process, IMDS/ECS)
+# for explicitly selected ambient/profile S3 sources. No default HTTPS client:
+# credential providers use Pumas' own reqwest transport.
+aws-config = { version = "=1.8.18", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
 aws-smithy-runtime-api = { version = "=1.12.3", features = ["client", "http-1x"], optional = true }
 aws-smithy-types = { version = "=1.5.0", features = ["http-body-1-x"], optional = true }
 http = { version = "=1.5.0", optional = true }
@@ -160,13 +164,15 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"
 contract-schema = ["dep:schemars"]
 default = ["full"]
 full = ["hf-client", "process-manager", "gpu-monitor", "onnx-runtime"]
-onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers"]
+onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers", "nvidia-driver"]
+# Read the host NVIDIA driver's CUDA support (it is never installed by Pumas).
+nvidia-driver = ["dep:libloading"]
 hf-client = []       # HuggingFace model search & download
 test-support = ["hf-client"] # Explicit integration-fixture admission; not a runtime importer
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI
-s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
+s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
 
 [lints]
 workspace = true

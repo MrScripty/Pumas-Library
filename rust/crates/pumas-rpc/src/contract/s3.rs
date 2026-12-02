@@ -53,6 +53,11 @@ impl S3CredentialParams {
         }
         Ok(())
     }
+    /// Shape validation without constructing a reader.
+    #[cfg(feature = "s3")]
+    pub(crate) fn validate_only(&self) -> Result<(), PublicError> {
+        self.validate()
+    }
     #[cfg(feature = "s3")]
     pub(crate) fn preflight(
         &self,

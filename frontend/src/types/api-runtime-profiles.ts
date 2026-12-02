@@ -6,17 +6,22 @@ import type {
   RuntimeProfileUpdateFeed as DesktopRuntimeProfileUpdateFeed,
   RuntimeProviderDescriptor as DesktopRuntimeProviderDescriptor,
   RuntimeProvidersOutcome as DesktopRuntimeProvidersOutcome,
+  RuntimeProviderId as DesktopRuntimeProviderId,
+  RuntimeProviderMode as DesktopRuntimeProviderMode,
+  ModelRunOptionsOutcome as DesktopModelRunOptionsOutcome,
+  ModelRunOptions as DesktopModelRunOptions,
+  ProviderRunOption as DesktopProviderRunOption,
+  PlacementEstimate as DesktopPlacementEstimate,
+  PlacementFit as DesktopPlacementFit,
+  ServingRequestControl as DesktopServingRequestControl,
 } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
-export type RuntimeProviderId = 'ollama' | 'llama_cpp' | 'onnx_runtime' | 'torch';
+// Declared once by the backend (`RuntimeProviderId`, `RuntimeProviderMode`) and
+// generated, so a provider the backend adds reaches every exhaustive table here.
+export type RuntimeProviderId = DesktopRuntimeProviderId;
 
-export type RuntimeProviderMode =
-  | 'ollama_serve'
-  | 'llama_cpp_router'
-  | 'llama_cpp_dedicated'
-  | 'onnx_serve'
-  | 'torch_serve';
+export type RuntimeProviderMode = DesktopRuntimeProviderMode;
 
 export type RuntimeManagementMode = 'managed' | 'external';
 
@@ -29,6 +34,16 @@ export type LlamaCppProfileMode = 'router' | 'dedicated';
 // managed, and the modes its profiles may use.
 export type RuntimeProviderInfo = DesktopRuntimeProviderDescriptor;
 export type RuntimeProvidersResponse = DesktopRuntimeProvidersOutcome;
+
+// Declared by the backend (`get_model_run_options`) and generated: for one
+// library model, every engine's verdict with its refusal reason, and the
+// memory each placement would add against the free memory sampled now.
+export type ModelRunOptionsResponse = DesktopModelRunOptionsOutcome;
+export type ModelRunOptions = DesktopModelRunOptions;
+export type ProviderRunOption = DesktopProviderRunOption;
+export type PlacementEstimate = DesktopPlacementEstimate;
+export type PlacementFit = DesktopPlacementFit;
+export type ServingRequestControl = DesktopServingRequestControl;
 
 export type RuntimeLifecycleState =
   | 'unknown'

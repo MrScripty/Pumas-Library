@@ -15,14 +15,22 @@ import subprocess
 import sys
 import tomllib
 
+import release_attribution
+
 TARGET = "x86_64-unknown-linux-gnu"
 RPC_FEATURES = ["default", "inference-plugins", "s3"]
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
-SOURCE_VERSION = json.loads((Path(__file__).resolve().parents[2] / "package.json").read_text())[
-    "version"
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
 ]
-ATTRIBUTION = f"docs/release-attribution/{SOURCE_VERSION}-s3"
-ATTRIBUTION_FILES = ("README.md", "inventory.json", "THIRD-PARTY-NOTICES.txt")
+# The S3 collection generated for this build (never committed).
+ATTRIBUTION = release_attribution.relative_directory("s3").as_posix()
+ATTRIBUTION_FILES = (release_attribution.INVENTORY, release_attribution.NOTICES)
 COMMAND = [
     "cargo",
     "build",

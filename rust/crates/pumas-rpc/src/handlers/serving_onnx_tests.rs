@@ -40,6 +40,10 @@ async fn serving_test_state() -> (TempDir, AppState) {
                 pumas_app_manager::OllamaHttpClients::new().unwrap(),
             ),
             onnx_session_manager,
+            trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
+                reqwest::Client::new().into(),
+                crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
+            ),
         },
     )
 }

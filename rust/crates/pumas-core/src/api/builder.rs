@@ -730,6 +730,17 @@ impl PumasApiBuilder {
         let provider_registry = crate::providers::ProviderRegistry::builtin();
         let runtime_provider_adapters = crate::runtime_profiles::RuntimeProviderAdapters::builtin();
         let hf_client = hf_client.map(Arc::new);
+        let source_lookup = super::source_lookup::SourceLookupService::new();
+        if let Some(client) = hf_client.clone() {
+            // Records without an identified source are looked up once, in the
+            // background; aborted at shutdown.
+            runtime_tasks.spawn(super::source_lookup::run(
+                source_lookup.clone(),
+                model_library.clone(),
+                client,
+                super::source_lookup::LookupTiming::default(),
+            ));
+        }
         if let Some(client) = hf_client.clone() {
             // Models that become complete record their sentence-transformers
             // declarations; best-effort, aborted at shutdown (ADR 0007).
@@ -778,6 +789,7 @@ impl PumasApiBuilder {
                 Duration::from_secs(5),
             )),
             watcher_write_suppressor,
+            source_lookup: source_lookup.clone(),
             server_handle: tokio::sync::Mutex::new(None),
             registry: Some(registry),
             instance_claim: tokio::sync::Mutex::new(Some(claim)),

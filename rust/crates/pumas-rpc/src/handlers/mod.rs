@@ -37,6 +37,8 @@ mod serving_ollama;
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
+#[cfg(feature = "inference-plugins")]
+mod serving_trellis;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -83,6 +85,10 @@ use tracing::{debug, error, warn, Instrument};
 
 const MODEL_LIBRARY_UPDATE_STREAM_LIMIT: usize = 250;
 
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod artifacts;
+#[cfg(feature = "inference-plugins")]
+pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
@@ -660,6 +666,22 @@ async fn dispatch_admitted_command(
                 ))
             }
         }
+        RpcCommand::StartS3PrefixImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                state
+                    .s3_imports
+                    .admit_prefix(*request)
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
+                ))
+            }
+        }
         RpcCommand::StartS3ModelBundleImport { request } => {
             #[cfg(feature = "s3")]
             {
@@ -1146,6 +1168,16 @@ async fn dispatch_admitted_command(
             runtime_profiles::get_runtime_providers(state).await,
         )),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::GetModelRunOptions { model_id } => state
+            .api
+            .get_model_run_options(&model_id)
+            .await
+            .map(|options| {
+                RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(
+                    options,
+                )))
+            }),
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchRuntimeOptions => {
             let vm = require_version_manager(state, "torch").await?;
             let options = vm.torch_runtime_options().await?;
@@ -1385,6 +1417,7 @@ async fn source_commands_report_unavailable_without_s3_feature() {
         RpcCommand::StartAuthenticatedS3PrefixDiscovery { request: serde_json::from_value(serde_json::json!({"source":discovery,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret","session_token":null}})).unwrap() },
         RpcCommand::GetS3PrefixDiscovery { operation_id: Some(id.into()) },
         RpcCommand::CancelS3PrefixDiscovery { operation_id: id.into() },
+        RpcCommand::StartS3PrefixImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"uri":"s3://fixture-bucket/models/","family":"fixture","official_name":"Fixture"})).unwrap()) },
         RpcCommand::StartS3ModelBundleImport {request:serde_json::from_value(bundle.clone()).unwrap()},
         RpcCommand::StartAuthenticatedS3ModelBundleImport {request:serde_json::from_value(serde_json::json!({"source":bundle,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret"}})).unwrap()},
 
@@ -1777,6 +1810,10 @@ async fn dispatch_method(
             models::import_external_diffusers_directory(state, params).await
         }
         "classify_model_import_paths" => models::classify_model_import_paths(state, params).await,
+        "plan_model_import" => models::plan_model_import(state, params).await,
+        "start_source_import" => models::start_source_import(state, params).await,
+        "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
+        "get_source_lookup_status" => models::get_source_lookup_status(state, params).await,
         "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
         "lookup_hf_metadata_for_bundle_directory" => {
             models::lookup_hf_metadata_for_bundle_directory(state, params).await
@@ -2724,7 +2761,7 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 4);
+            assert_eq!(providers.len(), 5);
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

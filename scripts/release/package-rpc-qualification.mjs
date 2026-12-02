@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const { attributionDirectory } = createRequire(import.meta.url)('./check-attribution.cjs');
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -12,8 +15,8 @@ const capture = args => execFileSync(args[0], args.slice(1), { cwd: root, encodi
 
 export function packageQualification(binary, outputDirectory, provenance, options = {}) {
   const repository = options.repository ?? root;
-  const version = JSON.parse(fs.readFileSync(path.join(repository, 'package.json'), 'utf8')).version;
-  const attribution = `docs/release-attribution/${version}`;
+  // The default-profile collection generated for this build (never committed).
+  const attribution = path.relative(repository, attributionDirectory([], repository)).split(path.sep).join('/');
   const execute = options.execute ?? execFileSync;
   if (!fs.statSync(binary).isFile() || fs.statSync(binary).size === 0) throw new Error('Missing RPC binary');
   const output = path.join(outputDirectory, 'pumas-rpc-qualification-linux.tar.gz');
@@ -27,7 +30,6 @@ export function packageQualification(binary, outputDirectory, provenance, option
     const inputs = [
       ['LICENSE', 'LICENSE.txt'],
       [`${attribution}/THIRD-PARTY-NOTICES.txt`, 'THIRD-PARTY-NOTICES.txt'],
-      [`${attribution}/README.md`, 'ATTRIBUTION-README.md'],
       [`${attribution}/inventory.json`, 'ATTRIBUTION-inventory.json'],
     ];
     const files = {};
@@ -41,7 +43,7 @@ export function packageQualification(binary, outputDirectory, provenance, option
       original_binary_sha256: originalBinarySha256,
       binary_sha256: hash(path.join(stage, 'pumas-rpc')),
       binary_transformation: 'strip --strip-debug --strip-unneeded',
-      attribution_scope: 'unchanged repository notice inventory is a conservative superset; no Python runtime, model weights, credentials or runtime userdata are packaged',
+      attribution_scope: 'build-time generated notice inventory is a conservative superset; no Python runtime, model weights, credentials or runtime userdata are packaged',
       files,
     };
     fs.writeFileSync(path.join(stage, 'qualification.json'), `${JSON.stringify(manifest, null, 2)}\n`);

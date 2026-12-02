@@ -16,6 +16,7 @@ import tomllib
 
 import headless_inference as package
 import headless_inference_build as build
+import release_attribution
 
 
 def contract_for(repository, target_id, schema, build_id):
@@ -104,7 +105,7 @@ def main():
         contract,
         schema,
         repository / "LICENSE",
-        repository / build.attribution_directory(repository) / "THIRD-PARTY-NOTICES.txt",
+        repository / build.attribution_directory(repository) / release_attribution.NOTICES,
         args.output_dir,
     )
     (args.output_dir / "compatibility.json").write_bytes(package.canonical(contract))

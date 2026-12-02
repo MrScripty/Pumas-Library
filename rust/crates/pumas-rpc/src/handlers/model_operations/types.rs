@@ -868,6 +868,32 @@ pub struct CapabilityDescriptor {
     /// reports any; `options.voice` must be one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
+    /// Options that take one of a set of named values, with the values the
+    /// serving adapter accepts and its default when it declares one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_choices: Vec<OptionChoices>,
+}
+/// A named-value option and the values a serving adapter accepts for it.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OptionChoices {
+    pub option: ChoiceOptionName,
+    /// Accepted values, as `options.<option>` takes them.
+    pub values: Vec<String>,
+    /// The value used when the option is omitted, when the adapter declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOptionName {
+    /// `mesh_generation`: how the subject is cut from the image's background.
+    BackgroundRemoval,
+    /// `mesh_generation`: how the textured surface is unwrapped.
+    UvUnwrap,
+    /// `mesh_generation`: the texture encoding inside the GLB.
+    TextureFormat,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -968,6 +994,10 @@ pub struct OptionBound {
     /// With `multiple_of`: accepted values are `offset + k * multiple_of`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
+    /// The value the runtime uses when the option is omitted, when it
+    /// declares one (a loaded video pipeline's own size, frames and rate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]

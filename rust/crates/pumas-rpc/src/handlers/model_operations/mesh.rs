@@ -84,6 +84,7 @@ pub(super) fn bounds() -> Vec<OptionBound> {
         maximum: f64::from(resolutions[resolutions.len() - 1]),
         multiple_of: Some(f64::from(step)),
         offset: None,
+        default: None,
     })
     .chain(std::iter::once(super::bound(
         OptionName::Seed,
@@ -92,6 +93,36 @@ pub(super) fn bounds() -> Vec<OptionBound> {
     )))
     .chain(super::parts::image_bounds(1, false))
     .collect()
+}
+
+/// The named-value options the trellis.cpp adapter accepts. Only
+/// `background_removal` has a default Pumas knows (`auto` sends nothing, as
+/// omitting it does); the others fall back to the runtime's own default.
+pub(super) fn choices() -> Vec<OptionChoices> {
+    fn names<T: serde::Serialize>(values: &[T]) -> Vec<String> {
+        values.iter().map(super::enum_name).collect()
+    }
+    vec![
+        OptionChoices {
+            option: ChoiceOptionName::BackgroundRemoval,
+            values: names(&[
+                MeshBackgroundRemoval::Auto,
+                MeshBackgroundRemoval::Matting,
+                MeshBackgroundRemoval::Threshold,
+            ]),
+            default: Some(super::enum_name(&MeshBackgroundRemoval::Auto)),
+        },
+        OptionChoices {
+            option: ChoiceOptionName::UvUnwrap,
+            values: names(&[MeshUvUnwrap::Atlas, MeshUvUnwrap::Box]),
+            default: None,
+        },
+        OptionChoices {
+            option: ChoiceOptionName::TextureFormat,
+            values: names(&[MeshTextureFormat::Webp, MeshTextureFormat::Png]),
+            default: None,
+        },
+    ]
 }
 
 /// A checked request, before its image is decoded.
@@ -910,6 +941,27 @@ mod tests {
         assert!(bounds
             .iter()
             .any(|bound| matches!(bound.option, OptionName::ImageBytes)));
+    }
+
+    #[test]
+    fn choices_declare_every_named_value_the_request_accepts() {
+        let choices = serde_json::to_value(choices()).unwrap();
+        assert_eq!(
+            choices,
+            serde_json::json!([
+                {"option": "background_removal", "values": ["auto", "matting", "threshold"], "default": "auto"},
+                {"option": "uv_unwrap", "values": ["atlas", "box"]},
+                {"option": "texture_format", "values": ["webp", "png"]},
+            ])
+        );
+        // Every declared value is one a request can carry.
+        for choice in choices.as_array().unwrap() {
+            for value in choice["values"].as_array().unwrap() {
+                let mut options = serde_json::json!({"kind": "mesh_generation"});
+                options[choice["option"].as_str().unwrap()] = value.clone();
+                serde_json::from_value::<OperationOptions>(options).unwrap();
+            }
+        }
     }
 
     /// A stand-in `trellis-server` `/generate` with each answer the adapter

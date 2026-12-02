@@ -19,9 +19,9 @@ use crate::model_library::source_identification::{
 use crate::model_library::{self, DownloadRequest, HuggingFaceClient, ModelLibrary};
 use crate::models::{
     ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
-    PlannedFileVerification, PlannedPackageFile, PlannedPackageFileState, ReidentificationItem,
-    ReidentificationReport, SourceIdentification, SourceIdentificationStatus, SourceImportRequest,
-    SourceImportStarted,
+    PlannedFileVerification, PlannedPackageFile, PlannedPackageFileState, RecordedSourceLookup,
+    ReidentificationItem, ReidentificationReport, SourceIdentification, SourceIdentificationStatus,
+    SourceImportRequest, SourceImportStarted, SourceLookupRecord,
 };
 use crate::PumasApi;
 use std::collections::BTreeMap;
@@ -671,6 +671,15 @@ impl PumasApi {
         Ok(self.try_primary()?.source_lookup.status())
     }
 
+    /// The lookup answer every library record holds, whichever instance or
+    /// request recorded it: `applied`, `needs_confirmation` with the
+    /// repositories to choose from, or `lookup_not_found` with when and why.
+    /// Records no lookup has answered are not listed.
+    pub async fn source_lookup_records(&self) -> Result<Vec<RecordedSourceLookup>> {
+        let library = self.try_primary()?.model_library.clone();
+        Ok(recorded_lookups(library.list_models().await?))
+    }
+
     /// Identify the repository, revision and files a local path came from.
     /// Exact evidence (SHA-256 against published LFS files) confirms a source;
     /// names only nominate candidates, which always require confirmation.
@@ -1110,6 +1119,22 @@ pub(super) async fn reidentify_record(
         item.applied = applied;
     }
     Ok(Some(item))
+}
+
+/// The lookup answers held by `records`, in their order. A record whose
+/// answer does not decode is left out rather than guessed.
+fn recorded_lookups(records: Vec<crate::ModelRecord>) -> Vec<RecordedSourceLookup> {
+    records
+        .into_iter()
+        .filter_map(|record| {
+            let lookup = record.metadata.get("source_lookup")?.clone();
+            let lookup = serde_json::from_value::<SourceLookupRecord>(lookup).ok()?;
+            Some(RecordedSourceLookup {
+                model_id: record.id,
+                lookup,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -1386,6 +1386,7 @@ mod image_to_text_resolver_tests {
             },
             option_bounds: vec![],
             voices: vec![],
+            option_choices: vec![],
         }
     }
 

@@ -101,6 +101,11 @@ GROUPS = (
             f("shard_startup_tests"),
             f("test_recover_incomplete_shards_async_detects_missing_shard_set"),
             f("test_find_interrupted_downloads_async_detects_partial_download_dir"),
+            # The Torch sidecar's own validator accepts the library's model
+            # paths (canonical `\\?\` form on Windows) under the roots Pumas
+            # passes it, and refuses a path outside them.
+            f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
+            f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
         ),
         test_args=("--nocapture",),
     ),

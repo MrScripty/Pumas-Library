@@ -280,6 +280,68 @@ async fn a_repair_into_an_occupied_identity_is_refused_with_its_reason() {
 }
 
 #[tokio::test]
+async fn a_stale_index_row_at_the_target_refuses_the_move_and_keeps_references() {
+    let (_temp, library) = fixture().await;
+    let id = "audio/ltx-2_3/ltx-sdnq";
+    let dir = add_model(
+        &library,
+        id,
+        &[("model_index.json", LTX2_MODEL_INDEX)],
+        "text-to-audio",
+    )
+    .await;
+    library
+        .index()
+        .set_link_exclusion(id, "comfyui", true)
+        .unwrap();
+    // A row for the target identity without its directory.
+    let target = "video/ltx-2_3/ltx-sdnq";
+    let metadata = library.load_metadata(&dir).unwrap().unwrap();
+    let stale =
+        projection::metadata_to_record(target, &library.library_root().join(target), &metadata);
+    library.index().upsert(&stale).unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let finding = &report.misfiled_models[0];
+    assert!(finding
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("index row already holds")));
+    // Even the reclassification path itself refuses before moving.
+    let refused = library
+        .reclassify_model_with_placement(id, ReclassifyPlacement::FollowCategory)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("index row already holds"));
+    assert!(dir.is_dir());
+    assert_eq!(library.index().count_model_link_exclusions(id).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_repair_refuses_a_model_that_changed_since_its_check() {
+    let (_temp, library) = fixture().await;
+    let id = "audio/ltx-2_3/ltx-sdnq";
+    let dir = add_model(
+        &library,
+        id,
+        &[("model_index.json", LTX2_MODEL_INDEX)],
+        "text-to-audio",
+    )
+    .await;
+    let checked = library.check_consistency().await.unwrap().misfiled_models[0].clone();
+    // A person chooses a category after the check.
+    library
+        .set_model_category(id, Some(ModelType::Diffusion))
+        .await
+        .unwrap();
+    let refused = library.apply_checked_finding(&checked).await.unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("changed since the consistency check"));
+    assert!(dir.is_dir());
+}
+
+#[tokio::test]
 async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
     let (_temp, library) = fixture().await;
     let id = "diffusion/flux2/vae";

@@ -640,9 +640,16 @@ impl PumasApi {
 
                     // A repository that publishes `model_index.json` is a
                     // diffusers package: its pipeline classes are the file
-                    // facts that place it, ahead of its task tag.
-                    let publishes_pipeline =
-                        huggingface_evidence.as_ref().is_some_and(|evidence| {
+                    // facts that place it, ahead of its task tag. That holds
+                    // only when the whole package is downloaded; a selection
+                    // of single files (one GGUF, one checkpoint) is not it.
+                    let selects_whole_package = resolved_request.filename.is_none()
+                        && resolved_request.quant.is_none()
+                        && resolved_request.filenames.as_ref().is_none_or(|names| {
+                            names.iter().any(|name| name == "model_index.json")
+                        });
+                    let publishes_pipeline = selects_whole_package
+                        && huggingface_evidence.as_ref().is_some_and(|evidence| {
                             evidence
                                 .sibling_filenames
                                 .iter()
@@ -687,7 +694,9 @@ impl PumasApi {
                                 // What the pipeline generates places the
                                 // package, as it classifies the downloaded
                                 // files. A replay keeps its recorded category.
-                                if recorded_category.is_none() {
+                                if recorded_category.is_none()
+                                    && (selects_whole_package || resolved_model_type.is_none())
+                                {
                                     resolved_model_type =
                                         Some(bundle.pipeline.model_type.as_str().to_string());
                                 }

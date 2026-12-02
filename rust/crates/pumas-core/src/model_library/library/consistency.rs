@@ -136,7 +136,7 @@ impl ModelLibrary {
             if model_dir.join(METADATA_FILENAME).is_file() && self.index.get(&model_id)?.is_none() {
                 report.unindexed_models.push(model_id.clone());
             }
-            if let Some(finding) = self.placement_finding(&model_id).await {
+            if let Some((finding, _)) = self.placement_finding(&model_id).await {
                 report.misfiled_models.push(finding);
             }
             on_disk.insert(model_id);
@@ -176,17 +176,11 @@ impl ModelLibrary {
                 outcome: ConsistencyRepairOutcome::Planned,
                 reason: None,
             };
-            if let Some(blocked) = finding.blocked_reason {
+            if let Some(blocked) = finding.blocked_reason.clone() {
                 repair.outcome = ConsistencyRepairOutcome::Refused;
                 repair.reason = Some(blocked);
             } else if !dry_run {
-                match self
-                    .reclassify_model_with_placement(
-                        &finding.model_id,
-                        ReclassifyPlacement::FollowCategory,
-                    )
-                    .await
-                {
+                match self.apply_checked_finding(&finding).await {
                     Ok(placed) => {
                         repair.outcome = ConsistencyRepairOutcome::Applied;
                         if action == ConsistencyRepairAction::Relocate {
@@ -229,12 +223,48 @@ impl ModelLibrary {
         Ok(report)
     }
 
-    /// The finding for one model, when its placement or record would change.
-    async fn placement_finding(&self, model_id: &str) -> Option<MisfiledModel> {
+    /// Apply exactly the plan a checked finding describes. The model is
+    /// planned again and the plan judged again; if the finding is no longer
+    /// the same (the record or files changed since the check), nothing is
+    /// applied. The applied plan carries the record it was made from, which
+    /// the relocation compares again under its claims.
+    pub(super) async fn apply_checked_finding(
+        &self,
+        checked: &MisfiledModel,
+    ) -> Result<Option<String>> {
+        let changed = || PumasError::Validation {
+            field: "model_library.mutation".into(),
+            message: format!(
+                "{} changed since the consistency check; check again before repairing it",
+                checked.model_id
+            ),
+        };
+        let Some((finding, Some(plan))) = self.placement_finding(&checked.model_id).await else {
+            return Err(changed());
+        };
+        if &finding != checked {
+            return Err(changed());
+        }
+        if let Some(blocked) = finding.blocked_reason {
+            return Err(PumasError::Validation {
+                field: "model_library.mutation".into(),
+                message: blocked,
+            });
+        }
+        Box::pin(self.apply_reclassification(plan)).await
+    }
+
+    /// The finding for one model, when its placement or record would change,
+    /// with the plan that would settle it (absent when it cannot be planned).
+    async fn placement_finding(
+        &self,
+        model_id: &str,
+    ) -> Option<(MisfiledModel, Option<ReclassificationPlan>)> {
         let storage_bucket = model_id.split('/').next().unwrap_or_default().to_string();
-        let plan = match self
-            .plan_reclassification(model_id, ReclassifyPlacement::FollowCategory)
-            .await
+        let plan = match Box::pin(
+            self.plan_reclassification(model_id, ReclassifyPlacement::FollowCategory),
+        )
+        .await
         {
             Ok(Some(plan)) => plan,
             Ok(None) => return None,
@@ -250,7 +280,7 @@ impl ModelLibrary {
                 if normalize_name(&recorded) == normalize_name(&storage_bucket) {
                     return None;
                 }
-                return Some(MisfiledModel {
+                let finding = MisfiledModel {
                     model_id: model_id.to_string(),
                     reason: format!(
                         "stored under {storage_bucket}/ but its record states {recorded}"
@@ -261,7 +291,8 @@ impl ModelLibrary {
                     category_source: None,
                     target_model_id: None,
                     blocked_reason: Some(error.to_string()),
-                });
+                };
+                return Some((finding, None));
             }
         };
         let category = normalize_name(&plan.new_type);
@@ -303,9 +334,20 @@ impl ModelLibrary {
         let fallback_evidence = source.as_deref().is_none_or(|source| {
             WEAK_CATEGORY_SOURCES.contains(&source) && source != MEDIUM_HINTS_SOURCE
         });
+        let target_row_is_stale = target.as_deref().is_some_and(|target| {
+            self.index
+                .get(target)
+                .map(|row| row.is_some())
+                .unwrap_or(true)
+        });
         let blocked_reason = match &plan.action {
             ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some(format!(
                 "{} already exists; the two models need a person to decide which to keep",
+                target.as_deref().unwrap_or_default()
+            )),
+            ReclassificationAction::Relocate { .. } if target_row_is_stale => Some(format!(
+                "an index row already holds {} without its directory; refresh the model index \
+                 first",
                 target.as_deref().unwrap_or_default()
             )),
             // A fallback guess never overrules a recorded category on its
@@ -322,7 +364,7 @@ impl ModelLibrary {
             )),
             _ => None,
         };
-        Some(MisfiledModel {
+        let finding = MisfiledModel {
             model_id: model_id.to_string(),
             storage_bucket,
             recorded_category: recorded,
@@ -331,7 +373,8 @@ impl ModelLibrary {
             target_model_id: target,
             reason,
             blocked_reason,
-        })
+        };
+        Some((finding, Some(plan)))
     }
 
     async fn scan_empty_directories(&self) -> Result<Vec<String>> {

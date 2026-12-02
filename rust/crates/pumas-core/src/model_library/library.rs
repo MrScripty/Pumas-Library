@@ -4903,6 +4903,9 @@ impl ModelLibrary {
                 &new_dir,
             ));
         }
+        if self.index.get(&new_model_id)?.is_some() {
+            return Err(stale_target_row(&new_model_id));
+        }
         let tasks = authority.tasks();
         let library = self.clone();
         tasks
@@ -5092,6 +5095,16 @@ impl ModelLibrary {
                 message: "Reclassification paths changed while acquiring custody".into(),
             });
         }
+        if self.index.get(&new_model_id)?.is_some() {
+            // A stale row at the target would make the index move drop the
+            // rows that name this model; refuse before anything moves.
+            context
+                .run_blocking("release unstarted model reclassification", move || {
+                    mutation.finish_unstarted()
+                })
+                .await??;
+            return Err(stale_target_row(&new_model_id));
+        }
         if let Some(expected) = &expected_publication {
             if serde_json::to_value(self.index.get(&old_model_id)?)?
                 != serde_json::to_value(Some(expected))?
@@ -5177,16 +5190,12 @@ impl ModelLibrary {
         new_dir: &Path,
         metadata: &ModelMetadata,
     ) -> Result<()> {
-        let old_indexed = self.index.get(old_model_id)?.is_some();
-        let new_indexed = self.index.get(new_model_id)?.is_some();
-        if old_indexed && !new_indexed {
+        // The relocation refused a stale row at the target before it moved
+        // anything, so the target identity is free here.
+        if self.index.get(old_model_id)?.is_some() {
             let record = projection::metadata_to_record(new_model_id, new_dir, metadata);
             self.index
                 .replace_model_id_preserving_references(old_model_id, &record)?;
-        } else if old_indexed {
-            // A stale row already holds the new identity; the moved directory
-            // is the truth for it.
-            self.index.delete(old_model_id)?;
         }
         self.index_model_dir(new_dir).await
     }
@@ -6813,6 +6822,15 @@ fn apply_model_type_resolution(
 /// category itself does; weak fallbacks never override the tag.
 fn category_task_override(metadata: &ModelMetadata, tag: &str) -> Option<&'static str> {
     let category = ModelType::from_canonical(metadata.model_type.as_deref()?)?;
+    if metadata.model_type_resolution_source.as_deref()
+        == Some(crate::model_library::diffusers_pipeline::DIFFUSERS_PIPELINE_SOURCE)
+    {
+        // The package's pipeline declares its task, inputs included: a tag
+        // of the same category (`text-to-video` on an image-to-video
+        // pipeline) does not replace it.
+        return strong_category_task(metadata)
+            .filter(|task| *task != tag && ModelType::from_pipeline_tag(task) == category);
+    }
     let tag_category = ModelType::from_pipeline_tag(tag);
     if tag_category == category || tag_category == ModelType::Unknown {
         return None;
@@ -8018,6 +8036,17 @@ fn apply_unresolved_model_type_fallbacks(
         "model-type-fallback-file-signature",
     );
     resolved
+}
+
+/// The refusal for a relocation whose target identity a stale index row holds.
+fn stale_target_row(new_model_id: &str) -> PumasError {
+    PumasError::Validation {
+        field: "model_library.mutation".into(),
+        message: format!(
+            "An index row already holds {new_model_id} without its directory; refresh the \
+             model index before moving a model there"
+        ),
+    }
 }
 
 /// The fallback the record of a package takes when its rules resolve nothing:

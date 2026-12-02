@@ -4000,6 +4000,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_same_category_tag_does_not_replace_the_pipeline_task() {
+        let (_temp, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let family_dir = library.library_root().join("video/wan");
+        let model_dir = create_wan_bundle(&family_dir, "WanImageToVideoPipeline");
+        let spec = InPlaceImportSpec {
+            model_dir: model_dir.clone(),
+            official_name: "wan-i2v".to_string(),
+            family: "wan".to_string(),
+            model_type: Some("video".to_string()),
+            repo_id: None,
+            download_request: None,
+            known_sha256: None,
+            compute_hashes: false,
+            expected_files: None,
+            // The repository tag names the category but not the image input.
+            pipeline_tag: Some("text-to-video".to_string()),
+            huggingface_evidence: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+        };
+        assert!(importer.import_in_place(&spec).await.unwrap().success);
+        // Reclassification re-projects the task from persisted evidence.
+        library.reclassify_model("video/wan/wan-t2v").await.unwrap();
+        let metadata = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(
+            metadata.task_type_primary.as_deref(),
+            Some("image-to-video")
+        );
+        assert!(metadata
+            .input_modalities
+            .unwrap_or_default()
+            .contains(&"image".to_string()));
+        assert_eq!(metadata.pipeline_tag.as_deref(), Some("text-to-video"));
+    }
+
+    #[tokio::test]
     async fn copied_video_pipeline_is_placed_where_its_record_says() {
         let (temp_dir, library) = setup().await;
         let importer = ModelImporter::new(library.clone());

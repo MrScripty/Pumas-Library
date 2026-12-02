@@ -158,7 +158,8 @@ credential chain only, over Pumas' reqwest transport (its default HTTPS client
 stays excluded and the dependency check enforces that). Saved sources keep
 non-secret configuration in Pumas configuration and secrets only in the OS
 keychain (owner decision 2026-12-01). The earlier pin/digest contracts are
-unchanged and still use the bounded acquired-package qualifier.
+unchanged; since 2026-12-01 their packages are classified and recorded by the
+same download pipeline (the bounded acquired-package qualifier is deleted).
 
 ## Decisions pending owner
 
@@ -178,18 +179,17 @@ Reversible choices made to keep Q3-U moving; each is recorded in the contract.
    the largest object (10 min + 1 s per 256 KiB; 5 attempts + 1 per GiB) and
    use 4 × 16 MiB ranged GETs with a 120 s per-request budget. These are tuning
    defaults, not caps on model size.
-5. **Acquired-package qualification breadth.** Decided 2026-12-01: prefix
-   imports go through the download finalization, not the qualifier; live VITS
-   and CLIP-tokenizer Stable Diffusion packages now publish. Still open: the
-   0.8.0 explicit-pin S3 imports (`start_s3_model_import`,
-   `start_s3_model_bundle_import`) and the public
-   `ModelImporter::import_acquired_*` API keep the bounded qualifier; migrating
-   or retiring them is a separate public-API decision.
-6. **Placement for files-only classification.** A package whose files do not
-   declare its type lands where the resolver puts it (for example a
-   GGUF embedding without a card resolves `llm`; Hugging Face used the
-   requester's `feature-extraction` hint). A per-import model-type hint on
-   `start_s3_prefix_import` would match the Hub request field; not added.
+5. **Acquired-package qualification breadth.** Decided 2026-12-01: S3 is one
+   transport into one download pipeline. Prefix imports go through the
+   download finalization; the 0.8.0 explicit-pin S3 imports and
+   `ModelImporter::import_acquired_*` now classify and record through the same
+   resolver and record builder (signatures, receipts and reconciliation
+   unchanged), and the bounded qualifier and its allowlist are deleted.
+6. **Model-type and task hints.** Decided 2026-12-01: `start_s3_prefix_import`
+   and `start_s3_source_import` take optional `model_type` and `pipeline_tag`
+   the way a Hugging Face download does; a task the package declares still
+   wins. S3 records keep `pending_online_lookup: true` (one automatic lookup;
+   not-found is recorded).
 
 ## Milestones and release gates
 

@@ -1880,6 +1880,54 @@ finalized from the adopted, still-staged files without a new transfer
 updated and deleted. Twelve concurrent `create_s3_source` calls kept all twelve
 sources. Secrets are removed only after the configuration change is committed.
 
+## 2026-12-01 — Explicit S3 imports and `import_acquired_*` on the download pipeline; import hints
+
+Owner direction (via coordinator): one acquisition pipeline, additive-only
+APIs. The 0.8.0 explicit-pin S3 facades and every `ModelImporter::import_acquired_*`
+call keep their signatures, receipt payloads, receipt-bound copied-import
+publication and read-only `reconcile_acquired_*` proofs; only classification
+and the record changed. The verified files are copied into a library-private
+stage, classified there by the same resolver and declarations reader as a
+prefix import (`classify_staged_package`, which resolves with the final
+directory name as its name hint), and recorded by the in-place download
+finalization's record builder (`apply_in_place_facts`,
+`apply_bundle_download_finalization`, companions recorded from the stage). A
+package the resolver leaves unresolved is redetected from its file signature
+after publication, as the in-place finalization does. `acquired_package.rs`
+(the allowlist of Transformers model types, tokenizer/processor requirements,
+custom-code refusal, safetensors/tokenizer/index structural checks) and
+`acquired_onnx.rs` (the bounded ONNX graph qualifier) are deleted, with the
+GGUF-bundle auxiliary-extension allowlist and the descriptor-only identifier.
+Refusals that remain, each with its reason: an incomplete explicit shard set,
+a primary that is not a weight file or whose header cannot be read, an
+unacknowledged pickle, the vision entry point's two GGUF roles, reserved
+importer names, and every receipt/intent binding. `yaml-rust2` is no longer
+optional (the declarations reader is used without `s3`).
+
+Hints: `start_s3_prefix_import`, `start_s3_source_import` and
+`S3PrefixModelImportRequest` take optional `model_type` and `pipeline_tag`,
+passed like a Hugging Face download's (`DownloadHints`; declared task wins;
+requested values kept in `huggingface_evidence.requested_*`). S3 records keep
+`pending_online_lookup: true`.
+
+Tests: refusal tests of the deleted qualifier were replaced by tests that the
+same packages now publish with their declared facts (VITS-style config + card,
+missing tokenizer/config/index, package code with `auto_map`, malformed ONNX
+graphs, a GGUF pair through the generic entry point, extra weights and code in
+a GGUF bundle, non-GGUF bytes named `.gguf`) and by tests of the remaining
+refusals. `cargo test -p pumas-library --features s3 --lib` 2308 passed;
+integration (`s3,test-support`, CI partitions) 182 + 51 + 58 passed.
+
+Live evidence (debug `pumas-rpc`, disposable roots, MinIO
+`RELEASE.2025-10-15T17-29-55Z` built from source, the library's
+`harrier-oss-v1-270M-Q8_0.gguf` + `README.md` copied into bucket `models`):
+
+| Run | Result |
+| --- | --- |
+| `start_s3_prefix_import`, no hint | `unknown/gemma3/harrier-oss-v1-270m`; record `model_type: llm` from `model-type-file-signature` (0.65), no `pipeline_tag`, `pending_online_lookup: true` |
+| `start_s3_prefix_import`, `model_type: embedding`, `pipeline_tag: feature-extraction` | `embedding/gemma3/harrier-oss-v1-270m`; `model_type: embedding` from `model-type-resolver-medium-hints`, `pipeline_tag`/`task_type_primary: feature-extraction`, requested values in the evidence, `pending_online_lookup: true` |
+| Saved profile source, `start_s3_source_import` with the same hints | Same placement and record as the hinted prefix import; a blank `model_type` is refused with its reason |
+
 ## 2026-12-01 — AQ-S3 accepted (owner decision)
 
 The repository owner decided that the public-bucket evidence is enough for
@@ -1894,6 +1942,7 @@ then made S3 a transport into the shared download pipeline (the same staging
 and `FinalizeDownload` finalization as a Hugging Face download, plus saved
 sources with secrets in the OS keychain); its MinIO runs, recorded in the
 pipeline entry above, cover that merged path. The anonymous AWS run was
-recorded on the Q3-U path before #208 and was not repeated.
+recorded on the Q3-U path before #208 and was not repeated. PR #219 then moved
+explicit S3 imports and `import_acquired_*` onto the same pipeline (entry above).
 Authenticated AWS and a remote non-AWS S3-compatible service were not run and
 do not gate the acceptance.

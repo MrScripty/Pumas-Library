@@ -135,6 +135,8 @@ def main():
     parser.add_argument("--session-token-env")
     parser.add_argument("--family", required=True)
     parser.add_argument("--name", required=True)
+    parser.add_argument("--model-type", help="optional model-type hint, e.g. embedding")
+    parser.add_argument("--pipeline-tag", help="optional task hint, e.g. feature-extraction")
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--expect-failure", help="substring expected in the failure message")
     args = parser.parse_args()
@@ -146,7 +148,7 @@ def main():
         "official_name": args.name,
         "credentials": credentials(args),
     }
-    for key in ("endpoint", "region", "addressing", "primary"):
+    for key in ("endpoint", "region", "addressing", "primary", "model_type", "pipeline_tag"):
         if getattr(args, key):
             params[key] = getattr(args, key)
     if args.allow_loopback_http:
@@ -198,6 +200,26 @@ def main():
             listed = json.dumps(models)
             evidence["model_listed"] = result["model_id"] in listed
             model_dir = args.root / "shared-resources" / "models" / result["model_id"]
+            metadata = model_dir / "metadata.json"
+            if metadata.is_file():
+                record = json.loads(metadata.read_text())
+                evidence["record"] = {
+                    key: record.get(key)
+                    for key in (
+                        "model_type",
+                        "pipeline_tag",
+                        "task_type_primary",
+                        "model_type_resolution_source",
+                        "model_type_resolution_confidence",
+                        "pending_online_lookup",
+                        "match_source",
+                    )
+                }
+                hf = record.get("huggingface_evidence") or {}
+                evidence["record"]["requested"] = {
+                    "model_type": hf.get("requested_model_type"),
+                    "pipeline_tag": hf.get("requested_pipeline_tag"),
+                }
             if model_dir.is_dir():
                 evidence["published_files"] = sorted(
                     (str(path.relative_to(model_dir)), path.stat().st_size)

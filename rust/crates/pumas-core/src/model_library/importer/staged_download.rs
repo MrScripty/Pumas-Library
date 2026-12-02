@@ -1,15 +1,43 @@
-//! Finalize a non-Hugging-Face download whose verified files were acquired
-//! into a library-private stage. The stage is published as the model
-//! directory and then finalized by the same in-place download finalization a
-//! Hugging Face download uses, so classification and metadata come from the
-//! files and the package's own declarations, never from a source-specific
+//! Finalize a non-Hugging-Face download whose verified files are in a
+//! library-private stage. Classification and the record come from the files,
+//! the package's own declarations and the requester's optional hint, exactly
+//! as a Hugging Face download takes them; there is no source-specific
 //! qualifier.
 use super::*;
+#[cfg(feature = "s3")]
 use crate::model_library::DownloadRecoveryDestination;
 use crate::models::HuggingFaceEvidence;
+#[cfg(feature = "s3")]
 use std::collections::BTreeMap;
 
+/// The requester's optional model-type and task hint. It is taken the way a
+/// Hugging Face download takes `model_type` and `pipeline_tag`: a task the
+/// package declares itself outranks the requested one, the requested values
+/// are kept as evidence, and file facts (a GGUF decision or ranking head, for
+/// example) still outrank both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DownloadHints {
+    pub model_type: Option<String>,
+    pub pipeline_tag: Option<String>,
+}
+
+impl DownloadHints {
+    /// Blank and `unknown` hints carry nothing, as for Hugging Face downloads.
+    pub(crate) fn new(model_type: Option<String>, pipeline_tag: Option<String>) -> Self {
+        let normalize = |value: Option<String>| {
+            value
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("unknown"))
+        };
+        Self {
+            model_type: normalize(model_type),
+            pipeline_tag: normalize(pipeline_tag),
+        }
+    }
+}
+
 /// Catalog facts and provenance for one staged download.
+#[cfg(feature = "s3")]
 pub(crate) struct StagedDownloadSpec {
     pub official_name: String,
     pub family: String,
@@ -18,8 +46,57 @@ pub(crate) struct StagedDownloadSpec {
     pub source_uri: String,
     /// SHA-256 computed at custody for every staged file, by logical path.
     pub file_sha256: BTreeMap<String, String>,
+    pub hints: DownloadHints,
 }
 
+/// How a staged package is classified before it is placed in the library.
+pub(super) struct StagedClassification {
+    /// Placement model type (a valid diffusers layout is always `diffusion`).
+    pub model_type: String,
+    pub resolution: ModelTypeResolution,
+    pub diffusers: bool,
+    pub declarations: PackageDeclarations,
+}
+
+/// Classify the files in `stage_dir` the way a download is classified. Uses
+/// `name_hint` (the directory name the model will have) in place of the stage's
+/// own name. Blocking.
+pub(super) fn classify_staged_package(
+    index: &crate::index::ModelIndex,
+    stage_dir: &Path,
+    name_hint: &str,
+    hints: &DownloadHints,
+) -> Result<StagedClassification> {
+    let mut declarations = package_declarations(stage_dir).with_hints(hints);
+    let diffusers = validate_diffusers_directory_for_import(stage_dir).validation_state
+        == crate::models::AssetValidationState::Valid;
+    if diffusers && declarations.pipeline_tag.is_none() {
+        // A Hugging Face download of a diffusers bundle without a task tag
+        // records `text-to-image` the same way.
+        declarations.pipeline_tag = Some("text-to-image".to_string());
+    }
+    let resolution = crate::model_library::resolve_model_type_with_rules_named(
+        index,
+        stage_dir,
+        Some(name_hint),
+        declarations.pipeline_tag.as_deref(),
+        hints.model_type.as_deref(),
+        declarations.evidence.as_ref(),
+    )?;
+    let model_type = if diffusers {
+        "diffusion".to_string()
+    } else {
+        resolution.model_type.as_str().to_string()
+    };
+    Ok(StagedClassification {
+        model_type,
+        resolution,
+        diffusers,
+        declarations,
+    })
+}
+
+#[cfg(feature = "s3")]
 impl ModelImporter {
     /// Open, or create, the library-private stage named for one acquisition
     /// operation. A later attempt of the same operation finds the same stage,
@@ -62,34 +139,19 @@ impl ModelImporter {
         let stage_dir = stage.display_path().to_path_buf();
         let index = self.library.index().clone();
         let importer = self.clone();
+        let name_hint = normalize_name(&spec.official_name);
+        let hints = spec.hints.clone();
         let (model_type, primary, declarations) = self
             .library
             .run_import_blocking("classify staged download", move || {
-                let declarations = package_declarations(&stage_dir);
-                let diffusers = validate_diffusers_directory_for_import(&stage_dir)
-                    .validation_state
-                    == crate::models::AssetValidationState::Valid;
-                let model_type = if diffusers {
-                    "diffusion".to_string()
-                } else {
-                    resolve_model_type_with_rules(
-                        &index,
-                        &stage_dir,
-                        declarations.pipeline_tag.as_deref(),
-                        None,
-                        declarations.evidence.as_ref(),
-                    )?
-                    .model_type
-                    .as_str()
-                    .to_string()
-                };
+                let classified = classify_staged_package(&index, &stage_dir, &name_hint, &hints)?;
                 let primary = importer.choose_primary_file(&stage_dir)?.and_then(|path| {
                     path.strip_prefix(&stage_dir)
                         .ok()
                         .and_then(|relative| relative.to_str())
                         .map(|relative| relative.replace(std::path::MAIN_SEPARATOR, "/"))
                 });
-                Ok::<_, PumasError>((model_type, primary, declarations))
+                Ok::<_, PumasError>((classified.model_type, primary, classified.declarations))
             })
             .await??;
 
@@ -168,11 +230,32 @@ impl ModelImporter {
 /// Face download reads from the Hub, which derives them from those files. A
 /// package without a card has no card; that is recorded as absent.
 #[derive(Default)]
-struct PackageDeclarations {
-    evidence: Option<HuggingFaceEvidence>,
-    pipeline_tag: Option<String>,
-    model_card_json: Option<String>,
-    license: Option<String>,
+pub(super) struct PackageDeclarations {
+    pub evidence: Option<HuggingFaceEvidence>,
+    pub pipeline_tag: Option<String>,
+    pub model_card_json: Option<String>,
+    pub license: Option<String>,
+}
+
+impl PackageDeclarations {
+    /// Add the requester's hint the way a Hugging Face download records it:
+    /// the declared task wins, the requested one fills its absence, and both
+    /// requested values are kept as evidence.
+    fn with_hints(mut self, hints: &DownloadHints) -> Self {
+        if hints == &DownloadHints::default() {
+            return self;
+        }
+        if self.pipeline_tag.is_none() {
+            self.pipeline_tag = hints.pipeline_tag.clone();
+        }
+        let evidence = self.evidence.get_or_insert_with(|| HuggingFaceEvidence {
+            captured_at: Some(chrono::Utc::now().to_rfc3339()),
+            ..Default::default()
+        });
+        evidence.requested_model_type = hints.model_type.clone();
+        evidence.requested_pipeline_tag = hints.pipeline_tag.clone();
+        self
+    }
 }
 
 const DECLARATION_LIMIT: u64 = 1024 * 1024;
@@ -332,5 +415,51 @@ mod tests {
         assert!(declared.evidence.is_none());
         assert!(declared.model_card_json.is_none());
         assert!(declared.license.is_none());
+    }
+
+    #[test]
+    fn hints_fill_an_undeclared_task_and_are_kept_as_requested_evidence() {
+        let hints = DownloadHints::new(
+            Some(" embedding ".into()),
+            Some("feature-extraction".into()),
+        );
+        assert_eq!(hints.model_type.as_deref(), Some("embedding"));
+        let declared = PackageDeclarations::default().with_hints(&hints);
+        assert_eq!(declared.pipeline_tag.as_deref(), Some("feature-extraction"));
+        let evidence = declared.evidence.unwrap();
+        assert_eq!(evidence.requested_model_type.as_deref(), Some("embedding"));
+        assert_eq!(
+            evidence.requested_pipeline_tag.as_deref(),
+            Some("feature-extraction")
+        );
+        assert!(evidence.pipeline_tag.is_none());
+    }
+
+    #[test]
+    fn a_declared_task_outranks_the_requested_one_and_blank_hints_carry_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            "---\npipeline_tag: sentence-similarity\n---\n",
+        )
+        .unwrap();
+        let hints = DownloadHints::new(None, Some("text-generation".into()));
+        let declared = package_declarations(dir.path()).with_hints(&hints);
+        assert_eq!(
+            declared.pipeline_tag.as_deref(),
+            Some("sentence-similarity")
+        );
+        assert_eq!(
+            declared.evidence.unwrap().requested_pipeline_tag.as_deref(),
+            Some("text-generation")
+        );
+        assert_eq!(
+            DownloadHints::new(Some("unknown".into()), Some("  ".into())),
+            DownloadHints::default()
+        );
+        assert!(PackageDeclarations::default()
+            .with_hints(&DownloadHints::default())
+            .evidence
+            .is_none());
     }
 }

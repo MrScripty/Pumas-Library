@@ -49,6 +49,9 @@ struct PrefixSelection {
     prefix: String,
     allow_loopback_http: bool,
     primary: Option<String>,
+    /// The requester's model-type and task hints.
+    model_type: Option<String>,
+    pipeline_tag: Option<String>,
     auth: PrefixAuth,
 }
 #[derive(Clone)]
@@ -229,6 +232,8 @@ impl S3Imports {
                     prefix: uri.prefix,
                     allow_loopback_http: request.allow_loopback_http,
                     primary: request.primary.clone(),
+                    model_type: request.model_type.clone(),
+                    pipeline_tag: request.pipeline_tag.clone(),
                     auth: PrefixAuth::Anonymous,
                 };
                 // In-memory construction proves the endpoint/bucket/region shape
@@ -1181,6 +1186,8 @@ async fn run_prefix(
         family: request.family.clone(),
         official_name: request.official_name.clone(),
         tags: None,
+        model_type: selection.model_type.clone(),
+        pipeline_tag: selection.pipeline_tag.clone(),
         retry: None,
         follow_aws_region: selection.endpoint.is_none(),
     };

@@ -459,12 +459,10 @@ above; those remain unchanged.
   precision variant where that component has it, else the default file),
   inert documents (`json`, `txt`, `md`, `model`, `tiktoken`, `vocab`, `merges`)
   and, for ONNX, the graph's same-stem external data. A Transformers
-  safetensors package is the primary's directory only (nested
-  sentence-transformers modules and serving code are not selected); diffusers
-  components are nested by declaration. Hidden paths and other files
-  (pickles, code, images) are not selected. Well-formed JSON documents that
-  are not objects (for example `modules.json`) are inert auxiliaries to the
-  acquired-package qualifier; a required document must still be an object.
+  safetensors package is the primary's directory tree (nested modules such as
+  sentence-transformers `1_Pooling/` included, sibling model directories not);
+  diffusers components are nested by declaration. Hidden paths and other files
+  (pickles, code, images) are not selected.
 - **Pinning and integrity.** Every selected object gets a conditional HEAD
   (If-Match on its listed ETag) that records size, strong ETag and, on a
   versioned bucket, the current VersionId. Reads always send If-Match; prefix
@@ -474,11 +472,24 @@ above; those remain unchanged.
   becomes declared `s3.checksum.sha256` evidence; otherwise the file's SHA-256
   is computed at custody and bound into its verified-file receipt. The
   manifest revision is `s3.prefix_objects.sha256` (a digest of every key,
-  version, ETag and size pin) with Weak strength. The model is published
-  through `ModelImporter::import_acquired_model_custody_verified`, which admits
-  files without a declared digest on that custody digest; the shared
-  acquired-package qualification, unsafe-format and custom-code refusals are
-  unchanged.
+  version, ETag and size pin) with Weak strength.
+- **Same pipeline as a Hugging Face download.** S3 is only the transport. The
+  verified files are acquired into a library-private stage
+  (`.tmp_import_s3-<digest of operation>`, reopened by a retry of the same
+  operation so a retained transfer resumes there), published as the model
+  directory, and finalized by the in-place download finalization
+  (`import_in_place` in `FinalizeDownload` mode) that finishes every Hugging
+  Face download. Model type, task, metadata and companions therefore come from
+  the files and the package's own declarations exactly as for a download:
+  `config.json` (architectures, model type) and the model card front matter
+  in `README.md` (pipeline tag, tags, license) feed the same resolver the Hub's
+  copies of those facts feed. Without a card, card fields are recorded as
+  absent, not as an error. The record matches a Hugging Face download of the
+  same files except source/provenance fields (`download_url` is the S3
+  location, `match_source` is `download`, there is no repo ID, publisher,
+  revision, release date or Hub-computed tags). The 0.8.0 explicit-pin S3
+  imports keep the bounded acquired-package qualifier; the prefix path does
+  not use it.
 - **Transfer.** Objects larger than one chunk are read as ordered ranged GETs,
   `S3TransferParallelism` (default 4 × 16 MiB) in flight, each fully received and
   length-checked before it is written in order, so the memory bound is
@@ -506,6 +517,21 @@ above; those remain unchanged.
   It shares the single S3 job slot: observe it with `get_s3_model_bundle_import`,
   cancel it with `cancel_s3_model_import`, and retry retained work with
   `retry_s3_model_transfer` (explicit mode needs fresh credentials).
+- **Saved sources.** `create_s3_source`, `list_s3_sources`, `update_s3_source`
+  and `delete_s3_source` keep non-secret configuration (`name`, `uri`,
+  `endpoint`, `region`, `addressing`, `allow_loopback_http`, credential `mode`
+  and `profile`) in `launcher-data/metadata/s3-sources.json`. A `keychain`
+  source's access key, secret and session token are stored only in the OS
+  keychain (Keychain on macOS, Credential Manager on Windows, Secret Service
+  over D-Bus on Linux, through the maintained `keyring` crate) under service
+  `pumas-library.s3-source` and the source ID. Results report
+  `has_stored_secret`, never the secret; the keychain's own error text is
+  never forwarded. `list_s3_sources` also reports the keychain status. Without
+  a keychain (for example headless Linux with no Secret Service) saving a
+  secret is refused with that reason, and anonymous, default-chain, profile and
+  one-import credentials keep working. Leaving `keychain` mode or deleting the
+  source deletes the stored secret. `start_s3_source_import` imports from a
+  saved source, reading its secret from the keychain for that one import.
 - **Builds.** `s3` is a default feature of `pumas-rpc`, and the inference-disabled
   and headless release builds enable it explicitly, so every shipped backend
   carries S3 import.

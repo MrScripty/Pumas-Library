@@ -1835,3 +1835,39 @@ primary-directory selection for Transformers packages.
 Still pending for AQ-S3: authenticated AWS S3 and one remote non-AWS service
 (owner credentials), the packaged desktop flow, and Windows/macOS. AQ-S3 is not
 accepted.
+
+## 2026-12-01 — S3 through the download pipeline; saved sources in the OS keychain
+
+Owner decisions on PR #192: S3 is only a transport, so a prefix import must
+publish exactly what a Hugging Face download of the same files publishes; saved
+sources keep secrets in the OS keychain. Branch
+`feat/s3-hf-pipeline-keychain` (follow-up to #192).
+
+Changed: the prefix facade acquires into a library-private stage
+(`open_named_import_stage`, reopened by the same operation for retry) and calls
+the new `ModelImporter::finalize_staged_download`, which classifies from the
+staged files and declarations (`config.json`; model card front matter in
+`README.md`), publishes the stage as the model directory and finalizes it with
+`import_in_place_with_mode(.., FinalizeDownload, ..)`. Shared finalization
+edits are limited to `in_place_match_source` (a `FinalizeDownload` is a
+`download` whatever its transport), a non-HF `FinalizeDownload` branch that
+records the declared `config_model_type`/`architecture_family`, and
+`infer_architecture_family` factored out of
+`infer_architecture_family_for_download`. The #192
+`import_acquired_model_custody_verified` and the qualifier's non-object-JSON
+relaxation are removed again (unused). Saved sources: core `api/s3_sources.rs`
+(`keyring` 4.2, `v1` stores), RPC `create/list/update/delete_s3_source` and
+`start_s3_source_import`.
+
+Live evidence (debug `pumas-rpc`, disposable roots, MinIO from its official
+source tag, copies of library files; records compared field by field with the
+real library's Hugging Face download records):
+
+| Run | Result |
+| --- | --- |
+| VITS `facebook/mms-tts-eng` package (refused under #192) | Published `audio/vits/mms-tts-eng`; 57 fields equal; differences only provenance (download URL, repo, publisher, revision, release date, artifact ID, dates) and the Hub's own computed tags in the evidence |
+| Stable Diffusion `tiny-sd-turbo` 2.41 GB, CLIP tokenizer without `tokenizer.json` (refused under #192), anonymous; MinIO killed at 604 MB of the 1.73 GB UNet | Resumed from the written offset in the library stage; published `diffusion/cc-nms/tiny-sd-turbo`; 51 fields equal; differences provenance plus `pipeline_tag` (the copy carried no README card) |
+| GGUF `harrier-oss-v1-270M-Q8_0` + README | Published; card, license and companions recorded from the README; model type `llm` where the Hugging Face record used the requester's `feature-extraction` hint (plan decision 6) |
+| Saved keychain source (GNOME Keyring) | create, list (`has_stored_secret: true`), `start_s3_source_import` completed, update to anonymous removed the secret, delete; no secret in any RPC result or in `s3-sources.json`; a Secret Service search for the service afterwards returns no items |
+| No keychain (`DBUS_SESSION_BUS_ADDRESS` pointing nowhere) | keychain status `unavailable` with its reason; keychain save refused with the reason; default-chain source saved |
+| Saved profile source | import completed with credentials from an isolated shared-credentials profile |

@@ -79,8 +79,8 @@ pub use torch_inspection::{
     TorchRuntimeOptions,
 };
 pub use torch_preview::{
-    TorchArtifact, TorchHostDriverIssue, TorchHostDriverState, TorchPreview, TorchPreviewOutcome,
-    TorchPreviewRejectionReason, TORCH_MACOS_CUDA_REFUSAL,
+    TorchArtifact, TorchAutomaticBuilds, TorchHostDriverIssue, TorchHostDriverState, TorchPreview,
+    TorchPreviewOutcome, TorchPreviewRejectionReason, TORCH_MACOS_CUDA_REFUSAL,
 };
 pub use torch_verified::{TorchVerifiedPackage, TorchVerifiedRuntime};
 
@@ -1246,27 +1246,13 @@ impl VersionManager {
             } else {
                 Some(match preview_id {
                     Some(id) => self.consume_torch_install_selection(id, tag).await?,
-                    None => torch_preview::TorchInstallSelection {
-                        tag: tag.to_owned(),
-                        build: "auto".to_owned(),
-                        python: "auto".to_owned(),
-                        extras: Vec::new(),
-                        verified_constraints: None,
-                        created: std::time::Instant::now(),
-                    },
+                    None => self.automatic_torch_selection(tag).await?,
                 })
             }
             #[cfg(not(test))]
             Some(match preview_id {
                 Some(id) => self.consume_torch_install_selection(id, tag).await?,
-                None => torch_preview::TorchInstallSelection {
-                    tag: tag.to_owned(),
-                    build: "auto".to_owned(),
-                    python: "auto".to_owned(),
-                    extras: Vec::new(),
-                    verified_constraints: None,
-                    created: std::time::Instant::now(),
-                },
+                None => self.automatic_torch_selection(tag).await?,
             })
         } else if preview_id.is_some() {
             return Err(PumasError::InstallationFailed {
@@ -6049,6 +6035,7 @@ mod tests {
                 python: "auto".into(),
                 extras: Vec::new(),
                 verified_constraints: None,
+                automatic_builds: vec!["cpu".into()],
                 created: std::time::Instant::now()
                     - torch_preview::PREVIEW_TTL
                     - Duration::from_secs(1),

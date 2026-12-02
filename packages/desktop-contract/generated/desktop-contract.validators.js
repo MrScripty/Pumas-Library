@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 8de93974050f73fe73bae78183f34146a8905d1dc78117ddb58c87e5660f6a26. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 6d976869ac7810ed599372087c55382718d651838f03edbfe3e0764fe6b82597. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -44541,105 +44541,155 @@ function validate310(data, { instancePath = "", parentData, parentDataProperty, 
   validate310.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimeHostDriver = validate311;
-var schema383 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchGpuVendor": { "enum": ["nvidia", "amd", "intel"], "type": "string" }, "TorchRuntimeHostDriverState": { "enum": ["missing", "unreported", "too_old"], "type": "string" } }, "description": "The host GPU driver a refused Torch selection needs.", "properties": { "build": { "description": "The selected build, such as `cu130`.", "type": "string" }, "downloadUrl": { "description": "The official driver download page.", "type": "string" }, "driverCuda": { "description": "The newest CUDA version the installed driver reported, if any.", "type": ["string", "null"] }, "requiredCuda": { "description": "The CUDA version the build needs from the driver.", "type": "string" }, "state": { "$ref": "#/definitions/TorchRuntimeHostDriverState" }, "vendor": { "$ref": "#/definitions/TorchGpuVendor" } }, "required": ["vendor", "state", "build", "requiredCuda", "driverCuda", "downloadUrl"], "title": "TorchRuntimeHostDriver", "type": "object" };
+var validateTorchRuntimeAutomaticBuilds = validate311;
+var schema383 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchRuntimeHostDriverState": { "enum": ["missing", "unreported", "too_old"], "type": "string" } }, "description": "The builds an automatic Torch selection tries, decided from the host.", "properties": { "candidates": { "description": "Up to four CUDA channels the host driver runs, newest first, then\n`cpu`; only `cpu` when no CUDA channel can run on this host.", "items": { "type": "string" }, "type": "array" }, "cpuOnlyReason": { "description": "Why no CUDA channel is tried, when only the CPU build is.", "type": ["string", "null"] }, "downloadUrl": { "description": "NVIDIA's driver download page, when the driver is the reason.", "type": ["string", "null"] }, "driverCuda": { "description": "The newest CUDA version the driver reported, as `major.minor`.", "type": ["string", "null"] }, "driverState": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeHostDriverState" }, { "type": "null" }], "description": "The NVIDIA driver state behind `cpuOnlyReason`, when the driver is it." } }, "required": ["candidates", "cpuOnlyReason", "driverState", "driverCuda", "downloadUrl"], "title": "TorchRuntimeAutomaticBuilds", "type": "object" };
 var schema384 = { "enum": ["missing", "unreported", "too_old"], "type": "string" };
-var schema385 = { "enum": ["nvidia", "amd", "intel"], "type": "string" };
 function validate311(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.vendor === void 0 && (missing0 = "vendor") || data.state === void 0 && (missing0 = "state") || data.build === void 0 && (missing0 = "build") || data.requiredCuda === void 0 && (missing0 = "requiredCuda") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
+      if (data.candidates === void 0 && (missing0 = "candidates") || data.cpuOnlyReason === void 0 && (missing0 = "cpuOnlyReason") || data.driverState === void 0 && (missing0 = "driverState") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
         validate311.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "build" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "requiredCuda" || key0 === "state" || key0 === "vendor")) {
+          if (!(key0 === "candidates" || key0 === "cpuOnlyReason" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "driverState")) {
             validate311.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
         }
         if (_errs1 === errors) {
-          if (data.build !== void 0) {
+          if (data.candidates !== void 0) {
+            let data0 = data.candidates;
             const _errs2 = errors;
-            if (typeof data.build !== "string") {
-              validate311.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-              return false;
+            if (errors === _errs2) {
+              if (Array.isArray(data0)) {
+                var valid1 = true;
+                const len0 = data0.length;
+                for (let i0 = 0; i0 < len0; i0++) {
+                  const _errs4 = errors;
+                  if (typeof data0[i0] !== "string") {
+                    validate311.errors = [{ instancePath: instancePath + "/candidates/" + i0, schemaPath: "#/properties/candidates/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
+                  }
+                  var valid1 = _errs4 === errors;
+                  if (!valid1) {
+                    break;
+                  }
+                }
+              } else {
+                validate311.errors = [{ instancePath: instancePath + "/candidates", schemaPath: "#/properties/candidates/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                return false;
+              }
             }
             var valid0 = _errs2 === errors;
           } else {
             var valid0 = true;
           }
           if (valid0) {
-            if (data.downloadUrl !== void 0) {
-              const _errs4 = errors;
-              if (typeof data.downloadUrl !== "string") {
-                validate311.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+            if (data.cpuOnlyReason !== void 0) {
+              let data2 = data.cpuOnlyReason;
+              const _errs6 = errors;
+              if (typeof data2 !== "string" && data2 !== null) {
+                validate311.errors = [{ instancePath: instancePath + "/cpuOnlyReason", schemaPath: "#/properties/cpuOnlyReason/type", keyword: "type", params: { type: schema383.properties.cpuOnlyReason.type }, message: "must be string,null" }];
                 return false;
               }
-              var valid0 = _errs4 === errors;
+              var valid0 = _errs6 === errors;
             } else {
               var valid0 = true;
             }
             if (valid0) {
-              if (data.driverCuda !== void 0) {
-                let data2 = data.driverCuda;
-                const _errs6 = errors;
-                if (typeof data2 !== "string" && data2 !== null) {
-                  validate311.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema383.properties.driverCuda.type }, message: "must be string,null" }];
+              if (data.downloadUrl !== void 0) {
+                let data3 = data.downloadUrl;
+                const _errs8 = errors;
+                if (typeof data3 !== "string" && data3 !== null) {
+                  validate311.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: schema383.properties.downloadUrl.type }, message: "must be string,null" }];
                   return false;
                 }
-                var valid0 = _errs6 === errors;
+                var valid0 = _errs8 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.requiredCuda !== void 0) {
-                  const _errs8 = errors;
-                  if (typeof data.requiredCuda !== "string") {
-                    validate311.errors = [{ instancePath: instancePath + "/requiredCuda", schemaPath: "#/properties/requiredCuda/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                if (data.driverCuda !== void 0) {
+                  let data4 = data.driverCuda;
+                  const _errs10 = errors;
+                  if (typeof data4 !== "string" && data4 !== null) {
+                    validate311.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema383.properties.driverCuda.type }, message: "must be string,null" }];
                     return false;
                   }
-                  var valid0 = _errs8 === errors;
+                  var valid0 = _errs10 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.state !== void 0) {
-                    let data4 = data.state;
-                    const _errs10 = errors;
-                    if (typeof data4 !== "string") {
-                      validate311.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                      return false;
+                  if (data.driverState !== void 0) {
+                    let data5 = data.driverState;
+                    const _errs12 = errors;
+                    const _errs13 = errors;
+                    let valid2 = false;
+                    const _errs14 = errors;
+                    if (typeof data5 !== "string") {
+                      const err0 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                      if (vErrors === null) {
+                        vErrors = [err0];
+                      } else {
+                        vErrors.push(err0);
+                      }
+                      errors++;
                     }
-                    if (!(data4 === "missing" || data4 === "unreported" || data4 === "too_old")) {
-                      validate311.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema384.enum }, message: "must be equal to one of the allowed values" }];
-                      return false;
+                    if (!(data5 === "missing" || data5 === "unreported" || data5 === "too_old")) {
+                      const err1 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema384.enum }, message: "must be equal to one of the allowed values" };
+                      if (vErrors === null) {
+                        vErrors = [err1];
+                      } else {
+                        vErrors.push(err1);
+                      }
+                      errors++;
                     }
-                    var valid0 = _errs10 === errors;
+                    var _valid0 = _errs14 === errors;
+                    valid2 = valid2 || _valid0;
+                    if (!valid2) {
+                      const _errs17 = errors;
+                      if (data5 !== null) {
+                        const err2 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                        if (vErrors === null) {
+                          vErrors = [err2];
+                        } else {
+                          vErrors.push(err2);
+                        }
+                        errors++;
+                      }
+                      var _valid0 = _errs17 === errors;
+                      valid2 = valid2 || _valid0;
+                    }
+                    if (!valid2) {
+                      const err3 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                      if (vErrors === null) {
+                        vErrors = [err3];
+                      } else {
+                        vErrors.push(err3);
+                      }
+                      errors++;
+                      validate311.errors = vErrors;
+                      return false;
+                    } else {
+                      errors = _errs13;
+                      if (vErrors !== null) {
+                        if (_errs13) {
+                          vErrors.length = _errs13;
+                        } else {
+                          vErrors = null;
+                        }
+                      }
+                    }
+                    var valid0 = _errs12 === errors;
                   } else {
                     var valid0 = true;
-                  }
-                  if (valid0) {
-                    if (data.vendor !== void 0) {
-                      let data5 = data.vendor;
-                      const _errs13 = errors;
-                      if (typeof data5 !== "string") {
-                        validate311.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                        return false;
-                      }
-                      if (!(data5 === "nvidia" || data5 === "amd" || data5 === "intel")) {
-                        validate311.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/enum", keyword: "enum", params: { allowedValues: schema385.enum }, message: "must be equal to one of the allowed values" }];
-                        return false;
-                      }
-                      var valid0 = _errs13 === errors;
-                    } else {
-                      var valid0 = true;
-                    }
                   }
                 }
               }
@@ -44655,42 +44705,156 @@ function validate311(data, { instancePath = "", parentData, parentDataProperty, 
   validate311.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimeHostDriverState = validate312;
-var schema386 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["missing", "unreported", "too_old"], "title": "TorchRuntimeHostDriverState", "type": "string" };
+var validateTorchRuntimeHostDriver = validate312;
+var schema385 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchGpuVendor": { "enum": ["nvidia", "amd", "intel"], "type": "string" }, "TorchRuntimeHostDriverState": { "enum": ["missing", "unreported", "too_old"], "type": "string" } }, "description": "The host GPU driver a refused Torch selection needs.", "properties": { "build": { "description": "The selected build, such as `cu130`.", "type": "string" }, "downloadUrl": { "description": "The official driver download page.", "type": "string" }, "driverCuda": { "description": "The newest CUDA version the installed driver reported, if any.", "type": ["string", "null"] }, "requiredCuda": { "description": "The CUDA version the build needs from the driver.", "type": "string" }, "state": { "$ref": "#/definitions/TorchRuntimeHostDriverState" }, "vendor": { "$ref": "#/definitions/TorchGpuVendor" } }, "required": ["vendor", "state", "build", "requiredCuda", "driverCuda", "downloadUrl"], "title": "TorchRuntimeHostDriver", "type": "object" };
+var schema386 = { "enum": ["missing", "unreported", "too_old"], "type": "string" };
+var schema387 = { "enum": ["nvidia", "amd", "intel"], "type": "string" };
 function validate312(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
-  if (typeof data !== "string") {
-    validate312.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-    return false;
-  }
-  if (!(data === "missing" || data === "unreported" || data === "too_old")) {
-    validate312.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema386.enum }, message: "must be equal to one of the allowed values" }];
-    return false;
+  if (errors === 0) {
+    if (data && typeof data == "object" && !Array.isArray(data)) {
+      let missing0;
+      if (data.vendor === void 0 && (missing0 = "vendor") || data.state === void 0 && (missing0 = "state") || data.build === void 0 && (missing0 = "build") || data.requiredCuda === void 0 && (missing0 = "requiredCuda") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
+        validate312.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        return false;
+      } else {
+        const _errs1 = errors;
+        for (const key0 in data) {
+          if (!(key0 === "build" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "requiredCuda" || key0 === "state" || key0 === "vendor")) {
+            validate312.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            return false;
+            break;
+          }
+        }
+        if (_errs1 === errors) {
+          if (data.build !== void 0) {
+            const _errs2 = errors;
+            if (typeof data.build !== "string") {
+              validate312.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              return false;
+            }
+            var valid0 = _errs2 === errors;
+          } else {
+            var valid0 = true;
+          }
+          if (valid0) {
+            if (data.downloadUrl !== void 0) {
+              const _errs4 = errors;
+              if (typeof data.downloadUrl !== "string") {
+                validate312.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                return false;
+              }
+              var valid0 = _errs4 === errors;
+            } else {
+              var valid0 = true;
+            }
+            if (valid0) {
+              if (data.driverCuda !== void 0) {
+                let data2 = data.driverCuda;
+                const _errs6 = errors;
+                if (typeof data2 !== "string" && data2 !== null) {
+                  validate312.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema385.properties.driverCuda.type }, message: "must be string,null" }];
+                  return false;
+                }
+                var valid0 = _errs6 === errors;
+              } else {
+                var valid0 = true;
+              }
+              if (valid0) {
+                if (data.requiredCuda !== void 0) {
+                  const _errs8 = errors;
+                  if (typeof data.requiredCuda !== "string") {
+                    validate312.errors = [{ instancePath: instancePath + "/requiredCuda", schemaPath: "#/properties/requiredCuda/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
+                  }
+                  var valid0 = _errs8 === errors;
+                } else {
+                  var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.state !== void 0) {
+                    let data4 = data.state;
+                    const _errs10 = errors;
+                    if (typeof data4 !== "string") {
+                      validate312.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      return false;
+                    }
+                    if (!(data4 === "missing" || data4 === "unreported" || data4 === "too_old")) {
+                      validate312.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema386.enum }, message: "must be equal to one of the allowed values" }];
+                      return false;
+                    }
+                    var valid0 = _errs10 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                  if (valid0) {
+                    if (data.vendor !== void 0) {
+                      let data5 = data.vendor;
+                      const _errs13 = errors;
+                      if (typeof data5 !== "string") {
+                        validate312.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        return false;
+                      }
+                      if (!(data5 === "nvidia" || data5 === "amd" || data5 === "intel")) {
+                        validate312.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/enum", keyword: "enum", params: { allowedValues: schema387.enum }, message: "must be equal to one of the allowed values" }];
+                        return false;
+                      }
+                      var valid0 = _errs13 === errors;
+                    } else {
+                      var valid0 = true;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      validate312.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      return false;
+    }
   }
   validate312.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimeOptionsOutcome = validate313;
-var schema387 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchAdapterRequirement": { "additionalProperties": false, "description": "The one release, build and managed Python an adapter's own wheel allows.", "properties": { "adapter": { "type": "string" }, "build": { "type": "string" }, "python": { "type": "string" }, "tag": { "type": "string" } }, "required": ["adapter", "tag", "build", "python"], "type": "object" }, "TorchInstalledRuntime": { "additionalProperties": false, "description": "An installed runtime; a field is null when its recipe does not record it.", "properties": { "adapter": { "type": ["string", "null"] }, "build": { "type": ["string", "null"] }, "capabilities": { "description": "What the install-time probe found importable, per capability.", "items": { "$ref": "#/definitions/TorchRuntimeCapability" }, "type": "array" }, "extras": { "description": "Optional extras the runtime installed; null when it records none.", "items": { "type": "string" }, "type": ["array", "null"] }, "python": { "type": ["string", "null"] }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["tag", "build", "python", "adapter", "extras", "capabilities", "qualification"], "type": "object" }, "TorchPythonChoice": { "additionalProperties": false, "properties": { "id": { "type": "string" }, "label": { "type": "string" } }, "required": ["id", "label"], "type": "object" }, "TorchRuntimeCapability": { "additionalProperties": false, "description": "One capability of an installed runtime. `unknown` marks a runtime probed\nbefore every install carried the general modalities.", "properties": { "name": { "description": "`text`, `image` or `audio`, or a model family such as `flux2_klein`.", "type": "string" }, "reason": { "description": "Why the capability is unavailable or unknown.", "type": ["string", "null"] }, "status": { "$ref": "#/definitions/TorchRuntimeCapabilityStatus" } }, "required": ["name", "status", "reason"], "type": "object" }, "TorchRuntimeCapabilityStatus": { "enum": ["available", "unavailable", "unknown"], "type": "string" }, "TorchRuntimePreviewQualification": { "enum": ["qualified", "unverified"], "type": "string" }, "TorchVerifiedPackage": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version"], "type": "object" }, "TorchVerifiedRuntime": { "additionalProperties": false, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "type": "object" } }, "properties": { "adapterRequirements": { "description": "Offered adapters that install only on one selection.", "items": { "$ref": "#/definitions/TorchAdapterRequirement" }, "type": "array" }, "adapters": { "description": "Accepted for older callers: `none` (the general install) plus the\noffered extras. Use `modalities` and `extras` instead.", "items": { "type": "string" }, "type": "array" }, "builds": { "items": { "type": "string" }, "type": "array" }, "defaultAdapter": { "description": "One of `adapters`.", "type": "string" }, "defaultBuild": { "type": "string" }, "extras": { "description": "Optional extras offered on this platform; an extra named in\n`adapterRequirements` installs only on that selection.", "items": { "type": "string" }, "type": "array" }, "installed": { "items": { "$ref": "#/definitions/TorchInstalledRuntime" }, "type": "array" }, "modalities": { "description": "General modalities every install resolves together.", "items": { "type": "string" }, "type": "array" }, "pythons": { "items": { "$ref": "#/definitions/TorchPythonChoice" }, "type": "array" }, "verified": { "description": "Combinations verified on this platform. Evidence, not install pins:\nchoosing one still resolves current package versions.", "items": { "$ref": "#/definitions/TorchVerifiedRuntime" }, "type": "array" } }, "pumasTorchDefaultAdapter": true, "required": ["builds", "defaultBuild", "pythons", "adapters", "defaultAdapter", "modalities", "extras", "verified", "adapterRequirements", "installed"], "title": "TorchRuntimeOptionsOutcome", "type": "object" };
-var schema389 = { "additionalProperties": false, "description": "An installed runtime; a field is null when its recipe does not record it.", "properties": { "adapter": { "type": ["string", "null"] }, "build": { "type": ["string", "null"] }, "capabilities": { "description": "What the install-time probe found importable, per capability.", "items": { "$ref": "#/definitions/TorchRuntimeCapability" }, "type": "array" }, "extras": { "description": "Optional extras the runtime installed; null when it records none.", "items": { "type": "string" }, "type": ["array", "null"] }, "python": { "type": ["string", "null"] }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["tag", "build", "python", "adapter", "extras", "capabilities", "qualification"], "type": "object" };
-var schema392 = { "enum": ["qualified", "unverified"], "type": "string" };
-var schema390 = { "additionalProperties": false, "description": "One capability of an installed runtime. `unknown` marks a runtime probed\nbefore every install carried the general modalities.", "properties": { "name": { "description": "`text`, `image` or `audio`, or a model family such as `flux2_klein`.", "type": "string" }, "reason": { "description": "Why the capability is unavailable or unknown.", "type": ["string", "null"] }, "status": { "$ref": "#/definitions/TorchRuntimeCapabilityStatus" } }, "required": ["name", "status", "reason"], "type": "object" };
-var schema391 = { "enum": ["available", "unavailable", "unknown"], "type": "string" };
-function validate315(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimeHostDriverState = validate313;
+var schema388 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["missing", "unreported", "too_old"], "title": "TorchRuntimeHostDriverState", "type": "string" };
+function validate313(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (typeof data !== "string") {
+    validate313.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+    return false;
+  }
+  if (!(data === "missing" || data === "unreported" || data === "too_old")) {
+    validate313.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema388.enum }, message: "must be equal to one of the allowed values" }];
+    return false;
+  }
+  validate313.errors = vErrors;
+  return errors === 0;
+}
+var validateTorchRuntimeOptionsOutcome = validate314;
+var schema389 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchAdapterRequirement": { "additionalProperties": false, "description": "The one release, build and managed Python an adapter's own wheel allows.", "properties": { "adapter": { "type": "string" }, "build": { "type": "string" }, "python": { "type": "string" }, "tag": { "type": "string" } }, "required": ["adapter", "tag", "build", "python"], "type": "object" }, "TorchInstalledRuntime": { "additionalProperties": false, "description": "An installed runtime; a field is null when its recipe does not record it.", "properties": { "adapter": { "type": ["string", "null"] }, "build": { "type": ["string", "null"] }, "capabilities": { "description": "What the install-time probe found importable, per capability.", "items": { "$ref": "#/definitions/TorchRuntimeCapability" }, "type": "array" }, "extras": { "description": "Optional extras the runtime installed; null when it records none.", "items": { "type": "string" }, "type": ["array", "null"] }, "python": { "type": ["string", "null"] }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["tag", "build", "python", "adapter", "extras", "capabilities", "qualification"], "type": "object" }, "TorchPythonChoice": { "additionalProperties": false, "properties": { "id": { "type": "string" }, "label": { "type": "string" } }, "required": ["id", "label"], "type": "object" }, "TorchRuntimeCapability": { "additionalProperties": false, "description": "One capability of an installed runtime. `unknown` marks a runtime probed\nbefore every install carried the general modalities.", "properties": { "name": { "description": "`text`, `image` or `audio`, or a model family such as `flux2_klein`.", "type": "string" }, "reason": { "description": "Why the capability is unavailable or unknown.", "type": ["string", "null"] }, "status": { "$ref": "#/definitions/TorchRuntimeCapabilityStatus" } }, "required": ["name", "status", "reason"], "type": "object" }, "TorchRuntimeCapabilityStatus": { "enum": ["available", "unavailable", "unknown"], "type": "string" }, "TorchRuntimePreviewQualification": { "enum": ["qualified", "unverified"], "type": "string" }, "TorchVerifiedPackage": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version"], "type": "object" }, "TorchVerifiedRuntime": { "additionalProperties": false, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "type": "object" } }, "properties": { "adapterRequirements": { "description": "Offered adapters that install only on one selection.", "items": { "$ref": "#/definitions/TorchAdapterRequirement" }, "type": "array" }, "adapters": { "description": "Accepted for older callers: `none` (the general install) plus the\noffered extras. Use `modalities` and `extras` instead.", "items": { "type": "string" }, "type": "array" }, "builds": { "items": { "type": "string" }, "type": "array" }, "defaultAdapter": { "description": "One of `adapters`.", "type": "string" }, "defaultBuild": { "type": "string" }, "extras": { "description": "Optional extras offered on this platform; an extra named in\n`adapterRequirements` installs only on that selection.", "items": { "type": "string" }, "type": "array" }, "installed": { "items": { "$ref": "#/definitions/TorchInstalledRuntime" }, "type": "array" }, "modalities": { "description": "General modalities every install resolves together.", "items": { "type": "string" }, "type": "array" }, "pythons": { "items": { "$ref": "#/definitions/TorchPythonChoice" }, "type": "array" }, "verified": { "description": "Combinations verified on this platform. Evidence, not install pins:\nchoosing one still resolves current package versions.", "items": { "$ref": "#/definitions/TorchVerifiedRuntime" }, "type": "array" } }, "pumasTorchDefaultAdapter": true, "required": ["builds", "defaultBuild", "pythons", "adapters", "defaultAdapter", "modalities", "extras", "verified", "adapterRequirements", "installed"], "title": "TorchRuntimeOptionsOutcome", "type": "object" };
+var schema391 = { "additionalProperties": false, "description": "An installed runtime; a field is null when its recipe does not record it.", "properties": { "adapter": { "type": ["string", "null"] }, "build": { "type": ["string", "null"] }, "capabilities": { "description": "What the install-time probe found importable, per capability.", "items": { "$ref": "#/definitions/TorchRuntimeCapability" }, "type": "array" }, "extras": { "description": "Optional extras the runtime installed; null when it records none.", "items": { "type": "string" }, "type": ["array", "null"] }, "python": { "type": ["string", "null"] }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["tag", "build", "python", "adapter", "extras", "capabilities", "qualification"], "type": "object" };
+var schema394 = { "enum": ["qualified", "unverified"], "type": "string" };
+var schema392 = { "additionalProperties": false, "description": "One capability of an installed runtime. `unknown` marks a runtime probed\nbefore every install carried the general modalities.", "properties": { "name": { "description": "`text`, `image` or `audio`, or a model family such as `flux2_klein`.", "type": "string" }, "reason": { "description": "Why the capability is unavailable or unknown.", "type": ["string", "null"] }, "status": { "$ref": "#/definitions/TorchRuntimeCapabilityStatus" } }, "required": ["name", "status", "reason"], "type": "object" };
+var schema393 = { "enum": ["available", "unavailable", "unknown"], "type": "string" };
+function validate316(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.name === void 0 && (missing0 = "name") || data.status === void 0 && (missing0 = "status") || data.reason === void 0 && (missing0 = "reason")) {
-        validate315.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate316.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "name" || key0 === "reason" || key0 === "status")) {
-            validate315.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate316.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -44699,7 +44863,7 @@ function validate315(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.name !== void 0) {
             const _errs2 = errors;
             if (typeof data.name !== "string") {
-              validate315.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate316.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -44711,7 +44875,7 @@ function validate315(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.reason;
               const _errs4 = errors;
               if (typeof data1 !== "string" && data1 !== null) {
-                validate315.errors = [{ instancePath: instancePath + "/reason", schemaPath: "#/properties/reason/type", keyword: "type", params: { type: schema390.properties.reason.type }, message: "must be string,null" }];
+                validate316.errors = [{ instancePath: instancePath + "/reason", schemaPath: "#/properties/reason/type", keyword: "type", params: { type: schema392.properties.reason.type }, message: "must be string,null" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -44723,11 +44887,11 @@ function validate315(data, { instancePath = "", parentData, parentDataProperty, 
                 let data2 = data.status;
                 const _errs6 = errors;
                 if (typeof data2 !== "string") {
-                  validate315.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchRuntimeCapabilityStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                  validate316.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchRuntimeCapabilityStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                   return false;
                 }
                 if (!(data2 === "available" || data2 === "unavailable" || data2 === "unknown")) {
-                  validate315.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchRuntimeCapabilityStatus/enum", keyword: "enum", params: { allowedValues: schema391.enum }, message: "must be equal to one of the allowed values" }];
+                  validate316.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchRuntimeCapabilityStatus/enum", keyword: "enum", params: { allowedValues: schema393.enum }, message: "must be equal to one of the allowed values" }];
                   return false;
                 }
                 var valid0 = _errs6 === errors;
@@ -44739,27 +44903,27 @@ function validate315(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate315.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate316.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate315.errors = vErrors;
+  validate316.errors = vErrors;
   return errors === 0;
 }
-function validate314(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate315(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.tag === void 0 && (missing0 = "tag") || data.build === void 0 && (missing0 = "build") || data.python === void 0 && (missing0 = "python") || data.adapter === void 0 && (missing0 = "adapter") || data.extras === void 0 && (missing0 = "extras") || data.capabilities === void 0 && (missing0 = "capabilities") || data.qualification === void 0 && (missing0 = "qualification")) {
-        validate314.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate315.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "adapter" || key0 === "build" || key0 === "capabilities" || key0 === "extras" || key0 === "python" || key0 === "qualification" || key0 === "tag")) {
-            validate314.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate315.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -44769,7 +44933,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
             let data0 = data.adapter;
             const _errs2 = errors;
             if (typeof data0 !== "string" && data0 !== null) {
-              validate314.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: schema389.properties.adapter.type }, message: "must be string,null" }];
+              validate315.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: schema391.properties.adapter.type }, message: "must be string,null" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -44781,7 +44945,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.build;
               const _errs4 = errors;
               if (typeof data1 !== "string" && data1 !== null) {
-                validate314.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: schema389.properties.build.type }, message: "must be string,null" }];
+                validate315.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: schema391.properties.build.type }, message: "must be string,null" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -44798,8 +44962,8 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                     const len0 = data2.length;
                     for (let i0 = 0; i0 < len0; i0++) {
                       const _errs8 = errors;
-                      if (!validate315(data2[i0], { instancePath: instancePath + "/capabilities/" + i0, parentData: data2, parentDataProperty: i0, rootData })) {
-                        vErrors = vErrors === null ? validate315.errors : vErrors.concat(validate315.errors);
+                      if (!validate316(data2[i0], { instancePath: instancePath + "/capabilities/" + i0, parentData: data2, parentDataProperty: i0, rootData })) {
+                        vErrors = vErrors === null ? validate316.errors : vErrors.concat(validate316.errors);
                         errors = vErrors.length;
                       }
                       var valid1 = _errs8 === errors;
@@ -44808,7 +44972,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                     }
                   } else {
-                    validate314.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                    validate315.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                     return false;
                   }
                 }
@@ -44821,7 +44985,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                   let data4 = data.extras;
                   const _errs9 = errors;
                   if (!Array.isArray(data4) && data4 !== null) {
-                    validate314.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: schema389.properties.extras.type }, message: "must be array,null" }];
+                    validate315.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: schema391.properties.extras.type }, message: "must be array,null" }];
                     return false;
                   }
                   if (errors === _errs9) {
@@ -44831,7 +44995,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                       for (let i1 = 0; i1 < len1; i1++) {
                         const _errs11 = errors;
                         if (typeof data4[i1] !== "string") {
-                          validate314.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          validate315.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         var valid2 = _errs11 === errors;
@@ -44850,7 +45014,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                     let data6 = data.python;
                     const _errs13 = errors;
                     if (typeof data6 !== "string" && data6 !== null) {
-                      validate314.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: schema389.properties.python.type }, message: "must be string,null" }];
+                      validate315.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: schema391.properties.python.type }, message: "must be string,null" }];
                       return false;
                     }
                     var valid0 = _errs13 === errors;
@@ -44862,11 +45026,11 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                       let data7 = data.qualification;
                       const _errs15 = errors;
                       if (typeof data7 !== "string") {
-                        validate314.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate315.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       if (!(data7 === "qualified" || data7 === "unverified")) {
-                        validate314.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema392.enum }, message: "must be equal to one of the allowed values" }];
+                        validate315.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema394.enum }, message: "must be equal to one of the allowed values" }];
                         return false;
                       }
                       var valid0 = _errs15 === errors;
@@ -44877,7 +45041,7 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data.tag !== void 0) {
                         const _errs18 = errors;
                         if (typeof data.tag !== "string") {
-                          validate314.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          validate315.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         var valid0 = _errs18 === errors;
@@ -44893,28 +45057,28 @@ function validate314(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate314.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate315.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate314.errors = vErrors;
+  validate315.errors = vErrors;
   return errors === 0;
 }
-var schema394 = { "additionalProperties": false, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "type": "object" };
-function validate318(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema396 = { "additionalProperties": false, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "type": "object" };
+function validate319(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.tag === void 0 && (missing0 = "tag") || data.build === void 0 && (missing0 = "build") || data.python === void 0 && (missing0 = "python") || data.adapters === void 0 && (missing0 = "adapters") || data.extras === void 0 && (missing0 = "extras") || data.verifiedOn === void 0 && (missing0 = "verifiedOn") || data.scope === void 0 && (missing0 = "scope") || data.sourceCommit === void 0 && (missing0 = "sourceCommit") || data.packages === void 0 && (missing0 = "packages")) {
-        validate318.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate319.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema394.properties, key0)) {
-            validate318.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema396.properties, key0)) {
+            validate319.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -44930,7 +45094,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs4 = errors;
                   if (typeof data0[i0] !== "string") {
-                    validate318.errors = [{ instancePath: instancePath + "/adapters/" + i0, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate319.errors = [{ instancePath: instancePath + "/adapters/" + i0, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid1 = _errs4 === errors;
@@ -44939,7 +45103,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate318.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                validate319.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                 return false;
               }
             }
@@ -44951,7 +45115,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
             if (data.build !== void 0) {
               const _errs6 = errors;
               if (typeof data.build !== "string") {
-                validate318.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate319.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
               var valid0 = _errs6 === errors;
@@ -44969,7 +45133,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                     for (let i1 = 0; i1 < len1; i1++) {
                       const _errs10 = errors;
                       if (typeof data3[i1] !== "string") {
-                        validate318.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate319.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid2 = _errs10 === errors;
@@ -44978,7 +45142,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                     }
                   } else {
-                    validate318.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                    validate319.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                     return false;
                   }
                 }
@@ -45002,13 +45166,13 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                           if (data6 && typeof data6 == "object" && !Array.isArray(data6)) {
                             let missing1;
                             if (data6.name === void 0 && (missing1 = "name") || data6.version === void 0 && (missing1 = "version")) {
-                              validate318.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                              validate319.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                               return false;
                             } else {
                               const _errs17 = errors;
                               for (const key1 in data6) {
                                 if (!(key1 === "name" || key1 === "version")) {
-                                  validate318.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                                  validate319.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                                   return false;
                                   break;
                                 }
@@ -45017,7 +45181,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                                 if (data6.name !== void 0) {
                                   const _errs18 = errors;
                                   if (typeof data6.name !== "string") {
-                                    validate318.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/name", schemaPath: "#/definitions/TorchVerifiedPackage/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                    validate319.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/name", schemaPath: "#/definitions/TorchVerifiedPackage/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid5 = _errs18 === errors;
@@ -45028,7 +45192,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                                   if (data6.version !== void 0) {
                                     const _errs20 = errors;
                                     if (typeof data6.version !== "string") {
-                                      validate318.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/version", schemaPath: "#/definitions/TorchVerifiedPackage/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      validate319.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/version", schemaPath: "#/definitions/TorchVerifiedPackage/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid5 = _errs20 === errors;
@@ -45039,7 +45203,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                               }
                             }
                           } else {
-                            validate318.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                            validate319.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                             return false;
                           }
                         }
@@ -45049,7 +45213,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                       }
                     } else {
-                      validate318.errors = [{ instancePath: instancePath + "/packages", schemaPath: "#/properties/packages/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                      validate319.errors = [{ instancePath: instancePath + "/packages", schemaPath: "#/properties/packages/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                       return false;
                     }
                   }
@@ -45061,7 +45225,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                   if (data.python !== void 0) {
                     const _errs22 = errors;
                     if (typeof data.python !== "string") {
-                      validate318.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate319.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid0 = _errs22 === errors;
@@ -45072,7 +45236,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data.scope !== void 0) {
                       const _errs24 = errors;
                       if (typeof data.scope !== "string") {
-                        validate318.errors = [{ instancePath: instancePath + "/scope", schemaPath: "#/properties/scope/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate319.errors = [{ instancePath: instancePath + "/scope", schemaPath: "#/properties/scope/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid0 = _errs24 === errors;
@@ -45083,7 +45247,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data.sourceCommit !== void 0) {
                         const _errs26 = errors;
                         if (typeof data.sourceCommit !== "string") {
-                          validate318.errors = [{ instancePath: instancePath + "/sourceCommit", schemaPath: "#/properties/sourceCommit/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          validate319.errors = [{ instancePath: instancePath + "/sourceCommit", schemaPath: "#/properties/sourceCommit/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         var valid0 = _errs26 === errors;
@@ -45094,7 +45258,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                         if (data.tag !== void 0) {
                           const _errs28 = errors;
                           if (typeof data.tag !== "string") {
-                            validate318.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                            validate319.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
                           var valid0 = _errs28 === errors;
@@ -45105,7 +45269,7 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
                           if (data.verifiedOn !== void 0) {
                             const _errs30 = errors;
                             if (typeof data.verifiedOn !== "string") {
-                              validate318.errors = [{ instancePath: instancePath + "/verifiedOn", schemaPath: "#/properties/verifiedOn/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate319.errors = [{ instancePath: instancePath + "/verifiedOn", schemaPath: "#/properties/verifiedOn/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid0 = _errs30 === errors;
@@ -45123,27 +45287,27 @@ function validate318(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate318.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate319.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate318.errors = vErrors;
+  validate319.errors = vErrors;
   return errors === 0;
 }
-function validate313(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate314(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.builds === void 0 && (missing0 = "builds") || data.defaultBuild === void 0 && (missing0 = "defaultBuild") || data.pythons === void 0 && (missing0 = "pythons") || data.adapters === void 0 && (missing0 = "adapters") || data.defaultAdapter === void 0 && (missing0 = "defaultAdapter") || data.modalities === void 0 && (missing0 = "modalities") || data.extras === void 0 && (missing0 = "extras") || data.verified === void 0 && (missing0 = "verified") || data.adapterRequirements === void 0 && (missing0 = "adapterRequirements") || data.installed === void 0 && (missing0 = "installed")) {
-        validate313.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate314.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema387.properties, key0)) {
-            validate313.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema389.properties, key0)) {
+            validate314.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -45164,13 +45328,13 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data1 && typeof data1 == "object" && !Array.isArray(data1)) {
                       let missing1;
                       if (data1.adapter === void 0 && (missing1 = "adapter") || data1.tag === void 0 && (missing1 = "tag") || data1.build === void 0 && (missing1 = "build") || data1.python === void 0 && (missing1 = "python")) {
-                        validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                        validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                         return false;
                       } else {
                         const _errs7 = errors;
                         for (const key1 in data1) {
                           if (!(key1 === "adapter" || key1 === "build" || key1 === "python" || key1 === "tag")) {
-                            validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                            validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                             return false;
                             break;
                           }
@@ -45179,7 +45343,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                           if (data1.adapter !== void 0) {
                             const _errs8 = errors;
                             if (typeof data1.adapter !== "string") {
-                              validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/adapter", schemaPath: "#/definitions/TorchAdapterRequirement/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/adapter", schemaPath: "#/definitions/TorchAdapterRequirement/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid3 = _errs8 === errors;
@@ -45190,7 +45354,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                             if (data1.build !== void 0) {
                               const _errs10 = errors;
                               if (typeof data1.build !== "string") {
-                                validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/build", schemaPath: "#/definitions/TorchAdapterRequirement/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/build", schemaPath: "#/definitions/TorchAdapterRequirement/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
                               var valid3 = _errs10 === errors;
@@ -45201,7 +45365,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                               if (data1.python !== void 0) {
                                 const _errs12 = errors;
                                 if (typeof data1.python !== "string") {
-                                  validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/python", schemaPath: "#/definitions/TorchAdapterRequirement/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/python", schemaPath: "#/definitions/TorchAdapterRequirement/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                                 var valid3 = _errs12 === errors;
@@ -45212,7 +45376,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                 if (data1.tag !== void 0) {
                                   const _errs14 = errors;
                                   if (typeof data1.tag !== "string") {
-                                    validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/tag", schemaPath: "#/definitions/TorchAdapterRequirement/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                    validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0 + "/tag", schemaPath: "#/definitions/TorchAdapterRequirement/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid3 = _errs14 === errors;
@@ -45225,7 +45389,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                       }
                     } else {
-                      validate313.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                      validate314.errors = [{ instancePath: instancePath + "/adapterRequirements/" + i0, schemaPath: "#/definitions/TorchAdapterRequirement/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                       return false;
                     }
                   }
@@ -45235,7 +45399,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate313.errors = [{ instancePath: instancePath + "/adapterRequirements", schemaPath: "#/properties/adapterRequirements/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                validate314.errors = [{ instancePath: instancePath + "/adapterRequirements", schemaPath: "#/properties/adapterRequirements/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                 return false;
               }
             }
@@ -45254,7 +45418,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                   for (let i1 = 0; i1 < len1; i1++) {
                     const _errs18 = errors;
                     if (typeof data6[i1] !== "string") {
-                      validate313.errors = [{ instancePath: instancePath + "/adapters/" + i1, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate314.errors = [{ instancePath: instancePath + "/adapters/" + i1, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid4 = _errs18 === errors;
@@ -45263,7 +45427,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                     }
                   }
                 } else {
-                  validate313.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                  validate314.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                   return false;
                 }
               }
@@ -45282,7 +45446,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                     for (let i2 = 0; i2 < len2; i2++) {
                       const _errs22 = errors;
                       if (typeof data8[i2] !== "string") {
-                        validate313.errors = [{ instancePath: instancePath + "/builds/" + i2, schemaPath: "#/properties/builds/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate314.errors = [{ instancePath: instancePath + "/builds/" + i2, schemaPath: "#/properties/builds/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid5 = _errs22 === errors;
@@ -45291,7 +45455,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                     }
                   } else {
-                    validate313.errors = [{ instancePath: instancePath + "/builds", schemaPath: "#/properties/builds/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                    validate314.errors = [{ instancePath: instancePath + "/builds", schemaPath: "#/properties/builds/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                     return false;
                   }
                 }
@@ -45303,7 +45467,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                 if (data.defaultAdapter !== void 0) {
                   const _errs24 = errors;
                   if (typeof data.defaultAdapter !== "string") {
-                    validate313.errors = [{ instancePath: instancePath + "/defaultAdapter", schemaPath: "#/properties/defaultAdapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate314.errors = [{ instancePath: instancePath + "/defaultAdapter", schemaPath: "#/properties/defaultAdapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid0 = _errs24 === errors;
@@ -45314,7 +45478,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                   if (data.defaultBuild !== void 0) {
                     const _errs26 = errors;
                     if (typeof data.defaultBuild !== "string") {
-                      validate313.errors = [{ instancePath: instancePath + "/defaultBuild", schemaPath: "#/properties/defaultBuild/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate314.errors = [{ instancePath: instancePath + "/defaultBuild", schemaPath: "#/properties/defaultBuild/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid0 = _errs26 === errors;
@@ -45332,7 +45496,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                           for (let i3 = 0; i3 < len3; i3++) {
                             const _errs30 = errors;
                             if (typeof data12[i3] !== "string") {
-                              validate313.errors = [{ instancePath: instancePath + "/extras/" + i3, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate314.errors = [{ instancePath: instancePath + "/extras/" + i3, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid6 = _errs30 === errors;
@@ -45341,7 +45505,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                             }
                           }
                         } else {
-                          validate313.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          validate314.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                           return false;
                         }
                       }
@@ -45359,8 +45523,8 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                             const len4 = data14.length;
                             for (let i4 = 0; i4 < len4; i4++) {
                               const _errs34 = errors;
-                              if (!validate314(data14[i4], { instancePath: instancePath + "/installed/" + i4, parentData: data14, parentDataProperty: i4, rootData })) {
-                                vErrors = vErrors === null ? validate314.errors : vErrors.concat(validate314.errors);
+                              if (!validate315(data14[i4], { instancePath: instancePath + "/installed/" + i4, parentData: data14, parentDataProperty: i4, rootData })) {
+                                vErrors = vErrors === null ? validate315.errors : vErrors.concat(validate315.errors);
                                 errors = vErrors.length;
                               }
                               var valid7 = _errs34 === errors;
@@ -45369,7 +45533,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                               }
                             }
                           } else {
-                            validate313.errors = [{ instancePath: instancePath + "/installed", schemaPath: "#/properties/installed/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                            validate314.errors = [{ instancePath: instancePath + "/installed", schemaPath: "#/properties/installed/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                             return false;
                           }
                         }
@@ -45388,7 +45552,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                               for (let i5 = 0; i5 < len5; i5++) {
                                 const _errs37 = errors;
                                 if (typeof data16[i5] !== "string") {
-                                  validate313.errors = [{ instancePath: instancePath + "/modalities/" + i5, schemaPath: "#/properties/modalities/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  validate314.errors = [{ instancePath: instancePath + "/modalities/" + i5, schemaPath: "#/properties/modalities/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                                 var valid8 = _errs37 === errors;
@@ -45397,7 +45561,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                 }
                               }
                             } else {
-                              validate313.errors = [{ instancePath: instancePath + "/modalities", schemaPath: "#/properties/modalities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                              validate314.errors = [{ instancePath: instancePath + "/modalities", schemaPath: "#/properties/modalities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                               return false;
                             }
                           }
@@ -45421,13 +45585,13 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                     if (data19 && typeof data19 == "object" && !Array.isArray(data19)) {
                                       let missing2;
                                       if (data19.id === void 0 && (missing2 = "id") || data19.label === void 0 && (missing2 = "label")) {
-                                        validate313.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/required", keyword: "required", params: { missingProperty: missing2 }, message: "must have required property '" + missing2 + "'" }];
+                                        validate314.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/required", keyword: "required", params: { missingProperty: missing2 }, message: "must have required property '" + missing2 + "'" }];
                                         return false;
                                       } else {
                                         const _errs44 = errors;
                                         for (const key2 in data19) {
                                           if (!(key2 === "id" || key2 === "label")) {
-                                            validate313.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" }];
+                                            validate314.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" }];
                                             return false;
                                             break;
                                           }
@@ -45436,7 +45600,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                           if (data19.id !== void 0) {
                                             const _errs45 = errors;
                                             if (typeof data19.id !== "string") {
-                                              validate313.errors = [{ instancePath: instancePath + "/pythons/" + i6 + "/id", schemaPath: "#/definitions/TorchPythonChoice/properties/id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                              validate314.errors = [{ instancePath: instancePath + "/pythons/" + i6 + "/id", schemaPath: "#/definitions/TorchPythonChoice/properties/id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                               return false;
                                             }
                                             var valid11 = _errs45 === errors;
@@ -45447,7 +45611,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                             if (data19.label !== void 0) {
                                               const _errs47 = errors;
                                               if (typeof data19.label !== "string") {
-                                                validate313.errors = [{ instancePath: instancePath + "/pythons/" + i6 + "/label", schemaPath: "#/definitions/TorchPythonChoice/properties/label/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                                validate314.errors = [{ instancePath: instancePath + "/pythons/" + i6 + "/label", schemaPath: "#/definitions/TorchPythonChoice/properties/label/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                                 return false;
                                               }
                                               var valid11 = _errs47 === errors;
@@ -45458,7 +45622,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                         }
                                       }
                                     } else {
-                                      validate313.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                                      validate314.errors = [{ instancePath: instancePath + "/pythons/" + i6, schemaPath: "#/definitions/TorchPythonChoice/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                                       return false;
                                     }
                                   }
@@ -45468,7 +45632,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                   }
                                 }
                               } else {
-                                validate313.errors = [{ instancePath: instancePath + "/pythons", schemaPath: "#/properties/pythons/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                                validate314.errors = [{ instancePath: instancePath + "/pythons", schemaPath: "#/properties/pythons/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                                 return false;
                               }
                             }
@@ -45486,8 +45650,8 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                   const len7 = data22.length;
                                   for (let i7 = 0; i7 < len7; i7++) {
                                     const _errs51 = errors;
-                                    if (!validate318(data22[i7], { instancePath: instancePath + "/verified/" + i7, parentData: data22, parentDataProperty: i7, rootData })) {
-                                      vErrors = vErrors === null ? validate318.errors : vErrors.concat(validate318.errors);
+                                    if (!validate319(data22[i7], { instancePath: instancePath + "/verified/" + i7, parentData: data22, parentDataProperty: i7, rootData })) {
+                                      vErrors = vErrors === null ? validate319.errors : vErrors.concat(validate319.errors);
                                       errors = vErrors.length;
                                     }
                                     var valid12 = _errs51 === errors;
@@ -45496,7 +45660,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                                     }
                                   }
                                 } else {
-                                  validate313.errors = [{ instancePath: instancePath + "/verified", schemaPath: "#/properties/verified/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                                  validate314.errors = [{ instancePath: instancePath + "/verified", schemaPath: "#/properties/verified/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                                   return false;
                                 }
                               }
@@ -45506,7 +45670,7 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
                             }
                             if (valid0) {
                               if (!Array.isArray(data.adapters) || !data.adapters.includes(data.defaultAdapter)) {
-                                validate313.errors = [{ instancePath, schemaPath: "#/pumasTorchDefaultAdapter", keyword: "pumasTorchDefaultAdapter", params: {}, message: 'must pass "pumasTorchDefaultAdapter" keyword validation' }];
+                                validate314.errors = [{ instancePath, schemaPath: "#/pumasTorchDefaultAdapter", keyword: "pumasTorchDefaultAdapter", params: {}, message: 'must pass "pumasTorchDefaultAdapter" keyword validation' }];
                                 return false;
                               }
                             }
@@ -45522,30 +45686,193 @@ function validate313(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate313.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate314.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate313.errors = vErrors;
+  validate314.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimePreview = validate320;
-var schema396 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchRuntimePreviewArtifact": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "sha256": { "type": "string" }, "url": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version", "url", "sha256"], "type": "object" }, "TorchRuntimePreviewQualification": { "enum": ["qualified", "unverified"], "type": "string" } }, "properties": { "adapter": { "description": "The adapter value the selection was made with, for older callers.", "type": "string" }, "artifacts": { "items": { "$ref": "#/definitions/TorchRuntimePreviewArtifact" }, "type": "array" }, "build": { "type": "string" }, "expiresInSeconds": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "extras": { "description": "Optional extras the install adds to the general modalities.", "items": { "type": "string" }, "type": "array" }, "previewId": { "type": "string" }, "python": { "type": "string" }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["previewId", "tag", "build", "python", "adapter", "extras", "artifacts", "qualification", "expiresInSeconds"], "title": "TorchRuntimePreview", "type": "object" };
-var schema398 = { "enum": ["qualified", "unverified"], "type": "string" };
-function validate320(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimePreview = validate321;
+var schema398 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchRuntimeAutomaticBuilds": { "additionalProperties": false, "description": "The builds an automatic Torch selection tries, decided from the host.", "properties": { "candidates": { "description": "Up to four CUDA channels the host driver runs, newest first, then\n`cpu`; only `cpu` when no CUDA channel can run on this host.", "items": { "type": "string" }, "type": "array" }, "cpuOnlyReason": { "description": "Why no CUDA channel is tried, when only the CPU build is.", "type": ["string", "null"] }, "downloadUrl": { "description": "NVIDIA's driver download page, when the driver is the reason.", "type": ["string", "null"] }, "driverCuda": { "description": "The newest CUDA version the driver reported, as `major.minor`.", "type": ["string", "null"] }, "driverState": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeHostDriverState" }, { "type": "null" }], "description": "The NVIDIA driver state behind `cpuOnlyReason`, when the driver is it." } }, "required": ["candidates", "cpuOnlyReason", "driverState", "driverCuda", "downloadUrl"], "type": "object" }, "TorchRuntimeHostDriverState": { "enum": ["missing", "unreported", "too_old"], "type": "string" }, "TorchRuntimePreviewArtifact": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "sha256": { "type": "string" }, "url": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version", "url", "sha256"], "type": "object" }, "TorchRuntimePreviewQualification": { "enum": ["qualified", "unverified"], "type": "string" } }, "properties": { "adapter": { "description": "The adapter value the selection was made with, for older callers.", "type": "string" }, "artifacts": { "items": { "$ref": "#/definitions/TorchRuntimePreviewArtifact" }, "type": "array" }, "automatic": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeAutomaticBuilds" }, { "type": "null" }], "description": 'For `build: "auto"`: the builds the install tries, and why only the\nCPU build when that is all it tries.' }, "build": { "type": "string" }, "expiresInSeconds": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "extras": { "description": "Optional extras the install adds to the general modalities.", "items": { "type": "string" }, "type": "array" }, "previewId": { "type": "string" }, "python": { "type": "string" }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["previewId", "tag", "build", "python", "adapter", "extras", "artifacts", "qualification", "expiresInSeconds"], "title": "TorchRuntimePreview", "type": "object" };
+var schema402 = { "enum": ["qualified", "unverified"], "type": "string" };
+var schema400 = { "additionalProperties": false, "description": "The builds an automatic Torch selection tries, decided from the host.", "properties": { "candidates": { "description": "Up to four CUDA channels the host driver runs, newest first, then\n`cpu`; only `cpu` when no CUDA channel can run on this host.", "items": { "type": "string" }, "type": "array" }, "cpuOnlyReason": { "description": "Why no CUDA channel is tried, when only the CPU build is.", "type": ["string", "null"] }, "downloadUrl": { "description": "NVIDIA's driver download page, when the driver is the reason.", "type": ["string", "null"] }, "driverCuda": { "description": "The newest CUDA version the driver reported, as `major.minor`.", "type": ["string", "null"] }, "driverState": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeHostDriverState" }, { "type": "null" }], "description": "The NVIDIA driver state behind `cpuOnlyReason`, when the driver is it." } }, "required": ["candidates", "cpuOnlyReason", "driverState", "driverCuda", "downloadUrl"], "type": "object" };
+var schema401 = { "enum": ["missing", "unreported", "too_old"], "type": "string" };
+function validate322(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (errors === 0) {
+    if (data && typeof data == "object" && !Array.isArray(data)) {
+      let missing0;
+      if (data.candidates === void 0 && (missing0 = "candidates") || data.cpuOnlyReason === void 0 && (missing0 = "cpuOnlyReason") || data.driverState === void 0 && (missing0 = "driverState") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
+        validate322.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        return false;
+      } else {
+        const _errs1 = errors;
+        for (const key0 in data) {
+          if (!(key0 === "candidates" || key0 === "cpuOnlyReason" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "driverState")) {
+            validate322.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            return false;
+            break;
+          }
+        }
+        if (_errs1 === errors) {
+          if (data.candidates !== void 0) {
+            let data0 = data.candidates;
+            const _errs2 = errors;
+            if (errors === _errs2) {
+              if (Array.isArray(data0)) {
+                var valid1 = true;
+                const len0 = data0.length;
+                for (let i0 = 0; i0 < len0; i0++) {
+                  const _errs4 = errors;
+                  if (typeof data0[i0] !== "string") {
+                    validate322.errors = [{ instancePath: instancePath + "/candidates/" + i0, schemaPath: "#/properties/candidates/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
+                  }
+                  var valid1 = _errs4 === errors;
+                  if (!valid1) {
+                    break;
+                  }
+                }
+              } else {
+                validate322.errors = [{ instancePath: instancePath + "/candidates", schemaPath: "#/properties/candidates/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                return false;
+              }
+            }
+            var valid0 = _errs2 === errors;
+          } else {
+            var valid0 = true;
+          }
+          if (valid0) {
+            if (data.cpuOnlyReason !== void 0) {
+              let data2 = data.cpuOnlyReason;
+              const _errs6 = errors;
+              if (typeof data2 !== "string" && data2 !== null) {
+                validate322.errors = [{ instancePath: instancePath + "/cpuOnlyReason", schemaPath: "#/properties/cpuOnlyReason/type", keyword: "type", params: { type: schema400.properties.cpuOnlyReason.type }, message: "must be string,null" }];
+                return false;
+              }
+              var valid0 = _errs6 === errors;
+            } else {
+              var valid0 = true;
+            }
+            if (valid0) {
+              if (data.downloadUrl !== void 0) {
+                let data3 = data.downloadUrl;
+                const _errs8 = errors;
+                if (typeof data3 !== "string" && data3 !== null) {
+                  validate322.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: schema400.properties.downloadUrl.type }, message: "must be string,null" }];
+                  return false;
+                }
+                var valid0 = _errs8 === errors;
+              } else {
+                var valid0 = true;
+              }
+              if (valid0) {
+                if (data.driverCuda !== void 0) {
+                  let data4 = data.driverCuda;
+                  const _errs10 = errors;
+                  if (typeof data4 !== "string" && data4 !== null) {
+                    validate322.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema400.properties.driverCuda.type }, message: "must be string,null" }];
+                    return false;
+                  }
+                  var valid0 = _errs10 === errors;
+                } else {
+                  var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.driverState !== void 0) {
+                    let data5 = data.driverState;
+                    const _errs12 = errors;
+                    const _errs13 = errors;
+                    let valid2 = false;
+                    const _errs14 = errors;
+                    if (typeof data5 !== "string") {
+                      const err0 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                      if (vErrors === null) {
+                        vErrors = [err0];
+                      } else {
+                        vErrors.push(err0);
+                      }
+                      errors++;
+                    }
+                    if (!(data5 === "missing" || data5 === "unreported" || data5 === "too_old")) {
+                      const err1 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema401.enum }, message: "must be equal to one of the allowed values" };
+                      if (vErrors === null) {
+                        vErrors = [err1];
+                      } else {
+                        vErrors.push(err1);
+                      }
+                      errors++;
+                    }
+                    var _valid0 = _errs14 === errors;
+                    valid2 = valid2 || _valid0;
+                    if (!valid2) {
+                      const _errs17 = errors;
+                      if (data5 !== null) {
+                        const err2 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                        if (vErrors === null) {
+                          vErrors = [err2];
+                        } else {
+                          vErrors.push(err2);
+                        }
+                        errors++;
+                      }
+                      var _valid0 = _errs17 === errors;
+                      valid2 = valid2 || _valid0;
+                    }
+                    if (!valid2) {
+                      const err3 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                      if (vErrors === null) {
+                        vErrors = [err3];
+                      } else {
+                        vErrors.push(err3);
+                      }
+                      errors++;
+                      validate322.errors = vErrors;
+                      return false;
+                    } else {
+                      errors = _errs13;
+                      if (vErrors !== null) {
+                        if (_errs13) {
+                          vErrors.length = _errs13;
+                        } else {
+                          vErrors = null;
+                        }
+                      }
+                    }
+                    var valid0 = _errs12 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      validate322.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      return false;
+    }
+  }
+  validate322.errors = vErrors;
+  return errors === 0;
+}
+function validate321(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.previewId === void 0 && (missing0 = "previewId") || data.tag === void 0 && (missing0 = "tag") || data.build === void 0 && (missing0 = "build") || data.python === void 0 && (missing0 = "python") || data.adapter === void 0 && (missing0 = "adapter") || data.extras === void 0 && (missing0 = "extras") || data.artifacts === void 0 && (missing0 = "artifacts") || data.qualification === void 0 && (missing0 = "qualification") || data.expiresInSeconds === void 0 && (missing0 = "expiresInSeconds")) {
-        validate320.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate321.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema396.properties, key0)) {
-            validate320.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema398.properties, key0)) {
+            validate321.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -45554,7 +45881,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.adapter !== void 0) {
             const _errs2 = errors;
             if (typeof data.adapter !== "string") {
-              validate320.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate321.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -45577,13 +45904,13 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
                         let missing1;
                         if (data2.name === void 0 && (missing1 = "name") || data2.version === void 0 && (missing1 = "version") || data2.url === void 0 && (missing1 = "url") || data2.sha256 === void 0 && (missing1 = "sha256")) {
-                          validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                          validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                           return false;
                         } else {
                           const _errs9 = errors;
                           for (const key1 in data2) {
                             if (!(key1 === "name" || key1 === "sha256" || key1 === "url" || key1 === "version")) {
-                              validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                              validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                               return false;
                               break;
                             }
@@ -45592,7 +45919,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                             if (data2.name !== void 0) {
                               const _errs10 = errors;
                               if (typeof data2.name !== "string") {
-                                validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/name", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/name", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
                               var valid3 = _errs10 === errors;
@@ -45603,7 +45930,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                               if (data2.sha256 !== void 0) {
                                 const _errs12 = errors;
                                 if (typeof data2.sha256 !== "string") {
-                                  validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/sha256", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/sha256", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                                 var valid3 = _errs12 === errors;
@@ -45614,7 +45941,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                                 if (data2.url !== void 0) {
                                   const _errs14 = errors;
                                   if (typeof data2.url !== "string") {
-                                    validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/url", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                    validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/url", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid3 = _errs14 === errors;
@@ -45625,7 +45952,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                                   if (data2.version !== void 0) {
                                     const _errs16 = errors;
                                     if (typeof data2.version !== "string") {
-                                      validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/version", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/version", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid3 = _errs16 === errors;
@@ -45638,7 +45965,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                           }
                         }
                       } else {
-                        validate320.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                        validate321.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                         return false;
                       }
                     }
@@ -45648,7 +45975,7 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
                     }
                   }
                 } else {
-                  validate320.errors = [{ instancePath: instancePath + "/artifacts", schemaPath: "#/properties/artifacts/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                  validate321.errors = [{ instancePath: instancePath + "/artifacts", schemaPath: "#/properties/artifacts/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                   return false;
                 }
               }
@@ -45657,198 +45984,174 @@ function validate320(data, { instancePath = "", parentData, parentDataProperty, 
               var valid0 = true;
             }
             if (valid0) {
-              if (data.build !== void 0) {
+              if (data.automatic !== void 0) {
+                let data7 = data.automatic;
                 const _errs18 = errors;
-                if (typeof data.build !== "string") {
-                  validate320.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                const _errs19 = errors;
+                let valid4 = false;
+                const _errs20 = errors;
+                if (!validate322(data7, { instancePath: instancePath + "/automatic", parentData: data, parentDataProperty: "automatic", rootData })) {
+                  vErrors = vErrors === null ? validate322.errors : vErrors.concat(validate322.errors);
+                  errors = vErrors.length;
+                }
+                var _valid0 = _errs20 === errors;
+                valid4 = valid4 || _valid0;
+                if (!valid4) {
+                  const _errs21 = errors;
+                  if (data7 !== null) {
+                    const err0 = { instancePath: instancePath + "/automatic", schemaPath: "#/properties/automatic/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                    if (vErrors === null) {
+                      vErrors = [err0];
+                    } else {
+                      vErrors.push(err0);
+                    }
+                    errors++;
+                  }
+                  var _valid0 = _errs21 === errors;
+                  valid4 = valid4 || _valid0;
+                }
+                if (!valid4) {
+                  const err1 = { instancePath: instancePath + "/automatic", schemaPath: "#/properties/automatic/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                  if (vErrors === null) {
+                    vErrors = [err1];
+                  } else {
+                    vErrors.push(err1);
+                  }
+                  errors++;
+                  validate321.errors = vErrors;
                   return false;
+                } else {
+                  errors = _errs19;
+                  if (vErrors !== null) {
+                    if (_errs19) {
+                      vErrors.length = _errs19;
+                    } else {
+                      vErrors = null;
+                    }
+                  }
                 }
                 var valid0 = _errs18 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.expiresInSeconds !== void 0) {
-                  let data8 = data.expiresInSeconds;
-                  const _errs20 = errors;
-                  if (!(typeof data8 == "number" && (!(data8 % 1) && !isNaN(data8)) && isFinite(data8))) {
-                    validate320.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                if (data.build !== void 0) {
+                  const _errs23 = errors;
+                  if (typeof data.build !== "string") {
+                    validate321.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
-                  if (errors === _errs20) {
-                    if (typeof data8 == "number" && isFinite(data8)) {
-                      if (data8 > 9007199254740991 || isNaN(data8)) {
-                        validate320.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                        return false;
-                      } else {
-                        if (data8 < 0 || isNaN(data8)) {
-                          validate320.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                          return false;
-                        }
-                      }
-                    }
-                  }
-                  var valid0 = _errs20 === errors;
+                  var valid0 = _errs23 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.extras !== void 0) {
-                    let data9 = data.extras;
-                    const _errs22 = errors;
-                    if (errors === _errs22) {
-                      if (Array.isArray(data9)) {
-                        var valid4 = true;
-                        const len1 = data9.length;
-                        for (let i1 = 0; i1 < len1; i1++) {
-                          const _errs24 = errors;
-                          if (typeof data9[i1] !== "string") {
-                            validate320.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                  if (data.expiresInSeconds !== void 0) {
+                    let data9 = data.expiresInSeconds;
+                    const _errs25 = errors;
+                    if (!(typeof data9 == "number" && (!(data9 % 1) && !isNaN(data9)) && isFinite(data9))) {
+                      validate321.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                      return false;
+                    }
+                    if (errors === _errs25) {
+                      if (typeof data9 == "number" && isFinite(data9)) {
+                        if (data9 > 9007199254740991 || isNaN(data9)) {
+                          validate321.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                          return false;
+                        } else {
+                          if (data9 < 0 || isNaN(data9)) {
+                            validate321.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                             return false;
                           }
-                          var valid4 = _errs24 === errors;
-                          if (!valid4) {
-                            break;
-                          }
                         }
-                      } else {
-                        validate320.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
-                        return false;
                       }
                     }
-                    var valid0 = _errs22 === errors;
+                    var valid0 = _errs25 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.previewId !== void 0) {
-                      const _errs26 = errors;
-                      if (typeof data.previewId !== "string") {
-                        validate320.errors = [{ instancePath: instancePath + "/previewId", schemaPath: "#/properties/previewId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                        return false;
+                    if (data.extras !== void 0) {
+                      let data10 = data.extras;
+                      const _errs27 = errors;
+                      if (errors === _errs27) {
+                        if (Array.isArray(data10)) {
+                          var valid5 = true;
+                          const len1 = data10.length;
+                          for (let i1 = 0; i1 < len1; i1++) {
+                            const _errs29 = errors;
+                            if (typeof data10[i1] !== "string") {
+                              validate321.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              return false;
+                            }
+                            var valid5 = _errs29 === errors;
+                            if (!valid5) {
+                              break;
+                            }
+                          }
+                        } else {
+                          validate321.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          return false;
+                        }
                       }
-                      var valid0 = _errs26 === errors;
+                      var valid0 = _errs27 === errors;
                     } else {
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.python !== void 0) {
-                        const _errs28 = errors;
-                        if (typeof data.python !== "string") {
-                          validate320.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      if (data.previewId !== void 0) {
+                        const _errs31 = errors;
+                        if (typeof data.previewId !== "string") {
+                          validate321.errors = [{ instancePath: instancePath + "/previewId", schemaPath: "#/properties/previewId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
-                        var valid0 = _errs28 === errors;
+                        var valid0 = _errs31 === errors;
                       } else {
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.qualification !== void 0) {
-                          let data13 = data.qualification;
-                          const _errs30 = errors;
-                          if (typeof data13 !== "string") {
-                            validate320.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        if (data.python !== void 0) {
+                          const _errs33 = errors;
+                          if (typeof data.python !== "string") {
+                            validate321.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
-                          if (!(data13 === "qualified" || data13 === "unverified")) {
-                            validate320.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema398.enum }, message: "must be equal to one of the allowed values" }];
-                            return false;
-                          }
-                          var valid0 = _errs30 === errors;
+                          var valid0 = _errs33 === errors;
                         } else {
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.tag !== void 0) {
-                            const _errs33 = errors;
-                            if (typeof data.tag !== "string") {
-                              validate320.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          if (data.qualification !== void 0) {
+                            let data14 = data.qualification;
+                            const _errs35 = errors;
+                            if (typeof data14 !== "string") {
+                              validate321.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            var valid0 = _errs33 === errors;
+                            if (!(data14 === "qualified" || data14 === "unverified")) {
+                              validate321.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema402.enum }, message: "must be equal to one of the allowed values" }];
+                              return false;
+                            }
+                            var valid0 = _errs35 === errors;
                           } else {
                             var valid0 = true;
+                          }
+                          if (valid0) {
+                            if (data.tag !== void 0) {
+                              const _errs38 = errors;
+                              if (typeof data.tag !== "string") {
+                                validate321.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                return false;
+                              }
+                              var valid0 = _errs38 === errors;
+                            } else {
+                              var valid0 = true;
+                            }
                           }
                         }
                       }
                     }
                   }
-                }
-              }
-            }
-          }
-        }
-      }
-    } else {
-      validate320.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
-      return false;
-    }
-  }
-  validate320.errors = vErrors;
-  return errors === 0;
-}
-var validateTorchRuntimePreviewArtifact = validate321;
-function validate321(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
-  let vErrors = null;
-  let errors = 0;
-  if (errors === 0) {
-    if (data && typeof data == "object" && !Array.isArray(data)) {
-      let missing0;
-      if (data.name === void 0 && (missing0 = "name") || data.version === void 0 && (missing0 = "version") || data.url === void 0 && (missing0 = "url") || data.sha256 === void 0 && (missing0 = "sha256")) {
-        validate321.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
-        return false;
-      } else {
-        const _errs1 = errors;
-        for (const key0 in data) {
-          if (!(key0 === "name" || key0 === "sha256" || key0 === "url" || key0 === "version")) {
-            validate321.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
-            return false;
-            break;
-          }
-        }
-        if (_errs1 === errors) {
-          if (data.name !== void 0) {
-            const _errs2 = errors;
-            if (typeof data.name !== "string") {
-              validate321.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-              return false;
-            }
-            var valid0 = _errs2 === errors;
-          } else {
-            var valid0 = true;
-          }
-          if (valid0) {
-            if (data.sha256 !== void 0) {
-              const _errs4 = errors;
-              if (typeof data.sha256 !== "string") {
-                validate321.errors = [{ instancePath: instancePath + "/sha256", schemaPath: "#/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                return false;
-              }
-              var valid0 = _errs4 === errors;
-            } else {
-              var valid0 = true;
-            }
-            if (valid0) {
-              if (data.url !== void 0) {
-                const _errs6 = errors;
-                if (typeof data.url !== "string") {
-                  validate321.errors = [{ instancePath: instancePath + "/url", schemaPath: "#/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                  return false;
-                }
-                var valid0 = _errs6 === errors;
-              } else {
-                var valid0 = true;
-              }
-              if (valid0) {
-                if (data.version !== void 0) {
-                  const _errs8 = errors;
-                  if (typeof data.version !== "string") {
-                    validate321.errors = [{ instancePath: instancePath + "/version", schemaPath: "#/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                    return false;
-                  }
-                  var valid0 = _errs8 === errors;
-                } else {
-                  var valid0 = true;
                 }
               }
             }
@@ -45863,24 +46166,263 @@ function validate321(data, { instancePath = "", parentData, parentDataProperty, 
   validate321.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimePreviewOutcome = validate322;
-var schema407 = { "oneOf": [{ "enum": ["unsupported", "validation_failed", "network_inconclusive", "inconclusive"], "type": "string" }, { "const": "host_driver", "description": "The host GPU driver is missing or too old for the selected build.", "type": "string" }] };
-var schema401 = { "additionalProperties": false, "properties": { "adapter": { "description": "The adapter value the selection was made with, for older callers.", "type": "string" }, "artifacts": { "items": { "$ref": "#/definitions/TorchRuntimePreviewArtifact" }, "type": "array" }, "build": { "type": "string" }, "expiresInSeconds": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "extras": { "description": "Optional extras the install adds to the general modalities.", "items": { "type": "string" }, "type": "array" }, "previewId": { "type": "string" }, "python": { "type": "string" }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["previewId", "tag", "build", "python", "adapter", "extras", "artifacts", "qualification", "expiresInSeconds"], "type": "object" };
-var schema403 = { "enum": ["qualified", "unverified"], "type": "string" };
-function validate323(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimePreviewArtifact = validate324;
+function validate324(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (errors === 0) {
+    if (data && typeof data == "object" && !Array.isArray(data)) {
+      let missing0;
+      if (data.name === void 0 && (missing0 = "name") || data.version === void 0 && (missing0 = "version") || data.url === void 0 && (missing0 = "url") || data.sha256 === void 0 && (missing0 = "sha256")) {
+        validate324.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        return false;
+      } else {
+        const _errs1 = errors;
+        for (const key0 in data) {
+          if (!(key0 === "name" || key0 === "sha256" || key0 === "url" || key0 === "version")) {
+            validate324.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            return false;
+            break;
+          }
+        }
+        if (_errs1 === errors) {
+          if (data.name !== void 0) {
+            const _errs2 = errors;
+            if (typeof data.name !== "string") {
+              validate324.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              return false;
+            }
+            var valid0 = _errs2 === errors;
+          } else {
+            var valid0 = true;
+          }
+          if (valid0) {
+            if (data.sha256 !== void 0) {
+              const _errs4 = errors;
+              if (typeof data.sha256 !== "string") {
+                validate324.errors = [{ instancePath: instancePath + "/sha256", schemaPath: "#/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                return false;
+              }
+              var valid0 = _errs4 === errors;
+            } else {
+              var valid0 = true;
+            }
+            if (valid0) {
+              if (data.url !== void 0) {
+                const _errs6 = errors;
+                if (typeof data.url !== "string") {
+                  validate324.errors = [{ instancePath: instancePath + "/url", schemaPath: "#/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                  return false;
+                }
+                var valid0 = _errs6 === errors;
+              } else {
+                var valid0 = true;
+              }
+              if (valid0) {
+                if (data.version !== void 0) {
+                  const _errs8 = errors;
+                  if (typeof data.version !== "string") {
+                    validate324.errors = [{ instancePath: instancePath + "/version", schemaPath: "#/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
+                  }
+                  var valid0 = _errs8 === errors;
+                } else {
+                  var valid0 = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      validate324.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      return false;
+    }
+  }
+  validate324.errors = vErrors;
+  return errors === 0;
+}
+var validateTorchRuntimePreviewOutcome = validate325;
+var schema413 = { "oneOf": [{ "enum": ["unsupported", "validation_failed", "network_inconclusive", "inconclusive"], "type": "string" }, { "const": "host_driver", "description": "The host GPU driver is missing or too old for the selected build.", "type": "string" }] };
+var schema405 = { "additionalProperties": false, "properties": { "adapter": { "description": "The adapter value the selection was made with, for older callers.", "type": "string" }, "artifacts": { "items": { "$ref": "#/definitions/TorchRuntimePreviewArtifact" }, "type": "array" }, "automatic": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeAutomaticBuilds" }, { "type": "null" }], "description": 'For `build: "auto"`: the builds the install tries, and why only the\nCPU build when that is all it tries.' }, "build": { "type": "string" }, "expiresInSeconds": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "extras": { "description": "Optional extras the install adds to the general modalities.", "items": { "type": "string" }, "type": "array" }, "previewId": { "type": "string" }, "python": { "type": "string" }, "qualification": { "$ref": "#/definitions/TorchRuntimePreviewQualification" }, "tag": { "type": "string" } }, "required": ["previewId", "tag", "build", "python", "adapter", "extras", "artifacts", "qualification", "expiresInSeconds"], "type": "object" };
+var schema409 = { "enum": ["qualified", "unverified"], "type": "string" };
+var schema407 = { "additionalProperties": false, "description": "The builds an automatic Torch selection tries, decided from the host.", "properties": { "candidates": { "description": "Up to four CUDA channels the host driver runs, newest first, then\n`cpu`; only `cpu` when no CUDA channel can run on this host.", "items": { "type": "string" }, "type": "array" }, "cpuOnlyReason": { "description": "Why no CUDA channel is tried, when only the CPU build is.", "type": ["string", "null"] }, "downloadUrl": { "description": "NVIDIA's driver download page, when the driver is the reason.", "type": ["string", "null"] }, "driverCuda": { "description": "The newest CUDA version the driver reported, as `major.minor`.", "type": ["string", "null"] }, "driverState": { "anyOf": [{ "$ref": "#/definitions/TorchRuntimeHostDriverState" }, { "type": "null" }], "description": "The NVIDIA driver state behind `cpuOnlyReason`, when the driver is it." } }, "required": ["candidates", "cpuOnlyReason", "driverState", "driverCuda", "downloadUrl"], "type": "object" };
+var schema408 = { "enum": ["missing", "unreported", "too_old"], "type": "string" };
+function validate327(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (errors === 0) {
+    if (data && typeof data == "object" && !Array.isArray(data)) {
+      let missing0;
+      if (data.candidates === void 0 && (missing0 = "candidates") || data.cpuOnlyReason === void 0 && (missing0 = "cpuOnlyReason") || data.driverState === void 0 && (missing0 = "driverState") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
+        validate327.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        return false;
+      } else {
+        const _errs1 = errors;
+        for (const key0 in data) {
+          if (!(key0 === "candidates" || key0 === "cpuOnlyReason" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "driverState")) {
+            validate327.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            return false;
+            break;
+          }
+        }
+        if (_errs1 === errors) {
+          if (data.candidates !== void 0) {
+            let data0 = data.candidates;
+            const _errs2 = errors;
+            if (errors === _errs2) {
+              if (Array.isArray(data0)) {
+                var valid1 = true;
+                const len0 = data0.length;
+                for (let i0 = 0; i0 < len0; i0++) {
+                  const _errs4 = errors;
+                  if (typeof data0[i0] !== "string") {
+                    validate327.errors = [{ instancePath: instancePath + "/candidates/" + i0, schemaPath: "#/properties/candidates/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
+                  }
+                  var valid1 = _errs4 === errors;
+                  if (!valid1) {
+                    break;
+                  }
+                }
+              } else {
+                validate327.errors = [{ instancePath: instancePath + "/candidates", schemaPath: "#/properties/candidates/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                return false;
+              }
+            }
+            var valid0 = _errs2 === errors;
+          } else {
+            var valid0 = true;
+          }
+          if (valid0) {
+            if (data.cpuOnlyReason !== void 0) {
+              let data2 = data.cpuOnlyReason;
+              const _errs6 = errors;
+              if (typeof data2 !== "string" && data2 !== null) {
+                validate327.errors = [{ instancePath: instancePath + "/cpuOnlyReason", schemaPath: "#/properties/cpuOnlyReason/type", keyword: "type", params: { type: schema407.properties.cpuOnlyReason.type }, message: "must be string,null" }];
+                return false;
+              }
+              var valid0 = _errs6 === errors;
+            } else {
+              var valid0 = true;
+            }
+            if (valid0) {
+              if (data.downloadUrl !== void 0) {
+                let data3 = data.downloadUrl;
+                const _errs8 = errors;
+                if (typeof data3 !== "string" && data3 !== null) {
+                  validate327.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: schema407.properties.downloadUrl.type }, message: "must be string,null" }];
+                  return false;
+                }
+                var valid0 = _errs8 === errors;
+              } else {
+                var valid0 = true;
+              }
+              if (valid0) {
+                if (data.driverCuda !== void 0) {
+                  let data4 = data.driverCuda;
+                  const _errs10 = errors;
+                  if (typeof data4 !== "string" && data4 !== null) {
+                    validate327.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema407.properties.driverCuda.type }, message: "must be string,null" }];
+                    return false;
+                  }
+                  var valid0 = _errs10 === errors;
+                } else {
+                  var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.driverState !== void 0) {
+                    let data5 = data.driverState;
+                    const _errs12 = errors;
+                    const _errs13 = errors;
+                    let valid2 = false;
+                    const _errs14 = errors;
+                    if (typeof data5 !== "string") {
+                      const err0 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                      if (vErrors === null) {
+                        vErrors = [err0];
+                      } else {
+                        vErrors.push(err0);
+                      }
+                      errors++;
+                    }
+                    if (!(data5 === "missing" || data5 === "unreported" || data5 === "too_old")) {
+                      const err1 = { instancePath: instancePath + "/driverState", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema408.enum }, message: "must be equal to one of the allowed values" };
+                      if (vErrors === null) {
+                        vErrors = [err1];
+                      } else {
+                        vErrors.push(err1);
+                      }
+                      errors++;
+                    }
+                    var _valid0 = _errs14 === errors;
+                    valid2 = valid2 || _valid0;
+                    if (!valid2) {
+                      const _errs17 = errors;
+                      if (data5 !== null) {
+                        const err2 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                        if (vErrors === null) {
+                          vErrors = [err2];
+                        } else {
+                          vErrors.push(err2);
+                        }
+                        errors++;
+                      }
+                      var _valid0 = _errs17 === errors;
+                      valid2 = valid2 || _valid0;
+                    }
+                    if (!valid2) {
+                      const err3 = { instancePath: instancePath + "/driverState", schemaPath: "#/properties/driverState/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                      if (vErrors === null) {
+                        vErrors = [err3];
+                      } else {
+                        vErrors.push(err3);
+                      }
+                      errors++;
+                      validate327.errors = vErrors;
+                      return false;
+                    } else {
+                      errors = _errs13;
+                      if (vErrors !== null) {
+                        if (_errs13) {
+                          vErrors.length = _errs13;
+                        } else {
+                          vErrors = null;
+                        }
+                      }
+                    }
+                    var valid0 = _errs12 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      validate327.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      return false;
+    }
+  }
+  validate327.errors = vErrors;
+  return errors === 0;
+}
+function validate326(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.previewId === void 0 && (missing0 = "previewId") || data.tag === void 0 && (missing0 = "tag") || data.build === void 0 && (missing0 = "build") || data.python === void 0 && (missing0 = "python") || data.adapter === void 0 && (missing0 = "adapter") || data.extras === void 0 && (missing0 = "extras") || data.artifacts === void 0 && (missing0 = "artifacts") || data.qualification === void 0 && (missing0 = "qualification") || data.expiresInSeconds === void 0 && (missing0 = "expiresInSeconds")) {
-        validate323.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate326.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema401.properties, key0)) {
-            validate323.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema405.properties, key0)) {
+            validate326.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -45889,7 +46431,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.adapter !== void 0) {
             const _errs2 = errors;
             if (typeof data.adapter !== "string") {
-              validate323.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate326.errors = [{ instancePath: instancePath + "/adapter", schemaPath: "#/properties/adapter/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -45912,13 +46454,13 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
                         let missing1;
                         if (data2.name === void 0 && (missing1 = "name") || data2.version === void 0 && (missing1 = "version") || data2.url === void 0 && (missing1 = "url") || data2.sha256 === void 0 && (missing1 = "sha256")) {
-                          validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                          validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                           return false;
                         } else {
                           const _errs9 = errors;
                           for (const key1 in data2) {
                             if (!(key1 === "name" || key1 === "sha256" || key1 === "url" || key1 === "version")) {
-                              validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                              validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                               return false;
                               break;
                             }
@@ -45927,7 +46469,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                             if (data2.name !== void 0) {
                               const _errs10 = errors;
                               if (typeof data2.name !== "string") {
-                                validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/name", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/name", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
                               var valid3 = _errs10 === errors;
@@ -45938,7 +46480,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                               if (data2.sha256 !== void 0) {
                                 const _errs12 = errors;
                                 if (typeof data2.sha256 !== "string") {
-                                  validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/sha256", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/sha256", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/sha256/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                                 var valid3 = _errs12 === errors;
@@ -45949,7 +46491,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                                 if (data2.url !== void 0) {
                                   const _errs14 = errors;
                                   if (typeof data2.url !== "string") {
-                                    validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/url", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                    validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/url", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid3 = _errs14 === errors;
@@ -45960,7 +46502,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                                   if (data2.version !== void 0) {
                                     const _errs16 = errors;
                                     if (typeof data2.version !== "string") {
-                                      validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/version", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0 + "/version", schemaPath: "#/definitions/TorchRuntimePreviewArtifact/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid3 = _errs16 === errors;
@@ -45973,7 +46515,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                           }
                         }
                       } else {
-                        validate323.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                        validate326.errors = [{ instancePath: instancePath + "/artifacts/" + i0, schemaPath: "#/definitions/TorchRuntimePreviewArtifact/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                         return false;
                       }
                     }
@@ -45983,7 +46525,7 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
                     }
                   }
                 } else {
-                  validate323.errors = [{ instancePath: instancePath + "/artifacts", schemaPath: "#/properties/artifacts/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                  validate326.errors = [{ instancePath: instancePath + "/artifacts", schemaPath: "#/properties/artifacts/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                   return false;
                 }
               }
@@ -45992,117 +46534,169 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
               var valid0 = true;
             }
             if (valid0) {
-              if (data.build !== void 0) {
+              if (data.automatic !== void 0) {
+                let data7 = data.automatic;
                 const _errs18 = errors;
-                if (typeof data.build !== "string") {
-                  validate323.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                const _errs19 = errors;
+                let valid4 = false;
+                const _errs20 = errors;
+                if (!validate327(data7, { instancePath: instancePath + "/automatic", parentData: data, parentDataProperty: "automatic", rootData })) {
+                  vErrors = vErrors === null ? validate327.errors : vErrors.concat(validate327.errors);
+                  errors = vErrors.length;
+                }
+                var _valid0 = _errs20 === errors;
+                valid4 = valid4 || _valid0;
+                if (!valid4) {
+                  const _errs21 = errors;
+                  if (data7 !== null) {
+                    const err0 = { instancePath: instancePath + "/automatic", schemaPath: "#/properties/automatic/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                    if (vErrors === null) {
+                      vErrors = [err0];
+                    } else {
+                      vErrors.push(err0);
+                    }
+                    errors++;
+                  }
+                  var _valid0 = _errs21 === errors;
+                  valid4 = valid4 || _valid0;
+                }
+                if (!valid4) {
+                  const err1 = { instancePath: instancePath + "/automatic", schemaPath: "#/properties/automatic/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                  if (vErrors === null) {
+                    vErrors = [err1];
+                  } else {
+                    vErrors.push(err1);
+                  }
+                  errors++;
+                  validate326.errors = vErrors;
                   return false;
+                } else {
+                  errors = _errs19;
+                  if (vErrors !== null) {
+                    if (_errs19) {
+                      vErrors.length = _errs19;
+                    } else {
+                      vErrors = null;
+                    }
+                  }
                 }
                 var valid0 = _errs18 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.expiresInSeconds !== void 0) {
-                  let data8 = data.expiresInSeconds;
-                  const _errs20 = errors;
-                  if (!(typeof data8 == "number" && (!(data8 % 1) && !isNaN(data8)) && isFinite(data8))) {
-                    validate323.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                if (data.build !== void 0) {
+                  const _errs23 = errors;
+                  if (typeof data.build !== "string") {
+                    validate326.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
-                  if (errors === _errs20) {
-                    if (typeof data8 == "number" && isFinite(data8)) {
-                      if (data8 > 9007199254740991 || isNaN(data8)) {
-                        validate323.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                        return false;
-                      } else {
-                        if (data8 < 0 || isNaN(data8)) {
-                          validate323.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                          return false;
-                        }
-                      }
-                    }
-                  }
-                  var valid0 = _errs20 === errors;
+                  var valid0 = _errs23 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.extras !== void 0) {
-                    let data9 = data.extras;
-                    const _errs22 = errors;
-                    if (errors === _errs22) {
-                      if (Array.isArray(data9)) {
-                        var valid4 = true;
-                        const len1 = data9.length;
-                        for (let i1 = 0; i1 < len1; i1++) {
-                          const _errs24 = errors;
-                          if (typeof data9[i1] !== "string") {
-                            validate323.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                  if (data.expiresInSeconds !== void 0) {
+                    let data9 = data.expiresInSeconds;
+                    const _errs25 = errors;
+                    if (!(typeof data9 == "number" && (!(data9 % 1) && !isNaN(data9)) && isFinite(data9))) {
+                      validate326.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                      return false;
+                    }
+                    if (errors === _errs25) {
+                      if (typeof data9 == "number" && isFinite(data9)) {
+                        if (data9 > 9007199254740991 || isNaN(data9)) {
+                          validate326.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                          return false;
+                        } else {
+                          if (data9 < 0 || isNaN(data9)) {
+                            validate326.errors = [{ instancePath: instancePath + "/expiresInSeconds", schemaPath: "#/properties/expiresInSeconds/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                             return false;
                           }
-                          var valid4 = _errs24 === errors;
-                          if (!valid4) {
-                            break;
-                          }
                         }
-                      } else {
-                        validate323.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
-                        return false;
                       }
                     }
-                    var valid0 = _errs22 === errors;
+                    var valid0 = _errs25 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.previewId !== void 0) {
-                      const _errs26 = errors;
-                      if (typeof data.previewId !== "string") {
-                        validate323.errors = [{ instancePath: instancePath + "/previewId", schemaPath: "#/properties/previewId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                        return false;
+                    if (data.extras !== void 0) {
+                      let data10 = data.extras;
+                      const _errs27 = errors;
+                      if (errors === _errs27) {
+                        if (Array.isArray(data10)) {
+                          var valid5 = true;
+                          const len1 = data10.length;
+                          for (let i1 = 0; i1 < len1; i1++) {
+                            const _errs29 = errors;
+                            if (typeof data10[i1] !== "string") {
+                              validate326.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              return false;
+                            }
+                            var valid5 = _errs29 === errors;
+                            if (!valid5) {
+                              break;
+                            }
+                          }
+                        } else {
+                          validate326.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          return false;
+                        }
                       }
-                      var valid0 = _errs26 === errors;
+                      var valid0 = _errs27 === errors;
                     } else {
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.python !== void 0) {
-                        const _errs28 = errors;
-                        if (typeof data.python !== "string") {
-                          validate323.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      if (data.previewId !== void 0) {
+                        const _errs31 = errors;
+                        if (typeof data.previewId !== "string") {
+                          validate326.errors = [{ instancePath: instancePath + "/previewId", schemaPath: "#/properties/previewId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
-                        var valid0 = _errs28 === errors;
+                        var valid0 = _errs31 === errors;
                       } else {
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.qualification !== void 0) {
-                          let data13 = data.qualification;
-                          const _errs30 = errors;
-                          if (typeof data13 !== "string") {
-                            validate323.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        if (data.python !== void 0) {
+                          const _errs33 = errors;
+                          if (typeof data.python !== "string") {
+                            validate326.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
-                          if (!(data13 === "qualified" || data13 === "unverified")) {
-                            validate323.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema403.enum }, message: "must be equal to one of the allowed values" }];
-                            return false;
-                          }
-                          var valid0 = _errs30 === errors;
+                          var valid0 = _errs33 === errors;
                         } else {
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.tag !== void 0) {
-                            const _errs33 = errors;
-                            if (typeof data.tag !== "string") {
-                              validate323.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          if (data.qualification !== void 0) {
+                            let data14 = data.qualification;
+                            const _errs35 = errors;
+                            if (typeof data14 !== "string") {
+                              validate326.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            var valid0 = _errs33 === errors;
+                            if (!(data14 === "qualified" || data14 === "unverified")) {
+                              validate326.errors = [{ instancePath: instancePath + "/qualification", schemaPath: "#/definitions/TorchRuntimePreviewQualification/enum", keyword: "enum", params: { allowedValues: schema409.enum }, message: "must be equal to one of the allowed values" }];
+                              return false;
+                            }
+                            var valid0 = _errs35 === errors;
                           } else {
                             var valid0 = true;
+                          }
+                          if (valid0) {
+                            if (data.tag !== void 0) {
+                              const _errs38 = errors;
+                              if (typeof data.tag !== "string") {
+                                validate326.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                return false;
+                              }
+                              var valid0 = _errs38 === errors;
+                            } else {
+                              var valid0 = true;
+                            }
                           }
                         }
                       }
@@ -46115,30 +46709,29 @@ function validate323(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate323.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate326.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate323.errors = vErrors;
+  validate326.errors = vErrors;
   return errors === 0;
 }
-var schema404 = { "additionalProperties": false, "description": "The host GPU driver a refused Torch selection needs.", "properties": { "build": { "description": "The selected build, such as `cu130`.", "type": "string" }, "downloadUrl": { "description": "The official driver download page.", "type": "string" }, "driverCuda": { "description": "The newest CUDA version the installed driver reported, if any.", "type": ["string", "null"] }, "requiredCuda": { "description": "The CUDA version the build needs from the driver.", "type": "string" }, "state": { "$ref": "#/definitions/TorchRuntimeHostDriverState" }, "vendor": { "$ref": "#/definitions/TorchGpuVendor" } }, "required": ["vendor", "state", "build", "requiredCuda", "driverCuda", "downloadUrl"], "type": "object" };
-var schema405 = { "enum": ["missing", "unreported", "too_old"], "type": "string" };
-var schema406 = { "enum": ["nvidia", "amd", "intel"], "type": "string" };
-function validate325(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema410 = { "additionalProperties": false, "description": "The host GPU driver a refused Torch selection needs.", "properties": { "build": { "description": "The selected build, such as `cu130`.", "type": "string" }, "downloadUrl": { "description": "The official driver download page.", "type": "string" }, "driverCuda": { "description": "The newest CUDA version the installed driver reported, if any.", "type": ["string", "null"] }, "requiredCuda": { "description": "The CUDA version the build needs from the driver.", "type": "string" }, "state": { "$ref": "#/definitions/TorchRuntimeHostDriverState" }, "vendor": { "$ref": "#/definitions/TorchGpuVendor" } }, "required": ["vendor", "state", "build", "requiredCuda", "driverCuda", "downloadUrl"], "type": "object" };
+var schema412 = { "enum": ["nvidia", "amd", "intel"], "type": "string" };
+function validate330(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.vendor === void 0 && (missing0 = "vendor") || data.state === void 0 && (missing0 = "state") || data.build === void 0 && (missing0 = "build") || data.requiredCuda === void 0 && (missing0 = "requiredCuda") || data.driverCuda === void 0 && (missing0 = "driverCuda") || data.downloadUrl === void 0 && (missing0 = "downloadUrl")) {
-        validate325.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate330.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "build" || key0 === "downloadUrl" || key0 === "driverCuda" || key0 === "requiredCuda" || key0 === "state" || key0 === "vendor")) {
-            validate325.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate330.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -46147,7 +46740,7 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.build !== void 0) {
             const _errs2 = errors;
             if (typeof data.build !== "string") {
-              validate325.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate330.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -46158,7 +46751,7 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
             if (data.downloadUrl !== void 0) {
               const _errs4 = errors;
               if (typeof data.downloadUrl !== "string") {
-                validate325.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate330.errors = [{ instancePath: instancePath + "/downloadUrl", schemaPath: "#/properties/downloadUrl/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -46170,7 +46763,7 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
                 let data2 = data.driverCuda;
                 const _errs6 = errors;
                 if (typeof data2 !== "string" && data2 !== null) {
-                  validate325.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema404.properties.driverCuda.type }, message: "must be string,null" }];
+                  validate330.errors = [{ instancePath: instancePath + "/driverCuda", schemaPath: "#/properties/driverCuda/type", keyword: "type", params: { type: schema410.properties.driverCuda.type }, message: "must be string,null" }];
                   return false;
                 }
                 var valid0 = _errs6 === errors;
@@ -46181,7 +46774,7 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
                 if (data.requiredCuda !== void 0) {
                   const _errs8 = errors;
                   if (typeof data.requiredCuda !== "string") {
-                    validate325.errors = [{ instancePath: instancePath + "/requiredCuda", schemaPath: "#/properties/requiredCuda/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate330.errors = [{ instancePath: instancePath + "/requiredCuda", schemaPath: "#/properties/requiredCuda/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid0 = _errs8 === errors;
@@ -46193,11 +46786,11 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
                     let data4 = data.state;
                     const _errs10 = errors;
                     if (typeof data4 !== "string") {
-                      validate325.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate330.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     if (!(data4 === "missing" || data4 === "unreported" || data4 === "too_old")) {
-                      validate325.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema405.enum }, message: "must be equal to one of the allowed values" }];
+                      validate330.errors = [{ instancePath: instancePath + "/state", schemaPath: "#/definitions/TorchRuntimeHostDriverState/enum", keyword: "enum", params: { allowedValues: schema408.enum }, message: "must be equal to one of the allowed values" }];
                       return false;
                     }
                     var valid0 = _errs10 === errors;
@@ -46209,11 +46802,11 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
                       let data5 = data.vendor;
                       const _errs13 = errors;
                       if (typeof data5 !== "string") {
-                        validate325.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate330.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       if (!(data5 === "nvidia" || data5 === "amd" || data5 === "intel")) {
-                        validate325.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/enum", keyword: "enum", params: { allowedValues: schema406.enum }, message: "must be equal to one of the allowed values" }];
+                        validate330.errors = [{ instancePath: instancePath + "/vendor", schemaPath: "#/definitions/TorchGpuVendor/enum", keyword: "enum", params: { allowedValues: schema412.enum }, message: "must be equal to one of the allowed values" }];
                         return false;
                       }
                       var valid0 = _errs13 === errors;
@@ -46228,14 +46821,14 @@ function validate325(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate325.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate330.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate325.errors = vErrors;
+  validate330.errors = vErrors;
   return errors === 0;
 }
-function validate322(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate325(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -46270,8 +46863,8 @@ function validate322(data, { instancePath = "", parentData, parentDataProperty, 
         if (_errs3 === errors) {
           if (data.preview !== void 0) {
             const _errs4 = errors;
-            if (!validate323(data.preview, { instancePath: instancePath + "/preview", parentData: data, parentDataProperty: "preview", rootData })) {
-              vErrors = vErrors === null ? validate323.errors : vErrors.concat(validate323.errors);
+            if (!validate326(data.preview, { instancePath: instancePath + "/preview", parentData: data, parentDataProperty: "preview", rootData })) {
+              vErrors = vErrors === null ? validate326.errors : vErrors.concat(validate326.errors);
               errors = vErrors.length;
             }
             var valid1 = _errs4 === errors;
@@ -46355,8 +46948,8 @@ function validate322(data, { instancePath = "", parentData, parentDataProperty, 
             const _errs11 = errors;
             let valid3 = false;
             const _errs12 = errors;
-            if (!validate325(data2, { instancePath: instancePath + "/hostDriver", parentData: data, parentDataProperty: "hostDriver", rootData })) {
-              vErrors = vErrors === null ? validate325.errors : vErrors.concat(validate325.errors);
+            if (!validate330(data2, { instancePath: instancePath + "/hostDriver", parentData: data, parentDataProperty: "hostDriver", rootData })) {
+              vErrors = vErrors === null ? validate330.errors : vErrors.concat(validate330.errors);
               errors = vErrors.length;
             }
             var _valid1 = _errs12 === errors;
@@ -46431,7 +47024,7 @@ function validate322(data, { instancePath = "", parentData, parentDataProperty, 
                   errors++;
                 }
                 if (!(data4 === "unsupported" || data4 === "validation_failed" || data4 === "network_inconclusive" || data4 === "inconclusive")) {
-                  const err11 = { instancePath: instancePath + "/reason", schemaPath: "#/definitions/TorchRuntimePreviewRejectionReason/oneOf/0/enum", keyword: "enum", params: { allowedValues: schema407.oneOf[0].enum }, message: "must be equal to one of the allowed values" };
+                  const err11 = { instancePath: instancePath + "/reason", schemaPath: "#/definitions/TorchRuntimePreviewRejectionReason/oneOf/0/enum", keyword: "enum", params: { allowedValues: schema413.oneOf[0].enum }, message: "must be equal to one of the allowed values" };
                   if (vErrors === null) {
                     vErrors = [err11];
                   } else {
@@ -46554,7 +47147,7 @@ function validate322(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err18);
     }
     errors++;
-    validate322.errors = vErrors;
+    validate325.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -46566,28 +47159,28 @@ function validate322(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate322.errors = vErrors;
+  validate325.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimePreviewQualification = validate327;
-var schema408 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["qualified", "unverified"], "title": "TorchRuntimePreviewQualification", "type": "string" };
-function validate327(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimePreviewQualification = validate332;
+var schema414 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["qualified", "unverified"], "title": "TorchRuntimePreviewQualification", "type": "string" };
+function validate332(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (typeof data !== "string") {
-    validate327.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+    validate332.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
     return false;
   }
   if (!(data === "qualified" || data === "unverified")) {
-    validate327.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema408.enum }, message: "must be equal to one of the allowed values" }];
+    validate332.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema414.enum }, message: "must be equal to one of the allowed values" }];
     return false;
   }
-  validate327.errors = vErrors;
+  validate332.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimePreviewRejectionReason = validate328;
-var schema409 = { "$schema": "http://json-schema.org/draft-07/schema#", "oneOf": [{ "enum": ["unsupported", "validation_failed", "network_inconclusive", "inconclusive"], "type": "string" }, { "const": "host_driver", "description": "The host GPU driver is missing or too old for the selected build.", "type": "string" }], "title": "TorchRuntimePreviewRejectionReason" };
-function validate328(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimePreviewRejectionReason = validate333;
+var schema415 = { "$schema": "http://json-schema.org/draft-07/schema#", "oneOf": [{ "enum": ["unsupported", "validation_failed", "network_inconclusive", "inconclusive"], "type": "string" }, { "const": "host_driver", "description": "The host GPU driver is missing or too old for the selected build.", "type": "string" }], "title": "TorchRuntimePreviewRejectionReason" };
+function validate333(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -46604,7 +47197,7 @@ function validate328(data, { instancePath = "", parentData, parentDataProperty, 
     errors++;
   }
   if (!(data === "unsupported" || data === "validation_failed" || data === "network_inconclusive" || data === "inconclusive")) {
-    const err1 = { instancePath, schemaPath: "#/oneOf/0/enum", keyword: "enum", params: { allowedValues: schema409.oneOf[0].enum }, message: "must be equal to one of the allowed values" };
+    const err1 = { instancePath, schemaPath: "#/oneOf/0/enum", keyword: "enum", params: { allowedValues: schema415.oneOf[0].enum }, message: "must be equal to one of the allowed values" };
     if (vErrors === null) {
       vErrors = [err1];
     } else {
@@ -46654,7 +47247,7 @@ function validate328(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err4);
     }
     errors++;
-    validate328.errors = vErrors;
+    validate333.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -46666,29 +47259,29 @@ function validate328(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate328.errors = vErrors;
+  validate333.errors = vErrors;
   return errors === 0;
 }
-var validateTorchRuntimeProbeOutcome = validate329;
-var schema410 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchCapabilityProbe": { "additionalProperties": false, "description": "One saved check. `status` is display text (for example `not tested`).", "properties": { "error": { "type": ["string", "null"] }, "reason": { "type": ["string", "null"] }, "scope": { "type": ["string", "null"] }, "status": { "type": "string" }, "version": { "description": "Version the check measured, such as the imported Torch build.", "type": ["string", "null"] } }, "required": ["status", "scope", "reason", "error", "version"], "type": "object" }, "TorchProbeAdapterStatus": { "enum": ["not selected", "unavailable", "inconclusive"], "type": "string" }, "TorchProbeCoreStatus": { "enum": ["passed", "failed"], "type": "string" }, "TorchProbeStatus": { "enum": ["passed", "partial", "failed"], "type": "string" } }, "description": "The saved install-time probe and whether it still describes the runtime.", "properties": { "adapter_status": { "$ref": "#/definitions/TorchProbeAdapterStatus" }, "capabilities": { "additionalProperties": { "$ref": "#/definitions/TorchCapabilityProbe" }, "type": "object" }, "core_status": { "$ref": "#/definitions/TorchProbeCoreStatus" }, "recorded_at": { "description": "RFC 3339 time the probe ran; null for reports older than this field.", "type": ["string", "null"] }, "stale": { "type": "boolean" }, "staleReasons": { "items": { "type": "string" }, "type": "array" }, "status": { "$ref": "#/definitions/TorchProbeStatus" } }, "required": ["recorded_at", "status", "core_status", "adapter_status", "capabilities", "stale", "staleReasons"], "title": "TorchRuntimeProbeOutcome", "type": "object" };
-var schema411 = { "enum": ["not selected", "unavailable", "inconclusive"], "type": "string" };
-var schema412 = { "additionalProperties": false, "description": "One saved check. `status` is display text (for example `not tested`).", "properties": { "error": { "type": ["string", "null"] }, "reason": { "type": ["string", "null"] }, "scope": { "type": ["string", "null"] }, "status": { "type": "string" }, "version": { "description": "Version the check measured, such as the imported Torch build.", "type": ["string", "null"] } }, "required": ["status", "scope", "reason", "error", "version"], "type": "object" };
-var schema413 = { "enum": ["passed", "failed"], "type": "string" };
-var schema414 = { "enum": ["passed", "partial", "failed"], "type": "string" };
-function validate329(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchRuntimeProbeOutcome = validate334;
+var schema416 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchCapabilityProbe": { "additionalProperties": false, "description": "One saved check. `status` is display text (for example `not tested`).", "properties": { "error": { "type": ["string", "null"] }, "reason": { "type": ["string", "null"] }, "scope": { "type": ["string", "null"] }, "status": { "type": "string" }, "version": { "description": "Version the check measured, such as the imported Torch build.", "type": ["string", "null"] } }, "required": ["status", "scope", "reason", "error", "version"], "type": "object" }, "TorchProbeAdapterStatus": { "enum": ["not selected", "unavailable", "inconclusive"], "type": "string" }, "TorchProbeCoreStatus": { "enum": ["passed", "failed"], "type": "string" }, "TorchProbeStatus": { "enum": ["passed", "partial", "failed"], "type": "string" } }, "description": "The saved install-time probe and whether it still describes the runtime.", "properties": { "adapter_status": { "$ref": "#/definitions/TorchProbeAdapterStatus" }, "capabilities": { "additionalProperties": { "$ref": "#/definitions/TorchCapabilityProbe" }, "type": "object" }, "core_status": { "$ref": "#/definitions/TorchProbeCoreStatus" }, "recorded_at": { "description": "RFC 3339 time the probe ran; null for reports older than this field.", "type": ["string", "null"] }, "stale": { "type": "boolean" }, "staleReasons": { "items": { "type": "string" }, "type": "array" }, "status": { "$ref": "#/definitions/TorchProbeStatus" } }, "required": ["recorded_at", "status", "core_status", "adapter_status", "capabilities", "stale", "staleReasons"], "title": "TorchRuntimeProbeOutcome", "type": "object" };
+var schema417 = { "enum": ["not selected", "unavailable", "inconclusive"], "type": "string" };
+var schema418 = { "additionalProperties": false, "description": "One saved check. `status` is display text (for example `not tested`).", "properties": { "error": { "type": ["string", "null"] }, "reason": { "type": ["string", "null"] }, "scope": { "type": ["string", "null"] }, "status": { "type": "string" }, "version": { "description": "Version the check measured, such as the imported Torch build.", "type": ["string", "null"] } }, "required": ["status", "scope", "reason", "error", "version"], "type": "object" };
+var schema419 = { "enum": ["passed", "failed"], "type": "string" };
+var schema420 = { "enum": ["passed", "partial", "failed"], "type": "string" };
+function validate334(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.recorded_at === void 0 && (missing0 = "recorded_at") || data.status === void 0 && (missing0 = "status") || data.core_status === void 0 && (missing0 = "core_status") || data.adapter_status === void 0 && (missing0 = "adapter_status") || data.capabilities === void 0 && (missing0 = "capabilities") || data.stale === void 0 && (missing0 = "stale") || data.staleReasons === void 0 && (missing0 = "staleReasons")) {
-        validate329.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate334.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "adapter_status" || key0 === "capabilities" || key0 === "core_status" || key0 === "recorded_at" || key0 === "stale" || key0 === "staleReasons" || key0 === "status")) {
-            validate329.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate334.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -46698,11 +47291,11 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
             let data0 = data.adapter_status;
             const _errs2 = errors;
             if (typeof data0 !== "string") {
-              validate329.errors = [{ instancePath: instancePath + "/adapter_status", schemaPath: "#/definitions/TorchProbeAdapterStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate334.errors = [{ instancePath: instancePath + "/adapter_status", schemaPath: "#/definitions/TorchProbeAdapterStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             if (!(data0 === "not selected" || data0 === "unavailable" || data0 === "inconclusive")) {
-              validate329.errors = [{ instancePath: instancePath + "/adapter_status", schemaPath: "#/definitions/TorchProbeAdapterStatus/enum", keyword: "enum", params: { allowedValues: schema411.enum }, message: "must be equal to one of the allowed values" }];
+              validate334.errors = [{ instancePath: instancePath + "/adapter_status", schemaPath: "#/definitions/TorchProbeAdapterStatus/enum", keyword: "enum", params: { allowedValues: schema417.enum }, message: "must be equal to one of the allowed values" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -46723,13 +47316,13 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
                         let missing1;
                         if (data2.status === void 0 && (missing1 = "status") || data2.scope === void 0 && (missing1 = "scope") || data2.reason === void 0 && (missing1 = "reason") || data2.error === void 0 && (missing1 = "error") || data2.version === void 0 && (missing1 = "version")) {
-                          validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                          validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                           return false;
                         } else {
                           const _errs11 = errors;
                           for (const key2 in data2) {
                             if (!(key2 === "error" || key2 === "reason" || key2 === "scope" || key2 === "status" || key2 === "version")) {
-                              validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" }];
+                              validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key2 }, message: "must NOT have additional properties" }];
                               return false;
                               break;
                             }
@@ -46739,7 +47332,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                               let data3 = data2.error;
                               const _errs12 = errors;
                               if (typeof data3 !== "string" && data3 !== null) {
-                                validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/error", schemaPath: "#/definitions/TorchCapabilityProbe/properties/error/type", keyword: "type", params: { type: schema412.properties.error.type }, message: "must be string,null" }];
+                                validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/error", schemaPath: "#/definitions/TorchCapabilityProbe/properties/error/type", keyword: "type", params: { type: schema418.properties.error.type }, message: "must be string,null" }];
                                 return false;
                               }
                               var valid4 = _errs12 === errors;
@@ -46751,7 +47344,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                                 let data4 = data2.reason;
                                 const _errs14 = errors;
                                 if (typeof data4 !== "string" && data4 !== null) {
-                                  validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/reason", schemaPath: "#/definitions/TorchCapabilityProbe/properties/reason/type", keyword: "type", params: { type: schema412.properties.reason.type }, message: "must be string,null" }];
+                                  validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/reason", schemaPath: "#/definitions/TorchCapabilityProbe/properties/reason/type", keyword: "type", params: { type: schema418.properties.reason.type }, message: "must be string,null" }];
                                   return false;
                                 }
                                 var valid4 = _errs14 === errors;
@@ -46763,7 +47356,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                                   let data5 = data2.scope;
                                   const _errs16 = errors;
                                   if (typeof data5 !== "string" && data5 !== null) {
-                                    validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/scope", schemaPath: "#/definitions/TorchCapabilityProbe/properties/scope/type", keyword: "type", params: { type: schema412.properties.scope.type }, message: "must be string,null" }];
+                                    validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/scope", schemaPath: "#/definitions/TorchCapabilityProbe/properties/scope/type", keyword: "type", params: { type: schema418.properties.scope.type }, message: "must be string,null" }];
                                     return false;
                                   }
                                   var valid4 = _errs16 === errors;
@@ -46774,7 +47367,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                                   if (data2.status !== void 0) {
                                     const _errs18 = errors;
                                     if (typeof data2.status !== "string") {
-                                      validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/status", schemaPath: "#/definitions/TorchCapabilityProbe/properties/status/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/status", schemaPath: "#/definitions/TorchCapabilityProbe/properties/status/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid4 = _errs18 === errors;
@@ -46786,7 +47379,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                                       let data7 = data2.version;
                                       const _errs20 = errors;
                                       if (typeof data7 !== "string" && data7 !== null) {
-                                        validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/version", schemaPath: "#/definitions/TorchCapabilityProbe/properties/version/type", keyword: "type", params: { type: schema412.properties.version.type }, message: "must be string,null" }];
+                                        validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1") + "/version", schemaPath: "#/definitions/TorchCapabilityProbe/properties/version/type", keyword: "type", params: { type: schema418.properties.version.type }, message: "must be string,null" }];
                                         return false;
                                       }
                                       var valid4 = _errs20 === errors;
@@ -46800,7 +47393,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                           }
                         }
                       } else {
-                        validate329.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                        validate334.errors = [{ instancePath: instancePath + "/capabilities/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/TorchCapabilityProbe/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                         return false;
                       }
                     }
@@ -46810,7 +47403,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                     }
                   }
                 } else {
-                  validate329.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                  validate334.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                   return false;
                 }
               }
@@ -46823,11 +47416,11 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                 let data8 = data.core_status;
                 const _errs22 = errors;
                 if (typeof data8 !== "string") {
-                  validate329.errors = [{ instancePath: instancePath + "/core_status", schemaPath: "#/definitions/TorchProbeCoreStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                  validate334.errors = [{ instancePath: instancePath + "/core_status", schemaPath: "#/definitions/TorchProbeCoreStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                   return false;
                 }
                 if (!(data8 === "passed" || data8 === "failed")) {
-                  validate329.errors = [{ instancePath: instancePath + "/core_status", schemaPath: "#/definitions/TorchProbeCoreStatus/enum", keyword: "enum", params: { allowedValues: schema413.enum }, message: "must be equal to one of the allowed values" }];
+                  validate334.errors = [{ instancePath: instancePath + "/core_status", schemaPath: "#/definitions/TorchProbeCoreStatus/enum", keyword: "enum", params: { allowedValues: schema419.enum }, message: "must be equal to one of the allowed values" }];
                   return false;
                 }
                 var valid0 = _errs22 === errors;
@@ -46839,7 +47432,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                   let data9 = data.recorded_at;
                   const _errs25 = errors;
                   if (typeof data9 !== "string" && data9 !== null) {
-                    validate329.errors = [{ instancePath: instancePath + "/recorded_at", schemaPath: "#/properties/recorded_at/type", keyword: "type", params: { type: schema410.properties.recorded_at.type }, message: "must be string,null" }];
+                    validate334.errors = [{ instancePath: instancePath + "/recorded_at", schemaPath: "#/properties/recorded_at/type", keyword: "type", params: { type: schema416.properties.recorded_at.type }, message: "must be string,null" }];
                     return false;
                   }
                   var valid0 = _errs25 === errors;
@@ -46850,7 +47443,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                   if (data.stale !== void 0) {
                     const _errs27 = errors;
                     if (typeof data.stale !== "boolean") {
-                      validate329.errors = [{ instancePath: instancePath + "/stale", schemaPath: "#/properties/stale/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                      validate334.errors = [{ instancePath: instancePath + "/stale", schemaPath: "#/properties/stale/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                       return false;
                     }
                     var valid0 = _errs27 === errors;
@@ -46868,7 +47461,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                           for (let i0 = 0; i0 < len0; i0++) {
                             const _errs31 = errors;
                             if (typeof data11[i0] !== "string") {
-                              validate329.errors = [{ instancePath: instancePath + "/staleReasons/" + i0, schemaPath: "#/properties/staleReasons/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate334.errors = [{ instancePath: instancePath + "/staleReasons/" + i0, schemaPath: "#/properties/staleReasons/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid6 = _errs31 === errors;
@@ -46877,7 +47470,7 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                             }
                           }
                         } else {
-                          validate329.errors = [{ instancePath: instancePath + "/staleReasons", schemaPath: "#/properties/staleReasons/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          validate334.errors = [{ instancePath: instancePath + "/staleReasons", schemaPath: "#/properties/staleReasons/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                           return false;
                         }
                       }
@@ -46890,11 +47483,11 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
                         let data13 = data.status;
                         const _errs33 = errors;
                         if (typeof data13 !== "string") {
-                          validate329.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchProbeStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          validate334.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchProbeStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         if (!(data13 === "passed" || data13 === "partial" || data13 === "failed")) {
-                          validate329.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchProbeStatus/enum", keyword: "enum", params: { allowedValues: schema414.enum }, message: "must be equal to one of the allowed values" }];
+                          validate334.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/TorchProbeStatus/enum", keyword: "enum", params: { allowedValues: schema420.enum }, message: "must be equal to one of the allowed values" }];
                           return false;
                         }
                         var valid0 = _errs33 === errors;
@@ -46910,76 +47503,76 @@ function validate329(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate329.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate334.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate329.errors = vErrors;
+  validate334.errors = vErrors;
   return errors === 0;
 }
-var validateTorchTrialCleanup = validate330;
-var schema415 = { "$schema": "http://json-schema.org/draft-07/schema#", "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "title": "TorchTrialCleanup", "type": "string" };
-function validate330(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchTrialCleanup = validate335;
+var schema421 = { "$schema": "http://json-schema.org/draft-07/schema#", "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "title": "TorchTrialCleanup", "type": "string" };
+function validate335(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (typeof data !== "string") {
-    validate330.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+    validate335.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
     return false;
   }
   if (!(data === "not_needed" || data === "stopped_owned_generation" || data === "manual_stop_required")) {
-    validate330.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema415.enum }, message: "must be equal to one of the allowed values" }];
+    validate335.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema421.enum }, message: "must be equal to one of the allowed values" }];
     return false;
   }
-  validate330.errors = vErrors;
+  validate335.errors = vErrors;
   return errors === 0;
 }
-var validateTorchTrialHealthStatus = validate331;
-var schema416 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["passed", "failed", "not_checked"], "title": "TorchTrialHealthStatus", "type": "string" };
-function validate331(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchTrialHealthStatus = validate336;
+var schema422 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["passed", "failed", "not_checked"], "title": "TorchTrialHealthStatus", "type": "string" };
+function validate336(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (typeof data !== "string") {
-    validate331.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+    validate336.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
     return false;
   }
   if (!(data === "passed" || data === "failed" || data === "not_checked")) {
-    validate331.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema416.enum }, message: "must be equal to one of the allowed values" }];
+    validate336.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema422.enum }, message: "must be equal to one of the allowed values" }];
     return false;
   }
-  validate331.errors = vErrors;
+  validate336.errors = vErrors;
   return errors === 0;
 }
-var validateTorchTrialStartupStatus = validate332;
-var schema417 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["passed", "failed"], "title": "TorchTrialStartupStatus", "type": "string" };
-function validate332(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchTrialStartupStatus = validate337;
+var schema423 = { "$schema": "http://json-schema.org/draft-07/schema#", "enum": ["passed", "failed"], "title": "TorchTrialStartupStatus", "type": "string" };
+function validate337(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (typeof data !== "string") {
-    validate332.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+    validate337.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
     return false;
   }
   if (!(data === "passed" || data === "failed")) {
-    validate332.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema417.enum }, message: "must be equal to one of the allowed values" }];
+    validate337.errors = [{ instancePath, schemaPath: "#/enum", keyword: "enum", params: { allowedValues: schema423.enum }, message: "must be equal to one of the allowed values" }];
     return false;
   }
-  validate332.errors = vErrors;
+  validate337.errors = vErrors;
   return errors === 0;
 }
-var validateTorchVerifiedPackage = validate333;
-function validate333(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchVerifiedPackage = validate338;
+function validate338(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.name === void 0 && (missing0 = "name") || data.version === void 0 && (missing0 = "version")) {
-        validate333.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate338.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "name" || key0 === "version")) {
-            validate333.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate338.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -46988,7 +47581,7 @@ function validate333(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.name !== void 0) {
             const _errs2 = errors;
             if (typeof data.name !== "string") {
-              validate333.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate338.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -46999,7 +47592,7 @@ function validate333(data, { instancePath = "", parentData, parentDataProperty, 
             if (data.version !== void 0) {
               const _errs4 = errors;
               if (typeof data.version !== "string") {
-                validate333.errors = [{ instancePath: instancePath + "/version", schemaPath: "#/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate338.errors = [{ instancePath: instancePath + "/version", schemaPath: "#/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -47010,29 +47603,29 @@ function validate333(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate333.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate338.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate333.errors = vErrors;
+  validate338.errors = vErrors;
   return errors === 0;
 }
-var validateTorchVerifiedRuntime = validate334;
-var schema419 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchVerifiedPackage": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version"], "type": "object" } }, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "title": "TorchVerifiedRuntime", "type": "object" };
-function validate334(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTorchVerifiedRuntime = validate339;
+var schema425 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchVerifiedPackage": { "additionalProperties": false, "properties": { "name": { "type": "string" }, "version": { "type": "string" } }, "required": ["name", "version"], "type": "object" } }, "description": "A Torch release, build, Python and adapters that worked together, with\nthe package versions present and when it was verified.", "properties": { "adapters": { "description": "Former adapter names the record was made with.", "items": { "type": "string" }, "type": "array" }, "build": { "type": "string" }, "extras": { "description": "Optional extras the record verified; empty for a general install.", "items": { "type": "string" }, "type": "array" }, "packages": { "items": { "$ref": "#/definitions/TorchVerifiedPackage" }, "type": "array" }, "python": { "type": "string" }, "scope": { "description": "What the verification exercised.", "type": "string" }, "sourceCommit": { "type": "string" }, "tag": { "type": "string" }, "verifiedOn": { "description": "ISO date of the verification.", "type": "string" } }, "required": ["tag", "build", "python", "adapters", "extras", "verifiedOn", "scope", "sourceCommit", "packages"], "title": "TorchVerifiedRuntime", "type": "object" };
+function validate339(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.tag === void 0 && (missing0 = "tag") || data.build === void 0 && (missing0 = "build") || data.python === void 0 && (missing0 = "python") || data.adapters === void 0 && (missing0 = "adapters") || data.extras === void 0 && (missing0 = "extras") || data.verifiedOn === void 0 && (missing0 = "verifiedOn") || data.scope === void 0 && (missing0 = "scope") || data.sourceCommit === void 0 && (missing0 = "sourceCommit") || data.packages === void 0 && (missing0 = "packages")) {
-        validate334.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate339.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema419.properties, key0)) {
-            validate334.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema425.properties, key0)) {
+            validate339.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -47048,7 +47641,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs4 = errors;
                   if (typeof data0[i0] !== "string") {
-                    validate334.errors = [{ instancePath: instancePath + "/adapters/" + i0, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate339.errors = [{ instancePath: instancePath + "/adapters/" + i0, schemaPath: "#/properties/adapters/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid1 = _errs4 === errors;
@@ -47057,7 +47650,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate334.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                validate339.errors = [{ instancePath: instancePath + "/adapters", schemaPath: "#/properties/adapters/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                 return false;
               }
             }
@@ -47069,7 +47662,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
             if (data.build !== void 0) {
               const _errs6 = errors;
               if (typeof data.build !== "string") {
-                validate334.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate339.errors = [{ instancePath: instancePath + "/build", schemaPath: "#/properties/build/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
               var valid0 = _errs6 === errors;
@@ -47087,7 +47680,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                     for (let i1 = 0; i1 < len1; i1++) {
                       const _errs10 = errors;
                       if (typeof data3[i1] !== "string") {
-                        validate334.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate339.errors = [{ instancePath: instancePath + "/extras/" + i1, schemaPath: "#/properties/extras/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid2 = _errs10 === errors;
@@ -47096,7 +47689,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                     }
                   } else {
-                    validate334.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                    validate339.errors = [{ instancePath: instancePath + "/extras", schemaPath: "#/properties/extras/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                     return false;
                   }
                 }
@@ -47120,13 +47713,13 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                           if (data6 && typeof data6 == "object" && !Array.isArray(data6)) {
                             let missing1;
                             if (data6.name === void 0 && (missing1 = "name") || data6.version === void 0 && (missing1 = "version")) {
-                              validate334.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                              validate339.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                               return false;
                             } else {
                               const _errs17 = errors;
                               for (const key1 in data6) {
                                 if (!(key1 === "name" || key1 === "version")) {
-                                  validate334.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                                  validate339.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                                   return false;
                                   break;
                                 }
@@ -47135,7 +47728,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                                 if (data6.name !== void 0) {
                                   const _errs18 = errors;
                                   if (typeof data6.name !== "string") {
-                                    validate334.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/name", schemaPath: "#/definitions/TorchVerifiedPackage/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                    validate339.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/name", schemaPath: "#/definitions/TorchVerifiedPackage/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid5 = _errs18 === errors;
@@ -47146,7 +47739,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                                   if (data6.version !== void 0) {
                                     const _errs20 = errors;
                                     if (typeof data6.version !== "string") {
-                                      validate334.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/version", schemaPath: "#/definitions/TorchVerifiedPackage/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      validate339.errors = [{ instancePath: instancePath + "/packages/" + i2 + "/version", schemaPath: "#/definitions/TorchVerifiedPackage/properties/version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid5 = _errs20 === errors;
@@ -47157,7 +47750,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                               }
                             }
                           } else {
-                            validate334.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                            validate339.errors = [{ instancePath: instancePath + "/packages/" + i2, schemaPath: "#/definitions/TorchVerifiedPackage/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                             return false;
                           }
                         }
@@ -47167,7 +47760,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                       }
                     } else {
-                      validate334.errors = [{ instancePath: instancePath + "/packages", schemaPath: "#/properties/packages/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                      validate339.errors = [{ instancePath: instancePath + "/packages", schemaPath: "#/properties/packages/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                       return false;
                     }
                   }
@@ -47179,7 +47772,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                   if (data.python !== void 0) {
                     const _errs22 = errors;
                     if (typeof data.python !== "string") {
-                      validate334.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate339.errors = [{ instancePath: instancePath + "/python", schemaPath: "#/properties/python/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid0 = _errs22 === errors;
@@ -47190,7 +47783,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data.scope !== void 0) {
                       const _errs24 = errors;
                       if (typeof data.scope !== "string") {
-                        validate334.errors = [{ instancePath: instancePath + "/scope", schemaPath: "#/properties/scope/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate339.errors = [{ instancePath: instancePath + "/scope", schemaPath: "#/properties/scope/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid0 = _errs24 === errors;
@@ -47201,7 +47794,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data.sourceCommit !== void 0) {
                         const _errs26 = errors;
                         if (typeof data.sourceCommit !== "string") {
-                          validate334.errors = [{ instancePath: instancePath + "/sourceCommit", schemaPath: "#/properties/sourceCommit/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          validate339.errors = [{ instancePath: instancePath + "/sourceCommit", schemaPath: "#/properties/sourceCommit/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         var valid0 = _errs26 === errors;
@@ -47212,7 +47805,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                         if (data.tag !== void 0) {
                           const _errs28 = errors;
                           if (typeof data.tag !== "string") {
-                            validate334.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                            validate339.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
                           var valid0 = _errs28 === errors;
@@ -47223,7 +47816,7 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
                           if (data.verifiedOn !== void 0) {
                             const _errs30 = errors;
                             if (typeof data.verifiedOn !== "string") {
-                              validate334.errors = [{ instancePath: instancePath + "/verifiedOn", schemaPath: "#/properties/verifiedOn/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate339.errors = [{ instancePath: instancePath + "/verifiedOn", schemaPath: "#/properties/verifiedOn/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid0 = _errs30 === errors;
@@ -47241,32 +47834,32 @@ function validate334(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate334.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate339.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate334.errors = vErrors;
+  validate339.errors = vErrors;
   return errors === 0;
 }
-var validateTrialTorchRuntimeOutcome = validate335;
-var schema421 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchTrialCleanup": { "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "type": "string" }, "TorchTrialHealthStatus": { "enum": ["passed", "failed", "not_checked"], "type": "string" }, "TorchTrialStartupStatus": { "enum": ["passed", "failed"], "type": "string" } }, "properties": { "capabilities": { "items": { "type": "string" }, "type": "array" }, "cleanup": { "$ref": "#/definitions/TorchTrialCleanup" }, "error": { "description": "Public reason the trial failed; null on success.", "type": ["string", "null"] }, "generation": { "type": ["string", "null"] }, "healthStatus": { "$ref": "#/definitions/TorchTrialHealthStatus" }, "profileId": { "type": "string" }, "protocol": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "startedByTrial": { "type": "boolean" }, "startupStatus": { "$ref": "#/definitions/TorchTrialStartupStatus" }, "success": { "type": "boolean" }, "tag": { "type": "string" } }, "required": ["success", "tag", "profileId", "startupStatus", "healthStatus", "protocol", "capabilities", "generation", "startedByTrial", "error", "cleanup"], "title": "TrialTorchRuntimeOutcome", "type": "object" };
-var schema422 = { "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "type": "string" };
-var schema423 = { "enum": ["passed", "failed", "not_checked"], "type": "string" };
-var schema424 = { "enum": ["passed", "failed"], "type": "string" };
-function validate335(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTrialTorchRuntimeOutcome = validate340;
+var schema427 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "TorchTrialCleanup": { "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "type": "string" }, "TorchTrialHealthStatus": { "enum": ["passed", "failed", "not_checked"], "type": "string" }, "TorchTrialStartupStatus": { "enum": ["passed", "failed"], "type": "string" } }, "properties": { "capabilities": { "items": { "type": "string" }, "type": "array" }, "cleanup": { "$ref": "#/definitions/TorchTrialCleanup" }, "error": { "description": "Public reason the trial failed; null on success.", "type": ["string", "null"] }, "generation": { "type": ["string", "null"] }, "healthStatus": { "$ref": "#/definitions/TorchTrialHealthStatus" }, "profileId": { "type": "string" }, "protocol": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "startedByTrial": { "type": "boolean" }, "startupStatus": { "$ref": "#/definitions/TorchTrialStartupStatus" }, "success": { "type": "boolean" }, "tag": { "type": "string" } }, "required": ["success", "tag", "profileId", "startupStatus", "healthStatus", "protocol", "capabilities", "generation", "startedByTrial", "error", "cleanup"], "title": "TrialTorchRuntimeOutcome", "type": "object" };
+var schema428 = { "description": "What happened to a process the trial started.", "enum": ["not_needed", "stopped_owned_generation", "manual_stop_required"], "type": "string" };
+var schema429 = { "enum": ["passed", "failed", "not_checked"], "type": "string" };
+var schema430 = { "enum": ["passed", "failed"], "type": "string" };
+function validate340(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.success === void 0 && (missing0 = "success") || data.tag === void 0 && (missing0 = "tag") || data.profileId === void 0 && (missing0 = "profileId") || data.startupStatus === void 0 && (missing0 = "startupStatus") || data.healthStatus === void 0 && (missing0 = "healthStatus") || data.protocol === void 0 && (missing0 = "protocol") || data.capabilities === void 0 && (missing0 = "capabilities") || data.generation === void 0 && (missing0 = "generation") || data.startedByTrial === void 0 && (missing0 = "startedByTrial") || data.error === void 0 && (missing0 = "error") || data.cleanup === void 0 && (missing0 = "cleanup")) {
-        validate335.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate340.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!func2.call(schema421.properties, key0)) {
-            validate335.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          if (!func2.call(schema427.properties, key0)) {
+            validate340.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -47282,7 +47875,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs4 = errors;
                   if (typeof data0[i0] !== "string") {
-                    validate335.errors = [{ instancePath: instancePath + "/capabilities/" + i0, schemaPath: "#/properties/capabilities/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate340.errors = [{ instancePath: instancePath + "/capabilities/" + i0, schemaPath: "#/properties/capabilities/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid1 = _errs4 === errors;
@@ -47291,7 +47884,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate335.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                validate340.errors = [{ instancePath: instancePath + "/capabilities", schemaPath: "#/properties/capabilities/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                 return false;
               }
             }
@@ -47304,11 +47897,11 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
               let data2 = data.cleanup;
               const _errs6 = errors;
               if (typeof data2 !== "string") {
-                validate335.errors = [{ instancePath: instancePath + "/cleanup", schemaPath: "#/definitions/TorchTrialCleanup/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate340.errors = [{ instancePath: instancePath + "/cleanup", schemaPath: "#/definitions/TorchTrialCleanup/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
               if (!(data2 === "not_needed" || data2 === "stopped_owned_generation" || data2 === "manual_stop_required")) {
-                validate335.errors = [{ instancePath: instancePath + "/cleanup", schemaPath: "#/definitions/TorchTrialCleanup/enum", keyword: "enum", params: { allowedValues: schema422.enum }, message: "must be equal to one of the allowed values" }];
+                validate340.errors = [{ instancePath: instancePath + "/cleanup", schemaPath: "#/definitions/TorchTrialCleanup/enum", keyword: "enum", params: { allowedValues: schema428.enum }, message: "must be equal to one of the allowed values" }];
                 return false;
               }
               var valid0 = _errs6 === errors;
@@ -47320,7 +47913,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                 let data3 = data.error;
                 const _errs9 = errors;
                 if (typeof data3 !== "string" && data3 !== null) {
-                  validate335.errors = [{ instancePath: instancePath + "/error", schemaPath: "#/properties/error/type", keyword: "type", params: { type: schema421.properties.error.type }, message: "must be string,null" }];
+                  validate340.errors = [{ instancePath: instancePath + "/error", schemaPath: "#/properties/error/type", keyword: "type", params: { type: schema427.properties.error.type }, message: "must be string,null" }];
                   return false;
                 }
                 var valid0 = _errs9 === errors;
@@ -47332,7 +47925,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                   let data4 = data.generation;
                   const _errs11 = errors;
                   if (typeof data4 !== "string" && data4 !== null) {
-                    validate335.errors = [{ instancePath: instancePath + "/generation", schemaPath: "#/properties/generation/type", keyword: "type", params: { type: schema421.properties.generation.type }, message: "must be string,null" }];
+                    validate340.errors = [{ instancePath: instancePath + "/generation", schemaPath: "#/properties/generation/type", keyword: "type", params: { type: schema427.properties.generation.type }, message: "must be string,null" }];
                     return false;
                   }
                   var valid0 = _errs11 === errors;
@@ -47344,11 +47937,11 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                     let data5 = data.healthStatus;
                     const _errs13 = errors;
                     if (typeof data5 !== "string") {
-                      validate335.errors = [{ instancePath: instancePath + "/healthStatus", schemaPath: "#/definitions/TorchTrialHealthStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate340.errors = [{ instancePath: instancePath + "/healthStatus", schemaPath: "#/definitions/TorchTrialHealthStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     if (!(data5 === "passed" || data5 === "failed" || data5 === "not_checked")) {
-                      validate335.errors = [{ instancePath: instancePath + "/healthStatus", schemaPath: "#/definitions/TorchTrialHealthStatus/enum", keyword: "enum", params: { allowedValues: schema423.enum }, message: "must be equal to one of the allowed values" }];
+                      validate340.errors = [{ instancePath: instancePath + "/healthStatus", schemaPath: "#/definitions/TorchTrialHealthStatus/enum", keyword: "enum", params: { allowedValues: schema429.enum }, message: "must be equal to one of the allowed values" }];
                       return false;
                     }
                     var valid0 = _errs13 === errors;
@@ -47359,7 +47952,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data.profileId !== void 0) {
                       const _errs16 = errors;
                       if (typeof data.profileId !== "string") {
-                        validate335.errors = [{ instancePath: instancePath + "/profileId", schemaPath: "#/properties/profileId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate340.errors = [{ instancePath: instancePath + "/profileId", schemaPath: "#/properties/profileId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       var valid0 = _errs16 === errors;
@@ -47371,17 +47964,17 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                         let data7 = data.protocol;
                         const _errs18 = errors;
                         if (!(typeof data7 == "number" && (!(data7 % 1) && !isNaN(data7)) && isFinite(data7)) && data7 !== null) {
-                          validate335.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/type", keyword: "type", params: { type: schema421.properties.protocol.type }, message: "must be integer,null" }];
+                          validate340.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/type", keyword: "type", params: { type: schema427.properties.protocol.type }, message: "must be integer,null" }];
                           return false;
                         }
                         if (errors === _errs18) {
                           if (typeof data7 == "number" && isFinite(data7)) {
                             if (data7 > 4294967295 || isNaN(data7)) {
-                              validate335.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                              validate340.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
                               return false;
                             } else {
                               if (data7 < 0 || isNaN(data7)) {
-                                validate335.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                validate340.errors = [{ instancePath: instancePath + "/protocol", schemaPath: "#/properties/protocol/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                                 return false;
                               }
                             }
@@ -47395,7 +47988,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                         if (data.startedByTrial !== void 0) {
                           const _errs20 = errors;
                           if (typeof data.startedByTrial !== "boolean") {
-                            validate335.errors = [{ instancePath: instancePath + "/startedByTrial", schemaPath: "#/properties/startedByTrial/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                            validate340.errors = [{ instancePath: instancePath + "/startedByTrial", schemaPath: "#/properties/startedByTrial/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                             return false;
                           }
                           var valid0 = _errs20 === errors;
@@ -47407,11 +48000,11 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                             let data9 = data.startupStatus;
                             const _errs22 = errors;
                             if (typeof data9 !== "string") {
-                              validate335.errors = [{ instancePath: instancePath + "/startupStatus", schemaPath: "#/definitions/TorchTrialStartupStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate340.errors = [{ instancePath: instancePath + "/startupStatus", schemaPath: "#/definitions/TorchTrialStartupStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             if (!(data9 === "passed" || data9 === "failed")) {
-                              validate335.errors = [{ instancePath: instancePath + "/startupStatus", schemaPath: "#/definitions/TorchTrialStartupStatus/enum", keyword: "enum", params: { allowedValues: schema424.enum }, message: "must be equal to one of the allowed values" }];
+                              validate340.errors = [{ instancePath: instancePath + "/startupStatus", schemaPath: "#/definitions/TorchTrialStartupStatus/enum", keyword: "enum", params: { allowedValues: schema430.enum }, message: "must be equal to one of the allowed values" }];
                               return false;
                             }
                             var valid0 = _errs22 === errors;
@@ -47422,7 +48015,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                             if (data.success !== void 0) {
                               const _errs25 = errors;
                               if (typeof data.success !== "boolean") {
-                                validate335.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                                validate340.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                 return false;
                               }
                               var valid0 = _errs25 === errors;
@@ -47433,7 +48026,7 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
                               if (data.tag !== void 0) {
                                 const _errs27 = errors;
                                 if (typeof data.tag !== "string") {
-                                  validate335.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  validate340.errors = [{ instancePath: instancePath + "/tag", schemaPath: "#/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                                 var valid0 = _errs27 === errors;
@@ -47453,15 +48046,15 @@ function validate335(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate335.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate340.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate335.errors = vErrors;
+  validate340.errors = vErrors;
   return errors === 0;
 }
-var validateTrialTorchRuntimeParams = validate336;
-function validate336(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateTrialTorchRuntimeParams = validate341;
+function validate341(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -47622,7 +48215,7 @@ function validate336(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err10);
     }
     errors++;
-    validate336.errors = vErrors;
+    validate341.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -47634,24 +48227,24 @@ function validate336(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate336.errors = vErrors;
+  validate341.errors = vErrors;
   return errors === 0;
 }
-var validateUpdateInferenceSettingsOutcome = validate337;
-function validate337(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateUpdateInferenceSettingsOutcome = validate342;
+function validate342(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.success === void 0 && (missing0 = "success") || data.model_id === void 0 && (missing0 = "model_id")) {
-        validate337.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate342.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "model_id" || key0 === "success")) {
-            validate337.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate342.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -47660,7 +48253,7 @@ function validate337(data, { instancePath = "", parentData, parentDataProperty, 
           if (data.model_id !== void 0) {
             const _errs2 = errors;
             if (typeof data.model_id !== "string") {
-              validate337.errors = [{ instancePath: instancePath + "/model_id", schemaPath: "#/properties/model_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              validate342.errors = [{ instancePath: instancePath + "/model_id", schemaPath: "#/properties/model_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -47672,11 +48265,11 @@ function validate337(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.success;
               const _errs4 = errors;
               if (typeof data1 !== "boolean") {
-                validate337.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                validate342.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                 return false;
               }
               if (true !== data1) {
-                validate337.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                validate342.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -47687,19 +48280,19 @@ function validate337(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate337.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate342.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate337.errors = vErrors;
+  validate342.errors = vErrors;
   return errors === 0;
 }
-var validateUpdateInferenceSettingsParams = validate338;
-var schema428 = { "additionalProperties": false, "properties": { "constraints": { "anyOf": [{ "$ref": "#/definitions/InferenceConstraintsInput" }, { "type": "null" }] }, "default": { "$ref": "#/definitions/DesktopJsonValue" }, "description": { "default": null, "type": ["string", "null"] }, "key": { "type": "string" }, "label": { "type": "string" }, "param_type": { "$ref": "#/definitions/ParamType" } }, "required": ["key", "label", "param_type", "default"], "type": "object" };
-var schema431 = { "description": "Data type for an inference parameter.", "enum": ["Number", "Integer", "String", "Boolean"], "type": "string" };
-var schema429 = { "additionalProperties": false, "properties": { "allowed_values": { "anyOf": [{ "type": "null" }, { "items": { "$ref": "#/definitions/DesktopJsonValue" }, "type": "array" }] }, "max": { "default": null, "maximum": 17976931348623157e292, "minimum": -17976931348623157e292, "type": ["number", "null"] }, "min": { "default": null, "maximum": 17976931348623157e292, "minimum": -17976931348623157e292, "type": ["number", "null"] } }, "type": "object" };
-var wrapper4 = { validate: validate341 };
-function validate341(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateUpdateInferenceSettingsParams = validate343;
+var schema434 = { "additionalProperties": false, "properties": { "constraints": { "anyOf": [{ "$ref": "#/definitions/InferenceConstraintsInput" }, { "type": "null" }] }, "default": { "$ref": "#/definitions/DesktopJsonValue" }, "description": { "default": null, "type": ["string", "null"] }, "key": { "type": "string" }, "label": { "type": "string" }, "param_type": { "$ref": "#/definitions/ParamType" } }, "required": ["key", "label", "param_type", "default"], "type": "object" };
+var schema437 = { "description": "Data type for an inference parameter.", "enum": ["Number", "Integer", "String", "Boolean"], "type": "string" };
+var schema435 = { "additionalProperties": false, "properties": { "allowed_values": { "anyOf": [{ "type": "null" }, { "items": { "$ref": "#/definitions/DesktopJsonValue" }, "type": "array" }] }, "max": { "default": null, "maximum": 17976931348623157e292, "minimum": -17976931348623157e292, "type": ["number", "null"] }, "min": { "default": null, "maximum": 17976931348623157e292, "minimum": -17976931348623157e292, "type": ["number", "null"] } }, "type": "object" };
+var wrapper4 = { validate: validate346 };
+function validate346(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -47846,7 +48439,7 @@ function validate341(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err8);
     }
     errors++;
-    validate341.errors = vErrors;
+    validate346.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -47858,10 +48451,10 @@ function validate341(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate341.errors = vErrors;
+  validate346.errors = vErrors;
   return errors === 0;
 }
-function validate340(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate345(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
@@ -47869,7 +48462,7 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
       const _errs1 = errors;
       for (const key0 in data) {
         if (!(key0 === "allowed_values" || key0 === "max" || key0 === "min")) {
-          validate340.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+          validate345.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
           return false;
           break;
         }
@@ -47900,8 +48493,8 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
                 const len0 = data0.length;
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs8 = errors;
-                  if (!validate341(data0[i0], { instancePath: instancePath + "/allowed_values/" + i0, parentData: data0, parentDataProperty: i0, rootData })) {
-                    vErrors = vErrors === null ? validate341.errors : vErrors.concat(validate341.errors);
+                  if (!validate346(data0[i0], { instancePath: instancePath + "/allowed_values/" + i0, parentData: data0, parentDataProperty: i0, rootData })) {
+                    vErrors = vErrors === null ? validate346.errors : vErrors.concat(validate346.errors);
                     errors = vErrors.length;
                   }
                   var valid2 = _errs8 === errors;
@@ -47930,7 +48523,7 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
               vErrors.push(err2);
             }
             errors++;
-            validate340.errors = vErrors;
+            validate345.errors = vErrors;
             return false;
           } else {
             errors = _errs3;
@@ -47951,17 +48544,17 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
             let data2 = data.max;
             const _errs9 = errors;
             if (!(typeof data2 == "number" && isFinite(data2)) && data2 !== null) {
-              validate340.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/type", keyword: "type", params: { type: schema429.properties.max.type }, message: "must be number,null" }];
+              validate345.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/type", keyword: "type", params: { type: schema435.properties.max.type }, message: "must be number,null" }];
               return false;
             }
             if (errors === _errs9) {
               if (typeof data2 == "number" && isFinite(data2)) {
                 if (data2 > 17976931348623157e292 || isNaN(data2)) {
-                  validate340.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
+                  validate345.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
                   return false;
                 } else {
                   if (data2 < -17976931348623157e292 || isNaN(data2)) {
-                    validate340.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/minimum", keyword: "minimum", params: { comparison: ">=", limit: -17976931348623157e292 }, message: "must be >= -1.7976931348623157e+308" }];
+                    validate345.errors = [{ instancePath: instancePath + "/max", schemaPath: "#/properties/max/minimum", keyword: "minimum", params: { comparison: ">=", limit: -17976931348623157e292 }, message: "must be >= -1.7976931348623157e+308" }];
                     return false;
                   }
                 }
@@ -47976,17 +48569,17 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
               let data3 = data.min;
               const _errs11 = errors;
               if (!(typeof data3 == "number" && isFinite(data3)) && data3 !== null) {
-                validate340.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/type", keyword: "type", params: { type: schema429.properties.min.type }, message: "must be number,null" }];
+                validate345.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/type", keyword: "type", params: { type: schema435.properties.min.type }, message: "must be number,null" }];
                 return false;
               }
               if (errors === _errs11) {
                 if (typeof data3 == "number" && isFinite(data3)) {
                   if (data3 > 17976931348623157e292 || isNaN(data3)) {
-                    validate340.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
+                    validate345.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
                     return false;
                   } else {
                     if (data3 < -17976931348623157e292 || isNaN(data3)) {
-                      validate340.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/minimum", keyword: "minimum", params: { comparison: ">=", limit: -17976931348623157e292 }, message: "must be >= -1.7976931348623157e+308" }];
+                      validate345.errors = [{ instancePath: instancePath + "/min", schemaPath: "#/properties/min/minimum", keyword: "minimum", params: { comparison: ">=", limit: -17976931348623157e292 }, message: "must be >= -1.7976931348623157e+308" }];
                       return false;
                     }
                   }
@@ -48000,27 +48593,27 @@ function validate340(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate340.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate345.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate340.errors = vErrors;
+  validate345.errors = vErrors;
   return errors === 0;
 }
-function validate339(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate344(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.key === void 0 && (missing0 = "key") || data.label === void 0 && (missing0 = "label") || data.param_type === void 0 && (missing0 = "param_type") || data.default === void 0 && (missing0 = "default")) {
-        validate339.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate344.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "constraints" || key0 === "default" || key0 === "description" || key0 === "key" || key0 === "label" || key0 === "param_type")) {
-            validate339.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate344.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -48032,8 +48625,8 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
             const _errs3 = errors;
             let valid1 = false;
             const _errs4 = errors;
-            if (!validate340(data0, { instancePath: instancePath + "/constraints", parentData: data, parentDataProperty: "constraints", rootData })) {
-              vErrors = vErrors === null ? validate340.errors : vErrors.concat(validate340.errors);
+            if (!validate345(data0, { instancePath: instancePath + "/constraints", parentData: data, parentDataProperty: "constraints", rootData })) {
+              vErrors = vErrors === null ? validate345.errors : vErrors.concat(validate345.errors);
               errors = vErrors.length;
             }
             var _valid0 = _errs4 === errors;
@@ -48060,7 +48653,7 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
                 vErrors.push(err1);
               }
               errors++;
-              validate339.errors = vErrors;
+              validate344.errors = vErrors;
               return false;
             } else {
               errors = _errs3;
@@ -48079,8 +48672,8 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
           if (valid0) {
             if (data.default !== void 0) {
               const _errs7 = errors;
-              if (!validate341(data.default, { instancePath: instancePath + "/default", parentData: data, parentDataProperty: "default", rootData })) {
-                vErrors = vErrors === null ? validate341.errors : vErrors.concat(validate341.errors);
+              if (!validate346(data.default, { instancePath: instancePath + "/default", parentData: data, parentDataProperty: "default", rootData })) {
+                vErrors = vErrors === null ? validate346.errors : vErrors.concat(validate346.errors);
                 errors = vErrors.length;
               }
               var valid0 = _errs7 === errors;
@@ -48092,7 +48685,7 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
                 let data2 = data.description;
                 const _errs8 = errors;
                 if (typeof data2 !== "string" && data2 !== null) {
-                  validate339.errors = [{ instancePath: instancePath + "/description", schemaPath: "#/properties/description/type", keyword: "type", params: { type: schema428.properties.description.type }, message: "must be string,null" }];
+                  validate344.errors = [{ instancePath: instancePath + "/description", schemaPath: "#/properties/description/type", keyword: "type", params: { type: schema434.properties.description.type }, message: "must be string,null" }];
                   return false;
                 }
                 var valid0 = _errs8 === errors;
@@ -48103,7 +48696,7 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
                 if (data.key !== void 0) {
                   const _errs10 = errors;
                   if (typeof data.key !== "string") {
-                    validate339.errors = [{ instancePath: instancePath + "/key", schemaPath: "#/properties/key/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate344.errors = [{ instancePath: instancePath + "/key", schemaPath: "#/properties/key/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid0 = _errs10 === errors;
@@ -48114,7 +48707,7 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
                   if (data.label !== void 0) {
                     const _errs12 = errors;
                     if (typeof data.label !== "string") {
-                      validate339.errors = [{ instancePath: instancePath + "/label", schemaPath: "#/properties/label/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate344.errors = [{ instancePath: instancePath + "/label", schemaPath: "#/properties/label/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid0 = _errs12 === errors;
@@ -48126,11 +48719,11 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
                       let data5 = data.param_type;
                       const _errs14 = errors;
                       if (typeof data5 !== "string") {
-                        validate339.errors = [{ instancePath: instancePath + "/param_type", schemaPath: "#/definitions/ParamType/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        validate344.errors = [{ instancePath: instancePath + "/param_type", schemaPath: "#/definitions/ParamType/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                         return false;
                       }
                       if (!(data5 === "Number" || data5 === "Integer" || data5 === "String" || data5 === "Boolean")) {
-                        validate339.errors = [{ instancePath: instancePath + "/param_type", schemaPath: "#/definitions/ParamType/enum", keyword: "enum", params: { allowedValues: schema431.enum }, message: "must be equal to one of the allowed values" }];
+                        validate344.errors = [{ instancePath: instancePath + "/param_type", schemaPath: "#/definitions/ParamType/enum", keyword: "enum", params: { allowedValues: schema437.enum }, message: "must be equal to one of the allowed values" }];
                         return false;
                       }
                       var valid0 = _errs14 === errors;
@@ -48145,14 +48738,14 @@ function validate339(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate339.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate344.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate339.errors = vErrors;
+  validate344.errors = vErrors;
   return errors === 0;
 }
-function validate338(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate343(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -48209,8 +48802,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                   const len0 = data1.length;
                   for (let i0 = 0; i0 < len0; i0++) {
                     const _errs8 = errors;
-                    if (!validate339(data1[i0], { instancePath: instancePath + "/settings/" + i0, parentData: data1, parentDataProperty: i0, rootData })) {
-                      vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                    if (!validate344(data1[i0], { instancePath: instancePath + "/settings/" + i0, parentData: data1, parentDataProperty: i0, rootData })) {
+                      vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                       errors = vErrors.length;
                     }
                     var valid2 = _errs8 === errors;
@@ -48284,8 +48877,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                   const len1 = data3.length;
                   for (let i1 = 0; i1 < len1; i1++) {
                     const _errs14 = errors;
-                    if (!validate339(data3[i1], { instancePath: instancePath + "/inference_settings/" + i1, parentData: data3, parentDataProperty: i1, rootData })) {
-                      vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                    if (!validate344(data3[i1], { instancePath: instancePath + "/inference_settings/" + i1, parentData: data3, parentDataProperty: i1, rootData })) {
+                      vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                       errors = vErrors.length;
                     }
                     var valid4 = _errs14 === errors;
@@ -48375,8 +48968,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                     const len2 = data6.length;
                     for (let i2 = 0; i2 < len2; i2++) {
                       const _errs22 = errors;
-                      if (!validate339(data6[i2], { instancePath: instancePath + "/inferenceSettings/" + i2, parentData: data6, parentDataProperty: i2, rootData })) {
-                        vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                      if (!validate344(data6[i2], { instancePath: instancePath + "/inferenceSettings/" + i2, parentData: data6, parentDataProperty: i2, rootData })) {
+                        vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                         errors = vErrors.length;
                       }
                       var valid6 = _errs22 === errors;
@@ -48482,8 +49075,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                         const len3 = data10.length;
                         for (let i3 = 0; i3 < len3; i3++) {
                           const _errs32 = errors;
-                          if (!validate339(data10[i3], { instancePath: instancePath + "/settings/" + i3, parentData: data10, parentDataProperty: i3, rootData })) {
-                            vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                          if (!validate344(data10[i3], { instancePath: instancePath + "/settings/" + i3, parentData: data10, parentDataProperty: i3, rootData })) {
+                            vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                             errors = vErrors.length;
                           }
                           var valid8 = _errs32 === errors;
@@ -48557,8 +49150,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                         const len4 = data12.length;
                         for (let i4 = 0; i4 < len4; i4++) {
                           const _errs38 = errors;
-                          if (!validate339(data12[i4], { instancePath: instancePath + "/inference_settings/" + i4, parentData: data12, parentDataProperty: i4, rootData })) {
-                            vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                          if (!validate344(data12[i4], { instancePath: instancePath + "/inference_settings/" + i4, parentData: data12, parentDataProperty: i4, rootData })) {
+                            vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                             errors = vErrors.length;
                           }
                           var valid10 = _errs38 === errors;
@@ -48648,8 +49241,8 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
                           const len5 = data15.length;
                           for (let i5 = 0; i5 < len5; i5++) {
                             const _errs46 = errors;
-                            if (!validate339(data15[i5], { instancePath: instancePath + "/inferenceSettings/" + i5, parentData: data15, parentDataProperty: i5, rootData })) {
-                              vErrors = vErrors === null ? validate339.errors : vErrors.concat(validate339.errors);
+                            if (!validate344(data15[i5], { instancePath: instancePath + "/inferenceSettings/" + i5, parentData: data15, parentDataProperty: i5, rootData })) {
+                              vErrors = vErrors === null ? validate344.errors : vErrors.concat(validate344.errors);
                               errors = vErrors.length;
                             }
                             var valid12 = _errs46 === errors;
@@ -48715,7 +49308,7 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err30);
     }
     errors++;
-    validate338.errors = vErrors;
+    validate343.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -48727,11 +49320,11 @@ function validate338(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate338.errors = vErrors;
+  validate343.errors = vErrors;
   return errors === 0;
 }
-var validateUpdateModelNotesOutcome = validate351;
-function validate351(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateUpdateModelNotesOutcome = validate356;
+function validate356(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -48948,7 +49541,7 @@ function validate351(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err14);
     }
     errors++;
-    validate351.errors = vErrors;
+    validate356.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -48960,12 +49553,12 @@ function validate351(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate351.errors = vErrors;
+  validate356.errors = vErrors;
   return errors === 0;
 }
-var validateUpdateModelNotesParams = validate352;
-var schema435 = { "anyOf": [{ "additionalProperties": false, "properties": { "model_id": { "type": "string" }, "notes": { "default": null, "type": ["string", "null"] } }, "required": ["model_id"], "type": "object" }, { "additionalProperties": false, "properties": { "model_id": { "type": "string" }, "model_notes": { "default": null, "type": ["string", "null"] } }, "required": ["model_id"], "type": "object" }, { "additionalProperties": false, "properties": { "modelId": { "type": "string" }, "notes": { "default": null, "type": ["string", "null"] } }, "required": ["modelId"], "type": "object" }, { "additionalProperties": false, "properties": { "modelId": { "type": "string" }, "model_notes": { "default": null, "type": ["string", "null"] } }, "required": ["modelId"], "type": "object" }] };
-function validate352(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateUpdateModelNotesParams = validate357;
+var schema441 = { "anyOf": [{ "additionalProperties": false, "properties": { "model_id": { "type": "string" }, "notes": { "default": null, "type": ["string", "null"] } }, "required": ["model_id"], "type": "object" }, { "additionalProperties": false, "properties": { "model_id": { "type": "string" }, "model_notes": { "default": null, "type": ["string", "null"] } }, "required": ["model_id"], "type": "object" }, { "additionalProperties": false, "properties": { "modelId": { "type": "string" }, "notes": { "default": null, "type": ["string", "null"] } }, "required": ["modelId"], "type": "object" }, { "additionalProperties": false, "properties": { "modelId": { "type": "string" }, "model_notes": { "default": null, "type": ["string", "null"] } }, "required": ["modelId"], "type": "object" }] };
+function validate357(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
@@ -49017,7 +49610,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.notes;
               const _errs6 = errors;
               if (typeof data1 !== "string" && data1 !== null) {
-                const err3 = { instancePath: instancePath + "/notes", schemaPath: "#/anyOf/0/properties/notes/type", keyword: "type", params: { type: schema435.anyOf[0].properties.notes.type }, message: "must be string,null" };
+                const err3 = { instancePath: instancePath + "/notes", schemaPath: "#/anyOf/0/properties/notes/type", keyword: "type", params: { type: schema441.anyOf[0].properties.notes.type }, message: "must be string,null" };
                 if (vErrors === null) {
                   vErrors = [err3];
                 } else {
@@ -49092,7 +49685,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
                 let data3 = data.model_notes;
                 const _errs13 = errors;
                 if (typeof data3 !== "string" && data3 !== null) {
-                  const err8 = { instancePath: instancePath + "/model_notes", schemaPath: "#/anyOf/1/properties/model_notes/type", keyword: "type", params: { type: schema435.anyOf[1].properties.model_notes.type }, message: "must be string,null" };
+                  const err8 = { instancePath: instancePath + "/model_notes", schemaPath: "#/anyOf/1/properties/model_notes/type", keyword: "type", params: { type: schema441.anyOf[1].properties.model_notes.type }, message: "must be string,null" };
                   if (vErrors === null) {
                     vErrors = [err8];
                   } else {
@@ -49167,7 +49760,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
                   let data5 = data.notes;
                   const _errs20 = errors;
                   if (typeof data5 !== "string" && data5 !== null) {
-                    const err13 = { instancePath: instancePath + "/notes", schemaPath: "#/anyOf/2/properties/notes/type", keyword: "type", params: { type: schema435.anyOf[2].properties.notes.type }, message: "must be string,null" };
+                    const err13 = { instancePath: instancePath + "/notes", schemaPath: "#/anyOf/2/properties/notes/type", keyword: "type", params: { type: schema441.anyOf[2].properties.notes.type }, message: "must be string,null" };
                     if (vErrors === null) {
                       vErrors = [err13];
                     } else {
@@ -49242,7 +49835,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
                     let data7 = data.model_notes;
                     const _errs27 = errors;
                     if (typeof data7 !== "string" && data7 !== null) {
-                      const err18 = { instancePath: instancePath + "/model_notes", schemaPath: "#/anyOf/3/properties/model_notes/type", keyword: "type", params: { type: schema435.anyOf[3].properties.model_notes.type }, message: "must be string,null" };
+                      const err18 = { instancePath: instancePath + "/model_notes", schemaPath: "#/anyOf/3/properties/model_notes/type", keyword: "type", params: { type: schema441.anyOf[3].properties.model_notes.type }, message: "must be string,null" };
                       if (vErrors === null) {
                         vErrors = [err18];
                       } else {
@@ -49280,7 +49873,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
       vErrors.push(err20);
     }
     errors++;
-    validate352.errors = vErrors;
+    validate357.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -49292,24 +49885,24 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
       }
     }
   }
-  validate352.errors = vErrors;
+  validate357.errors = vErrors;
   return errors === 0;
 }
-var validateUpdateStreamError = validate353;
-function validate353(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateUpdateStreamError = validate358;
+function validate358(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.message === void 0 && (missing0 = "message")) {
-        validate353.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate358.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "message")) {
-            validate353.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate358.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49321,16 +49914,16 @@ function validate353(data, { instancePath = "", parentData, parentDataProperty, 
             if (errors === _errs2) {
               if (typeof data0 === "string") {
                 if (func5(data0) > 1024) {
-                  validate353.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/maxLength", keyword: "maxLength", params: { limit: 1024 }, message: "must NOT have more than 1024 characters" }];
+                  validate358.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/maxLength", keyword: "maxLength", params: { limit: 1024 }, message: "must NOT have more than 1024 characters" }];
                   return false;
                 } else {
                   if (func5(data0) < 1) {
-                    validate353.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" }];
+                    validate358.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" }];
                     return false;
                   }
                 }
               } else {
-                validate353.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                validate358.errors = [{ instancePath: instancePath + "/message", schemaPath: "#/properties/message/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
             }
@@ -49338,28 +49931,28 @@ function validate353(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate353.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate358.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate353.errors = vErrors;
+  validate358.errors = vErrors;
   return errors === 0;
 }
-var validateValidateInstallationsOutcome = validate354;
-function validate354(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateValidateInstallationsOutcome = validate359;
+function validate359(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.removed_tags === void 0 && (missing0 = "removed_tags") || data.orphaned_dirs === void 0 && (missing0 = "orphaned_dirs") || data.valid_count === void 0 && (missing0 = "valid_count")) {
-        validate354.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate359.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "orphaned_dirs" || key0 === "removed_tags" || key0 === "valid_count")) {
-            validate354.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate359.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49375,7 +49968,7 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs4 = errors;
                   if (typeof data0[i0] !== "string") {
-                    validate354.errors = [{ instancePath: instancePath + "/orphaned_dirs/" + i0, schemaPath: "#/properties/orphaned_dirs/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    validate359.errors = [{ instancePath: instancePath + "/orphaned_dirs/" + i0, schemaPath: "#/properties/orphaned_dirs/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
                   var valid1 = _errs4 === errors;
@@ -49384,7 +49977,7 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate354.errors = [{ instancePath: instancePath + "/orphaned_dirs", schemaPath: "#/properties/orphaned_dirs/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                validate359.errors = [{ instancePath: instancePath + "/orphaned_dirs", schemaPath: "#/properties/orphaned_dirs/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                 return false;
               }
             }
@@ -49403,7 +49996,7 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
                   for (let i1 = 0; i1 < len1; i1++) {
                     const _errs8 = errors;
                     if (typeof data2[i1] !== "string") {
-                      validate354.errors = [{ instancePath: instancePath + "/removed_tags/" + i1, schemaPath: "#/properties/removed_tags/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                      validate359.errors = [{ instancePath: instancePath + "/removed_tags/" + i1, schemaPath: "#/properties/removed_tags/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
                     var valid2 = _errs8 === errors;
@@ -49412,7 +50005,7 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
                     }
                   }
                 } else {
-                  validate354.errors = [{ instancePath: instancePath + "/removed_tags", schemaPath: "#/properties/removed_tags/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                  validate359.errors = [{ instancePath: instancePath + "/removed_tags", schemaPath: "#/properties/removed_tags/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                   return false;
                 }
               }
@@ -49425,17 +50018,17 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
                 let data4 = data.valid_count;
                 const _errs10 = errors;
                 if (!(typeof data4 == "number" && (!(data4 % 1) && !isNaN(data4)) && isFinite(data4))) {
-                  validate354.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                  validate359.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
                   return false;
                 }
                 if (errors === _errs10) {
                   if (typeof data4 == "number" && isFinite(data4)) {
                     if (data4 > 9007199254740991 || isNaN(data4)) {
-                      validate354.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                      validate359.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                       return false;
                     } else {
                       if (data4 < 0 || isNaN(data4)) {
-                        validate354.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                        validate359.errors = [{ instancePath: instancePath + "/valid_count", schemaPath: "#/properties/valid_count/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                         return false;
                       }
                     }
@@ -49450,28 +50043,28 @@ function validate354(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate354.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate359.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate354.errors = vErrors;
+  validate359.errors = vErrors;
   return errors === 0;
 }
-var validateVersionInfoOutcome = validate355;
-function validate355(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateVersionInfoOutcome = validate360;
+function validate360(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.success === void 0 && (missing0 = "success") || data.info === void 0 && (missing0 = "info")) {
-        validate355.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate360.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "info" || key0 === "success")) {
-            validate355.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate360.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49485,13 +50078,13 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
               if (data0 && typeof data0 == "object" && !Array.isArray(data0)) {
                 let missing1;
                 if (data0.tag === void 0 && (missing1 = "tag") || data0.installed === void 0 && (missing1 = "installed") || data0.size === void 0 && (missing1 = "size")) {
-                  validate355.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                  validate360.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                   return false;
                 } else {
                   const _errs5 = errors;
                   for (const key1 in data0) {
                     if (!(key1 === "installed" || key1 === "size" || key1 === "tag")) {
-                      validate355.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                      validate360.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                       return false;
                       break;
                     }
@@ -49500,7 +50093,7 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data0.installed !== void 0) {
                       const _errs6 = errors;
                       if (typeof data0.installed !== "boolean") {
-                        validate355.errors = [{ instancePath: instancePath + "/info/installed", schemaPath: "#/definitions/RuntimeVersionInfo/properties/installed/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                        validate360.errors = [{ instancePath: instancePath + "/info/installed", schemaPath: "#/definitions/RuntimeVersionInfo/properties/installed/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                         return false;
                       }
                       var valid2 = _errs6 === errors;
@@ -49511,7 +50104,7 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
                       if (data0.size !== void 0) {
                         const _errs8 = errors;
                         if (data0.size !== null) {
-                          validate355.errors = [{ instancePath: instancePath + "/info/size", schemaPath: "#/definitions/RuntimeVersionInfo/properties/size/type", keyword: "type", params: { type: "null" }, message: "must be null" }];
+                          validate360.errors = [{ instancePath: instancePath + "/info/size", schemaPath: "#/definitions/RuntimeVersionInfo/properties/size/type", keyword: "type", params: { type: "null" }, message: "must be null" }];
                           return false;
                         }
                         var valid2 = _errs8 === errors;
@@ -49522,7 +50115,7 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
                         if (data0.tag !== void 0) {
                           const _errs10 = errors;
                           if (typeof data0.tag !== "string") {
-                            validate355.errors = [{ instancePath: instancePath + "/info/tag", schemaPath: "#/definitions/RuntimeVersionInfo/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                            validate360.errors = [{ instancePath: instancePath + "/info/tag", schemaPath: "#/definitions/RuntimeVersionInfo/properties/tag/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
                           var valid2 = _errs10 === errors;
@@ -49534,7 +50127,7 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate355.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                validate360.errors = [{ instancePath: instancePath + "/info", schemaPath: "#/definitions/RuntimeVersionInfo/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                 return false;
               }
             }
@@ -49547,11 +50140,11 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
               let data4 = data.success;
               const _errs12 = errors;
               if (typeof data4 !== "boolean") {
-                validate355.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                validate360.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                 return false;
               }
               if (true !== data4) {
-                validate355.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                validate360.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
                 return false;
               }
               var valid0 = _errs12 === errors;
@@ -49562,29 +50155,29 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate355.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate360.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate355.errors = vErrors;
+  validate360.errors = vErrors;
   return errors === 0;
 }
-var validateVersionStatusOutcome = validate356;
-var schema441 = { "additionalProperties": false, "properties": { "activeVersion": { "type": ["string", "null"] }, "defaultVersion": { "type": ["string", "null"] }, "installedCount": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "versions": { "additionalProperties": { "$ref": "#/definitions/RuntimeVersionEntry" }, "type": "object" } }, "required": ["installedCount", "activeVersion", "defaultVersion", "versions"], "type": "object" };
-function validate358(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateVersionStatusOutcome = validate361;
+var schema447 = { "additionalProperties": false, "properties": { "activeVersion": { "type": ["string", "null"] }, "defaultVersion": { "type": ["string", "null"] }, "installedCount": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "versions": { "additionalProperties": { "$ref": "#/definitions/RuntimeVersionEntry" }, "type": "object" } }, "required": ["installedCount", "activeVersion", "defaultVersion", "versions"], "type": "object" };
+function validate363(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.isActive === void 0 && (missing0 = "isActive") || data.dependencies === void 0 && (missing0 = "dependencies")) {
-        validate358.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate363.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "dependencies" || key0 === "isActive")) {
-            validate358.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate363.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49598,13 +50191,13 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
               if (data0 && typeof data0 == "object" && !Array.isArray(data0)) {
                 let missing1;
                 if (data0.installed === void 0 && (missing1 = "installed") || data0.missing === void 0 && (missing1 = "missing")) {
-                  validate358.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                  validate363.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
                   return false;
                 } else {
                   const _errs5 = errors;
                   for (const key1 in data0) {
                     if (!(key1 === "installed" || key1 === "missing")) {
-                      validate358.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
+                      validate363.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" }];
                       return false;
                       break;
                     }
@@ -49620,7 +50213,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
                           for (let i0 = 0; i0 < len0; i0++) {
                             const _errs8 = errors;
                             if (typeof data1[i0] !== "string") {
-                              validate358.errors = [{ instancePath: instancePath + "/dependencies/installed/" + i0, schemaPath: "#/definitions/RuntimeVersionDependencies/properties/installed/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                              validate363.errors = [{ instancePath: instancePath + "/dependencies/installed/" + i0, schemaPath: "#/definitions/RuntimeVersionDependencies/properties/installed/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
                             var valid3 = _errs8 === errors;
@@ -49629,7 +50222,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
                             }
                           }
                         } else {
-                          validate358.errors = [{ instancePath: instancePath + "/dependencies/installed", schemaPath: "#/definitions/RuntimeVersionDependencies/properties/installed/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          validate363.errors = [{ instancePath: instancePath + "/dependencies/installed", schemaPath: "#/definitions/RuntimeVersionDependencies/properties/installed/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                           return false;
                         }
                       }
@@ -49648,7 +50241,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
                             for (let i1 = 0; i1 < len1; i1++) {
                               const _errs12 = errors;
                               if (typeof data3[i1] !== "string") {
-                                validate358.errors = [{ instancePath: instancePath + "/dependencies/missing/" + i1, schemaPath: "#/definitions/RuntimeVersionDependencies/properties/missing/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                validate363.errors = [{ instancePath: instancePath + "/dependencies/missing/" + i1, schemaPath: "#/definitions/RuntimeVersionDependencies/properties/missing/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
                               var valid4 = _errs12 === errors;
@@ -49657,7 +50250,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
                               }
                             }
                           } else {
-                            validate358.errors = [{ instancePath: instancePath + "/dependencies/missing", schemaPath: "#/definitions/RuntimeVersionDependencies/properties/missing/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                            validate363.errors = [{ instancePath: instancePath + "/dependencies/missing", schemaPath: "#/definitions/RuntimeVersionDependencies/properties/missing/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
                             return false;
                           }
                         }
@@ -49669,7 +50262,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
                   }
                 }
               } else {
-                validate358.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                validate363.errors = [{ instancePath: instancePath + "/dependencies", schemaPath: "#/definitions/RuntimeVersionDependencies/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                 return false;
               }
             }
@@ -49681,7 +50274,7 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
             if (data.isActive !== void 0) {
               const _errs14 = errors;
               if (typeof data.isActive !== "boolean") {
-                validate358.errors = [{ instancePath: instancePath + "/isActive", schemaPath: "#/properties/isActive/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                validate363.errors = [{ instancePath: instancePath + "/isActive", schemaPath: "#/properties/isActive/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                 return false;
               }
               var valid0 = _errs14 === errors;
@@ -49692,27 +50285,27 @@ function validate358(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate358.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate363.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate358.errors = vErrors;
+  validate363.errors = vErrors;
   return errors === 0;
 }
-function validate357(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate362(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.installedCount === void 0 && (missing0 = "installedCount") || data.activeVersion === void 0 && (missing0 = "activeVersion") || data.defaultVersion === void 0 && (missing0 = "defaultVersion") || data.versions === void 0 && (missing0 = "versions")) {
-        validate357.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate362.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "activeVersion" || key0 === "defaultVersion" || key0 === "installedCount" || key0 === "versions")) {
-            validate357.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate362.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49722,7 +50315,7 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
             let data0 = data.activeVersion;
             const _errs2 = errors;
             if (typeof data0 !== "string" && data0 !== null) {
-              validate357.errors = [{ instancePath: instancePath + "/activeVersion", schemaPath: "#/properties/activeVersion/type", keyword: "type", params: { type: schema441.properties.activeVersion.type }, message: "must be string,null" }];
+              validate362.errors = [{ instancePath: instancePath + "/activeVersion", schemaPath: "#/properties/activeVersion/type", keyword: "type", params: { type: schema447.properties.activeVersion.type }, message: "must be string,null" }];
               return false;
             }
             var valid0 = _errs2 === errors;
@@ -49734,7 +50327,7 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.defaultVersion;
               const _errs4 = errors;
               if (typeof data1 !== "string" && data1 !== null) {
-                validate357.errors = [{ instancePath: instancePath + "/defaultVersion", schemaPath: "#/properties/defaultVersion/type", keyword: "type", params: { type: schema441.properties.defaultVersion.type }, message: "must be string,null" }];
+                validate362.errors = [{ instancePath: instancePath + "/defaultVersion", schemaPath: "#/properties/defaultVersion/type", keyword: "type", params: { type: schema447.properties.defaultVersion.type }, message: "must be string,null" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -49746,17 +50339,17 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
                 let data2 = data.installedCount;
                 const _errs6 = errors;
                 if (!(typeof data2 == "number" && (!(data2 % 1) && !isNaN(data2)) && isFinite(data2))) {
-                  validate357.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                  validate362.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
                   return false;
                 }
                 if (errors === _errs6) {
                   if (typeof data2 == "number" && isFinite(data2)) {
                     if (data2 > 9007199254740991 || isNaN(data2)) {
-                      validate357.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                      validate362.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                       return false;
                     } else {
                       if (data2 < 0 || isNaN(data2)) {
-                        validate357.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                        validate362.errors = [{ instancePath: instancePath + "/installedCount", schemaPath: "#/properties/installedCount/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                         return false;
                       }
                     }
@@ -49774,8 +50367,8 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
                     if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
                       for (const key1 in data3) {
                         const _errs11 = errors;
-                        if (!validate358(data3[key1], { instancePath: instancePath + "/versions/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), parentData: data3, parentDataProperty: key1, rootData })) {
-                          vErrors = vErrors === null ? validate358.errors : vErrors.concat(validate358.errors);
+                        if (!validate363(data3[key1], { instancePath: instancePath + "/versions/" + key1.replace(/~/g, "~0").replace(/\//g, "~1"), parentData: data3, parentDataProperty: key1, rootData })) {
+                          vErrors = vErrors === null ? validate363.errors : vErrors.concat(validate363.errors);
                           errors = vErrors.length;
                         }
                         var valid1 = _errs11 === errors;
@@ -49784,7 +50377,7 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                       }
                     } else {
-                      validate357.errors = [{ instancePath: instancePath + "/versions", schemaPath: "#/properties/versions/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                      validate362.errors = [{ instancePath: instancePath + "/versions", schemaPath: "#/properties/versions/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
                       return false;
                     }
                   }
@@ -49798,27 +50391,27 @@ function validate357(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate357.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate362.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate357.errors = vErrors;
+  validate362.errors = vErrors;
   return errors === 0;
 }
-function validate356(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate361(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.success === void 0 && (missing0 = "success") || data.status === void 0 && (missing0 = "status")) {
-        validate356.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
+        validate361.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
           if (!(key0 === "status" || key0 === "success")) {
-            validate356.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
+            validate361.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
@@ -49826,8 +50419,8 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
         if (_errs1 === errors) {
           if (data.status !== void 0) {
             const _errs2 = errors;
-            if (!validate357(data.status, { instancePath: instancePath + "/status", parentData: data, parentDataProperty: "status", rootData })) {
-              vErrors = vErrors === null ? validate357.errors : vErrors.concat(validate357.errors);
+            if (!validate362(data.status, { instancePath: instancePath + "/status", parentData: data, parentDataProperty: "status", rootData })) {
+              vErrors = vErrors === null ? validate362.errors : vErrors.concat(validate362.errors);
               errors = vErrors.length;
             }
             var valid0 = _errs2 === errors;
@@ -49839,11 +50432,11 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
               let data1 = data.success;
               const _errs3 = errors;
               if (typeof data1 !== "boolean") {
-                validate356.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                validate361.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                 return false;
               }
               if (true !== data1) {
-                validate356.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                validate361.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
                 return false;
               }
               var valid0 = _errs3 === errors;
@@ -49854,11 +50447,11 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      validate356.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+      validate361.errors = [{ instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
       return false;
     }
   }
-  validate356.errors = vErrors;
+  validate361.errors = vErrors;
   return errors === 0;
 }
 export {
@@ -49990,6 +50583,7 @@ export {
   validateTorchReleaseOptionsOutcome,
   validateTorchReleaseOptionsStatus,
   validateTorchReleaseRecommendation,
+  validateTorchRuntimeAutomaticBuilds,
   validateTorchRuntimeHostDriver,
   validateTorchRuntimeHostDriverState,
   validateTorchRuntimeOptionsOutcome,

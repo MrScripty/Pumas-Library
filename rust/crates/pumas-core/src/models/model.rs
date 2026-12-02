@@ -470,6 +470,10 @@ pub struct ModelMetadata {
     pub lookup_attempts: Option<u32>,
     #[serde(default)]
     pub last_lookup_attempt: Option<String>,
+    /// Outcome of the last reverse lookup of this record's source, manual or
+    /// automatic. Absent until a lookup reached an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<super::SourceLookupRecord>,
     // Conversion provenance tracking
     #[serde(default)]
     pub conversion_source: Option<ConversionSource>,

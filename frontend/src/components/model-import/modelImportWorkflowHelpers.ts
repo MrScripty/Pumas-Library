@@ -244,9 +244,7 @@ export function buildImportBatchSpecs(entries: ImportEntryStatus[]): ModelImport
  */
 export function isSourceImport(entry: ImportEntryStatus, fetchMissingConsent: boolean): boolean {
   const plan = entry.importPlan;
-  return entry.kind === 'single_file'
-    && !entry.shardedSetKey
-    && plan?.ingest === 'download'
+  return plan?.ingest === 'download'
     && !plan.package?.existing_model_id
     && (!plan.requires_fetch_consent || fetchMissingConsent);
 }

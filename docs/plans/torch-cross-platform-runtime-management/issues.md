@@ -104,8 +104,9 @@
   through a floor table (`installer/torch.rs::cuda_build_for_driver`); the
   explicit-build refusal uses the driver's own CUDA report. They agree on
   every CUDA major from 10 on, but they are two authorities.
-- **Disposition:** Defer. Revisit with decision pending owner 1 (Windows
-  `auto`): moving `auto` to the driver report would serve both targets.
+- **Disposition:** Fixed in PR #201 (`e93644a8`). `auto` reads the driver's
+  own CUDA report through the same rule as explicit builds, on Linux and
+  Windows; the `nvidia-smi` floor table is removed.
 
 ## XP-8 — Sentence-transformers declarations race the download completion receipt
 
@@ -203,3 +204,30 @@
   passed in its canonical verbatim form, the model path in its ordinary form.
 - **Disposition:** Fixed in `e82edba4`. `PUMAS_TORCH_MODEL_ROOTS` entries go
   through `platform::child_process_path`; a Windows unit test pins the form.
+
+## XP-18 — One missing image package could drop all image support
+
+- **Severity:** Medium; raised by the video lane (#188 adds `sdnq` and `av`).
+- **Evidence:** a package the resolver could not find for a platform took its
+  whole modality out (`omitted_modalities`), so a missing `av` wheel would have
+  removed torchvision and diffusers as well.
+- **Disposition:** Fixed in PR #201 (`53a6bed8`). `sdnq` and `av` are image
+  components: each is left out alone with its reason in `omitted_packages`,
+  the Rust report check accepts exactly that, and the probe reports
+  `sdnq_backend` and `video_io` with the reason.
+
+## XP-19 — Importing a sharded Transformers package breaks it
+
+- **Severity:** High for sharded models; outside this plan (import lane).
+- **Evidence:** a copy import of `alexliap/Qwen3-Embedding-8B-NVFP4` renamed
+  `model.safetensors.index.json` to `model_safetensors_index.json`
+  (`importer/staging.rs` applies `naming::normalize_filename` to every file
+  of a directory import unless it is a Diffusers bundle), so Transformers
+  found no weights. An in-place import of a directory outside the library
+  was refused with "download recovery path is outside its verified
+  filesystem authority".
+- **Owner/boundary:** model-library importer (import-via-download lane).
+- **Disposition:** Reported. The NVFP4 live check loaded the package with
+  the sidecar loader directly instead.
+- **Revisit:** when directory imports keep their file names, serve the
+  package through Pumas end to end.

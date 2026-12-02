@@ -329,6 +329,20 @@ class AdapterImportProbeTests(TestCase):
         self.assertEqual(capability["status"], "failed")
         self.assertIn("allocation failed", hardware["error"])
 
+    def test_a_component_reports_its_own_reason_without_its_modality(self):
+        left_out = probe_runtime.component_probe(
+            "av", "av", {"av": "No compatible binary wheel for av"}, None
+        )
+        self.assertEqual(left_out["status"], "unavailable")
+        self.assertIn("No compatible binary wheel for av", left_out["reason"])
+        with_modality = probe_runtime.component_probe("sdnq", "sdnq", {}, "image left out")
+        self.assertEqual(with_modality["reason"], "image left out")
+        with patch.object(probe_runtime.importlib, "import_module", return_value=object()):
+            present = probe_runtime.component_probe("sdnq", "sdnq", {}, None)
+        self.assertEqual(present["status"], "inconclusive")
+        self.assertEqual(set(probe_runtime.COMPONENT_CAPABILITIES), {"sdnq", "av"})
+        self.assertIn("compressed_tensors", probe_runtime.TEXT_IMPORTS)
+
     def test_mps_is_a_runtime_capability_with_a_reason(self):
         absent = SimpleNamespace()
         self.assertEqual(probe_runtime.mps_probe(absent)["status"], "unavailable")

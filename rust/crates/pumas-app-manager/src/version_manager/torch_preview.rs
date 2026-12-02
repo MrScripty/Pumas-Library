@@ -258,6 +258,107 @@ mod host_driver_tests {
         ));
     }
 
+    #[test]
+    fn automatic_selection_tries_the_cuda_channels_the_driver_runs_then_cpu() {
+        let builds = automatic_torch_builds(true, NvidiaDriverStatus::Supports(13_000));
+        assert_eq!(
+            builds.candidates,
+            ["cu134", "cu132", "cu130", "cu129", "cpu"]
+        );
+        assert_eq!(builds.cpu_only_reason, None);
+        assert_eq!(builds.driver_cuda.as_deref(), Some("13.0"));
+
+        let builds = automatic_torch_builds(true, NvidiaDriverStatus::Supports(12_080));
+        assert_eq!(
+            builds.candidates,
+            ["cu129", "cu128", "cu126", "cu124", "cpu"]
+        );
+
+        // Before CUDA 11 the minor must be covered too.
+        let builds = automatic_torch_builds(true, NvidiaDriverStatus::Supports(10_010));
+        assert_eq!(builds.candidates, ["cu101", "cu100", "cu92", "cu91", "cpu"]);
+    }
+
+    #[test]
+    fn automatic_selection_without_a_usable_driver_uses_cpu_and_says_why() {
+        for (driver, state, says) in [
+            (
+                NvidiaDriverStatus::Missing,
+                TorchHostDriverState::Missing,
+                "no NVIDIA driver is installed",
+            ),
+            (
+                NvidiaDriverStatus::Unreported,
+                TorchHostDriverState::Unreported,
+                "did not report",
+            ),
+            (
+                NvidiaDriverStatus::Supports(7_000),
+                TorchHostDriverState::TooOld,
+                "supports only CUDA 7.0",
+            ),
+        ] {
+            let builds = automatic_torch_builds(true, driver);
+            assert_eq!(builds.candidates, ["cpu"]);
+            assert_eq!(builds.driver_state, Some(state));
+            assert_eq!(builds.download_url, Some(NVIDIA_DRIVER_DOWNLOAD_URL));
+            let reason = builds.cpu_only_reason.unwrap();
+            assert!(reason.contains(says), "{reason}");
+            assert!(reason.contains(NVIDIA_DRIVER_DOWNLOAD_URL), "{reason}");
+            assert!(reason.contains("Pumas does not install it"), "{reason}");
+        }
+        // macOS has no CUDA build: CPU with Metal, and no driver to install.
+        let builds = automatic_torch_builds(false, NvidiaDriverStatus::Missing);
+        assert_eq!(builds.candidates, ["cpu"]);
+        assert_eq!(builds.driver_state, None);
+        assert_eq!(builds.download_url, None);
+        assert!(builds.cpu_only_reason.unwrap().contains("MPS"));
+    }
+
+    #[tokio::test]
+    async fn an_automatic_preview_carries_the_builds_its_install_tries() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manager = VersionManager::new(root.path(), AppId::Torch)
+            .await
+            .unwrap();
+        manager.nvidia_driver_override = Some(NvidiaDriverStatus::Missing);
+        let TorchPreviewOutcome::Ready { preview } = manager
+            .preview_torch_runtime("v2.14.0", "auto", "auto", "none")
+            .await
+            .unwrap()
+        else {
+            panic!("automatic selection refused");
+        };
+        let automatic = preview.automatic.clone().unwrap();
+        assert_eq!(automatic.candidates, ["cpu"]);
+        if cuda_target() {
+            assert_eq!(automatic.driver_state, Some(TorchHostDriverState::Missing));
+        }
+        let selection = manager
+            .consume_torch_install_selection(&preview.preview_id, "v2.14.0")
+            .await
+            .unwrap();
+        assert_eq!(selection.automatic_builds, automatic.candidates);
+
+        manager.nvidia_driver_override = Some(NvidiaDriverStatus::Supports(13_000));
+        let selection = manager.automatic_torch_selection("v2.14.0").await.unwrap();
+        let expected: &[&str] = if cuda_target() {
+            &["cu134", "cu132", "cu130", "cu129", "cpu"]
+        } else {
+            &["cpu"]
+        };
+        assert_eq!(selection.automatic_builds, expected);
+        // An explicit build carries no automatic plan.
+        let TorchPreviewOutcome::Ready { preview } = manager
+            .preview_torch_runtime("v2.14.0", "cpu", "auto", "none")
+            .await
+            .unwrap()
+        else {
+            panic!("CPU selection refused");
+        };
+        assert!(preview.automatic.is_none());
+    }
+
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[tokio::test]
     async fn macos_refuses_a_cuda_build_with_the_reason() {
@@ -600,6 +701,9 @@ pub struct TorchPreview {
     pub artifacts: Vec<TorchArtifact>,
     pub qualification: String,
     pub expires_in_seconds: u64,
+    /// For `build=auto`: the builds the install will try and, when only the
+    /// CPU build, why.
+    pub automatic: Option<TorchAutomaticBuilds>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -674,6 +778,119 @@ fn cuda_channel_requirement(build: &str) -> Option<((u32, u32), bool)> {
     Some((required, required.0 < 11))
 }
 
+/// At most this many CUDA channels are tried, newest first, before the CPU build.
+const AUTOMATIC_CUDA_ATTEMPTS: usize = 4;
+
+/// The builds `build=auto` tries, in order, and why it tries only the CPU
+/// build when it does.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorchAutomaticBuilds {
+    /// Up to four CUDA channels the host driver runs, newest first, then
+    /// `cpu`; only `cpu` when no CUDA channel can run here.
+    pub candidates: Vec<String>,
+    /// Why no CUDA channel is tried, when only the CPU build is.
+    pub cpu_only_reason: Option<String>,
+    /// The NVIDIA driver state behind `cpu_only_reason`, when the driver is
+    /// the reason.
+    pub driver_state: Option<TorchHostDriverState>,
+    /// The newest CUDA version the driver reported, as `major.minor`.
+    pub driver_cuda: Option<String>,
+    /// NVIDIA's driver download page, when the driver is the reason.
+    pub download_url: Option<&'static str>,
+}
+
+/// The builds `build=auto` tries on this target with this host driver.
+///
+/// Linux x86_64 and Windows x86_64 try the CUDA channels the driver's own
+/// CUDA report covers (the same rule an explicit CUDA build is checked
+/// against), newest first, then the CPU build. macOS arm64 has no CUDA build
+/// and uses the CPU build with Metal (MPS).
+pub(crate) fn automatic_torch_builds(
+    cuda_target: bool,
+    driver: pumas_library::platform::nvidia_driver::NvidiaDriverStatus,
+) -> TorchAutomaticBuilds {
+    use pumas_library::platform::nvidia_driver::NVIDIA_DRIVER_DOWNLOAD_URL;
+    let cpu_only = |reason: String, state: Option<TorchHostDriverState>| TorchAutomaticBuilds {
+        candidates: vec!["cpu".to_owned()],
+        cpu_only_reason: Some(reason),
+        driver_state: state,
+        driver_cuda: driver
+            .supported_cuda()
+            .map(|(major, minor)| format!("{major}.{minor}")),
+        download_url: state.map(|_| NVIDIA_DRIVER_DOWNLOAD_URL),
+    };
+    if !cuda_target {
+        return cpu_only(
+            "Automatic selection uses the CPU build: CUDA builds of Torch are not published \
+             for macOS, and on Apple silicon Torch uses Metal (MPS), which macOS provides."
+                .to_owned(),
+            None,
+        );
+    }
+    let mut candidates: Vec<String> = BUILDS
+        .iter()
+        .rev()
+        .filter(|build| build.starts_with("cu") && torch_host_driver_issue(build, driver).is_none())
+        .take(AUTOMATIC_CUDA_ATTEMPTS)
+        .map(|build| (*build).to_owned())
+        .collect();
+    if candidates.is_empty() {
+        let state = match driver {
+            pumas_library::platform::nvidia_driver::NvidiaDriverStatus::Missing => {
+                TorchHostDriverState::Missing
+            }
+            pumas_library::platform::nvidia_driver::NvidiaDriverStatus::Unreported => {
+                TorchHostDriverState::Unreported
+            }
+            pumas_library::platform::nvidia_driver::NvidiaDriverStatus::Supports(_) => {
+                TorchHostDriverState::TooOld
+            }
+        };
+        let why = match (state, driver.supported_cuda()) {
+            (TorchHostDriverState::TooOld, Some((major, minor))) => format!(
+                "the installed NVIDIA driver supports only CUDA {major}.{minor}, older than any \
+                 CUDA build of Torch"
+            ),
+            (TorchHostDriverState::Unreported, _) => {
+                "the installed NVIDIA driver did not report which CUDA version it supports"
+                    .to_owned()
+            }
+            _ => "no NVIDIA driver is installed".to_owned(),
+        };
+        return cpu_only(
+            format!(
+                "Automatic selection uses the CPU build: {why}. To use an NVIDIA GPU, install \
+                 or update the driver from {NVIDIA_DRIVER_DOWNLOAD_URL}; it is part of the \
+                 operating system and Pumas does not install it."
+            ),
+            Some(state),
+        );
+    }
+    candidates.push("cpu".to_owned());
+    TorchAutomaticBuilds {
+        candidates,
+        cpu_only_reason: None,
+        driver_state: None,
+        driver_cuda: driver
+            .supported_cuda()
+            .map(|(major, minor)| format!("{major}.{minor}")),
+        download_url: None,
+    }
+}
+
+/// Whether this target publishes CUDA builds of Torch.
+pub(crate) const fn cuda_target() -> bool {
+    cfg!(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(
+            target_os = "windows",
+            target_arch = "x86_64",
+            target_env = "msvc"
+        )
+    ))
+}
+
 /// What keeps the host driver from running `build`, or `None` when it can
 /// (or when `build` is not a CUDA build).
 pub(super) fn torch_host_driver_issue(
@@ -743,6 +960,9 @@ pub(crate) struct TorchInstallSelection {
     /// pip constraints (`name==version` lines) from a verified combination's
     /// record, present only when the user opted into its versions.
     pub verified_constraints: Option<String>,
+    /// For `build=auto`, the builds to try in order, decided from the host
+    /// driver when the selection was made; empty for an explicit build.
+    pub automatic_builds: Vec<String>,
     pub created: Instant,
 }
 
@@ -1206,8 +1426,20 @@ impl VersionManager {
         } else {
             None
         };
+        let automatic = if build == "auto" {
+            Some(automatic_torch_builds(
+                cuda_target(),
+                self.nvidia_driver().await?,
+            ))
+        } else {
+            None
+        };
         let id = preview_token()?;
         let selection = TorchInstallSelection {
+            automatic_builds: automatic
+                .as_ref()
+                .map(|automatic| automatic.candidates.clone())
+                .unwrap_or_default(),
             verified_constraints,
             tag: tag.to_owned(),
             build: build.to_owned(),
@@ -1243,7 +1475,26 @@ impl VersionManager {
                 artifacts: Vec::new(),
                 qualification: "unverified".to_owned(),
                 expires_in_seconds: PREVIEW_TTL.as_secs(),
+                automatic,
             },
+        })
+    }
+
+    /// An automatic selection for an install requested without a preview: the
+    /// builds come from the host driver now, as a preview would decide them.
+    pub(crate) async fn automatic_torch_selection(
+        &self,
+        tag: &str,
+    ) -> Result<TorchInstallSelection> {
+        Ok(TorchInstallSelection {
+            tag: tag.to_owned(),
+            build: "auto".to_owned(),
+            python: "auto".to_owned(),
+            extras: Vec::new(),
+            verified_constraints: None,
+            automatic_builds: automatic_torch_builds(cuda_target(), self.nvidia_driver().await?)
+                .candidates,
+            created: Instant::now(),
         })
     }
 

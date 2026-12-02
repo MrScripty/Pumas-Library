@@ -1815,6 +1815,7 @@ async fn dispatch_method(
         "plan_model_import" => models::plan_model_import(state, params).await,
         "start_source_import" => models::start_source_import(state, params).await,
         "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
+        "get_source_lookup_status" => models::get_source_lookup_status(state, params).await,
         "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
         "lookup_hf_metadata_for_bundle_directory" => {
             models::lookup_hf_metadata_for_bundle_directory(state, params).await

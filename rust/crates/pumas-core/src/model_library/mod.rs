@@ -44,6 +44,8 @@ mod hashing;
 mod hf;
 pub(crate) use hf::DownloadInvocationContext;
 mod basalt_pack;
+pub(crate) use hf::FileToDownload as SelectedDownloadFile;
+pub(crate) use package_selection::is_weight_index;
 mod hf_cache;
 mod identifier;
 mod importer;

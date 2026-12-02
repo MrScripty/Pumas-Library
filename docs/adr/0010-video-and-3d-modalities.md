@@ -31,9 +31,11 @@ Pumas had no generation output larger than one PNG. Release 0.9.0 needs:
   length and the sampling rate. A loaded model reports `video` in
   `/v1/models` `architecture.input_modalities`; an unloaded one does not.
 - **Video generation.** The current open models that fit 24 GB run as
-  diffusers pipelines. Wan2.2-TI2V-5B (Apache-2.0) does text- and
-  image-to-video in one model, 1280x704 at 24 fps, with CPU offload on a 24 GB
-  card, in minutes per clip.
+  diffusers pipelines. LTX-2.x (22B) fits only quantized: diffusers loads a
+  package whose components declare their quantization (`quantization_config`,
+  for example SDNQ int4) through `from_pretrained`. GGUF has no package
+  declaration in diffusers and LTX-2.3/2.5 GGUFs fail to load in diffusers
+  0.43 (diffusers#14145).
 - **3D generation.** Open image-to-3D models (TripoSG, TRELLIS.2,
   Hunyuan3D-2.1) produce glTF binary (GLB) meshes. None runs on plain diffusers
   or transformers: each needs its family's own Python package and usually CUDA
@@ -76,10 +78,11 @@ bound.
   does not install them. When the model declares video but the tools are
   missing, the served model's `modalities` reports `video` as unavailable with
   that reason, and a video part is refused with it.
-- **Budgets come from the runtime.** The descriptor reports the session's
-  sampling rate (`video_fps`) and the encoded bytes a request may carry.
-  Clip length is bounded by the model's context: llama.cpp refuses a clip whose
-  frames exceed it, and its reason reaches the caller.
+- **Budgets come from the runtime.** The descriptor reports the video bytes a
+  request may carry. llama.cpp samples at its `--video-fps` (default 4) and
+  does not report the rate, so Pumas advertises none. Clip length is bounded
+  by the model's context: llama.cpp refuses a clip whose frames exceed it, and
+  its reason reaches the caller.
 
 ### Generation capabilities
 
@@ -102,10 +105,27 @@ bound.
   transformers library implements. Nothing from the repository is executed.
   This replaces per-repository allowlists with a check of the package's own
   declaration.
+- **Declared quantization is honoured, generically.** When a component's
+  `config.json` declares `quantization_config`, the adapter imports the
+  backend its `quant_method` names (for example `sdnq`) before loading, so
+  every component, including transformers ones, loads quantized. A backend
+  the install lacks refuses the load with its name. GGUF components are not
+  supported in 0.9.0.
+- **Image conditioning uses the declared pipeline's sibling.** When the
+  declared class takes no `image`, the adapter looks in the installed diffusers
+  for a pipeline class with the same components whose call takes `image` and
+  `num_frames` (for LTX-2, `LTX2ImageToVideoPipeline`), and builds it from the
+  loaded components without reloading. The slot declares image input only
+  when such a class exists.
+- **Sampling settings the package does not declare are request options.**
+  `steps` and `guidance` are optional; omitted, the pipeline's own call
+  defaults apply.
 - **3D generation needs a model family's package.** Pumas cannot serve an
   image-to-3D model without executing that family's code. The 0.9.0 adapter
-  serves one family through a Torch install extra, like Nunchaku. The family
-  and its install route are an owner decision (see the plan); until it lands,
+  serves one family. The owner chose TRELLIS.2, likely through trellis.cpp
+  (a C++/GGML port) as a managed native runtime with its own provider adapter,
+  like llama.cpp, rather than a Torch extra; the design follows its feasibility
+  proof. Until it lands,
   `mesh_generation` is reported unavailable with `unsupported_adapter`.
 - **Text-to-3D is composition.** A caller chains `image_generation` and
   `mesh_generation`. Pumas offers text input for `mesh_generation` only when a
@@ -127,8 +147,20 @@ bound.
   directory is disposable and is removed at startup.
 - **Routes:** `GET /v1/artifacts` lists artifacts and their total bytes;
   `GET /v1/artifacts/{id}` streams the bytes with their media type; and
-  `DELETE /v1/artifacts/{id}` removes one. Artifacts are kept until a caller
-  deletes them. Pumas sets no retention limit and evicts nothing.
+  `DELETE /v1/artifacts/{id}` removes one.
+- **Retention (owner decision, 2026-12-01).** Artifacts are evicted by age and
+  by total size. The limits are process settings
+  (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`, `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`,
+  following the existing `PUMAS_*` settings); an invalid value is refused with
+  its reason, never replaced. Unset, the size limit is one tenth of the
+  store volume's capacity and the age limit is 30 days, named policies in one
+  owner (`artifacts/retention.rs`). Eviction runs after each publication and
+  at startup: by age first, then oldest first by size. It never touches an
+  artifact being written (staging) or streamed (a read lease held by the
+  response body), and delete by id still works. It is observable: the listing
+  reports `retention` (each limit, its source, or its
+  `*_unavailable_reason`) and `recent_evictions` with their reason, which are
+  also logged and kept in a bounded `evictions.jsonl`.
 - **Budgets, not flat limits.** The artifact size budget is the adapter's
   declared output bound for the requested options, reported in the
   descriptor's bounds. JSON results stay within the existing response bound
@@ -153,7 +185,11 @@ All changes are additive under contract v1: new content-part kinds, input
 kind, outputs, capabilities, semantic tasks, modality, option names, option
 `multiple_of`, availability reasons, stream events and fields, routes, and the
 Torch `video_generation`/`mesh_generation` handshake capabilities. Torch
-protocol stays `3`. Existing requests, results and stream events keep their
+protocol stays `3`.
+
+Clips are encoded by the host's `ffmpeg`, the same host tool llama.cpp needs
+for video input: H.264 MP4 when the host build has libx264, VP9 WebM
+otherwise. Pumas bundles no encoder. Existing requests, results and stream events keep their
 meaning.
 
 ## Alternatives considered

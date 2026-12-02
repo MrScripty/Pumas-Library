@@ -3,7 +3,7 @@ import type {
   RuntimeProfileConfig,
   RuntimeProviderInfo,
 } from '../../../types/api-runtime-profiles';
-import { getRuntimeProviderDescriptor } from '../../../utils/runtimeProviderDescriptors';
+import { providerPlacesGpuLayers } from '../../../utils/runtimeProviderDescriptors';
 import {
   providerLabel,
   type RuntimeProfileDraft,
@@ -46,11 +46,13 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
   };
 }
 
-export function draftToProfile(draft: RuntimeProfileDraft): RuntimeProfileConfig {
-  const descriptor = getRuntimeProviderDescriptor(draft.provider);
+export function draftToProfile(
+  draft: RuntimeProfileDraft,
+  providerInfo: RuntimeProviderInfo | undefined
+): RuntimeProfileConfig {
   const keepsDeviceId = draft.device_mode === 'gpu' || draft.device_mode === 'specific_device';
   const keepsGpuLayers =
-    descriptor.supportsGpuLayers &&
+    providerPlacesGpuLayers(providerInfo) &&
     (draft.device_mode === 'gpu' ||
       draft.device_mode === 'hybrid' ||
       draft.device_mode === 'specific_device');

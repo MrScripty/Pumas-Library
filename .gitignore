@@ -76,6 +76,7 @@ comfyui.db
 comfyui-versions/
 llama-cpp-versions/
 ollama-versions/
+onnx-runtime-versions/
 torch-versions/
 
 

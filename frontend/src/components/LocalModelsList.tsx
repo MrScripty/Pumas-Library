@@ -1,32 +1,75 @@
 /**
- * Local Models List Component
- *
- * Displays locally installed models grouped by category.
- * Extracted from ModelManager.tsx
- *
- * Ctrl+click on a model name opens its metadata modal.
+ * The library's model list: a Starred group, then one group per model kind,
+ * or the single group a filter chip selects (running, downloading, one kind).
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { ModelDeletionState } from '../hooks/useModelLibraryActions';
 import type { ModelCategory, ModelInfo, RelatedModelsState } from '../types/apps';
 import type { RouterProfileSyncStatus, ServedModelStatus } from '../types/api-serving';
 import type { ServingControlObservation } from '../hooks/useServingStatus';
-import { LocalModelGroupHeader } from './LocalModelGroupHeader';
-import { LocalModelRow } from './LocalModelRow';
+import { modelCategoryLabel } from '../utils/modelCategories';
+import { projectServingState, type ModelServingState } from './modelServingState';
+import { LocalModelRow, type RowEngineInfo } from './LocalModelRow';
 import { LocalModelsEmptyState } from './LocalModelsEmptyState';
 import { ModelMetadataModal } from './ModelMetadataModal';
+import type { LibraryFilter } from './calm/navigation';
+
+const EMPTY_SERVED: ServedModelStatus[] = [];
+const EMPTY_ROUTER_PROFILES: RouterProfileSyncStatus[] = [];
+const KNOWN_EMPTY: ServingControlObservation = { kind: 'known', rows: [] };
+const providerAsName = (provider: string): RowEngineInfo => ({ name: provider, iconSrc: '' });
+
+interface LibraryGroup {
+  key: string;
+  title: string;
+  models: ModelInfo[];
+}
+
+/** The groups a filter shows. Pure, so the chips and the list agree. */
+export function groupLibrary(
+  modelGroups: readonly ModelCategory[],
+  filter: LibraryFilter,
+  starredModels: ReadonlySet<string>,
+  serving: ModelServingState
+): LibraryGroup[] {
+  const all = modelGroups.flatMap((group) => group.models);
+  if (filter === 'running') {
+    const running = all.filter((model) => serving.loadedById.has(model.id) || serving.loadingIds.has(model.id));
+    return running.length ? [{ key: 'running', title: 'Running now', models: running }] : [];
+  }
+  if (filter === 'downloads') {
+    const downloading = all.filter((model) => model.isDownloading || model.provenance === 'activity');
+    return downloading.length ? [{ key: 'downloads', title: 'Downloading', models: downloading }] : [];
+  }
+  if (typeof filter === 'object') {
+    const group = modelGroups.find((candidate) => candidate.category === filter.kind);
+    return group && group.models.length
+      ? [{ key: group.category, title: modelCategoryLabel(group.category), models: group.models }]
+      : [];
+  }
+  const starred = all.filter((model) => starredModels.has(model.id));
+  const groups: LibraryGroup[] = starred.length ? [{ key: 'starred', title: 'Starred', models: starred }] : [];
+  for (const group of modelGroups) {
+    const rest = group.models.filter((model) => !starredModels.has(model.id));
+    if (rest.length) {
+      groups.push({ key: group.category, title: modelCategoryLabel(group.category), models: rest });
+    }
+  }
+  return groups;
+}
 
 interface LocalModelsListProps {
   modelGroups: ModelCategory[];
+  filter?: LibraryFilter;
+  servedModels?: ServedModelStatus[];
+  routerProfiles?: RouterProfileSyncStatus[];
+  servingControlObservation?: ServingControlObservation;
   starredModels: Set<string>;
   excludedModels: Set<string>;
   onToggleStar: (modelId: string) => void;
   onToggleLink: (modelId: string) => void;
   selectedAppId: string | null;
-  servedModels?: ServedModelStatus[];
-  routerProfiles?: RouterProfileSyncStatus[];
-  servingControlObservation?: ServingControlObservation;
   totalModels: number;
   hasFilters: boolean;
   onClearFilters?: () => void;
@@ -44,20 +87,23 @@ interface LocalModelsListProps {
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onServeModel?: (model: ModelInfo) => void;
+  renderStopControl?: (model: ModelInfo, served: ServedModelStatus) => ReactNode;
+  engineInfo?: (provider: string) => RowEngineInfo;
   onChooseExistingLibrary?: () => Promise<void> | void;
   isChoosingExistingLibrary?: boolean;
 }
 
 export function LocalModelsList({
   modelGroups,
+  filter = 'all',
+  servedModels = EMPTY_SERVED,
+  routerProfiles = EMPTY_ROUTER_PROFILES,
+  servingControlObservation = KNOWN_EMPTY,
   starredModels,
   excludedModels,
   onToggleStar,
   onToggleLink,
   selectedAppId,
-  servedModels = [],
-  routerProfiles = [],
-  servingControlObservation = { kind: 'known', rows: [] },
   totalModels,
   hasFilters,
   onClearFilters,
@@ -75,69 +121,60 @@ export function LocalModelsList({
   onDeleteModel,
   onConvertModel,
   onServeModel,
+  renderStopControl,
+  engineInfo = providerAsName,
   onChooseExistingLibrary,
   isChoosingExistingLibrary = false,
 }: LocalModelsListProps) {
-  // State for metadata modal
-  const [metadataModal, setMetadataModal] = useState<{
-    modelId: string;
-    modelName: string;
-  } | null>(null);
-  const servingStateByModel = useMemo(() => {
-    const loadedById = new Map<string, ServedModelStatus>();
-    const loadingIds = new Set<string>();
-    const unavailableIds = new Set<string>();
-    const unavailableProfiles = new Set(routerProfiles
-      .filter((profile) => profile.observation_state !== 'current')
-      .map((profile) => profile.profile_id));
-    for (const status of servedModels) {
-      if (servingControlObservation.kind === 'unavailable' || unavailableProfiles.has(status.profile_id)) {
-        unavailableIds.add(status.model_id);
-        continue;
-      }
-      if (status.load_state === 'loaded' && !loadedById.has(status.model_id)) {
-        loadedById.set(status.model_id, status);
-      }
-      if (status.load_state === 'requested' || status.load_state === 'loading') {
-        loadingIds.add(status.model_id);
-      }
-    }
-    return { loadedById, loadingIds, unavailableIds };
-  }, [routerProfiles, servedModels, servingControlObservation.kind]);
+  const serving = useMemo(
+    () => projectServingState(servedModels, routerProfiles, servingControlObservation),
+    [routerProfiles, servedModels, servingControlObservation]
+  );
+  const [metadataModal, setMetadataModal] = useState<{ modelId: string; modelName: string } | null>(null);
+  const groups = useMemo(
+    () => groupLibrary(modelGroups, filter, starredModels, serving),
+    [filter, modelGroups, serving, starredModels]
+  );
 
   const pendingProfiles = routerProfiles.filter((profile) => profile.catalog_state === 'pending');
   const unavailableProfiles = routerProfiles.filter((profile) => profile.observation_state !== 'current');
   const profileNotices = (
     <>
       {servingControlObservation.kind === 'unavailable' && (
-        <div role="status" className="rounded border border-[hsl(var(--accent-warning)/0.35)] px-3 py-2 text-xs text-[hsl(var(--text-secondary))]">
+        <p role="status" className="message warn">
           Serving status unavailable. The last observed model state is retained, but its load state cannot be confirmed.
-        </div>
+        </p>
       )}
       {unavailableProfiles.map((profile) => (
-        <div key={`unavailable:${profile.profile_id}`} role="status" className="rounded border border-[hsl(var(--accent-warning)/0.35)] px-3 py-2 text-xs text-[hsl(var(--text-secondary))]">
+        <p key={`unavailable:${profile.profile_id}`} role="status" className="message warn">
           Router status unavailable for profile {profile.profile_id}.
-        </div>
+        </p>
       ))}
       {pendingProfiles.map((profile) => (
-        <div key={`pending:${profile.profile_id}`} role="status" className="rounded border border-[hsl(var(--accent-warning)/0.35)] px-3 py-2 text-xs text-[hsl(var(--text-secondary))]">
+        <p key={`pending:${profile.profile_id}`} role="status" className="message warn">
           Library changes pending profile restart for {profile.profile_id}.
-        </div>
+        </p>
       ))}
     </>
   );
 
-  if (modelGroups.length === 0) {
+  if (groups.length === 0) {
+    if (filter === 'running') {
+      return <>{profileNotices}<p className="note">Nothing is running. Use the run button on a model to start it.</p></>;
+    }
+    if (filter === 'downloads') {
+      return <>{profileNotices}<p className="note">No downloads in progress.</p></>;
+    }
     return (
       <>
-        {profileNotices}
-        <LocalModelsEmptyState
-          totalModels={totalModels}
-          hasFilters={hasFilters}
-          onClearFilters={onClearFilters}
-          onChooseExistingLibrary={onChooseExistingLibrary}
-          isChoosingExistingLibrary={isChoosingExistingLibrary}
-        />
+      {profileNotices}
+      <LocalModelsEmptyState
+        totalModels={totalModels}
+        hasFilters={hasFilters}
+        onClearFilters={onClearFilters}
+        onChooseExistingLibrary={onChooseExistingLibrary}
+        isChoosingExistingLibrary={isChoosingExistingLibrary}
+      />
       </>
     );
   }
@@ -145,49 +182,50 @@ export function LocalModelsList({
   return (
     <>
       {profileNotices}
-      {modelGroups.map((group: ModelCategory) => (
-        <div key={group.category} className="space-y-2">
-          <LocalModelGroupHeader
-            category={group.category}
-            modelCount={group.models.length}
-          />
-          <div className="space-y-1.5">
-            {group.models.map((model) => (
-              <LocalModelRow
-                key={model.id}
-                downloadErrors={downloadErrors}
-                deletionState={deletionStateByModelId?.[model.id]}
-                excludedModels={excludedModels}
-                expandedRelated={expandedRelated}
-                model={model}
-                isLoading={servingStateByModel.loadingIds.has(model.id)}
-                isServingUnavailable={servingStateByModel.unavailableIds.has(model.id)}
-                recoveringPartialModelIds={recoveringPartialModelIds}
-                relatedModelsById={relatedModelsById}
-                selectedAppId={selectedAppId}
-                servedStatus={servingStateByModel.loadedById.get(model.id) ?? null}
-                starredModels={starredModels}
-                onCancelDownload={onCancelDownload}
-                onDeleteModel={onDeleteModel}
-                onConvertModel={onConvertModel}
-                onOpenMetadata={(modelId, modelName) => {
-                  setMetadataModal({ modelId, modelName });
-                }}
-                onOpenRelatedUrl={onOpenRelatedUrl}
-                onPauseDownload={onPauseDownload}
-                onRecoverPartialDownload={onRecoverPartialDownload}
-                onResumeDownload={onResumeDownload}
-                onServeModel={onServeModel}
-                onToggleLink={onToggleLink}
-                onToggleRelated={onToggleRelated}
-                onToggleStar={onToggleStar}
-              />
-            ))}
-          </div>
-        </div>
+      {groups.map((group) => (
+        <section key={group.key} className="lib-group" aria-labelledby={`group-${group.key}`}>
+          <h2 className="lib-group-h" id={`group-${group.key}`}>
+            {group.title} <span className="n">{group.models.length}</span>
+          </h2>
+          <ul className="rows">
+            {group.models.map((model) => {
+              const served = serving.loadedById.get(model.id) ?? null;
+              return (
+                <LocalModelRow
+                  key={model.id}
+                  downloadErrors={downloadErrors}
+                  deletionState={deletionStateByModelId?.[model.id]}
+                  excludedModels={excludedModels}
+                  expandedRelated={expandedRelated}
+                  model={model}
+                  isLoading={serving.loadingIds.has(model.id)}
+                  isServingUnavailable={serving.unavailableIds.has(model.id)}
+                  recoveringPartialModelIds={recoveringPartialModelIds}
+                  relatedModelsById={relatedModelsById}
+                  selectedAppId={selectedAppId}
+                  servedStatus={served}
+                  starredModels={starredModels}
+                  engineInfo={engineInfo}
+                  stopControl={served && renderStopControl ? renderStopControl(model, served) : undefined}
+                  onCancelDownload={onCancelDownload}
+                  onDeleteModel={onDeleteModel}
+                  onConvertModel={onConvertModel}
+                  onOpenMetadata={(modelId, modelName) => setMetadataModal({ modelId, modelName })}
+                  onOpenRelatedUrl={onOpenRelatedUrl}
+                  onPauseDownload={onPauseDownload}
+                  onRecoverPartialDownload={onRecoverPartialDownload}
+                  onResumeDownload={onResumeDownload}
+                  onServeModel={onServeModel}
+                  onToggleLink={onToggleLink}
+                  onToggleRelated={onToggleRelated}
+                  onToggleStar={onToggleStar}
+                />
+              );
+            })}
+          </ul>
+        </section>
       ))}
 
-      {/* Metadata Modal */}
       {metadataModal && (
         <ModelMetadataModal
           modelId={metadataModal.modelId}

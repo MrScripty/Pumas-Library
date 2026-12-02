@@ -8,7 +8,7 @@
 //! session's live ones in `/props` (`modalities.vision`/`audio`/`video`).
 //! Other providers declare a fixed set.
 use super::super::openai_gateway;
-use super::types::{Modality, ModalitySet};
+use super::types::{Modality, ModalitySet, UnavailableModality};
 use crate::server::AppState;
 use pumas_library::models::{RuntimeProviderId, ServedModelStatus};
 use serde_json::Value;
@@ -36,6 +36,15 @@ pub(super) struct Observation {
 impl Observation {
     pub fn declares_input(&self, modality: Modality) -> bool {
         self.declared.input.contains(&modality)
+    }
+    /// Declared and usable now: not reported unavailable with a reason.
+    pub fn usable_input(&self, modality: Modality) -> bool {
+        self.declares_input(modality)
+            && !self
+                .declared
+                .unavailable
+                .iter()
+                .any(|entry| entry.modality == modality)
     }
     pub fn live(&self, modality: Modality) -> bool {
         modality == Modality::Text || self.live.contains(&modality)
@@ -75,6 +84,11 @@ pub(super) async fn observe(
         RuntimeProviderId::Torch if model_type == Some("audio") => {
             fixed([Modality::Audio], [Modality::Text])
         }
+        // The generic video adapter takes a prompt and, when its pipeline
+        // declares one, a conditioning image (narrowed per slot).
+        RuntimeProviderId::Torch if model_type == Some("video") => {
+            fixed([Modality::Text, Modality::Image], [Modality::Video])
+        }
         RuntimeProviderId::Torch if matches!(model_type, Some("embedding" | "reranker")) => fixed(
             [Modality::Text],
             [pooled_output(model_type, Modality::Vector)],
@@ -93,6 +107,7 @@ fn fixed<const I: usize, const O: usize>(
 ) -> Observation {
     Observation {
         declared: ModalitySet {
+            unavailable: Vec::new(),
             input: input.to_vec(),
             output: output.to_vec(),
         },
@@ -213,6 +228,7 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         input.insert(Modality::Text);
         return Observation {
             declared: ModalitySet {
+                unavailable: Vec::new(),
                 input: input.into_iter().collect(),
                 output: vec![pooled_output(model_type, Modality::Text)],
             },
@@ -255,9 +271,23 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
                 .filter(|m| *m != Modality::Text),
         );
     }
-    let live = live.into_iter().filter(|m| input.contains(m)).collect();
+    let mut live: BTreeSet<Modality> = live.into_iter().filter(|m| input.contains(m)).collect();
+    // llama.cpp reports video for a model whose projector supports it, but
+    // decodes clips by running ffmpeg and ffprobe; without them every clip
+    // fails with a generic load error. Report the reason instead.
+    let mut unavailable = Vec::new();
+    if input.contains(&Modality::Video) {
+        if let Some(reason) = missing_video_tools() {
+            live.remove(&Modality::Video);
+            unavailable.push(UnavailableModality {
+                modality: Modality::Video,
+                reason,
+            });
+        }
+    }
     Observation {
         declared: ModalitySet {
+            unavailable,
             input: input.into_iter().collect(),
             output: output.into_iter().collect(),
         },
@@ -266,6 +296,53 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         observed: true,
         runtime_declared: true,
     }
+}
+
+/// The host tools llama.cpp runs to decode video, when any is missing from the
+/// `PATH` Pumas passes to the runtimes it launches. They are host-owned:
+/// Pumas reports their absence and never installs them.
+fn missing_video_tools() -> Option<String> {
+    missing_tools(std::env::var_os("PATH").as_deref(), &["ffmpeg", "ffprobe"])
+}
+
+/// A regular file the runtime can execute (on Unix, with an execute bit).
+fn executable(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
+fn missing_tools(path: Option<&std::ffi::OsStr>, tools: &[&str]) -> Option<String> {
+    let directories: Vec<_> = path
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .collect();
+    let missing: Vec<&str> = tools
+        .iter()
+        .copied()
+        .filter(|tool| {
+            let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+            !directories
+                .iter()
+                .any(|directory| executable(&directory.join(&file)))
+        })
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "video input needs {} on the PATH of the runtime; install FFmpeg on this host",
+            missing.join(" and ")
+        )
+    })
 }
 
 /// The provider endpoint base, when it can carry appended API paths.
@@ -314,4 +391,43 @@ async fn bounded_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Op
         .await
         .ok()
         .flatten()
+}
+
+#[cfg(test)]
+mod video_tool_tests {
+    #[test]
+    fn missing_video_tools_are_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = directory
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::write(&path, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        // A file without an execute bit does not count as the tool.
+        #[cfg(unix)]
+        {
+            std::fs::write(directory.path().join("ffmpeg"), b"").unwrap();
+            let path = std::env::join_paths([directory.path()]).unwrap();
+            let reason = super::missing_tools(Some(&path), &["ffmpeg"]).unwrap();
+            assert!(reason.contains("needs ffmpeg"), "{reason}");
+        }
+        let path = std::env::join_paths([directory.path()]).unwrap();
+        let reason = super::missing_tools(Some(&path), &["ffmpeg", "ffprobe"]).unwrap();
+        assert!(reason.contains("ffmpeg and ffprobe"), "{reason}");
+        file("ffmpeg");
+        let reason = super::missing_tools(Some(&path), &["ffmpeg", "ffprobe"]).unwrap();
+        assert!(reason.contains("needs ffprobe on"), "{reason}");
+        file("ffprobe");
+        assert_eq!(
+            super::missing_tools(Some(&path), &["ffmpeg", "ffprobe"]),
+            None
+        );
+        assert!(super::missing_tools(None, &["ffmpeg"]).is_some());
+    }
 }

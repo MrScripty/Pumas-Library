@@ -6,6 +6,12 @@ import type {
   RuntimeProfileUpdateFeed as DesktopRuntimeProfileUpdateFeed,
   RuntimeProviderDescriptor as DesktopRuntimeProviderDescriptor,
   RuntimeProvidersOutcome as DesktopRuntimeProvidersOutcome,
+  ModelRunOptionsOutcome as DesktopModelRunOptionsOutcome,
+  ModelRunOptions as DesktopModelRunOptions,
+  ProviderRunOption as DesktopProviderRunOption,
+  PlacementEstimate as DesktopPlacementEstimate,
+  PlacementFit as DesktopPlacementFit,
+  ServingRequestControl as DesktopServingRequestControl,
 } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
@@ -29,6 +35,16 @@ export type LlamaCppProfileMode = 'router' | 'dedicated';
 // managed, and the modes its profiles may use.
 export type RuntimeProviderInfo = DesktopRuntimeProviderDescriptor;
 export type RuntimeProvidersResponse = DesktopRuntimeProvidersOutcome;
+
+// Declared by the backend (`get_model_run_options`) and generated: for one
+// library model, every engine's verdict with its refusal reason, and the
+// memory each placement would add against the free memory sampled now.
+export type ModelRunOptionsResponse = DesktopModelRunOptionsOutcome;
+export type ModelRunOptions = DesktopModelRunOptions;
+export type ProviderRunOption = DesktopProviderRunOption;
+export type PlacementEstimate = DesktopPlacementEstimate;
+export type PlacementFit = DesktopPlacementFit;
+export type ServingRequestControl = DesktopServingRequestControl;
 
 export type RuntimeLifecycleState =
   | 'unknown'

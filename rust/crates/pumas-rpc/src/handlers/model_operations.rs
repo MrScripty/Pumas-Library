@@ -1,5 +1,6 @@
 //! Additive selected-model capabilities and closed typed operations.
 mod decision;
+mod generation;
 mod modality;
 mod parts;
 mod projection;
@@ -8,6 +9,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 pub(super) mod types;
+#[cfg(test)]
+mod video_tests;
 pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
@@ -300,14 +303,19 @@ pub async fn handle_model_operations(
         Ok(model) => model,
         Err(rejection) => return reject(id, rejection),
     };
-    let declarations = match operation_descriptors(&state, &served, disconnect.as_ref()).await {
-        Ok(declarations) => declarations,
-        Err(code) => return reject(id, code),
-    };
-    let request = match request.resolve(&declarations) {
+    let (modalities, declarations) =
+        match operation_descriptors(&state, &served, disconnect.as_ref()).await {
+            Ok(described) => described,
+            Err(code) => return reject(id, code),
+        };
+    let request = match request.resolve_with(&declarations, &modalities.unavailable) {
         Ok(request) => request,
         Err(rejection) => return reject(id, rejection),
     };
+    // Artifact generation has its own adapter projection (ADR 0010).
+    if request.capability == Capability::VideoGeneration {
+        return generation::dispatch_video(state, disconnect, request, &served).await;
+    }
     let body = match image_body {
         Some(body)
             if matches!(
@@ -507,12 +515,12 @@ async fn operation_descriptors(
     state: &AppState,
     served: &ServedModelStatus,
     disconnect: Option<&Extension<RequestDisconnect>>,
-) -> Result<Vec<CapabilityDescriptor>, ErrorCode> {
+) -> Result<(ModalitySet, Vec<CapabilityDescriptor>), ErrorCode> {
     tokio::select! {
         biased;
         () = state.shutdown_request.clone().requested() => Err(ErrorCode::TransportLost),
         () = async { match disconnect { Some(Extension(signal)) => signal.clone().disconnected().await, None => std::future::pending().await } } => Err(ErrorCode::TransportLost),
-        declarations = descriptors(state, served) => Ok(declarations),
+        described = describe(state, served) => Ok(described),
     }
 }
 
@@ -590,6 +598,7 @@ async fn dispatch_audio(
         Err(TorchOperationError::UnsupportedModel) => {
             unavailable("the served Torch model does not transcribe audio")
         }
+        Err(TorchOperationError::Unavailable(reason)) => unavailable(&reason),
         Err(TorchOperationError::RuntimeBusy) => {
             unavailable("the Torch runtime is busy with another operation on this device; retry")
         }
@@ -624,7 +633,7 @@ async fn dispatch_audio(
 fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static [Modality]) {
     use Modality::*;
     match capability {
-        Capability::ChatGeneration => (&[Text, Image, Audio], &[Text]),
+        Capability::ChatGeneration => (&[Text, Image, Audio, Video], &[Text]),
         Capability::TextGeneration => (&[Text], &[Text]),
         Capability::ImageToText => (&[Text, Image], &[Text]),
         Capability::TextEmbedding => (&[Text], &[Vector]),
@@ -634,9 +643,12 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
         Capability::AudioClassification => (&[Audio], &[Json]),
         Capability::Decision => (&[Text, Image, Audio], &[Json]),
         Capability::Rerank => (&[Text], &[Json]),
+        Capability::VideoGeneration => (&[Text, Image], &[Video]),
+        Capability::MeshGeneration => (&[Image, Text], &[Mesh]),
     }
 }
 
+#[cfg(test)]
 async fn descriptors(state: &AppState, served: &ServedModelStatus) -> Vec<CapabilityDescriptor> {
     describe(state, served).await.1
 }
@@ -766,6 +778,14 @@ async fn describe(
             served.provider,
         ) == Some(true)
         && (observation.live(Modality::Image) || observation.live(Modality::Audio));
+    let video_facts = if served.provider == RuntimeProviderId::Torch
+        && model_type == Some("video")
+        && runtime_ready
+    {
+        openai_gateway::torch_video_facts(state, served).await
+    } else {
+        None
+    };
     let declared_audio = observation.declares_input(Modality::Audio);
     let declared_image = observation.declares_input(Modality::Image);
     let capabilities = [
@@ -779,6 +799,8 @@ async fn describe(
         Capability::MultimodalEmbedding,
         Capability::Decision,
         Capability::Rerank,
+        Capability::VideoGeneration,
+        Capability::MeshGeneration,
     ]
     .into_iter()
     .map(|capability| {
@@ -789,7 +811,12 @@ async fn describe(
                     vec![InputFormat::MessagesText, InputFormat::MessagesMultimodal],
                     vec![OutputFormat::Text],
                     Some(OpenAiGatewayEndpoint::ChatCompletions),
-                    chat_bounds(served.context_size, declared_image, declared_audio),
+                    chat_bounds(
+                        served.context_size,
+                        declared_image,
+                        declared_audio,
+                        observation.usable_input(Modality::Video),
+                    ),
                 ),
                 Capability::TextGeneration => (
                     SemanticTask::TextGeneration,
@@ -879,6 +906,21 @@ async fn describe(
                         declared_audio,
                     ),
                 ),
+                // Generation adapters declare their own bounds when loaded.
+                Capability::VideoGeneration => (
+                    SemanticTask::TextToVideo,
+                    vec![InputFormat::Text, InputFormat::Prompt],
+                    vec![OutputFormat::VideoArtifact],
+                    None,
+                    video_generation_bounds(video_facts.as_ref()),
+                ),
+                Capability::MeshGeneration => (
+                    SemanticTask::ImageTo3d,
+                    vec![InputFormat::PngBase64, InputFormat::JpegBase64],
+                    vec![OutputFormat::MeshArtifact],
+                    None,
+                    vec![],
+                ),
                 Capability::ImageToText => (
                     SemanticTask::ImageToText,
                     vec![
@@ -925,7 +967,21 @@ async fn describe(
             )),
             _ => semantics_of(capability),
         };
-        let reason = if capability == Capability::AudioClassification {
+        let reason = if capability == Capability::VideoGeneration {
+            // Torch serves diffusers video pipelines (ADR 0010).
+            if served.provider != RuntimeProviderId::Torch {
+                Some(AvailabilityReason::UnsupportedAdapter)
+            } else if model_type != Some("video") {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else if !runtime_ready || video_facts.is_none() {
+                Some(AvailabilityReason::RuntimeUnavailable)
+            } else {
+                None
+            }
+        } else if capability == Capability::MeshGeneration {
+            // No runtime adapter serves 3D generation yet (ADR 0010).
+            Some(AvailabilityReason::UnsupportedAdapter)
+        } else if capability == Capability::AudioClassification {
             Some(AvailabilityReason::UnsupportedAdapter)
         } else if capability == Capability::AudioTranscription {
             // Torch transcribes the audio models it serves (Cohere ASR).
@@ -957,7 +1013,15 @@ async fn describe(
             accepts
                 .iter()
                 .copied()
-                .filter(|modality| observation.declares_input(*modality))
+                .filter(|modality| observation.usable_input(*modality))
+                // A video pipeline takes an image only when it declares one.
+                .filter(|modality| {
+                    capability != Capability::VideoGeneration
+                        || *modality != Modality::Image
+                        || video_facts
+                            .as_ref()
+                            .is_some_and(|facts| facts.accepts_image)
+                })
                 .collect()
         } else {
             // Undeclared runtime: the capability is unavailable for that
@@ -971,7 +1035,9 @@ async fn describe(
             output_formats,
             input_modalities,
             output_modalities: produces.to_vec(),
-            streaming: capability.text_generation() && adapter && reason.is_none(),
+            streaming: (capability.text_generation() && adapter
+                || capability.artifact_generation())
+                && reason.is_none(),
             availability: reason.map_or(Availability::Available, |reason| {
                 Availability::Unavailable { reason }
             }),
@@ -984,12 +1050,20 @@ async fn describe(
 /// Audio bounds join a descriptor's bounds when the model declares audio.
 /// Text bounds, plus the decode, message and part bounds `provider_messages`
 /// enforces when the model accepts image or audio parts. Images are optional.
-fn chat_bounds(context_size: Option<u32>, image: bool, audio: bool) -> Vec<OptionBound> {
+fn chat_bounds(
+    context_size: Option<u32>,
+    image: bool,
+    audio: bool,
+    video: bool,
+) -> Vec<OptionBound> {
     let mut bounds = text_bounds(context_size);
     if image {
         bounds.extend(parts::image_bounds(0, true));
-    } else if audio {
+    } else if audio || video {
         bounds.extend(parts::message_bounds());
+    }
+    if video {
+        bounds.extend(parts::video_bounds());
     }
     media_bounds(bounds, audio)
 }
@@ -1161,8 +1235,46 @@ fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
         option,
         minimum,
         maximum,
+        multiple_of: None,
+        offset: None,
     }
 }
+/// Bounds a loaded video pipeline declares: sizes in its dimension multiple,
+/// frame counts of `1 + k * frame_multiple`, and the prompt bound the
+/// adapter enforces. `steps` and `guidance` have no model limit Pumas could
+/// know, only their domain (at least one step; finite, non-negative
+/// guidance). Without a ready slot there are no bounds to report.
+fn video_generation_bounds(
+    facts: Option<&pumas_app_manager::torch_client::VideoGenerationFacts>,
+) -> Vec<OptionBound> {
+    let Some(facts) = facts else {
+        return vec![];
+    };
+    let stepped = |option, step: u32, offset: Option<f64>| OptionBound {
+        option,
+        minimum: f64::from(step.max(1)),
+        maximum: f64::from(u32::MAX),
+        multiple_of: Some(f64::from(step.max(1))),
+        offset,
+    };
+    vec![
+        stepped(OptionName::Width, facts.dimension_multiple, None),
+        stepped(OptionName::Height, facts.dimension_multiple, None),
+        OptionBound {
+            option: OptionName::Frames,
+            minimum: 1.,
+            maximum: f64::from(u32::MAX),
+            multiple_of: Some(f64::from(facts.frame_multiple.max(1))),
+            offset: Some(1.),
+        },
+        bound(OptionName::Fps, 1., f64::from(u32::MAX)),
+        bound(OptionName::Seed, 0., f64::from(u32::MAX)),
+        bound(OptionName::Steps, 1., f64::from(u32::MAX)),
+        bound(OptionName::Guidance, 0., f64::from(u32::MAX)),
+        bound(OptionName::InputCharacters, 1., 4000.),
+    ]
+}
+
 /// Generation length is bounded by the served context window when the runtime
 /// reports one; Pumas adds no fixed cap of its own.
 fn text_bounds(context_tokens: Option<u32>) -> Vec<OptionBound> {

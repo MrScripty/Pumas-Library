@@ -9,18 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `get_runtime_providers` reports each engine's artifact formats, serving
+  tasks, which modes start on the first request, and which serve-request
+  fields each mode accepts per load. New `get_model_run_options` answers,
+  for one library model, which engines can run it (with the refusal reason
+  for the rest) and how much GPU and system memory each placement would add
+  against the memory free now. The estimate covers the weights only and
+  says so.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
   signature and leaves decoding and frame sampling to the runtime. A video
   part sent to a model without video input is refused, naming what the model
-  accepts. Discovery also lists the new `video_generation` and
+  accepts. llama.cpp serves video for GGUF vision models such as Qwen3-VL,
+  using the host's FFmpeg; when `ffmpeg` or `ffprobe` is missing, video is
+  reported unavailable with that reason. Discovery also lists the new `video_generation` and
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
 
 ### Changed
 
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
 - Third-party notices are generated during each release build from the locked
   dependency inputs, embedded in every package and archive, and attached to the
   GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.

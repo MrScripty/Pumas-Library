@@ -916,6 +916,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         TorchTrialCleanup,
         TorchRuntimeOptionsOutcome,
         RuntimeProvidersOutcome,
+        ModelRunOptionsOutcome,
         TorchPythonChoice,
         TorchVerifiedRuntime,
         TorchVerifiedPackage,
@@ -1919,7 +1920,8 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "LibraryModelMetadataOutcome"
             | "LibraryModelMetadataResponse"
             | "ModelIndexRefreshOutcome"
-            | "RuntimeProvidersOutcome" => Some(true),
+            | "RuntimeProvidersOutcome"
+            | "ModelRunOptionsOutcome" => Some(true),
             "InstallVersionFailed"
             | "DownloadStartedFailure"
             | "DownloadStatusMissingOutcome"

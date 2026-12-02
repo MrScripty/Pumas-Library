@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Play, RotateCcw, Save } from 'lucide-react';
+import { RotateCcw, Save } from 'lucide-react';
 import { ValidationError } from '../errors';
 import { useRuntimeProfiles } from '../hooks/useRuntimeProfiles';
-import type { ModelInfo } from '../types/apps';
-import { ModelServeDialog } from './ModelServeDialog';
 import {
   clearModelRuntimeRoute,
   saveModelRuntimeRoute,
@@ -15,21 +13,11 @@ export interface ModelRuntimeRouteEditorProps {
   primaryFile: string | null;
 }
 
-function getPrimaryFormat(primaryFile: string | null): ModelInfo['primaryFormat'] {
-  if (primaryFile?.toLowerCase().endsWith('.gguf')) {
-    return 'gguf';
-  }
-  if (primaryFile?.toLowerCase().endsWith('.safetensors')) {
-    return 'safetensors';
-  }
-  return undefined;
-}
-
-export function ModelRuntimeRouteEditor({
-  modelId,
-  modelName,
-  primaryFile,
-}: ModelRuntimeRouteEditorProps) {
+/**
+ * The model's saved preset per engine (its runtime route). Running the model
+ * is the run panel's job, reached from the library row.
+ */
+export function ModelRuntimeRouteEditor({ modelId }: ModelRuntimeRouteEditorProps) {
   const {
     profiles,
     routes,
@@ -42,7 +30,6 @@ export function ModelRuntimeRouteEditor({
   const [autoLoad, setAutoLoad] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'route' | 'serve'>('route');
 
   const selectedProfile = profiles.find((profile) => profile.profile_id === profileId) ?? null;
   const selectedRoute = useMemo(
@@ -68,24 +55,6 @@ export function ModelRuntimeRouteEditor({
   useEffect(() => {
     setAutoLoad(selectedRoute?.auto_load ?? true);
   }, [selectedRoute?.auto_load]);
-
-  if (viewMode === 'serve') {
-    return (
-      <ModelServeDialog
-        model={{
-          id: modelId,
-          name: modelName,
-          category: 'local',
-          primaryFormat: getPrimaryFormat(primaryFile),
-        }}
-        displayMode="page"
-        initialProfileId={profileId || null}
-        providerFilter={selectedProfile?.provider}
-        onBack={() => setViewMode('route')}
-        onClose={() => setViewMode('route')}
-      />
-    );
-  }
 
   const handleSave = async () => {
     setIsSaving(true);
@@ -190,14 +159,6 @@ export function ModelRuntimeRouteEditor({
       )}
 
       <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => setViewMode('serve')}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[hsl(var(--border-default))] text-xs text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))]"
-        >
-          <Play className="w-3.5 h-3.5" />
-          Serve
-        </button>
         <button
           type="button"
           onClick={() => void handleClear()}

@@ -2,13 +2,11 @@
 
 **Plan status:** `Active`
 
-**Current phase:** S1, primitives and grammar (2026-12-01)
+**Current phase:** S3, generated-artifact store (2026-12-01)
 
-**Next slice:** S1: `video` and `mesh` primitives, the generation
-capabilities, `prompt` input and artifact outputs in the grammar and
-discovery, with refusals naming the declared modalities.
+**Next slice:** S3: the artifact store and its `/v1/artifacts` routes.
 
-**Acceptance status:** `pending`
+**Acceptance status:** `partial` (A1–A3 satisfied)
 
 **Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
 on [ADR 0005](../../adr/0005-modality-primitives.md), whose
@@ -58,9 +56,9 @@ Notes:
 
 | ID | Observable criterion | Kind | Environment | Mode | Status | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| A1 | `GET /v1/served-models` reports `video` in the modalities of a loaded Qwen3-VL GGUF with its projector, and `chat_generation` accepts `video`. With `ffmpeg` absent from the runtime's `PATH`, `video` is reported unavailable with that reason. | `system` | `required-real` | `automated` | `pending` | pending |
-| A2 | Qwen3-VL-2B answers a question about a synthetic clip (a red square moving left to right, made with ffmpeg's `lavfi` sources) through `/v1/model-operations`: it names the colour and the direction. | `system` | `required-real` | `automated` | `pending` | pending |
-| A3 | A video part sent to a text-only or image-only model is refused with `unsupported_modality` naming the declared set. A clip whose bytes do not match its declared container is refused with `invalid_request`. | `contract` | `simulated` | `automated` | `pending` | pending |
+| A1 | `GET /v1/served-models` reports `video` in the modalities of a loaded Qwen3-VL GGUF with its projector, and `chat_generation` accepts `video`. With `ffmpeg` absent from the runtime's `PATH`, `video` is reported unavailable with that reason. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
+| A2 | Qwen3-VL-2B answers a question about a synthetic clip (a red square moving left to right, made with ffmpeg's `lavfi` sources) through `/v1/model-operations`: it names the colour and the direction. | `system` | `required-real` | `automated` | `satisfied` | [S2 report](reports/s2-video-llama-cpp.md) |
+| A3 | A video part sent to a text-only or image-only model is refused with `unsupported_modality` naming the declared set. A clip whose bytes do not match its declared container is refused with `invalid_request`. | `contract` | `simulated` | `automated` | `satisfied` | `video_tests.rs`; live container case in the [S2 report](reports/s2-video-llama-cpp.md) |
 | A4 | Wan2.2-TI2V-5B generates a clip from a text prompt at a declared size: the result's artifact plays, and `ffprobe` reports the requested width, height and frame count. A streamed request reports monotonic progress before `completed`. | `system` | `required-real` | `automated` | `pending` | pending |
 | A5 | The same model generates a clip conditioned on an image (`prompt` input with text and image parts). | `system` | `required-real` | `automated` | `pending` | pending |
 | A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `pending` | pending |
@@ -98,9 +96,9 @@ tracks in generated video.
 
 | Slice | Content | Write set | Gate | Status |
 | --- | --- | --- | --- | --- |
-| S0 | ADR 0010 and this plan | `docs/adr/0010-*`, `docs/plans/video-and-3d/` | Review | Done (this PR) |
-| S1 | Primitives and grammar: `video` part with container check and budget; `mesh` modality; `video_generation` and `mesh_generation` capabilities, semantic tasks, options and descriptors; `prompt` input; `video_artifact`/`mesh_artifact` outputs and result shapes; `multiple_of` bounds; served-model unavailable-modality reasons; refusals. Generation capabilities report `unsupported_adapter` until S3/S4 | `pumas-rpc` `model_operations*`, `docs/contracts/model-operations-v1.md`, contract schema export | `cargo test -p pumas-rpc model_operations`, schema export | Planned |
-| S2 | llama.cpp video: chat encoder packs `input_video`; readiness from the loaded session plus `ffmpeg`/`ffprobe` detection; `video_fps` bound from the profile. Live A1–A2 | `model_operations/parts.rs`, `runtime_modalities.rs`, llama.cpp launch args if needed | Unit tests, live GPU session | Planned |
+| S0 | ADR 0010 and this plan | `docs/adr/0010-*`, `docs/plans/video-and-3d/` | Review | Done (#180) |
+| S1 | Primitives and grammar: `video` part with container check and budget; `mesh` modality; `video_generation` and `mesh_generation` capabilities, semantic tasks, options and descriptors; `prompt` input; `video_artifact`/`mesh_artifact` outputs and result shapes; `multiple_of` bounds; served-model unavailable-modality reasons; refusals. Generation capabilities report `unsupported_adapter` until S3/S4 | `pumas-rpc` `model_operations*`, `docs/contracts/model-operations-v1.md`, contract schema export | `cargo test -p pumas-rpc model_operations`, schema export | Done (#181) |
+| S2 | llama.cpp video: chat encoder packs `input_video`; readiness from the loaded session plus `ffmpeg`/`ffprobe` detection; Live A1–A2 | `model_operations/parts.rs`, `runtime_modalities.rs`, `scripts/acceptance/video_llama_cpp_acceptance.py` | Unit tests, live GPU session | Done (#182) |
 | S3 | Artifact store and routes (staging, validation, atomic publish, list, read, delete, startup cleanup) | `pumas-rpc` new `artifacts` module, server routes | Integration tests (A8) | Planned |
 | S4 | Torch video generation: generic diffusers adapter, private `POST /api/videos/generate` with NDJSON progress, `video` modality packages, `TorchClient` method, serving path, gateway projection, streamed progress. Live A4–A6 | `torch-server/`, `pumas-app-manager/src/torch_client.rs`, `serving_torch.rs`, `model_operations*`, Torch protocol contract | Ruff, Python unit tests, `cargo test`, live GPU | Planned |
 | S5 | Image-to-3D: one family adapter as a Torch extra, `POST /api/meshes/generate`, GLB validation. Live A7 | `torch-server/`, `resolve_runtime.py` extras, Rust Torch paths | As S4 | Blocked on owner decision D2 |
@@ -137,7 +135,7 @@ tracks in generated video.
 
 ## Links
 
-- Execution ledger: created with the first implementation slice.
+- [Execution ledger](execution-ledger.md)
 - Contracts: [model operations](../../contracts/model-operations-v1.md),
   [Torch provider protocol](../../contracts/torch-provider-protocol.md),
   [generation lifetime](../../contracts/generation-lifetime.md).

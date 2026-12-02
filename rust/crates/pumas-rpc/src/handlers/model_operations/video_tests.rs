@@ -249,3 +249,24 @@ fn generation_refuses_mismatched_options_and_extra_media() {
     ]});
     assert_eq!(refuse(value), ErrorCode::InvalidRequest);
 }
+
+#[test]
+fn a_declared_but_unusable_video_part_is_refused_with_its_reason() {
+    let chat = descriptor(
+        Capability::ChatGeneration,
+        &[Modality::Text, Modality::Image],
+    );
+    let unavailable = [UnavailableModality {
+        modality: Modality::Video,
+        reason: "video input needs ffprobe on the PATH of the runtime".into(),
+    }];
+    let rejection = request(video_messages("mp4", MP4_HEAD), "text")
+        .resolve_with(&[chat], &unavailable)
+        .unwrap_err();
+    assert_eq!(rejection.code, ErrorCode::CapabilityUnavailable);
+    assert!(
+        rejection.message.contains("needs ffprobe"),
+        "{}",
+        rejection.message
+    );
+}

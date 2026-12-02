@@ -70,7 +70,8 @@ s3 = ["pumas-library/s3", "dep:cap-std", "dep:same-file"]
 # Weak forwarding preserves the inference-disabled dependency boundary.
 test-support = ["pumas-app-manager?/test-support"]
 export-contract = ["dep:schemars", "dep:tempfile", "pumas-library/contract-schema"]
-default = ["inference-plugins", "basalt"]
+# S3 import ships in every desktop release; see docs/contracts/artifact-acquisition.md.
+default = ["inference-plugins", "basalt", "s3"]
 basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",

@@ -350,12 +350,19 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                 height,
                 frames,
                 fps,
+                steps,
+                guidance,
                 ..
             },
         ) => {
-            if *width == 0 || *height == 0 || *frames == 0 || *fps == Some(0) {
+            if *width == 0 || *height == 0 || *frames == 0 || *fps == Some(0) || *steps == Some(0) {
                 return Err(Rejection::invalid(
-                    "video_generation width, height, frames and fps must be positive",
+                    "video_generation width, height, frames, fps and steps must be positive",
+                ));
+            }
+            if guidance.is_some_and(|guidance| !guidance.is_finite() || guidance < 0.) {
+                return Err(Rejection::invalid(
+                    "video_generation guidance must be a finite number of at least 0",
                 ));
             }
             match &request.input {

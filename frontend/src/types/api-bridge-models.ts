@@ -20,6 +20,9 @@ import type {
   ModelImportResult,
   ModelImportSpec,
   NetworkStatusResponse,
+  PlanModelImportResponse,
+  SourceImportRequest,
+  StartSourceImportResponse,
 } from './api-import';
 import type {
   GetHFDownloadDetailsResponse,
@@ -241,6 +244,19 @@ export interface DesktopBridgeModelAPI {
    * Classify proposed import paths before any persistence side effects occur.
    */
   classify_model_import_paths(paths: string[]): Promise<ImportPathClassification[]>;
+
+  /**
+   * Identify where local files came from and plan their import as the
+   * download of that source. Read-only.
+   */
+  plan_model_import(
+    items: Array<{ path: string; repo_id?: string | null }>
+  ): Promise<PlanModelImportResponse>;
+
+  /**
+   * Ingest a local path through the download of its confirmed source.
+   */
+  start_source_import(request: SourceImportRequest): Promise<StartSourceImportResponse>;
 
   /**
    * Get network status including circuit breaker state

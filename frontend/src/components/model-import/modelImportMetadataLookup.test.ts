@@ -4,16 +4,19 @@ import type {
   EmbeddedMetadataResponse,
   FileTypeValidationResponse,
   HFMetadataLookupResponse,
+  ModelImportPlan,
 } from '../../types/api';
 import type { ImportEntryStatus } from './modelImportWorkflowTypes';
-import { runMetadataLookup, type MetadataLookupEntry } from './modelImportMetadataLookup';
+import { runMetadataLookup } from './modelImportMetadataLookup';
 
 const {
   getEmbeddedMetadataMock,
   lookupHFMetadataForBundleDirectoryMock,
   lookupHFMetadataMock,
+  planModelImportMock,
   validateFileTypeMock,
 } = vi.hoisted(() => ({
+  planModelImportMock: vi.fn<(_path: string) => Promise<ModelImportPlan | null>>(),
   getEmbeddedMetadataMock: vi.fn<(_path: string) => Promise<EmbeddedMetadataResponse>>(),
   lookupHFMetadataForBundleDirectoryMock: vi.fn<(_path: string) => Promise<HFMetadataLookupResponse>>(),
   lookupHFMetadataMock: vi.fn<(_filename: string, _path?: string | null) => Promise<HFMetadataLookupResponse>>(),
@@ -25,6 +28,7 @@ vi.mock('../../api/import', () => ({
     getEmbeddedMetadata: getEmbeddedMetadataMock,
     lookupHFMetadata: lookupHFMetadataMock,
     lookupHFMetadataForBundleDirectory: lookupHFMetadataForBundleDirectoryMock,
+    planModelImport: planModelImportMock,
     validateFileType: validateFileTypeMock,
   },
 }));
@@ -74,7 +78,7 @@ describe('runMetadataLookup', () => {
     vi.clearAllMocks();
   });
 
-  it('uses embedded metadata repo matches for GGUF files without querying HF search', async () => {
+  it('projects the backend plan and never derives a repo id from embedded metadata', async () => {
     validateFileTypeMock.mockResolvedValue({
       success: true,
       valid: true,
@@ -84,24 +88,54 @@ describe('runMetadataLookup', () => {
       success: true,
       file_type: 'gguf',
       metadata: {
-        'general.repo_url': 'https://huggingface.co/Qwen/Qwen3-8B-GGUF',
+        'general.repo_url': 'https://huggingface.co/Qwen/Qwen3-8B',
       },
     });
+    const plan: ModelImportPlan = {
+      path: '/imports/model.gguf',
+      identification: {
+        status: 'confirmed',
+        source: null,
+        candidates: [],
+        local_files: [],
+        embedded_metadata: {},
+        reasons: [],
+      },
+      package: {
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        revision: '0123456789abcdef0123456789abcdef01234567',
+        requested_files: ['qwen3-8b-q4_k_m.gguf'],
+        model_id: 'llm/qwen3/qwen3-8b-gguf',
+        selected_artifact_id: 'qwen3-8b-gguf',
+        model_type: 'llm',
+        destination: '/library/llm/qwen3/qwen3-8b-gguf',
+        files: [],
+        missing_files: ['README.md'],
+      },
+      ingest: 'download',
+      requires_fetch_consent: true,
+      reasons: [],
+    };
+    planModelImportMock.mockResolvedValue(plan);
+    lookupHFMetadataMock.mockResolvedValue({ success: true, found: false });
     const harness = createHarness([createEntry()]);
-    const entriesToProcess: MetadataLookupEntry[] = [
-      { path: '/imports/model.gguf', filename: 'model.gguf', kind: 'single_file' },
-    ];
 
     await runMetadataLookup({
-      entriesToProcess,
+      entriesToProcess: [
+        { path: '/imports/model.gguf', filename: 'model.gguf', kind: 'single_file' },
+      ],
       setEntries: harness.setEntries,
       setLookupProgress: harness.setLookupProgress,
     });
 
-    expect(harness.entries[0]?.metadataStatus).toBe('found');
-    expect(harness.entries[0]?.hfMetadata?.repo_id).toBe('Qwen/Qwen3-8B-GGUF');
+    expect(planModelImportMock).toHaveBeenCalledWith('/imports/model.gguf');
+    expect(lookupHFMetadataMock).toHaveBeenCalledTimes(1);
+    expect(harness.entries[0]?.importPlan).toEqual(plan);
+    expect(harness.entries[0]?.embeddedMetadataStatus).toBe('loaded');
+    // The embedded URL names the original repository; it is not a match.
+    expect(harness.entries[0]?.hfMetadata).toBeUndefined();
+    expect(harness.entries[0]?.metadataStatus).toBe('not_found');
     expect(harness.lookupProgress).toEqual({ current: 1, total: 1 });
-    expect(lookupHFMetadataMock).not.toHaveBeenCalled();
   });
 
   it('looks up external bundle directory metadata through the bundle endpoint', async () => {

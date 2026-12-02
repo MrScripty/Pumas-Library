@@ -1,7 +1,8 @@
 # ADR 0007: Sentence-transformers declarations are library facts
 
-Status: Accepted (2026-11-09). Implementation is tracked in the
-[rerank and embedding runtimes plan](../plans/rerank-embed-runtimes/plan.md).
+Status: Accepted (2026-11-09) and implemented. Its acceptance evidence is in
+the retired rerank and embedding runtimes plan
+(`git log -- docs/plans/rerank-embed-runtimes`, PR #184).
 
 Affected boundaries: model metadata (`metadata.json`
 `sentence_transformers`), the Hugging Face client, the

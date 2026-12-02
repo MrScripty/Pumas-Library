@@ -184,7 +184,13 @@ mod tests {
             .iter()
             .map(|provider| provider["provider"].as_str().unwrap())
             .collect();
-        let mut expected = vec!["ollama", "llama_cpp", "onnx_runtime", "torch"];
+        let mut expected = vec![
+            "ollama",
+            "llama_cpp",
+            "onnx_runtime",
+            "torch",
+            "trellis_cpp",
+        ];
         if pumas_library::basalt_distribution::available() {
             expected.push("basalt");
         }

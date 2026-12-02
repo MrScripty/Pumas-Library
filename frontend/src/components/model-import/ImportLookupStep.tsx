@@ -4,6 +4,9 @@ import type { ImportEntryStatus } from './useModelImportWorkflow';
 
 interface ImportLookupStepProps {
   expandedMetadata: Set<string>;
+  fetchConsentCount: number;
+  fetchMissingConsent: boolean;
+  toggleFetchMissingConsent: () => void;
   fileEntries: ImportEntryStatus[];
   lookupProgress: { current: number; total: number };
   nonFileEntries: ImportEntryStatus[];
@@ -16,6 +19,9 @@ interface ImportLookupStepProps {
 
 export function ImportLookupStep({
   expandedMetadata,
+  fetchConsentCount,
+  fetchMissingConsent,
+  toggleFetchMissingConsent,
   fileEntries,
   lookupProgress,
   nonFileEntries,
@@ -33,6 +39,21 @@ export function ImportLookupStep({
           Looking up metadata ({lookupProgress.current}/{lookupProgress.total})
         </p>
       </div>
+
+      {fetchConsentCount > 0 && (
+        <label className="flex items-start gap-2 rounded-lg bg-[hsl(var(--launcher-bg-tertiary)/0.5)] p-3 text-sm text-[hsl(var(--launcher-text-secondary))]">
+          <input
+            type="checkbox"
+            checked={fetchMissingConsent}
+            onChange={toggleFetchMissingConsent}
+          />
+          <span>
+            Complete {fetchConsentCount} verified {fetchConsentCount === 1 ? 'model' : 'models'} from
+            Hugging Face: fetch the model card, license and config files the local copy lacks, so the
+            import matches a download. Without this, the files are imported as they are.
+          </span>
+        </label>
+      )}
 
       {nonFileEntries.length > 0 && (
         <div className="space-y-2">

@@ -231,6 +231,26 @@ impl BinaryLaunchConfig {
         }
     }
 
+    /// Create a launch config for trellis.cpp's `trellis-server` from an
+    /// installed version. The listener, model directory and device arguments
+    /// come from the profile's launch spec. The server loads its CUDA and ggml
+    /// libraries beside itself (upstream links them with an `$ORIGIN` run path).
+    pub fn trellis_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
+        let version_dir = version_dir.as_ref().to_path_buf();
+        Self {
+            tag: tag.into(),
+            binary_path: version_dir.join(crate::trellis_cpp_distribution::entry_relative_path()),
+            pid_file: version_dir.join("trellis-server.pid"),
+            version_dir,
+            command: None,
+            extra_args: vec![],
+            env_vars: HashMap::new(),
+            log_file: None,
+            ready_timeout: Duration::from_secs(60),
+            health_check_url: None,
+        }
+    }
+
     /// Set extra arguments.
     pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
         self.extra_args = args;

@@ -47,8 +47,10 @@ use launch_specs::derive_managed_profile_launch_specs;
 #[cfg(feature = "onnx-runtime")]
 pub(crate) use launch_specs::onnx_host_executable;
 pub use launch_specs::{
-    onnx_device_mode_arg, parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
-    TORCH_API_TOKEN_HEADER,
+    generated_artifacts_dir, new_generated_artifact_id, onnx_device_mode_arg,
+    parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
+    GENERATED_ARTIFACTS_DIR_NAME, GENERATED_ARTIFACTS_STAGING_DIR_NAME, TORCH_API_TOKEN_HEADER,
+    TORCH_OUTPUT_ROOT_ENV,
 };
 pub(crate) use launch_specs::{torch_model_roots, TORCH_MODEL_ROOTS_ENV};
 pub use launch_strategy::{
@@ -117,6 +119,7 @@ impl RuntimeProviderAdapters {
             Arc::new(LlamaCppRuntimeProviderAdapter),
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
+            Arc::new(TrellisCppRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
             adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
@@ -460,6 +463,29 @@ impl RuntimeProviderAdapter for TorchRuntimeProviderAdapter {
         {
             return Err(PumasError::InvalidParams {
                 message: "Torch requires a managed torch_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub struct TrellisCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::TrellisCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::trellis_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::TrellisCpp
+            || profile.provider_mode != RuntimeProviderMode::TrellisServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "trellis.cpp requires a managed trellis_serve profile".to_string(),
             });
         }
         Ok(())

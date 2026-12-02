@@ -804,6 +804,15 @@ impl GitHubClient {
         if app_id == AppId::LlamaCpp {
             return Self::expand_llama_cpp_release_variants(releases);
         }
+        if app_id == AppId::TrellisCpp {
+            use crate::trellis_cpp_distribution as trellis;
+            return trellis::installable_releases(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                trellis::HostGpu::probe().recommended_build(),
+            );
+        }
         if app_id == AppId::OnnxRuntime {
             return Self::onnx_runtime_installable_releases(
                 releases,

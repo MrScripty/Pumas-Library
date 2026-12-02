@@ -6,6 +6,8 @@ import type {
   RuntimeProfileUpdateFeed as DesktopRuntimeProfileUpdateFeed,
   RuntimeProviderDescriptor as DesktopRuntimeProviderDescriptor,
   RuntimeProvidersOutcome as DesktopRuntimeProvidersOutcome,
+  RuntimeProviderId as DesktopRuntimeProviderId,
+  RuntimeProviderMode as DesktopRuntimeProviderMode,
   ModelRunOptionsOutcome as DesktopModelRunOptionsOutcome,
   ModelRunOptions as DesktopModelRunOptions,
   ProviderRunOption as DesktopProviderRunOption,
@@ -15,9 +17,11 @@ import type {
 } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
-export type RuntimeProviderId = DesktopRuntimeProfileConfig['provider'];
+// Declared once by the backend (`RuntimeProviderId`, `RuntimeProviderMode`) and
+// generated, so a provider the backend adds reaches every exhaustive table here.
+export type RuntimeProviderId = DesktopRuntimeProviderId;
 
-export type RuntimeProviderMode = DesktopRuntimeProfileConfig['provider_mode'];
+export type RuntimeProviderMode = DesktopRuntimeProviderMode;
 
 export type RuntimeManagementMode = 'managed' | 'external';
 

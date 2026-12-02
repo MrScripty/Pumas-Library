@@ -7,6 +7,7 @@ describe('runtime provider labels', () => {
     expect(providerLabel('ollama')).toBe('Ollama');
     expect(providerLabel('llama_cpp')).toBe('llama.cpp');
     expect(providerLabel('onnx_runtime')).toBe('ONNX Runtime');
+    expect(providerLabel('trellis_cpp')).toBe('trellis.cpp');
     expect(providerLabel('basalt')).toBe('Basalt');
     expect(providerLabel('future_engine' as never)).toBe('future_engine');
     expect(modeLabel('llama_cpp_dedicated')).toBe('Dedicated');

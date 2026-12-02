@@ -22,6 +22,7 @@ code.
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from dataclasses import dataclass
@@ -346,6 +347,43 @@ def apply_stages(pooled, stages: tuple, weights: tuple):
     return pooled
 
 
+def check_quantization(path: Path, from_dict) -> None:
+    """Refuse a package whose weights need a quantization backend this install lacks.
+
+    ``from_dict`` is Transformers' ``AutoQuantizationConfig.from_dict``: it
+    raises ``ImportError`` when the method's package is not installed and
+    ``ValueError`` for a method Transformers does not know. Both happen deep
+    in ``from_pretrained`` otherwise, where they surface as an internal error.
+    The reason names the method and format the package declares; the library
+    text stays in the log.
+    """
+    try:
+        config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return  # Transformers reports an unreadable config itself.
+    quantization = config.get("quantization_config") if isinstance(config, dict) else None
+    if not isinstance(quantization, dict):
+        return
+    method = quantization.get("quant_method")
+    form = quantization.get("format")
+    named = repr(method) + (f" ({form})" if isinstance(form, str) else "")
+    try:
+        from_dict(dict(quantization))
+    except ImportError:
+        import logging
+
+        logging.getLogger(__name__).warning("Quantization backend missing", exc_info=True)
+        raise _refuse(
+            f"its weights are quantized with {named}, and this Torch install does not "
+            "include the package Transformers needs to load that format"
+        ) from None
+    except ValueError:
+        raise _refuse(
+            f"its weights are quantized with {named}, which this Transformers version "
+            "does not support"
+        ) from None
+
+
 def load_text_encoder(path: Path, device, model_type: str, declarations: Optional[dict]):
     """Load a text encoder; returns ``(encoder, tokenizer, model_type)``."""
     import torch
@@ -355,10 +393,12 @@ def load_text_encoder(path: Path, device, model_type: str, declarations: Optiona
         AutoModelForSequenceClassification,
         AutoTokenizer,
     )
+    from transformers.quantizers.auto import AutoQuantizationConfig
 
     plan = plan_for(model_type, declarations)
     if not any(path.glob("*.safetensors")):
         raise _refuse("Torch text encoders must provide .safetensors weights")
+    check_quantization(path, AutoQuantizationConfig.from_dict)
     common = {"local_files_only": True, "trust_remote_code": False}
     tokenizer = AutoTokenizer.from_pretrained(path, **common)
     if plan.kind == TEXT_RERANK and plan.scoring is not None:

@@ -18,6 +18,7 @@ pub enum RuntimeProfileBinaryLaunchKind {
     LlamaCppDedicated,
     OnnxHost,
     BasaltServe,
+    TrellisServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -81,6 +82,7 @@ impl From<ProviderBinaryLaunchTarget> for RuntimeProfileBinaryLaunchKind {
             ProviderBinaryLaunchTarget::LlamaCppDedicated => Self::LlamaCppDedicated,
             ProviderBinaryLaunchTarget::OnnxHost => Self::OnnxHost,
             ProviderBinaryLaunchTarget::BasaltServe => Self::BasaltServe,
+            ProviderBinaryLaunchTarget::TrellisServe => Self::TrellisServe,
         }
     }
 }

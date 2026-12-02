@@ -107,9 +107,17 @@ The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
 served (model, profile) pair with `model` (the alias to send), `profile`,
 `model_id` (library identifier), `provider`, `load_state`, optional
 `context_tokens`, `profile_required` (the alias is served by more than one
-profile, so requests must name `profile`), `modalities` (see
+profile, so requests must name `profile`), optional `license`, `modalities` (see
 [Modalities](#modalities)), and `capabilities` (the same descriptors as
-below). Consumers select models from this list instead of
+below). `license` is what the library records for the model's files:
+`declared` (the publisher's declaration as recorded, for example `mit`, or
+`other` when the model card states the terms; a placeholder the library
+records while the license is unknown, such as `license_unknown`, is not a
+declaration, and `license` is omitted when nothing declares one), and `license_file` and
+`model_card_file` (paths inside the model's directory) when the library
+stores them. Pumas downloads weights for its user and does not
+redistribute them; the terms are the publisher's, and the consumer decides
+whether its use complies. Consumers select models from this list instead of
 configuring aliases or profiles by hand. `/v1/models` remains the
 OpenAI-compatible list: each ID appears once, with its `profiles`.
 
@@ -117,7 +125,7 @@ OpenAI-compatible list: each ID appears once, with its `profiles`.
 requires an explicitly selected serving identity. It returns
 `supported_contract_versions`, `model`, `profile`, `max_request_bytes`,
 `max_response_bytes`, `max_stream_event_bytes`, optional `context_tokens`,
-`modalities`, and `capabilities`. Each capability
+optional `license`, `modalities`, and `capabilities`. Each capability
 has `capability`, `semantic_task`, `input_formats`, `output_formats`,
 `input_modalities`, `output_modalities`, `streaming`, `availability`, and
 `option_bounds`. Availability is tagged as
@@ -164,9 +172,12 @@ within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
-documents as the model's reference scorer does. `audio_transcription` is offered for
+documents as the model's reference scorer does. llama.cpp computes that in
+float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
-`audio_classification` is reserved and unavailable. Build/protocol identity is reported by
+`audio_classification` is reserved and unavailable. `video_generation` and
+`mesh_generation` are described under [Modalities](#modalities). Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.
 
 For example, a finite text operation is:
@@ -215,7 +226,9 @@ truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
 [ADR 0007](../adr/0007-model-declarations.md)); a model with none recorded is
-mean-pooled and L2-normalized. A served ONNX model computes either embeddings
+mean-pooled and L2-normalized. Embeddings holding NaN or infinity, such as an fp16 graph whose
+activations overflow on one device, are refused with that reason instead of
+being returned. A served ONNX model computes either embeddings
 or rerank scores, chosen from its record when it is served, and the other
 capability is unavailable. ONNX rerank scores are the cross-encoder's raw
 logits; its descriptor reports the document (`input_count`), character and
@@ -358,12 +371,146 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
 "vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
-"width","height","frames","fps"?,"seed"?}`, and `mesh_generation` options are
-`{"kind":"mesh_generation","seed"?}`. An option bound may carry
-`multiple_of` when the adapter accepts only multiples of a step. In this
-build no runtime adapter serves either capability, so both are reported
-unavailable with `unsupported_adapter` (see
-[ADR 0010](../adr/0010-video-and-3d-modalities.md)).
+"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
+`{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
+"uv_unwrap"?,"texture_format"?}`. An option bound may carry
+`multiple_of` when the adapter accepts only multiples of a step, and
+`offset` when accepted values are `offset + k * multiple_of`. See
+[ADR 0010](../adr/0010-video-and-3d-modalities.md).
+
+`video_generation` is served by Torch for diffusers video pipeline packages
+(`model_index.json` naming a diffusers pipeline that takes `num_frames`, with
+only diffusers and transformers components; no repository code runs). Its
+descriptor reports the loaded pipeline's declarations: `width` and `height`
+in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`,
+`steps`, `guidance` and the 4,000-character prompt bound. A model with no
+declared frame rate needs `options.fps`. `steps` (at least 1) and `guidance`
+(finite, at least 0) are optional sampling settings the package does not
+declare; omitted, the pipeline's own call defaults apply, and their bounds
+state only that domain (maximum 4,294,967,295), not a model limit. A pipeline
+whose call takes no `num_inference_steps` or `guidance_scale` refuses the
+corresponding option with `invalid_request`. A component that declares a
+quantization method loads through that method's backend, which the Torch
+install provides (`sdnq` is part of the image package set); a package whose
+method or backend is unavailable is refused at load with the method named.
+`input_modalities` includes `image` only when the pipeline takes a
+conditioning image, either itself or through the one installed diffusers
+pipeline class with the same components whose call takes `image` and
+`num_frames` (for LTX-2, its image-to-video class); with no such class, or
+several, the model is text-only. The sidecar encodes the clip with the
+host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
+`media_type` says which); without it the request is refused with
+`capability_unavailable` and the reason. `stream: true` sends `started`,
+`progress` (`phase`, `step`, `total_steps`) per denoising step, then
+`completed` with `result`, or `failed`. A disconnect cancels at the next step
+and nothing is published.
+
+`mesh_generation` (semantic task `image_to_3d`) is served by trellis.cpp, a
+managed native runtime ([ADR 0010](../adr/0010-video-and-3d-modalities.md)),
+for models recorded with the task `image-to-3d` whose directory holds the
+weight files trellis.cpp loads (the TRELLIS.2 GGUF set: `dinov3`, `birefnet`,
+`ss_flow`, `ss_dec`, `shape_flow_512`, `shape_flow_1024`, `shape_dec`,
+`tex_flow_512`, `tex_flow_1024`, `tex_dec`). Other providers report it
+unavailable with `unsupported_adapter`; a trellis.cpp model without that task
+with `model_task_mismatch`; and a runtime that is not running, does not answer
+`/health`, or lacks a weight file with `runtime_unavailable`. Its input is one
+`image` (PNG or JPEG, within the image bounds; a `prompt` of exactly one image
+part is accepted too). Text is not taken: the model declares none. The
+descriptor's `option_bounds` report `resolution` (512–1536 in multiples of
+512: 512 is the light path, 1024 the cascade, 1536 the high-resolution
+cascade), `seed` and the image bounds. Every option is optional:
+
+- `seed`: omitted, Pumas picks a random seed, sends it, and reports it in the
+  result, so any result can be reproduced.
+- `resolution`: omitted, the runtime's default (1024).
+- `background_removal`: `auto` (default: keep an image's own alpha, otherwise
+  remove the background with the model's matting network), `matting` (always
+  use it) or `threshold` (key out a plain light background).
+- `uv_unwrap`: `atlas` (default; charted atlas) or `box` (six-way projection,
+  faster, looser packing).
+- `texture_format`: `webp` (default; `EXT_texture_webp`) or `png` (readable by
+  every glTF 2.0 viewer).
+
+The result is `{"kind":"mesh","artifact":...,"vertices","faces","seed"}`.
+Before publishing, Pumas checks the GLB: glTF 2.0 container with a matching
+length, a JSON chunk within the 32 MiB JSON bound, asset version 2.x, at
+least one mesh and nonzero faces. `vertices` and `faces` are counted from
+the GLB's own POSITION and index accessors. A GLB larger than the artifact
+store's size limit is refused with `response_limit`. The artifact's `facts`
+also record the resolution, the material, texture and extension counts, and
+the runtime's resident memory after the generation (`runtime_rss_bytes`).
+
+A generation takes minutes (about 5–6 at resolution 1024 on a 24 GB GPU).
+trellis.cpp runs one generation at a time and has no queue, progress or
+cancel interface, so:
+
+- **Requests are serialized.** While one generation (or the restart after
+  one) runs, another request to the same served model is refused before
+  admission with `capability_unavailable`, its message starting `busy`.
+  Retry after it finishes.
+- **Progress comes from the runtime's own output.** With `stream: true`,
+  `progress` events report each pipeline stage (`phase` is the stage name,
+  `step` its number, `total_steps` the runtime's current stage count, which
+  it may raise once, for example from 6 to 7, when the cascade adds a stage),
+  and each flow-sampler step within a stage (`phase` is `<stage> sampling`,
+  `step` of `total_steps`).
+- **Cancellation restarts the runtime.** When the caller disconnects, Pumas
+  closes the request and restarts the trellis.cpp process (SIGTERM, then
+  SIGKILL after the process owner's grace), because the runtime would
+  otherwise finish the cancelled work. Nothing is published. While it
+  restarts, the model is briefly not listed in `/v1/served-models`, and
+  requests are refused.
+- **Memory restart.** After each generation, completed or failed, Pumas
+  reads the process's resident memory and restarts it when it is above
+  `PUMAS_TRELLIS_MAX_RSS_BYTES` (a positive whole number of bytes; unset, half
+  of the host's physical memory; an invalid value is refused with its reason
+  in the log and no limit runs). The runtime's memory was observed to grow
+  between identical requests.
+- **A restart never undoes a user's stop.** A restart applies only to the
+  process the generation ran on. If that process was already stopped or
+  replaced (by `stop_runtime_profile`, `unserve_model`, `serve_model` or
+  `launch_runtime_profile`, or by exiting), nothing is restarted. Those calls
+  are ordered with a restart of the same profile: one that arrives while a
+  restart runs waits for it and then applies, so a stop issued during a
+  restart stops the restarted process.
+
+trellis.cpp is a version-managed runtime (`trellis-cpp`): the listing offers
+every build of every current release as `<tag>+cuda` (CUDA 13, compute
+capability 7.5 and newer), `+cuda12` (Pascal/Volta), `+vulkan` and `+rocm`,
+with the build that fits the host's GPU first and marked recommended. There
+is no macOS build; on macOS serving is refused with that reason. A CUDA build
+bundles its CUDA runtime; serving refuses a host whose NVIDIA driver is
+missing or does not support that CUDA major version, naming the official
+driver download (the driver is the operating system's; Pumas does not install
+it). Managed trellis.cpp processes are qualified on Linux; on other platforms
+the process owner refuses to launch them.
+
+Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
+lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
+`created_unix`, `facts`, and `total_bytes`), `GET /v1/artifacts/{id}` returns
+the bytes with their media type and an `x-pumas-artifact-sha256` header, and
+`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`,
+including for an artifact already evicted).
+
+Pumas evicts artifacts by age and size after each publish and once at
+startup: first every artifact older than the age limit, then the oldest until
+`total_bytes` is within the size limit. The limits are the settings
+`PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS` and
+`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES` (environment variables, positive whole
+numbers). Unset, the age limit is 30 days and the size limit is one tenth of
+the total capacity of the volume holding the store. A set value that is not a
+positive whole number is refused, not replaced: that limit does not run, and
+the listing and the startup log give the reason. If the volume's capacity
+cannot be read, the default size limit does not run either. Eviction never
+removes an artifact while a `GET /v1/artifacts/{id}` response is streaming it,
+nor the artifact whose publication triggered the pass; such an artifact is
+reconsidered on the next pass. Unpublished staging output is never evicted.
+The listing adds `retention`: `{max_bytes, max_bytes_source,
+max_age_seconds, max_age_source}`, where a source is `setting` or `default`
+and a limit that is not in force has null value and source plus
+`max_bytes_unavailable_reason` or `max_age_unavailable_reason`; and
+`recent_evictions`, newest first (at most the last 100): `{id, media_type,
+bytes, created_unix, evicted_unix, reason}` with `reason` `age` or `size`.
 
 ## Audio transcription
 

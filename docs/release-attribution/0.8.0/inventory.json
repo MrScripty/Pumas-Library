@@ -16,6 +16,10 @@
       "version": "2.0.1"
     },
     {
+      "name": "aes",
+      "version": "0.9.4"
+    },
+    {
       "name": "ahash",
       "version": "0.8.12"
     },
@@ -56,12 +60,56 @@
       "version": "1.0.104"
     },
     {
+      "name": "apple-native-keyring-store",
+      "version": "1.0.3"
+    },
+    {
       "name": "arc-swap",
       "version": "1.9.2"
     },
     {
+      "name": "arraydeque",
+      "version": "0.5.1"
+    },
+    {
       "name": "arrayvec",
       "version": "0.7.6"
+    },
+    {
+      "name": "async-broadcast",
+      "version": "0.7.2"
+    },
+    {
+      "name": "async-channel",
+      "version": "2.5.0"
+    },
+    {
+      "name": "async-executor",
+      "version": "1.14.1"
+    },
+    {
+      "name": "async-io",
+      "version": "2.6.0"
+    },
+    {
+      "name": "async-lock",
+      "version": "3.5.0"
+    },
+    {
+      "name": "async-process",
+      "version": "2.5.0"
+    },
+    {
+      "name": "async-recursion",
+      "version": "1.2.0"
+    },
+    {
+      "name": "async-signal",
+      "version": "0.2.14"
+    },
+    {
+      "name": "async-task",
+      "version": "4.7.1"
     },
     {
       "name": "async-trait",
@@ -204,12 +252,24 @@
       "version": "0.12.1"
     },
     {
+      "name": "block-padding",
+      "version": "0.4.2"
+    },
+    {
       "name": "block2",
       "version": "0.6.2"
     },
     {
+      "name": "blocking",
+      "version": "1.7.0"
+    },
+    {
       "name": "bytemuck",
       "version": "1.25.2"
+    },
+    {
+      "name": "byteorder",
+      "version": "1.5.1"
     },
     {
       "name": "byteorder-lite",
@@ -240,6 +300,10 @@
       "version": "0.2.4"
     },
     {
+      "name": "cbc",
+      "version": "0.2.1"
+    },
+    {
       "name": "cc",
       "version": "1.2.53"
     },
@@ -258,6 +322,10 @@
     {
       "name": "chrono",
       "version": "0.4.45"
+    },
+    {
+      "name": "cipher",
+      "version": "0.5.2"
     },
     {
       "name": "clap",
@@ -292,6 +360,10 @@
       "version": "0.9.0"
     },
     {
+      "name": "concurrent-queue",
+      "version": "2.5.0"
+    },
+    {
       "name": "const-oid",
       "version": "0.10.2"
     },
@@ -310,6 +382,10 @@
     {
       "name": "core-foundation-sys",
       "version": "0.8.7"
+    },
+    {
+      "name": "cpubits",
+      "version": "0.1.1"
     },
     {
       "name": "cpufeatures",
@@ -440,6 +516,18 @@
       "version": "0.8.35"
     },
     {
+      "name": "endi",
+      "version": "1.1.1"
+    },
+    {
+      "name": "enumflags2",
+      "version": "0.7.12"
+    },
+    {
+      "name": "enumflags2_derive",
+      "version": "0.7.12"
+    },
+    {
       "name": "equivalent",
       "version": "1.0.2"
     },
@@ -450,6 +538,14 @@
     {
       "name": "esaxx-rs",
       "version": "0.1.10"
+    },
+    {
+      "name": "event-listener",
+      "version": "5.4.2"
+    },
+    {
+      "name": "event-listener-strategy",
+      "version": "0.5.4"
     },
     {
       "name": "fallible-iterator",
@@ -532,6 +628,10 @@
       "version": "0.3.34"
     },
     {
+      "name": "futures-lite",
+      "version": "2.6.1"
+    },
+    {
       "name": "futures-macro",
       "version": "0.3.34"
     },
@@ -602,6 +702,10 @@
     {
       "name": "hex",
       "version": "0.4.3"
+    },
+    {
+      "name": "hkdf",
+      "version": "0.13.0"
     },
     {
       "name": "hmac",
@@ -712,6 +816,10 @@
       "version": "0.1.5"
     },
     {
+      "name": "inout",
+      "version": "0.2.6"
+    },
+    {
       "name": "instant",
       "version": "0.1.13"
     },
@@ -750,6 +858,14 @@
     {
       "name": "jobserver",
       "version": "0.1.34"
+    },
+    {
+      "name": "keyring",
+      "version": "4.2.0"
+    },
+    {
+      "name": "keyring-core",
+      "version": "1.1.0"
     },
     {
       "name": "lazy_static",
@@ -904,6 +1020,14 @@
       "version": "0.50.3"
     },
     {
+      "name": "num",
+      "version": "0.4.3"
+    },
+    {
+      "name": "num-bigint",
+      "version": "0.4.8"
+    },
+    {
       "name": "num-complex",
       "version": "0.4.6"
     },
@@ -914,6 +1038,14 @@
     {
       "name": "num-integer",
       "version": "0.1.46"
+    },
+    {
+      "name": "num-iter",
+      "version": "0.1.46"
+    },
+    {
+      "name": "num-rational",
+      "version": "0.4.2"
     },
     {
       "name": "num-traits",
@@ -964,6 +1096,10 @@
       "version": "0.2.0"
     },
     {
+      "name": "ordered-stream",
+      "version": "0.2.0"
+    },
+    {
       "name": "ort",
       "version": "2.0.0-rc.12"
     },
@@ -974,6 +1110,10 @@
     {
       "name": "outref",
       "version": "0.5.2"
+    },
+    {
+      "name": "parking",
+      "version": "2.2.1"
     },
     {
       "name": "parking_lot",
@@ -1000,12 +1140,20 @@
       "version": "0.1.0"
     },
     {
+      "name": "piper",
+      "version": "0.2.5"
+    },
+    {
       "name": "pkg-config",
       "version": "0.3.32"
     },
     {
       "name": "png",
       "version": "0.18.1"
+    },
+    {
+      "name": "polling",
+      "version": "3.11.0"
     },
     {
       "name": "portable-atomic",
@@ -1022,6 +1170,10 @@
     {
       "name": "ppv-lite86",
       "version": "0.2.21"
+    },
+    {
+      "name": "proc-macro-crate",
+      "version": "3.5.0"
     },
     {
       "name": "proc-macro2",
@@ -1144,6 +1296,10 @@
       "version": "1.2.0"
     },
     {
+      "name": "secret-service",
+      "version": "5.2.0"
+    },
+    {
       "name": "security-framework",
       "version": "3.7.0"
     },
@@ -1174,6 +1330,10 @@
     {
       "name": "serde_path_to_error",
       "version": "0.1.20"
+    },
+    {
+      "name": "serde_repr",
+      "version": "0.1.21"
     },
     {
       "name": "serde_urlencoded",
@@ -1348,6 +1508,18 @@
       "version": "0.7.18"
     },
     {
+      "name": "toml_datetime",
+      "version": "1.1.3+spec-1.1.0"
+    },
+    {
+      "name": "toml_edit",
+      "version": "0.25.21+spec-1.1.0"
+    },
+    {
+      "name": "toml_parser",
+      "version": "1.1.7+spec-1.1.0"
+    },
+    {
       "name": "tower",
       "version": "0.5.3"
     },
@@ -1500,6 +1672,10 @@
       "version": "0.2.1"
     },
     {
+      "name": "windows-native-keyring-store",
+      "version": "1.1.0"
+    },
+    {
       "name": "windows-registry",
       "version": "0.6.1"
     },
@@ -1548,6 +1724,10 @@
       "version": "0.52.6"
     },
     {
+      "name": "winnow",
+      "version": "1.0.5"
+    },
+    {
       "name": "winx",
       "version": "0.36.4"
     },
@@ -1568,12 +1748,36 @@
       "version": "0.1.7"
     },
     {
+      "name": "yaml-rust2",
+      "version": "0.13.2"
+    },
+    {
       "name": "yoke",
       "version": "0.8.1"
     },
     {
       "name": "yoke-derive",
       "version": "0.8.1"
+    },
+    {
+      "name": "zbus",
+      "version": "5.19.0"
+    },
+    {
+      "name": "zbus-secret-service-keyring-store",
+      "version": "1.0.1"
+    },
+    {
+      "name": "zbus_macros",
+      "version": "5.19.0"
+    },
+    {
+      "name": "zbus_names",
+      "version": "4.3.5"
+    },
+    {
+      "name": "zcheapstr",
+      "version": "1.4.0"
     },
     {
       "name": "zerocopy",
@@ -1634,6 +1838,18 @@
     {
       "name": "zstd-sys",
       "version": "2.1.2+zstd.1.5.7"
+    },
+    {
+      "name": "zvariant",
+      "version": "5.15.1"
+    },
+    {
+      "name": "zvariant_derive",
+      "version": "5.15.1"
+    },
+    {
+      "name": "zvariant_utils",
+      "version": "4.2.0"
     }
   ],
   "packages": [
@@ -1655,6 +1871,23 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "aes",
+      "version": "0.9.4",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/aes/0.9.4/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445"
         }
       ]
     },
@@ -1841,6 +2074,23 @@
       ]
     },
     {
+      "name": "apple-native-keyring-store",
+      "version": "1.0.3",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/apple-native-keyring-store/1.0.3/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "78ebc2ea2a1cec9cbec2e1a6fc15e73474fe22bdad7575518e7f4628651d49c4"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "157cc607717b1b372a69f6b4526f6ad18c1279af9f3267835cca2943f37bc07d"
+        }
+      ]
+    },
+    {
       "name": "arc-swap",
       "version": "1.9.2",
       "license_declared": "MIT OR Apache-2.0",
@@ -1858,6 +2108,19 @@
       ]
     },
     {
+      "name": "arraydeque",
+      "version": "0.5.1",
+      "license_declared": "MIT/Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/arraydeque/0.5.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "0aab2eeeaa27c8e946c235e5e605c6d52cb0a56d254c660bdcf618d6f7faf4af"
+        }
+      ]
+    },
+    {
       "name": "arrayvec",
       "version": "0.7.6",
       "license_declared": "MIT OR Apache-2.0",
@@ -1871,6 +2134,159 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "4da95ec4ecb65b738d470b7d762894ad9c97da93e6cbfb18b570fc2c96f4b871"
+        }
+      ]
+    },
+    {
+      "name": "async-broadcast",
+      "version": "0.7.2",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/async-broadcast/0.7.2/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "e4705ddab847449a2cdcb3c88b005ea10330aa249d9148ca2eef9c84c5d29895"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "24e5860bf589d8501643e6ea51ffb3df66db2867492b09033d486183efbfa970"
+        }
+      ]
+    },
+    {
+      "name": "async-channel",
+      "version": "2.5.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-channel/2.5.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-executor",
+      "version": "1.14.1",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-executor/1.14.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-io",
+      "version": "2.6.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-io/2.6.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-lock",
+      "version": "3.5.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-lock/3.5.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-process",
+      "version": "2.5.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-process/2.5.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-recursion",
+      "version": "1.2.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/async-recursion/1.2.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "b8601fc79bdf8d8088f0938bea861ffc63ed0eebbedf25f44ab2cf2e85bd7edc"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "cdbd06e25b8c9c5d6019949d2de8123f56d29cee4166396423d2ba8c81700845"
+        }
+      ]
+    },
+    {
+      "name": "async-signal",
+      "version": "0.2.14",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-signal/0.2.14/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "async-task",
+      "version": "4.7.1",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/async-task/4.7.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -2382,6 +2798,23 @@
       ]
     },
     {
+      "name": "block-padding",
+      "version": "0.4.2",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/block-padding/0.4.2/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+        }
+      ]
+    },
+    {
       "name": "block2",
       "version": "0.6.2",
       "license_declared": "MIT",
@@ -2391,6 +2824,23 @@
         {
           "path": "block2-LICENSE",
           "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+        }
+      ]
+    },
+    {
+      "name": "blocking",
+      "version": "1.7.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/blocking/1.7.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -2412,6 +2862,27 @@
         {
           "path": "LICENSE-ZLIB",
           "sha256": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151"
+        }
+      ]
+    },
+    {
+      "name": "byteorder",
+      "version": "1.5.1",
+      "license_declared": "Unlicense OR MIT",
+      "source": "https://crates.io/api/v1/crates/byteorder/1.5.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "COPYING",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
         }
       ]
     },
@@ -2543,6 +3014,23 @@
       ]
     },
     {
+      "name": "cbc",
+      "version": "0.2.1",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/cbc/0.2.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "63af4bea227c94d021e99427f6ca3a4b8efddadcca93ab6130f708cf6138cf68"
+        }
+      ]
+    },
+    {
       "name": "cc",
       "version": "1.2.53",
       "license_declared": "MIT OR Apache-2.0",
@@ -2616,6 +3104,23 @@
         {
           "path": "LICENSE.txt",
           "sha256": "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+        }
+      ]
+    },
+    {
+      "name": "cipher",
+      "version": "0.5.2",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/cipher/0.5.2/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "950d712c518a02fcb7cff96950aee304a1cc5283361712c980ea21e8d6d669a5"
         }
       ]
     },
@@ -2752,6 +3257,23 @@
       ]
     },
     {
+      "name": "concurrent-queue",
+      "version": "2.5.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/concurrent-queue/2.5.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "const-oid",
       "version": "0.10.2",
       "license_declared": "Apache-2.0 OR MIT",
@@ -2837,6 +3359,23 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3"
+        }
+      ]
+    },
+    {
+      "name": "cpubits",
+      "version": "0.1.1",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/cpubits/0.1.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "003736bc98408b53511b9cc8ff5d1af3bf0a8f17d53841cc39d8ab1b96a195b0"
         }
       ]
     },
@@ -3369,6 +3908,53 @@
       ]
     },
     {
+      "name": "endi",
+      "version": "1.1.1",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/endi/1.1.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "enumflags2",
+      "version": "0.7.12",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/enumflags2/0.7.12/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "41ba8a366e4129d0b7551f8b98211f59635b2e30c0a3c7845e828e2a7ce42064"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "2e3edd2716fb15616e867bd53f724f0906732242e9ae76bb1faad1d88f7eeebd"
+        }
+      ]
+    },
+    {
+      "name": "enumflags2_derive",
+      "version": "0.7.12",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/enumflags2_derive/0.7.12/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "68d7c3ae5b131ec533fb33a9fd63753eb82fac77d7597bb5058a5af07adf9f06"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "d13669f0eaff9b7015bff0d8637297213b53d9f239826636c07a15633acf7052"
+        }
+      ]
+    },
+    {
       "name": "equivalent",
       "version": "1.0.2",
       "license_declared": "Apache-2.0 OR MIT",
@@ -3412,6 +3998,40 @@
         {
           "path": "LICENSE",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ]
+    },
+    {
+      "name": "event-listener",
+      "version": "5.4.2",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/event-listener/5.4.2/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "event-listener-strategy",
+      "version": "0.5.4",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/event-listener-strategy/0.5.4/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -3756,6 +4376,27 @@
       ]
     },
     {
+      "name": "futures-lite",
+      "version": "2.6.1",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/futures-lite/2.6.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "path": "LICENSE-THIRD-PARTY",
+          "sha256": "6226d0632e2e1a80c23597e964da9812ae193c535fe058154afb034e94167aa5"
+        }
+      ]
+    },
+    {
       "name": "futures-macro",
       "version": "0.3.34",
       "license_declared": "MIT OR Apache-2.0",
@@ -4046,6 +4687,23 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9"
+        }
+      ]
+    },
+    {
+      "name": "hkdf",
+      "version": "0.13.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/hkdf/0.13.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "59013a5c8d3a19c26a457579105915a5d51bb0c09d579f8cdedf12e4203c3018"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "d288f9c9b4590446ec18c22ead8f8b5a12a3d4025b68f62dc9015063eb9cca69"
         }
       ]
     },
@@ -4449,6 +5107,23 @@
       ]
     },
     {
+      "name": "inout",
+      "version": "0.2.6",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/inout/0.2.6/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "a07fcacc3c60de4dc0fab10ac9d6aaba7379974e28451c99da7f7df09c25b28c"
+        }
+      ]
+    },
+    {
       "name": "instant",
       "version": "0.1.13",
       "license_declared": "BSD-3-Clause",
@@ -4635,6 +5310,40 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ]
+    },
+    {
+      "name": "keyring",
+      "version": "4.2.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/keyring/4.2.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "78ebc2ea2a1cec9cbec2e1a6fc15e73474fe22bdad7575518e7f4628651d49c4"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "157cc607717b1b372a69f6b4526f6ad18c1279af9f3267835cca2943f37bc07d"
+        }
+      ]
+    },
+    {
+      "name": "keyring-core",
+      "version": "1.1.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/keyring-core/1.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "78ebc2ea2a1cec9cbec2e1a6fc15e73474fe22bdad7575518e7f4628651d49c4"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "157cc607717b1b372a69f6b4526f6ad18c1279af9f3267835cca2943f37bc07d"
         }
       ]
     },
@@ -5289,6 +5998,40 @@
       ]
     },
     {
+      "name": "num",
+      "version": "0.4.3",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/num/0.4.3/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "num-bigint",
+      "version": "0.4.8",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/num-bigint/0.4.8/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
       "name": "num-complex",
       "version": "0.4.6",
       "license_declared": "MIT OR Apache-2.0",
@@ -5327,6 +6070,40 @@
       "version": "0.1.46",
       "license_declared": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/num-integer/0.1.46/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "num-iter",
+      "version": "0.1.46",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/num-iter/0.1.46/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "num-rational",
+      "version": "0.4.2",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/num-rational/0.4.2/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -5524,6 +6301,23 @@
       ]
     },
     {
+      "name": "ordered-stream",
+      "version": "0.2.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/ordered-stream/0.2.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "ort",
       "version": "2.0.0-rc.12",
       "license_declared": "MIT OR Apache-2.0",
@@ -5567,6 +6361,27 @@
         {
           "path": "LICENSE",
           "sha256": "a00511478c83ebb464ef19d840f061c7444adc4636bb561900e75c5808cfc6cc"
+        }
+      ]
+    },
+    {
+      "name": "parking",
+      "version": "2.2.1",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/parking/2.2.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "path": "LICENSE-THIRD-PARTY",
+          "sha256": "9a6d7a3c1b8edcc706c4b6c37f8dae9a77f02c7f9051df603f975db136b55419"
         }
       ]
     },
@@ -5673,6 +6488,23 @@
       ]
     },
     {
+      "name": "piper",
+      "version": "0.2.5",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/piper/0.2.5/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "pkg-config",
       "version": "0.3.32",
       "license_declared": "MIT OR Apache-2.0",
@@ -5703,6 +6535,23 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652"
+        }
+      ]
+    },
+    {
+      "name": "polling",
+      "version": "3.11.0",
+      "license_declared": "Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/polling/3.11.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -5767,6 +6616,23 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "4cada0bd02ea3692eee6f16400d86c6508bbd3bafb2b65fed0419f36d4f83e8f"
+        }
+      ]
+    },
+    {
+      "name": "proc-macro-crate",
+      "version": "3.5.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/proc-macro-crate/3.5.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -6309,6 +7175,23 @@
       ]
     },
     {
+      "name": "secret-service",
+      "version": "5.2.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/secret-service/5.2.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "074585dbaf488db540c26f7b20f36053a157d7580bb1c390dc9f6afdb017c83a"
+        }
+      ]
+    },
+    {
       "name": "security-framework",
       "version": "3.7.0",
       "license_declared": "MIT OR Apache-2.0",
@@ -6432,6 +7315,23 @@
       "version": "0.1.20",
       "license_declared": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/serde_path_to_error/0.1.20/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "serde_repr",
+      "version": "0.1.21",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/serde_repr/0.1.21/download",
       "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
       "texts": [
         {
@@ -7124,6 +8024,57 @@
       ]
     },
     {
+      "name": "toml_datetime",
+      "version": "1.1.3+spec-1.1.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/toml_datetime/1.1.3+spec-1.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
+      "name": "toml_edit",
+      "version": "0.25.21+spec-1.1.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/toml_edit/0.25.21+spec-1.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
+      "name": "toml_parser",
+      "version": "1.1.7+spec-1.1.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/toml_parser/1.1.7+spec-1.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
       "name": "tower",
       "version": "0.5.3",
       "license_declared": "MIT",
@@ -7766,6 +8717,23 @@
       ]
     },
     {
+      "name": "windows-native-keyring-store",
+      "version": "1.1.0",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/windows-native-keyring-store/1.1.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "c50e49cbc9917204c7e1d9c046342069e839c4947ef8c6027d23a3184ae73706"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "1b9916aeb17b63b74372d5493b6c6ce828eef2853e1dc48ac2bba701f148920c"
+        }
+      ]
+    },
+    {
       "name": "windows-registry",
       "version": "0.6.1",
       "license_declared": "MIT OR Apache-2.0",
@@ -7970,6 +8938,19 @@
       ]
     },
     {
+      "name": "winnow",
+      "version": "1.0.5",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/winnow/1.0.5/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d"
+        }
+      ]
+    },
+    {
       "name": "winx",
       "version": "0.36.4",
       "license_declared": "Apache-2.0 WITH LLVM-exception",
@@ -8047,6 +9028,23 @@
       ]
     },
     {
+      "name": "yaml-rust2",
+      "version": "0.13.2",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/yaml-rust2/0.13.2/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "Apache-LICENSE",
+          "sha256": "278f0e5c23f023a2f1af8d528dd5c29dc3a5ea2dd63558aa8d4f077c09e037c7"
+        },
+        {
+          "path": "MIT-LICENSE",
+          "sha256": "3dd30063cdb4a378736348c215cb84b78b0711ba7e39903162cae5ce71dc9757"
+        }
+      ]
+    },
+    {
       "name": "yoke",
       "version": "0.8.1",
       "license_declared": "Unicode-3.0",
@@ -8069,6 +9067,75 @@
         {
           "path": "LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+        }
+      ]
+    },
+    {
+      "name": "zbus",
+      "version": "5.19.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zbus/5.19.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
+        }
+      ]
+    },
+    {
+      "name": "zbus-secret-service-keyring-store",
+      "version": "1.0.1",
+      "license_declared": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/zbus-secret-service-keyring-store/1.0.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "78ebc2ea2a1cec9cbec2e1a6fc15e73474fe22bdad7575518e7f4628651d49c4"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "157cc607717b1b372a69f6b4526f6ad18c1279af9f3267835cca2943f37bc07d"
+        }
+      ]
+    },
+    {
+      "name": "zbus_macros",
+      "version": "5.19.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zbus_macros/5.19.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
+        }
+      ]
+    },
+    {
+      "name": "zbus_names",
+      "version": "4.3.5",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zbus_names/4.3.5/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
+        }
+      ]
+    },
+    {
+      "name": "zcheapstr",
+      "version": "1.4.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zcheapstr/1.4.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "59871bb1612f8a0569655c10b995636827eceab42c6578cebdc45ad2922e0142"
         }
       ]
     },
@@ -8296,6 +9363,45 @@
         {
           "path": "zstd/LICENSE",
           "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+        }
+      ]
+    },
+    {
+      "name": "zvariant",
+      "version": "5.15.1",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zvariant/5.15.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
+        }
+      ]
+    },
+    {
+      "name": "zvariant_derive",
+      "version": "5.15.1",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zvariant_derive/5.15.1/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
+        }
+      ]
+    },
+    {
+      "name": "zvariant_utils",
+      "version": "4.2.0",
+      "license_declared": "MIT",
+      "source": "https://crates.io/api/v1/crates/zvariant_utils/4.2.0/download",
+      "scope": "Rust normal/build dependency, all desktop targets; conservative superset",
+      "texts": [
+        {
+          "path": "LICENSE",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -9400,11 +10506,11 @@
     "electron/package.json": "a4d915c9a4cad8ee234fc9c68ac24d7346d555db1bdc94e14b32198cddaeb70d",
     "frontend/package.json": "27701ed5a4dfcf860a7e2696aa261a99d55efa70e0a48b5944a854206c9be025",
     "pnpm-lock.yaml": "dc91b4b6cce39b075bd83084b5ab7d15d888d5f56b14cdd9f18fdc0c7f40f0b3",
-    "rust/Cargo.lock": "4a7b5b8b181e1dc07af115d557b189e57d01b15b7640d5102dbf87354efa71ea",
+    "rust/Cargo.lock": "d490947b53501f62f0c01e7cdc71485c0076efa1c2e0717fc6d64e4db26f42a0",
     "rust/Cargo.toml": "6f0e56034a6c826d1cba43d450e1b533b56c53f3892519f26af752400205a5f5",
     "rust/crates/pumas-app-manager/Cargo.toml": "6e6116d6f5396204cbb6abfed86f804ec4590e0a4935ea8ee9fe842a403a197a",
     "rust/crates/pumas-app-manager/src/version_manager/managed_python.rs": "6653fe6402c497573201c5a76567a839fe4229bc749c8c0489b61ba62411c8f9",
-    "rust/crates/pumas-core/Cargo.toml": "81b5649af87ec03b54ab3c086fe0aec831c39ed6af08224f8428eac8dfbf475b",
+    "rust/crates/pumas-core/Cargo.toml": "e8cdd7b9c6499462a2d5c7290fbc4e2da38876f9581fa21b267568e83ad38502",
     "rust/crates/pumas-rpc/Cargo.toml": "6b14fbac9a22049146b59aec4a415c333283a3ddb9616e5adc8ec3bdd4d5ec92",
     "scripts/release/artifact-plan.json": "91350564febd7f8a5181eb2befb5f324773b57431b22b8b2cfbb1decf9a564ed",
     "scripts/release/licenses/managed-python-sources.json": "eabda4e2a25a92cfa8610865e79d11a50836930f53098efe89dd90778c4212ca",
@@ -9414,5 +10520,5 @@
     "scripts/release/licenses/managed-python-supplemental/zstd-1.5.7-LICENSE.provenance.json": "7b15e355b4839ed30f39267b47c3048902765f21805c9caa5099a7ab5301431d",
     "scripts/release/torch-managed-python-acceptance.py": "e909594a7757900fab28f24abdd7206b749fd8ec579f79116fd1375caf3b6ed3"
   },
-  "notices_sha256": "69957fba01ba002b91d64ab85dc0d5bb920a3abd0bc1b01b4db3ac3d0a98264f"
+  "notices_sha256": "429d03f232de03e76bf1f058e3204b1c0eff017c4f600640602dfe4e52840eda"
 }

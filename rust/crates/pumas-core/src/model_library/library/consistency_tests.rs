@@ -278,3 +278,59 @@ async fn a_repair_into_an_occupied_identity_is_refused_with_its_reason() {
         .join("audio/ltx-2_3/ltx-sdnq")
         .is_dir());
 }
+
+#[tokio::test]
+async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
+    let (_temp, library) = fixture().await;
+    let id = "diffusion/flux2/vae";
+    let dir = library.library_root().join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Only the weights' format signature says audio.
+    std::fs::write(
+        dir.join("weights.gguf"),
+        crate::model_library::test_gguf_with_string_keys(&[("general.architecture", "whisper")], 8),
+    )
+    .unwrap();
+    add_model(&library, id, &[], "text-to-image").await;
+    // No task tag either: nothing but the fallback describes it.
+    let mut metadata = library.load_metadata(&dir).unwrap().unwrap();
+    metadata.pipeline_tag = None;
+    library.save_metadata(&dir, &metadata).await.unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == id)
+        .unwrap();
+    assert_eq!(finding.category, "audio");
+    assert!(finding
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("weak evidence")));
+    assert!(report
+        .repairs
+        .iter()
+        .filter(|repair| repair.subject == id)
+        .all(|repair| repair.outcome == ConsistencyRepairOutcome::Refused));
+    assert!(dir.is_dir(), "the model stays where it is");
+
+    // Ordinary re-detection records the fallback's category in place; the
+    // repair still does not move the model on it.
+    // (The GGUF names its own family, so re-detection files it there.)
+    let id = library.reclassify_model(id).await.unwrap().unwrap();
+    assert!(id.starts_with("diffusion/"), "{id}");
+    let report = library.repair_consistency(false).await.unwrap();
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == id)
+        .unwrap();
+    assert_eq!(finding.recorded_category, "audio");
+    assert!(finding
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("only a fallback")));
+    assert!(library.library_root().join(&id).is_dir());
+}

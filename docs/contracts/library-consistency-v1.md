@@ -57,6 +57,13 @@ reclassification path:
    one;
 5. parent directories the move emptied are removed, below the storage bucket.
 
+Weak evidence never decides a repair on its own. A plan that would restate a
+recorded category from a fallback (the weights' format signature, names,
+the folder) or a lone task tag is refused, and so is a move out of a category
+bucket that only a fallback supports (moving out of `unknown/` is allowed);
+the reason says so, and a person settles the category with
+`set_model_category`.
+
 Then empty directories are removed (an `rmdir` that refuses any directory
 holding a file), while no download holds the library root.
 

@@ -18,6 +18,21 @@ use serde::{Deserialize, Serialize};
 /// Contract version of [`LibraryConsistencyReport`].
 pub const LIBRARY_CONSISTENCY_CONTRACT_VERSION: u32 = 1;
 
+/// A category from the repository's task tag alone.
+const MEDIUM_HINTS_SOURCE: &str = "model-type-resolver-medium-hints";
+
+/// Category sources weaker than file facts: fallbacks (format signature,
+/// names, folder) and a lone task tag. A repair never restates a record from
+/// them, and never moves a model on a fallback alone.
+const WEAK_CATEGORY_SOURCES: &[&str] = &[
+    "unresolved",
+    "model-type-file-signature",
+    "model-type-name-tokens",
+    "model-type-storage-bucket",
+    "model-type-directory-layout",
+    MEDIUM_HINTS_SOURCE,
+];
+
 /// What the consistency check found, and what a repair did or would do.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LibraryConsistencyReport {
@@ -282,10 +297,28 @@ impl ModelLibrary {
                 plan.new_family
             ),
         };
+        let weak_evidence = source
+            .as_deref()
+            .is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source));
+        let fallback_evidence = source.as_deref().is_none_or(|source| {
+            WEAK_CATEGORY_SOURCES.contains(&source) && source != MEDIUM_HINTS_SOURCE
+        });
         let blocked_reason = match &plan.action {
             ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some(format!(
                 "{} already exists; the two models need a person to decide which to keep",
                 target.as_deref().unwrap_or_default()
+            )),
+            // A fallback guess never overrules a recorded category on its
+            // own: a person confirms it.
+            _ if restated && weak_evidence => Some(format!(
+                "only weak evidence{evidence} says {category}; the record keeps {recorded} \
+                 until a person chooses the category (set_model_category)"
+            )),
+            // Nor does a fallback alone move a model out of the bucket it was
+            // filed under; a task tag may, and `unknown/` holds no category.
+            _ if misplaced && fallback_evidence && storage_bucket != "unknown" => Some(format!(
+                "only a fallback{evidence} says {category}; the model stays under \
+                 {storage_bucket}/ until a person chooses the category (set_model_category)"
             )),
             _ => None,
         };
@@ -347,6 +380,11 @@ fn empty_directories(root: &Path) -> Vec<String> {
     /// `Some(empty children)` when `dir`'s tree holds no file. Otherwise
     /// `None`, after recording `dir`'s empty children as topmost findings.
     fn visit(dir: &Path, root: &Path, found: &mut Vec<String>) -> Option<Vec<PathBuf>> {
+        if dir.join(METADATA_FILENAME).is_file() {
+            // A model directory: what is inside it is the model's package,
+            // never a leftover of the library.
+            return None;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return None;
         };
@@ -425,7 +463,7 @@ mod tests {
         let root = TempDir::new().unwrap();
         let path = |relative: &str| root.path().join(relative);
         for directory in [
-            "video/ltx/model",
+            "video/ltx/model/text_encoder",
             "diffusion/trellis",
             "vlm/qwen35/empty-model/nested",
             "audio",
@@ -436,6 +474,8 @@ mod tests {
             std::fs::create_dir_all(path(directory)).unwrap();
         }
         std::fs::write(path("video/ltx/model/model_index.json"), b"{}").unwrap();
+        // A model package's own empty directory is the model's, not a leftover.
+        std::fs::write(path("video/ltx/model/metadata.json"), b"{}").unwrap();
         std::fs::write(path("vlm/qwen35/keep.txt"), b"x").unwrap();
         // A download marker is content: a partial download is not empty.
         std::fs::write(path("llm/partial/.pumas_download"), b"{}").unwrap();

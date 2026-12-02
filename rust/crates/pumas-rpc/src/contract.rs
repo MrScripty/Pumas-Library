@@ -7038,10 +7038,13 @@ const fn default_true() -> bool {
 
 impl AdmittedRpcRequest {
     pub(crate) fn decode(body: &[u8]) -> Result<Self, RpcAdmissionError> {
-        let value = serde_json::from_slice::<Value>(body).map_err(|_| RpcAdmissionError {
-            id: None,
-            error: PublicError::parse_error(),
-        })?;
+        // The body is decoded once, at the HTTP boundary, by axum's JSON
+        // extractor; every later step admits fields from this value.
+        let axum::Json(value) =
+            axum::Json::<Value>::from_bytes(body).map_err(|_| RpcAdmissionError {
+                id: None,
+                error: PublicError::parse_error(),
+            })?;
         let object = value.as_object().ok_or_else(invalid_request_without_id)?;
         let id = parse_request_id(object)?;
 

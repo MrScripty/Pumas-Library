@@ -19,7 +19,15 @@ import release_attribution
 
 TARGET = "x86_64-unknown-linux-gnu"
 RPC_FEATURES = ["default", "inference-plugins", "s3"]
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
+]
 # The S3 collection generated for this build (never committed).
 ATTRIBUTION = release_attribution.relative_directory("s3").as_posix()
 ATTRIBUTION_FILES = (release_attribution.INVENTORY, release_attribution.NOTICES)

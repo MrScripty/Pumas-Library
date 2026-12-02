@@ -4723,8 +4723,40 @@ pub(crate) enum TorchRuntimePreviewOutcome {
     },
     Rejected {
         reason: TorchRuntimePreviewRejectionReason,
-        message: &'static str,
+        message: Cow<'static, str>,
+        /// Present when `reason` is `host_driver`: the driver the selection
+        /// needs and where the user gets it. Pumas never installs it.
+        #[serde(rename = "hostDriver", skip_serializing_if = "Option::is_none")]
+        host_driver: Option<TorchRuntimeHostDriver>,
     },
+}
+
+/// The host GPU driver a refused Torch selection needs.
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct TorchRuntimeHostDriver {
+    vendor: TorchGpuVendor,
+    state: TorchRuntimeHostDriverState,
+    /// The selected build, such as `cu130`.
+    build: String,
+    /// The CUDA version the build needs from the driver.
+    required_cuda: String,
+    /// The newest CUDA version the installed driver reported, if any.
+    driver_cuda: Option<String>,
+    /// The official driver download page.
+    download_url: String,
+}
+
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) enum TorchRuntimeHostDriverState {
+    Missing,
+    Unreported,
+    TooOld,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -4736,6 +4768,8 @@ pub(crate) enum TorchRuntimePreviewRejectionReason {
     ValidationFailed,
     NetworkInconclusive,
     Inconclusive,
+    /// The host GPU driver is missing or too old for the selected build.
+    HostDriver,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -4748,6 +4782,9 @@ impl TorchRuntimePreviewRejectionReason {
             Self::ValidationFailed => "The resolved wheel report failed validation.",
             Self::NetworkInconclusive => "Network access prevented a conclusive wheel resolution.",
             Self::Inconclusive => "Wheel resolution did not complete conclusively.",
+            Self::HostDriver => {
+                "The host GPU driver is missing or too old for this build; Pumas does not install drivers."
+            }
         }
     }
 }
@@ -4823,6 +4860,25 @@ fn torch_runtime_preview_fixture() -> TorchRuntimePreview {
     }
 }
 
+/// A CUDA selection refused because the host has no NVIDIA driver.
+#[cfg(any(test, feature = "export-contract"))]
+fn torch_runtime_preview_host_driver_fixture() -> TorchRuntimePreviewOutcome {
+    TorchRuntimePreviewOutcome::Rejected {
+        reason: TorchRuntimePreviewRejectionReason::HostDriver,
+        message: Cow::Borrowed(
+            "The Torch cu130 build needs an NVIDIA driver that supports CUDA 13, but no NVIDIA driver is installed. The driver is part of the operating system and Pumas does not install it: install or update it from https://www.nvidia.com/en-us/drivers/, or choose the CPU build.",
+        ),
+        host_driver: Some(TorchRuntimeHostDriver {
+            vendor: TorchGpuVendor::Nvidia,
+            state: TorchRuntimeHostDriverState::Missing,
+            build: "cu130".into(),
+            required_cuda: "13".into(),
+            driver_cuda: None,
+            download_url: "https://www.nvidia.com/en-us/drivers/".into(),
+        }),
+    }
+}
+
 #[cfg(feature = "inference-plugins")]
 impl TryFrom<pumas_app_manager::version_manager::TorchPreview> for TorchRuntimePreview {
     type Error = PumasError;
@@ -4871,6 +4927,33 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreviewOutcome>
             TorchPreviewOutcome::Ready { preview } => Self::Ready {
                 preview: preview.try_into()?,
             },
+            TorchPreviewOutcome::HostDriverRequired { issue } => {
+                use pumas_app_manager::version_manager::TorchHostDriverState;
+                if issue.vendor != "nvidia" {
+                    return Err(invalid_domain_outcome("Torch host driver vendor"));
+                }
+                // Built from the build name, CUDA versions and the fixed
+                // download page; it carries no path or private text.
+                let message = issue.message();
+                Self::Rejected {
+                    reason: TorchRuntimePreviewRejectionReason::HostDriver,
+                    message: Cow::Owned(message),
+                    host_driver: Some(TorchRuntimeHostDriver {
+                        vendor: TorchGpuVendor::Nvidia,
+                        state: match issue.state {
+                            TorchHostDriverState::Missing => TorchRuntimeHostDriverState::Missing,
+                            TorchHostDriverState::Unreported => {
+                                TorchRuntimeHostDriverState::Unreported
+                            }
+                            TorchHostDriverState::TooOld => TorchRuntimeHostDriverState::TooOld,
+                        },
+                        build: issue.build,
+                        required_cuda: issue.required_cuda,
+                        driver_cuda: issue.driver_cuda,
+                        download_url: issue.download_url.to_owned(),
+                    }),
+                }
+            }
             TorchPreviewOutcome::Rejected { reason, message } => {
                 let reason = match reason {
                     TorchPreviewRejectionReason::Unsupported => {
@@ -4891,7 +4974,9 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreviewOutcome>
                 let message = match reason {
                     TorchRuntimePreviewRejectionReason::Unsupported
                         if message
-                            == "No compatible official Torch wheel was found for this version, build, and Python selection." =>
+                            == "No compatible official Torch wheel was found for this version, build, and Python selection."
+                            || message
+                                == pumas_app_manager::version_manager::TORCH_MACOS_CUDA_REFUSAL =>
                     {
                         message
                     }
@@ -4911,7 +4996,11 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreviewOutcome>
                     }
                     _ => reason.message(),
                 };
-                Self::Rejected { reason, message }
+                Self::Rejected {
+                    reason,
+                    message: Cow::Borrowed(message),
+                    host_driver: None,
+                }
             }
         })
     }
@@ -4959,7 +5048,8 @@ mod torch_preview_contract_tests {
         ] {
             let rejected = serde_json::to_value(TorchRuntimePreviewOutcome::Rejected {
                 reason,
-                message: reason.message(),
+                message: Cow::Borrowed(reason.message()),
+                host_driver: None,
             })
             .unwrap();
             assert_eq!(rejected["status"], "rejected");
@@ -4967,6 +5057,66 @@ mod torch_preview_contract_tests {
             assert_eq!(rejected["message"], reason.message());
             assert_eq!(rejected.as_object().unwrap().len(), 3);
         }
+    }
+
+    #[test]
+    fn a_host_driver_refusal_carries_the_driver_and_its_download() {
+        let value = serde_json::to_value(torch_runtime_preview_host_driver_fixture()).unwrap();
+        assert_eq!(value["status"], "rejected");
+        assert_eq!(value["reason"], "host_driver");
+        assert_eq!(value["hostDriver"]["vendor"], "nvidia");
+        assert_eq!(value["hostDriver"]["state"], "missing");
+        assert_eq!(value["hostDriver"]["requiredCuda"], "13");
+        assert_eq!(value["hostDriver"]["driverCuda"], serde_json::Value::Null);
+        assert_eq!(
+            value["hostDriver"]["downloadUrl"],
+            "https://www.nvidia.com/en-us/drivers/"
+        );
+        assert!(value["message"]
+            .as_str()
+            .unwrap()
+            .contains("Pumas does not install it"));
+        assert_eq!(value.as_object().unwrap().len(), 4);
+    }
+
+    #[cfg(feature = "inference-plugins")]
+    #[test]
+    fn manager_host_driver_refusal_projects_its_reason_and_link() {
+        use pumas_app_manager::version_manager::{
+            TorchHostDriverIssue, TorchHostDriverState, TorchPreviewOutcome,
+        };
+        let issue = TorchHostDriverIssue {
+            vendor: "nvidia",
+            state: TorchHostDriverState::TooOld,
+            build: "cu130".into(),
+            required_cuda: "13".into(),
+            driver_cuda: Some("12.8".into()),
+            download_url: "https://www.nvidia.com/en-us/drivers/",
+        };
+        let message = issue.message();
+        let value = serde_json::to_value(
+            TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::HostDriverRequired { issue })
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["reason"], "host_driver");
+        assert_eq!(value["message"], message);
+        assert_eq!(value["hostDriver"]["state"], "too_old");
+        assert_eq!(value["hostDriver"]["driverCuda"], "12.8");
+        let wrong_vendor = TorchHostDriverIssue {
+            vendor: "amd",
+            state: TorchHostDriverState::Missing,
+            build: "cu130".into(),
+            required_cuda: "13".into(),
+            driver_cuda: None,
+            download_url: "https://www.nvidia.com/en-us/drivers/",
+        };
+        assert!(
+            TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::HostDriverRequired {
+                issue: wrong_vendor,
+            })
+            .is_err()
+        );
     }
 
     #[cfg(feature = "inference-plugins")]

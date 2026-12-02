@@ -93,6 +93,7 @@ fn fixed<const I: usize, const O: usize>(
 ) -> Observation {
     Observation {
         declared: ModalitySet {
+            unavailable: Vec::new(),
             input: input.to_vec(),
             output: output.to_vec(),
         },
@@ -213,6 +214,7 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         input.insert(Modality::Text);
         return Observation {
             declared: ModalitySet {
+                unavailable: Vec::new(),
                 input: input.into_iter().collect(),
                 output: vec![pooled_output(model_type, Modality::Text)],
             },
@@ -258,6 +260,7 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
     let live = live.into_iter().filter(|m| input.contains(m)).collect();
     Observation {
         declared: ModalitySet {
+            unavailable: Vec::new(),
             input: input.into_iter().collect(),
             output: output.into_iter().collect(),
         },

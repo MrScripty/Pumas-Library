@@ -5,54 +5,12 @@
 //! installs, tracks or removes it. The CUDA runtime and cuDNN libraries are the
 //! ONNX Runtime build's own dependencies: Pumas installs them with each CUDA
 //! version, so when they fail to load the remedy is reinstalling that version.
-#![allow(unsafe_code)]
-
-/// The driver's user-mode library, which every CUDA program loads.
-#[cfg(windows)]
-const DRIVER_LIBRARY: &str = "nvcuda.dll";
-#[cfg(not(windows))]
-const DRIVER_LIBRARY: &str = "libcuda.so.1";
-
-/// NVIDIA's official driver download page.
-pub(super) const NVIDIA_DRIVER_DOWNLOAD_URL: &str = "https://www.nvidia.com/en-us/drivers/";
-
-/// What the host system's NVIDIA driver offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CudaDriverStatus {
-    /// The driver library cannot be loaded: no NVIDIA driver is installed.
-    Missing,
-    /// The driver loaded but did not report the CUDA version it supports.
-    Unreported,
-    /// The newest CUDA version the driver supports, encoded as CUDA does
-    /// (`major * 1000 + minor * 10`, so 12.8 is 12080).
-    Supports(i32),
-}
-
-/// Ask the installed NVIDIA driver which CUDA version it supports.
-pub(super) fn probe_driver() -> CudaDriverStatus {
-    // SAFETY: This loads the system's NVIDIA driver by its fixed name, the
-    // same library the CUDA execution provider loads; it is never a model or
-    // request-supplied path.
-    let Ok(library) = (unsafe { libloading::Library::new(DRIVER_LIBRARY) }) else {
-        return CudaDriverStatus::Missing;
-    };
-    // SAFETY: The CUDA driver API exports `CUresult cuDriverGetVersion(int*)`
-    // with the C ABI. The symbol borrows `library`, which outlives the call.
-    let Ok(get_version) =
-        (unsafe { library.get::<unsafe extern "C" fn(*mut i32) -> i32>(b"cuDriverGetVersion\0") })
-    else {
-        return CudaDriverStatus::Unreported;
-    };
-    let mut version = 0;
-    // SAFETY: cuDriverGetVersion may be called before cuInit and only writes
-    // one int through the valid pointer it is given.
-    let result = unsafe { get_version(&mut version) };
-    if result != 0 || version <= 0 {
-        CudaDriverStatus::Unreported
-    } else {
-        CudaDriverStatus::Supports(version)
-    }
-}
+// The driver probe is shared with the Torch manager; see
+// `crate::platform::nvidia_driver`.
+pub(super) use crate::platform::nvidia_driver::{
+    probe as probe_driver, NvidiaDriverStatus as CudaDriverStatus, DRIVER_LIBRARY,
+    NVIDIA_DRIVER_DOWNLOAD_URL,
+};
 
 /// Where the CUDA runtime and cuDNN libraries of the loaded build come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

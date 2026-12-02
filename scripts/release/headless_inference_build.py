@@ -21,7 +21,15 @@ import release_attribution
 import s3_build_provenance as provenance
 
 TARGETS = package.TARGETS
-CORE_FEATURES = ["gpu-monitor", "hf-client", "onnx-runtime", "process-manager", "s3"]
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+CORE_FEATURES = [
+    "gpu-monitor",
+    "hf-client",
+    "nvidia-driver",
+    "onnx-runtime",
+    "process-manager",
+    "s3",
+]
 RPC_FEATURES = ["inference-plugins", "s3"]
 require = package.require
 

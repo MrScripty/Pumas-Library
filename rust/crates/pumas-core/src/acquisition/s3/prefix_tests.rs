@@ -803,11 +803,14 @@ async fn dropping_or_timing_out_stalled_listing_drains_the_connection() {
                 .unwrap();
             started.send(()).unwrap();
             let mut byte = [0];
-            assert_eq!(
-                socket.read(&mut byte).await.unwrap(),
-                0,
-                "listing custody must drain on cancellation/deadline"
-            );
+            // The client must close the connection. Linux reports the close as
+            // end of stream; macOS reports ECONNRESET because the client
+            // discards the unread response body. Both prove the drain.
+            match socket.read(&mut byte).await {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("listing custody must drain on cancellation/deadline: {other:?}"),
+            }
         });
         let mut config = auth_tests::config(endpoint, S3Addressing::Path);
         config.operation_timeout = if cancel {

@@ -239,7 +239,10 @@ fn resolve_exact_recovery_files(
                 .any(|file| file == filename)
                 .then(|| FileToDownload {
                     filename: filename.clone(),
-                    size: None,
+                    // As selected: a plain-Git weight carries its published size.
+                    size: crate::model_library::sharding::is_weight_file(filename)
+                        .then(|| tree.regular_file_detail(filename).map(|detail| detail.size))
+                        .flatten(),
                     sha256: None,
                 })
         })
@@ -404,7 +407,21 @@ fn resolve_download_selection(
             }))
             .collect()
     } else {
-        if tree.lfs_files.is_empty() {
+        // Weights a repository commits as plain Git files (small ones often
+        // are, such as a tiny model's `model.safetensors`) are as much its
+        // weights as the LFS ones. They carry their published size when the
+        // tree records it, so they rank as the primary file by their size.
+        let regular_weights = tree
+            .regular_files
+            .iter()
+            .filter(|path| crate::model_library::sharding::is_weight_file(path))
+            .map(|path| FileToDownload {
+                filename: path.clone(),
+                size: tree.regular_file_detail(path).map(|detail| detail.size),
+                sha256: None,
+            })
+            .collect::<Vec<_>>();
+        if tree.lfs_files.is_empty() && regular_weights.is_empty() {
             return Err(PumasError::ModelNotFound {
                 model_id: request.repo_id.clone(),
             });
@@ -416,6 +433,7 @@ fn resolve_download_selection(
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
             })
+            .chain(regular_weights)
             .collect()
     };
 
@@ -885,6 +903,17 @@ fn validate_pinned_execution_tree(
                         ),
                     });
                 }
+            }
+            // A weight published outside LFS carries the size the pinned
+            // tree records for it, and nothing else.
+            (Some(expected_size), None)
+                if matching_lfs.is_empty()
+                    && matching_regular == 1
+                    && tree
+                        .regular_file_detail(&file.filename)
+                        .is_some_and(|detail| detail.size == expected_size) =>
+            {
+                validated.push(file.clone());
             }
             // A file published outside LFS carries a SHA-256 only when an
             // import attested it: a local copy matched the file's published
@@ -22983,6 +23012,88 @@ mod tests {
             .files
             .iter()
             .any(|file| file.filename == "tokenizer/vocab.txt"));
+    }
+
+    #[test]
+    fn full_repo_selection_includes_weights_committed_outside_lfs() {
+        // hf-internal-testing/tiny-random-bert commits `model.safetensors` as
+        // a plain Git file beside LFS `pytorch_model.bin` and ONNX weights.
+        let mut request = recovery_test_request("acme/model", &[]);
+        request.filenames = None;
+        let revision =
+            DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap();
+        let tree = RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: vec![
+                LfsFileInfo {
+                    filename: "pytorch_model.bin".into(),
+                    size: 540_217,
+                    sha256: "b".repeat(64),
+                },
+                LfsFileInfo {
+                    filename: "onnx/model.onnx".into(),
+                    size: 449_599,
+                    sha256: "c".repeat(64),
+                },
+            ],
+            regular_files: vec!["config.json".into(), "model.safetensors".into()],
+            regular_file_details: Some(vec![
+                crate::model_library::types::RegularFileInfo {
+                    filename: "config.json".into(),
+                    size: 548,
+                    git_oid: "d".repeat(40),
+                },
+                crate::model_library::types::RegularFileInfo {
+                    filename: "model.safetensors".into(),
+                    size: 520_212,
+                    git_oid: "e".repeat(40),
+                },
+            ]),
+            cached_at: "fixture".into(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        };
+        let selection = resolve_download_selection(&request, revision, tree.clone()).unwrap();
+        let safetensors = selection
+            .files
+            .iter()
+            .find(|file| file.filename == "model.safetensors")
+            .expect("the plain-Git weight is downloaded");
+        assert_eq!(safetensors.size, Some(520_212));
+        assert_eq!(safetensors.sha256, None);
+        assert_eq!(selection.manifest.files().len(), selection.files.len());
+        // It ranks as the primary file: a safe format, by its published size.
+        let primary = selection
+            .files
+            .iter()
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
+            .unwrap();
+        assert_eq!(primary.filename, "model.safetensors");
+        // A recovery of the same selection resolves the same files.
+        let bound = selection
+            .files
+            .iter()
+            .map(|file| file.filename.clone())
+            .collect::<Vec<_>>();
+        let recovered = resolve_exact_recovery_files(&tree, &bound).unwrap();
+        assert_eq!(
+            recovered
+                .iter()
+                .find(|file| file.filename == "model.safetensors")
+                .unwrap()
+                .size,
+            Some(520_212)
+        );
+        // A size the pinned tree does not publish is refused.
+        let mut wrong = selection.files.clone();
+        for file in &mut wrong {
+            if file.filename == "model.safetensors" {
+                file.size = Some(1);
+            }
+        }
+        assert!(validate_pinned_execution_tree("acme/model", &wrong, &tree).is_err());
     }
 
     #[test]

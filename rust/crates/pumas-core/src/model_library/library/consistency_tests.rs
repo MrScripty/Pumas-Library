@@ -433,6 +433,42 @@ async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
     assert!(finding
         .blocked_reason
         .as_deref()
-        .is_some_and(|reason| reason.contains("only a fallback")));
+        .is_some_and(|reason| reason.contains("needs confirmation")));
     assert!(library.library_root().join(&id).is_dir());
+}
+
+#[tokio::test]
+async fn a_move_on_a_task_tag_alone_needs_confirmation() {
+    // LTX-2.3 fp8 single-file checkpoints: recorded as video from their task
+    // tag, stored under audio/. Nothing in their files says video.
+    let (_temp, library) = fixture().await;
+    let id = "audio/ltx-2_3/ltx-2_3-fp8";
+    let dir = add_model(
+        &library,
+        id,
+        &[("README.md", "# LTX-2.3 fp8")],
+        "image-to-video",
+    )
+    .await;
+    let mut metadata = library.load_metadata(&dir).unwrap().unwrap();
+    metadata.model_type = Some("video".into());
+    library.save_metadata(&dir, &metadata).await.unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == id)
+        .unwrap_or_else(|| panic!("{report:#?}"));
+    assert_eq!(finding.category, "video");
+    assert_eq!(
+        finding.category_source.as_deref(),
+        Some("model-type-resolver-medium-hints")
+    );
+    assert!(finding
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("needs confirmation")));
+    assert!(dir.is_dir(), "the model stays until a person confirms it");
 }

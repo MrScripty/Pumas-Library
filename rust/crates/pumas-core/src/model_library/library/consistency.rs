@@ -18,19 +18,17 @@ use serde::{Deserialize, Serialize};
 /// Contract version of [`LibraryConsistencyReport`].
 pub const LIBRARY_CONSISTENCY_CONTRACT_VERSION: u32 = 1;
 
-/// A category from the repository's task tag alone.
-const MEDIUM_HINTS_SOURCE: &str = "model-type-resolver-medium-hints";
-
 /// Category sources weaker than file facts: fallbacks (format signature,
-/// names, folder) and a lone task tag. A repair never restates a record from
-/// them, and never moves a model on a fallback alone.
+/// names, folder) and a lone task tag. A repair never acts on them: neither
+/// restating a record nor moving a model. Such a model needs a person to
+/// confirm its category (`set_model_category`), which is strong evidence.
 const WEAK_CATEGORY_SOURCES: &[&str] = &[
     "unresolved",
     "model-type-file-signature",
     "model-type-name-tokens",
     "model-type-storage-bucket",
     "model-type-directory-layout",
-    MEDIUM_HINTS_SOURCE,
+    "model-type-resolver-medium-hints",
 ];
 
 /// What the consistency check found, and what a repair did or would do.
@@ -331,9 +329,6 @@ impl ModelLibrary {
         let weak_evidence = source
             .as_deref()
             .is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source));
-        let fallback_evidence = source.as_deref().is_none_or(|source| {
-            WEAK_CATEGORY_SOURCES.contains(&source) && source != MEDIUM_HINTS_SOURCE
-        });
         let target_row_is_stale = target.as_deref().is_some_and(|target| {
             self.index
                 .get(target)
@@ -367,17 +362,15 @@ impl ModelLibrary {
                  first",
                 target.as_deref().unwrap_or_default()
             )),
-            // A fallback guess never overrules a recorded category on its
-            // own: a person confirms it.
+            // Weak evidence never overrules a recorded category on its own.
             _ if restated && weak_evidence => Some(format!(
-                "only weak evidence{evidence} says {category}; the record keeps {recorded} \
-                 until a person chooses the category (set_model_category)"
+                "needs confirmation: only weak evidence{evidence} says {category}; the record \
+                 keeps {recorded} until a person chooses the category (set_model_category)"
             )),
-            // Nor does a fallback alone move a model out of the bucket it was
-            // filed under; a task tag may, and `unknown/` holds no category.
-            _ if misplaced && fallback_evidence && storage_bucket != "unknown" => Some(format!(
-                "only a fallback{evidence} says {category}; the model stays under \
-                 {storage_bucket}/ until a person chooses the category (set_model_category)"
+            // Nor does it move a model: an ID change waits for a person.
+            _ if weak_evidence && target.is_some() => Some(format!(
+                "needs confirmation: only weak evidence{evidence} says {category}; the model \
+                 stays at {model_id} until a person chooses the category (set_model_category)"
             )),
             _ => None,
         };

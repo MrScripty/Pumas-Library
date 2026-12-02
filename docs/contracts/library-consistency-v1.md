@@ -57,12 +57,12 @@ reclassification path:
    one;
 5. parent directories the move emptied are removed, below the storage bucket.
 
-Weak evidence never decides a repair on its own. A plan that would restate a
-recorded category from a fallback (the weights' format signature, names,
-the folder) or a lone task tag is refused, and so is a move out of a category
-bucket that only a fallback supports (moving out of `unknown/` is allowed);
-the reason says so, and a person settles the category with
-`set_model_category`.
+Weak evidence never decides a repair. When the category rests only on a
+fallback (the weights' format signature, names, the folder) or a lone task
+tag, the repair neither restates the record nor moves the model; it is
+refused with a reason starting `needs confirmation`, and a person settles
+the category with `set_model_category` (a person's choice is strong
+evidence, so the next repair places the model).
 
 A model is not relocated while application links (`ModelMapper`) point
 into its directory, nor when an index row already holds its target ID, nor

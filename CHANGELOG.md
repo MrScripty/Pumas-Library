@@ -238,6 +238,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   downloads and S3 finalization pick the primary file the same way: a safe
   format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
   the largest.
+- A full-repository download includes weights the repository commits as
+  plain Git files instead of LFS (a small model's `model.safetensors`, for
+  example). They were left out, so such a package was recorded with its
+  pickle or another format as the primary. They are verified against the
+  size the pinned commit publishes.
+- A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
+  recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
+  matched the speech-encoder pattern and made it audio.
+- The library consistency repair acts only on strong evidence: a category
+  resting on a fallback (format signature, names, folder) or a lone task
+  tag is reported with a reason starting `needs confirmation`, and neither
+  restated nor moved until a person chooses it.
 - A model placed from a staged download (an S3 prefix, for example) is filed
   under the category its record states: without a hint, a GGUF went to
   `unknown/` while its record said `llm`.

@@ -221,7 +221,7 @@ fn retained_admission_fixture(root: &Path) -> RetainedTransfer {
             expected_sha256: digest,
         }]),
         request,
-        reservation,
+        reservation: Some(reservation),
         record,
         authenticated: false,
     }
@@ -294,14 +294,16 @@ async fn workspace_capacity_refusals_preserve_retry_and_fresh_admission() {
                 };
                 job = next;
             }
-            let expected = job
-                .retry
-                .as_ref()
-                .map(|held| (held.record.clone(), held.reservation.binding().clone()));
+            let expected = job.retry.as_ref().map(|held| {
+                (
+                    held.record.clone(),
+                    held.reservation.as_ref().unwrap().binding().clone(),
+                )
+            });
             let before = inventory(root.path());
             let entered = Arc::new(AtomicBool::new(false));
             let observed = entered.clone();
-            let grant = job.retry.as_ref().map(|held| held.reservation.clone());
+            let grant = job.retry.as_ref().and_then(|held| held.reservation.clone());
             let path = root.path().to_owned();
             let refused = prepare_workspace(
                 &acquisition,
@@ -324,8 +326,8 @@ async fn workspace_capacity_refusals_preserve_retry_and_fresh_admission() {
             assert_eq!(retained.is_some(), is_retry, "{resource}");
             if let (Some(held), Some((record, binding))) = (&retained, &expected) {
                 assert_eq!(&held.record, record);
-                assert_eq!(held.reservation.binding(), binding);
-                held.reservation.validate().unwrap();
+                assert_eq!(held.reservation.as_ref().unwrap().binding(), binding);
+                held.reservation.as_ref().unwrap().validate().unwrap();
             }
             client.finish(ID, &job.attempt, result, retained);
             if is_retry {
@@ -378,7 +380,7 @@ async fn workspace_capacity_refusals_preserve_retry_and_fresh_admission() {
             let (consumer, reservation) = tokio::time::timeout(Duration::from_secs(5), async {
                 let mut retained = next.retry.map(|retained| *retained);
                 loop {
-                    let grant = retained.as_ref().map(|held| held.reservation.clone());
+                    let grant = retained.as_ref().and_then(|held| held.reservation.clone());
                     let path = root.path().to_owned();
                     let operation = next.request.operation_id.clone();
                     match prepare_workspace(&acquisition, retained, move || {

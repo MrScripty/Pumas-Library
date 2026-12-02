@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   credentials found.
 - S3 import is now built into every release (desktop, inference-disabled and
   headless). Before, shipped builds answered every S3 request as unavailable.
+- An S3 import now publishes exactly what a Hugging Face download of the same
+  files publishes. The model type, task, license and card come from the files
+  and the package's own `config.json` and `README.md` card, so packages the
+  first S3 import refused, such as VITS text-to-speech and Stable Diffusion
+  with a classic CLIP tokenizer, now import. A package without a card records
+  the card as absent.
+- Saved S3 sources (RPC `create_s3_source`, `list_s3_sources`,
+  `update_s3_source`, `delete_s3_source`, `start_s3_source_import`). Access
+  keys are stored only in the OS keychain (Keychain, Credential Manager or a
+  Secret Service such as GNOME Keyring); the rest of the source is ordinary
+  Pumas configuration. Where no keychain exists, saving a key is refused with
+  the reason, and profile, credential-chain and one-import keys still work.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container

@@ -22,6 +22,8 @@ mod provider_clients;
 mod public_text;
 #[cfg(feature = "s3")]
 mod s3_imports;
+#[cfg(feature = "s3")]
+mod s3_sources;
 mod server;
 mod startup;
 mod startup_failure;

@@ -88,7 +88,11 @@ mod acquisition_integration_tests;
 mod admission_tests;
 pub(super) mod publication;
 mod recovery;
+#[cfg(feature = "s3")]
+mod staged_download;
 mod staging;
+#[cfg(feature = "s3")]
+pub(crate) use staged_download::StagedDownloadSpec;
 
 fn join_validation_errors(errors: &[crate::models::AssetValidationError]) -> String {
     errors
@@ -189,6 +193,16 @@ pub struct ModelImporter {
     library: Arc<ModelLibrary>,
     #[cfg(test)]
     import_hook: Option<staging::ImportHook>,
+}
+
+/// A finalized download is a download whatever its transport: Hugging Face
+/// carries a repo ID, other sources (S3) finalize through `FinalizeDownload`.
+fn in_place_match_source(spec: &InPlaceImportSpec, mode: InPlaceImportMode) -> &'static str {
+    if spec.repo_id.is_some() || mode == InPlaceImportMode::FinalizeDownload {
+        "download"
+    } else {
+        "orphan_recovery"
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -400,11 +414,7 @@ impl ModelImporter {
             tags: None,
             source_path: model_dir,
             storage_kind: crate::models::StorageKind::LibraryOwned,
-            match_source: if spec.repo_id.is_some() {
-                "download"
-            } else {
-                "orphan_recovery"
-            },
+            match_source: in_place_match_source(spec, mode),
             classification_source: "diffusers-directory-import",
             expected_files: spec.expected_files.as_deref(),
             pipeline_tag: spec.pipeline_tag.as_deref(),
@@ -1505,11 +1515,7 @@ impl ModelImporter {
         let mut metadata = self.create_metadata(&import_spec, &type_info, &files, hashes)?;
 
         // Tag the match source based on origin
-        metadata.match_source = Some(if spec.repo_id.is_some() {
-            "download".to_string()
-        } else {
-            "orphan_recovery".to_string()
-        });
+        metadata.match_source = Some(in_place_match_source(spec, mode).to_string());
 
         // Persist download provenance and HF metadata. A record whose
         // repository is known has nothing left to look up online.
@@ -1527,6 +1533,18 @@ impl ModelImporter {
                 download_request,
                 spec.huggingface_evidence.as_ref(),
                 revision,
+            );
+        } else if mode == InPlaceImportMode::FinalizeDownload {
+            // A download from another source has no Hub request; the facts its
+            // own files declare still apply.
+            let evidence = spec.huggingface_evidence.as_ref();
+            metadata.config_model_type = evidence.and_then(|value| value.config_model_type.clone());
+            metadata.architecture_family = Some(
+                crate::model_library::artifact_identity::infer_architecture_family(
+                    evidence,
+                    &[Some(spec.official_name.as_str())],
+                    &spec.family,
+                ),
             );
         }
         metadata.release_date = spec.release_date.clone();

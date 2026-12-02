@@ -126,6 +126,11 @@ pub use api::{
     S3ModelImportRequest, S3PersistedImport, S3PersistedImports, S3PersistedPhase,
     S3PrefixModelImportRequest, S3RecordedModelBinding, S3RecordedPublicationState,
 };
+#[cfg(feature = "s3")]
+pub use api::{
+    S3KeychainStatus, S3SavedSource, S3SecretUpdate, S3SourceAddressing, S3SourceConfig,
+    S3SourceCredentialMode, S3SourceSecret,
+};
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -57,7 +57,7 @@ def validate_model_path(value: str, *, field: str = "model_path") -> str:
     if not raw_path:
         raise ValueError(f"{field} must not be empty")
 
-    path = Path(raw_path).expanduser().resolve(strict=False)
+    path = _resolved(raw_path)
     if not path.exists():
         raise ValueError(f"{field} does not exist: {path}")
 
@@ -183,7 +183,32 @@ def _configured_model_roots() -> Iterable[Path]:
     for raw_root in raw_roots.split(os.pathsep):
         if not raw_root.strip():
             continue
-        yield Path(raw_root).expanduser().resolve(strict=False)
+        yield _resolved(raw_root)
+
+
+def ordinary_path(raw: str, *, windows: bool | None = None) -> str:
+    """The ordinary form of a Windows verbatim path; other paths unchanged.
+
+    Pumas may hand the sidecar a canonical Windows path (``\\\\?\\C:\\...``
+    or ``\\\\?\\UNC\\server\\share\\...``) for a model or a root. Python's
+    ``resolve`` keeps that prefix, and a prefixed path never lies under an
+    ordinary one, so both sides are compared in ordinary form.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return raw
+    normalized = raw.replace("/", "\\")
+    if normalized[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + normalized[8:]
+    if normalized.startswith("\\\\?\\"):
+        return normalized[4:]
+    return raw
+
+
+def _resolved(raw: str) -> Path:
+    # Drive-letter case and separators are compared by WindowsPath itself.
+    return Path(ordinary_path(raw)).expanduser().resolve(strict=False)
 
 
 def _is_relative_to(path: Path, root: Path) -> bool:

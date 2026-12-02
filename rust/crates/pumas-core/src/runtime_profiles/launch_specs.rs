@@ -745,16 +745,27 @@ for path in sys.argv[1:3]: validation.validate_model_path(path)\n\
 try:\n    validation.validate_model_path(sys.argv[3])\n\
 except ValueError as error:\n    assert 'approved model root' in str(error), error\n\
 else:\n    raise SystemExit('outside path was accepted')\n";
-        let status = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+        // On Windows the library's model directory is canonical (`\\?\C:\...`)
+        // while the roots are ordinary; the validator must accept it.
+        let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
             .args(["-B", "-c", check])
             .arg(&model_dir)
             .arg(external.join("model_index.json"))
             .arg(&outside)
             .env(TORCH_MODEL_ROOTS_ENV, &roots)
             .current_dir(&torch_server)
-            .status()
+            .output()
             .expect("model root regression requires Python");
-        assert!(status.success());
+        assert!(
+            output.status.success(),
+            "validation.py refused the model roots ({}): roots={roots:?} model_dir={} \
+             external={}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            model_dir.display(),
+            external.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]

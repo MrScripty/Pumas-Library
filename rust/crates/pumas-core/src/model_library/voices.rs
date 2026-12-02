@@ -25,6 +25,9 @@ const MAX_LABEL_BYTES: usize = 128;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_JSON_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SAFETENSORS_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+/// A voices archive holds small per-voice embeddings; a larger file is not
+/// read, so its directory cannot cost unbounded memory.
+const MAX_VOICE_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where a package declared its voices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,11 +190,16 @@ fn voices_file(package: &Path, name: &str) -> Option<VoiceDeclaration> {
     let names: Vec<String> = match extension.as_str() {
         "npz" => {
             // Only the archive's directory is read; nothing is decompressed.
-            let archive = zip::ZipArchive::new(std::fs::File::open(&path).ok()?).ok()?;
+            let file = std::fs::File::open(&path).ok()?;
+            if file.metadata().ok()?.len() > MAX_VOICE_ARCHIVE_BYTES {
+                return None;
+            }
+            let archive = zip::ZipArchive::new(file).ok()?;
             archive
                 .file_names()
                 .filter_map(Result::ok)
                 .filter_map(|entry| entry.strip_suffix(".npy").map(str::to_owned))
+                .take(MAX_VOICES * 4)
                 .collect()
         }
         "json" => {
@@ -236,6 +244,15 @@ fn voices_directory(package: &Path) -> Option<VoiceDeclaration> {
         .take(MAX_VOICES * 4)
         .collect::<Vec<_>>();
     finish(VoiceSource::Directory, named(names))
+}
+
+/// The speakers a package declares in a `config.json` speaker map, whatever
+/// else it declares. A runtime that selects speakers by id (a Transformers
+/// multi-speaker model) reads these; aliases or voice files do not apply to
+/// it.
+pub fn declared_speakers(package: &Path) -> Option<VoiceDeclaration> {
+    let config = read_bounded(&package.join("config.json"), MAX_CONFIG_BYTES)?;
+    speaker_map(&serde_json::from_slice::<Value>(&config).ok()?)
 }
 
 /// The voices a package directory declares, or `None` when it declares none.
@@ -360,6 +377,23 @@ mod tests {
             labels(&directory),
             [("af_heart", "af_heart"), ("am_adam", "am_adam")]
         );
+    }
+
+    #[test]
+    fn speakers_are_found_beside_other_voice_declarations() {
+        let package = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            package.path().join("config.json"),
+            r#"{"voice_aliases": {"Ava": "a"}, "id2speaker": {"0": "p225"}}"#,
+        )
+        .unwrap();
+        // The general declaration prefers aliases; speakers are still found.
+        assert_eq!(
+            declared_voices(package.path()).unwrap().source,
+            VoiceSource::Aliases
+        );
+        let speakers = declared_speakers(package.path()).unwrap();
+        assert_eq!(labels(&speakers), [("p225", "0")]);
     }
 
     #[test]

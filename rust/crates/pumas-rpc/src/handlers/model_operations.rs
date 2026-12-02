@@ -203,6 +203,7 @@ pub(super) fn rpc_operation(method: &str) -> Option<RpcOperation> {
 /// signal; shutdown and session stops still end an admitted operation.
 pub(super) async fn rpc(
     state: Arc<AppState>,
+    disconnect: Option<Extension<RequestDisconnect>>,
     operation: RpcOperation,
     params: &serde_json::Value,
 ) -> serde_json::Value {
@@ -219,7 +220,7 @@ pub(super) async fn rpc(
             }
             Some(request) => {
                 let bytes = serde_json::to_vec(request).expect("JSON value is serializable");
-                handle_model_operations(State(state), None, Ok(Bytes::from(bytes))).await
+                handle_model_operations(State(state), disconnect, Ok(Bytes::from(bytes))).await
             }
             None => reject(
                 None,

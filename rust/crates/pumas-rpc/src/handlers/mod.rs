@@ -470,8 +470,29 @@ pub async fn handle_status_telemetry_update_events(
     )
 }
 
-/// Main JSON-RPC handler.
+/// Main JSON-RPC handler, without a disconnect signal (unit tests).
+#[cfg(test)]
 pub async fn handle_rpc(State(state): State<Arc<AppState>>, body: Bytes) -> impl IntoResponse {
+    rpc_call(state, None, body).await
+}
+
+/// The `/rpc` route: the JSON-RPC handler with the caller's disconnect
+/// signal, which ends a long model operation when the desktop gives up.
+pub async fn handle_rpc_route(
+    State(state): State<Arc<AppState>>,
+    disconnect: Option<axum::Extension<crate::http_transport::RequestDisconnect>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    rpc_call(state, disconnect, body).await
+}
+
+async fn rpc_call(
+    state: Arc<AppState>,
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] disconnect: Option<
+        axum::Extension<crate::http_transport::RequestDisconnect>,
+    >,
+    body: Bytes,
+) -> (StatusCode, Json<JsonRpcResponse>) {
     let request = match AdmittedRpcRequest::decode(&body) {
         Ok(request) => request,
         Err(admission) => {
@@ -516,7 +537,7 @@ pub async fn handle_rpc(State(state): State<Arc<AppState>>, body: Bytes) -> impl
                 &method,
                 Box::pin(async move {
                     Ok(RpcOutcome::Legacy(
-                        model_operations::rpc(state, operation, &params).await,
+                        model_operations::rpc(state, disconnect, operation, &params).await,
                     ))
                 }),
             )

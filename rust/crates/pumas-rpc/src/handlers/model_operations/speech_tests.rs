@@ -438,13 +438,14 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     assert_eq!(rpc_operation("serve_model"), None);
     let result = rpc(
         state.clone(),
+        None,
         RpcOperation::Run,
         &json!({"request": speech_request("pcm_f32le")}),
     )
     .await;
     assert_eq!(result["request_id"], "speak:1");
     assert_eq!(result["result"]["kind"], "audio");
-    let refused = rpc(state.clone(), RpcOperation::Run, &json!({})).await;
+    let refused = rpc(state.clone(), None, RpcOperation::Run, &json!({})).await;
     assert_eq!(refused["error"]["code"], "invalid_request");
     // A JSON-RPC reply cannot carry streamed events, so streaming is refused
     // before any provider sees the request.
@@ -452,6 +453,7 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     streamed["stream"] = json!(true);
     let refused = rpc(
         state.clone(),
+        None,
         RpcOperation::Run,
         &json!({"request": streamed}),
     )
@@ -462,10 +464,11 @@ async fn model_operations_over_json_rpc_return_the_http_envelopes() {
         .as_str()
         .unwrap()
         .contains("not available over JSON-RPC"));
-    let served = rpc(state.clone(), RpcOperation::ServedModels, &json!({})).await;
+    let served = rpc(state.clone(), None, RpcOperation::ServedModels, &json!({})).await;
     assert_eq!(served["models"][0]["model"], "speech");
     let caps = rpc(
         state,
+        None,
         RpcOperation::Capabilities,
         &json!({"model":"speech"}),
     )

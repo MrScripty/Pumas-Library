@@ -148,6 +148,8 @@ async fn run(
         let _ = stdin.write_all(input).await;
         drop(stdin);
     };
+    // Output past the bound kills FFmpeg at once: it may be blocked writing
+    // into the pipe, and waiting for it would never end.
     let read = async {
         let mut output = Vec::new();
         let mut chunk = vec![0_u8; 64 * 1024];
@@ -160,6 +162,7 @@ async fn run(
                 return Ok(output);
             }
             if output.len() + read > max_output {
+                let _ = child.start_kill();
                 return Err(ConversionError::Invalid(format!(
                     "the converted audio is larger than {max_output} bytes"
                 )));
@@ -167,13 +170,19 @@ async fn run(
             output.extend_from_slice(&chunk[..read]);
         }
     };
+    // Error text is drained to the end so FFmpeg never blocks on it; only
+    // its beginning is kept.
     let errors = async {
-        let mut text = Vec::new();
-        let _ = (&mut stderr)
-            .take(MAX_STDERR_BYTES as u64)
-            .read_to_end(&mut text)
-            .await;
-        text
+        let mut kept = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        while let Ok(read) = stderr.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            let room = MAX_STDERR_BYTES.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..read.min(room)]);
+        }
+        kept
     };
     let ((), output, errors) = tokio::join!(write, read, errors);
     let status = child
@@ -338,6 +347,19 @@ mod tests {
             let seconds = decoded.frames() as f64 / f64::from(decoded.sample_rate_hz);
             assert!((0.9..1.2).contains(&seconds), "{container:?}: {seconds}");
         }
+        // Output past the bound ends FFmpeg instead of waiting on a full pipe.
+        let program = ffmpeg("test").unwrap();
+        let file = encode(&pcm, SpeechContainer::Flac).await.unwrap();
+        let bounded = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run(&program, &["-f", "wav"], &file, 1024),
+        )
+        .await
+        .expect("an oversized conversion must end");
+        assert!(matches!(
+            bounded,
+            Err(ConversionError::Invalid(reason)) if reason.contains("larger than 1024 bytes")
+        ));
         assert!(matches!(
             decode(b"not audio at all").await,
             Err(ConversionError::Invalid(reason)) if reason.starts_with("FFmpeg could not convert")

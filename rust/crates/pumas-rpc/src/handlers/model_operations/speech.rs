@@ -602,7 +602,7 @@ pub(super) async fn torch_voices(
     state: &AppState,
     model_id: &str,
 ) -> Vec<pumas_library::model_library::voices::VoiceOption> {
-    use pumas_library::model_library::voices::{declared_voices, VoiceSource};
+    use pumas_library::model_library::voices::declared_speakers;
     let Ok(descriptor) = state.api.resolve_model_execution_descriptor(model_id).await else {
         return Vec::new();
     };
@@ -613,9 +613,7 @@ pub(super) async fn torch_voices(
         } else {
             entry.parent()?.to_path_buf()
         };
-        declared_voices(&package)
-            .filter(|declared| declared.source == VoiceSource::SpeakerMap)
-            .map(|declared| declared.voices)
+        declared_speakers(&package).map(|declared| declared.voices)
     })
     .await
     .ok()

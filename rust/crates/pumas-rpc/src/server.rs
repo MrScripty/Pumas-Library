@@ -9,7 +9,7 @@ use crate::handlers::{
 };
 use crate::handlers::{
     handle_health, handle_model_download_update_events, handle_model_library_update_events,
-    handle_rpc, handle_status_telemetry_update_events,
+    handle_rpc_route, handle_status_telemetry_update_events,
 };
 use crate::http_admission::{enforce_local_request, is_allowed_origin};
 #[cfg(feature = "inference-plugins")]
@@ -458,7 +458,7 @@ pub(crate) async fn start_server_with_startup(
             "/events/status-telemetry-updates",
             get(handle_status_telemetry_update_events),
         )
-        .route("/rpc", post(handle_rpc));
+        .route("/rpc", post(handle_rpc_route));
 
     #[cfg(feature = "inference-plugins")]
     let app = app

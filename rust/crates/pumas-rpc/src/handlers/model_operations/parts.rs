@@ -344,6 +344,12 @@ pub(super) fn embedding_items(input: &OperationInput) -> Result<Value, Rejection
     Ok(Value::Array(output))
 }
 
+/// Check one conditioning image with the shared image primitive (decode
+/// bounds and container checks) before it reaches a generation adapter.
+pub(super) fn checked_image(encoding: ImageEncoding, data_base64: &str) -> Result<(), Rejection> {
+    image_part(encoding, data_base64, &mut Budget::default()).map(|_| ())
+}
+
 /// Data URLs for decision-model images, after the same bounded validation.
 pub(super) fn decision_images(
     images: &[super::types::DecisionImage],

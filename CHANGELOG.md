@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
   until their runtime adapters land they are reported unavailable with
   `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+- Video generation through Torch for diffusers video pipeline packages, for
+  example LTX-2.3 in SDNQ int4 on a 24 GB GPU: `video_generation` takes a
+  prompt, and a conditioning image when the installed diffusers has an
+  image-to-video pipeline for the package. It reports the pipeline's size and
+  frame rules as bounds, accepts optional `steps` and `guidance`, can stream
+  per-step progress, and returns the clip as a generated artifact. Packages
+  that declare their quantization (SDNQ, bitsandbytes, torchao and others)
+  load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
+  is encoded with the host's FFmpeg. Generated artifacts are listed,
+  downloaded and deleted through `/v1/artifacts`, and are evicted by age and
+  total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
+  `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
+  volume and 30 days), with each eviction reported.
 
 ### Changed
 

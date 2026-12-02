@@ -352,12 +352,66 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
 "vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
-"width","height","frames","fps"?,"seed"?}`, and `mesh_generation` options are
+"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?}`. An option bound may carry
-`multiple_of` when the adapter accepts only multiples of a step. In this
-build no runtime adapter serves either capability, so both are reported
-unavailable with `unsupported_adapter` (see
-[ADR 0010](../adr/0010-video-and-3d-modalities.md)).
+`multiple_of` when the adapter accepts only multiples of a step, and
+`offset` when accepted values are `offset + k * multiple_of`. See
+[ADR 0010](../adr/0010-video-and-3d-modalities.md).
+
+`video_generation` is served by Torch for diffusers video pipeline packages
+(`model_index.json` naming a diffusers pipeline that takes `num_frames`, with
+only diffusers and transformers components; no repository code runs). Its
+descriptor reports the loaded pipeline's declarations: `width` and `height`
+in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`,
+`steps`, `guidance` and the 4,000-character prompt bound. A model with no
+declared frame rate needs `options.fps`. `steps` (at least 1) and `guidance`
+(finite, at least 0) are optional sampling settings the package does not
+declare; omitted, the pipeline's own call defaults apply, and their bounds
+state only that domain (maximum 4,294,967,295), not a model limit. A pipeline
+whose call takes no `num_inference_steps` or `guidance_scale` refuses the
+corresponding option with `invalid_request`. A component that declares a
+quantization method loads through that method's backend, which the Torch
+install provides (`sdnq` is part of the image package set); a package whose
+method or backend is unavailable is refused at load with the method named.
+`input_modalities` includes `image` only when the pipeline takes a
+conditioning image, either itself or through the one installed diffusers
+pipeline class with the same components whose call takes `image` and
+`num_frames` (for LTX-2, its image-to-video class); with no such class, or
+several, the model is text-only. The sidecar encodes the clip with the
+host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
+`media_type` says which); without it the request is refused with
+`capability_unavailable` and the reason. `stream: true` sends `started`,
+`progress` (`phase`, `step`, `total_steps`) per denoising step, then
+`completed` with `result`, or `failed`. A disconnect cancels at the next step
+and nothing is published. `mesh_generation` has no adapter yet and is
+reported unavailable with `unsupported_adapter`.
+
+Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
+lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
+`created_unix`, `facts`, and `total_bytes`), `GET /v1/artifacts/{id}` returns
+the bytes with their media type and an `x-pumas-artifact-sha256` header, and
+`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`,
+including for an artifact already evicted).
+
+Pumas evicts artifacts by age and size after each publish and once at
+startup: first every artifact older than the age limit, then the oldest until
+`total_bytes` is within the size limit. The limits are the settings
+`PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS` and
+`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES` (environment variables, positive whole
+numbers). Unset, the age limit is 30 days and the size limit is one tenth of
+the total capacity of the volume holding the store. A set value that is not a
+positive whole number is refused, not replaced: that limit does not run, and
+the listing and the startup log give the reason. If the volume's capacity
+cannot be read, the default size limit does not run either. Eviction never
+removes an artifact while a `GET /v1/artifacts/{id}` response is streaming it,
+nor the artifact whose publication triggered the pass; such an artifact is
+reconsidered on the next pass. Unpublished staging output is never evicted.
+The listing adds `retention`: `{max_bytes, max_bytes_source,
+max_age_seconds, max_age_source}`, where a source is `setting` or `default`
+and a limit that is not in force has null value and source plus
+`max_bytes_unavailable_reason` or `max_age_unavailable_reason`; and
+`recent_evictions`, newest first (at most the last 100): `{id, media_type,
+bytes, created_unix, evicted_unix, reason}` with `reason` `age` or `size`.
 
 ## Audio transcription
 

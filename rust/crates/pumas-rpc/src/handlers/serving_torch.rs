@@ -8,6 +8,7 @@ use crate::server::AppState;
 use pumas_app_manager::torch_client::{
     ComputeDevice, ImageModelComponents, SlotState, TorchClient,
     TORCH_AUDIO_TRANSCRIPTION_CAPABILITY, TORCH_IMAGE_GENERATION_CAPABILITY,
+    TORCH_VIDEO_GENERATION_CAPABILITY,
 };
 use pumas_library::models::{
     AssetValidationState, ModelServeErrorCode, RuntimeDeviceMode, RuntimeProfileId,
@@ -49,6 +50,12 @@ pub(super) async fn serve_torch_model(
         .is_some_and(|record| record.model_type == "audio")
     {
         return serve_torch_audio_model(state, request, operation).await;
+    }
+    if record
+        .as_ref()
+        .is_some_and(|record| record.model_type == "video")
+    {
+        return serve_torch_video_model(state, request, operation).await;
     }
     if let Some(kind) = record
         .as_ref()
@@ -375,6 +382,115 @@ async fn serve_torch_audio_model(
         &client,
         &slot,
         TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
+    )
+    .await
+}
+
+/// Serve a diffusers video pipeline package through the generic video adapter
+/// (ADR 0010). The sidecar reads the package's `model_index.json` and refuses
+/// classes the installed diffusers or transformers does not implement.
+async fn serve_torch_video_model(
+    state: &AppState,
+    request: ServeModelRequest,
+    operation: &pumas_library::serving::ServingLoadOperation,
+) -> pumas_library::Result<Value> {
+    let fail = |code, message: &str| serving_error(code, message, &request);
+    let package = match package_dir(state, &request.model_id).await {
+        Ok(package)
+            if tokio::fs::metadata(package.join("model_index.json"))
+                .await
+                .is_ok() =>
+        {
+            package
+        }
+        Ok(_) => {
+            return non_critical_failure_response(
+                state,
+                fail(
+                    ModelServeErrorCode::InvalidFormat,
+                    "Torch serves video models from diffusers pipeline packages; this model has no model_index.json",
+                ),
+            )
+            .await;
+        }
+        Err(reason) => {
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::ModelNotExecutable, &reason),
+            )
+            .await;
+        }
+    };
+    let (owned, client) = match start_torch_runtime(state, &request).await? {
+        Ok(started) => started,
+        Err(refusal) => return Ok(refusal),
+    };
+    if let Err(error) = client
+        .verify_runtime(TORCH_VIDEO_GENERATION_CAPABILITY)
+        .await
+    {
+        tracing::warn!(%error, "Selected Torch runtime cannot generate video");
+        return non_critical_failure_response(
+            state,
+            fail(
+                ModelServeErrorCode::ProviderLoadFailed,
+                "Selected Torch runtime cannot generate video; reinstall or repair it so it includes the video route",
+            ),
+        )
+        .await;
+    }
+    let slots = client.list_slots().await?;
+    if slots.iter().any(|slot| slot.model_name == request.model_id) {
+        return non_critical_failure_response(
+            state,
+            fail(
+                ModelServeErrorCode::ProviderLoadFailed,
+                "This video model already occupies a Torch slot; unload it before loading again",
+            ),
+        )
+        .await;
+    }
+    // The managed profile owns device visibility; CUDA device zero is its
+    // first visible device.
+    let slot = match client
+        .load_video_model(
+            &package.to_string_lossy(),
+            &request.model_id,
+            &ComputeDevice::Cuda(0),
+        )
+        .await
+    {
+        Ok(slot) if slot.state == SlotState::Ready && slot.generation.is_some() => slot,
+        Ok(slot) => {
+            tracing::warn!(?slot, "Torch video load did not become ready");
+            return non_critical_failure_response(
+                state,
+                fail(
+                    ModelServeErrorCode::ProviderLoadFailed,
+                    "The video pipeline did not become ready in this Torch runtime; inspect its runtime log",
+                ),
+            )
+            .await;
+        }
+        Err(error) => {
+            // The sidecar's reason names the refused declaration or missing class.
+            let reason =
+                format!("The video pipeline could not load in this Torch runtime: {error}");
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
+            )
+            .await;
+        }
+    };
+    publish_torch_slot(
+        state,
+        &request,
+        operation,
+        &owned,
+        &client,
+        &slot,
+        TORCH_VIDEO_GENERATION_CAPABILITY,
     )
     .await
 }

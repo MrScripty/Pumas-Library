@@ -10,7 +10,7 @@
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::naming::extract_base_name;
-use crate::model_library::types::{HfSearchParams, RepoFileTree};
+use crate::model_library::types::{HfSearchParams, RegularFileInfo, RepoFileTree};
 use crate::model_library::HuggingFaceClient;
 use crate::models::{
     LocalSourceFile, SourceCandidate, SourceCandidateOrigin, SourceFileMatch, SourceFileShortfall,
@@ -105,7 +105,13 @@ impl SourceIndex for HuggingFaceClient {
         repo_id: &str,
         revision: &DownloadRevision,
     ) -> Result<RepoFileTree> {
-        self.get_repo_files_at_revision(repo_id, revision).await
+        let tree = self.get_repo_files_at_revision(repo_id, revision).await?;
+        if tree.regular_file_details.is_some() {
+            return Ok(tree);
+        }
+        // Files outside LFS are matched by their Git blob ids, which a tree
+        // cached by an older version does not carry.
+        self.refresh_repo_files_at_revision(repo_id, revision).await
     }
 }
 
@@ -123,6 +129,10 @@ pub(crate) struct LocalInputFile {
 pub(crate) struct IdentificationInput {
     pub files: Vec<LocalInputFile>,
     pub claimed_repo_id: Option<String>,
+    /// Names to search for before the file names: a package directory's own
+    /// name, for example, when its files have generic names
+    /// (`unet/diffusion_pytorch_model.safetensors`).
+    pub search_hints: Vec<String>,
 }
 
 /// List the files under an import path: the file itself, or every regular,
@@ -349,7 +359,11 @@ impl Nominations {
     }
 }
 
-fn search_queries(files: &[LocalSourceFile], embedded: &EmbeddedEvidence) -> Vec<String> {
+fn search_queries(
+    files: &[LocalSourceFile],
+    embedded: &EmbeddedEvidence,
+    hints: &[String],
+) -> Vec<String> {
     let mut queries = Vec::new();
     let mut push = |query: String| {
         let query = query.trim().to_string();
@@ -361,6 +375,9 @@ fn search_queries(files: &[LocalSourceFile], embedded: &EmbeddedEvidence) -> Vec
             queries.push(query);
         }
     };
+    for hint in hints {
+        push(hint.clone());
+    }
     for file in files.iter().filter(|file| file.weight) {
         let name = basename(&file.original_name);
         let unsharded = crate::model_library::sharding::extract_shard_info(name)
@@ -478,6 +495,23 @@ async fn check_candidate(
                     repo_path: published.filename.clone(),
                     size: file.size,
                     sha256: digest,
+                    git_oid: None,
+                });
+                continue;
+            }
+        }
+        // Small weight files (shard indexes) are published outside LFS: they
+        // match by path, size and Git blob id.
+        if let Some(published) = published_regular_file(&tree, file, &candidate.matched_files) {
+            let (git_oid, sha256) = local_git_digests(Path::new(&file.path)).await?;
+            if git_oid.eq_ignore_ascii_case(&published.git_oid) {
+                file.sha256 = Some(sha256.clone());
+                candidate.matched_files.push(SourceFileMatch {
+                    local_path,
+                    repo_path: published.filename.clone(),
+                    size: file.size,
+                    sha256,
+                    git_oid: Some(git_oid),
                 });
                 continue;
             }
@@ -543,6 +577,75 @@ async fn check_candidate(
     })
 }
 
+/// The regular (non-LFS) published file a local file would be: same size,
+/// the same path or else the same name, not already matched.
+fn published_regular_file<'a>(
+    tree: &'a RepoFileTree,
+    file: &LocalSourceFile,
+    matched: &[SourceFileMatch],
+) -> Option<&'a RegularFileInfo> {
+    let unclaimed = tree
+        .regular_file_details
+        .iter()
+        .flatten()
+        .filter(|published| published.size == file.size)
+        .filter(|published| !matched.iter().any(|m| m.repo_path == published.filename))
+        .collect::<Vec<_>>();
+    unclaimed
+        .iter()
+        .find(|published| published.filename == file.original_name)
+        .or_else(|| {
+            unclaimed.iter().find(|published| {
+                basename(&published.filename).eq_ignore_ascii_case(basename(&file.original_name))
+            })
+        })
+        .copied()
+}
+
+/// Git blob id and SHA-256 of a local file, in one blocking task.
+pub(crate) async fn local_git_digests(path: &Path) -> Result<(String, String)> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use sha2::Digest as _;
+        use std::io::Read as _;
+        // One read feeds both digests, so they always describe the same bytes.
+        let mut file =
+            std::fs::File::open(&owned).map_err(|error| PumasError::io_with_path(error, &owned))?;
+        let length = file
+            .metadata()
+            .map_err(|error| PumasError::io_with_path(error, &owned))?
+            .len();
+        let mut git = <sha1::Sha1 as sha1::Digest>::new();
+        sha1::Digest::update(&mut git, format!("blob {length}\0").as_bytes());
+        let mut sha256 = sha2::Sha256::new();
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let mut total = 0_u64;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| PumasError::io_with_path(error, &owned))?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            sha1::Digest::update(&mut git, &buffer[..read]);
+            sha256.update(&buffer[..read]);
+        }
+        if total != length {
+            return Err(PumasError::Validation {
+                field: "import.local_file".into(),
+                message: format!("{} changed while it was read", owned.display()),
+            });
+        }
+        Ok((
+            hex::encode(sha1::Digest::finalize(git)),
+            hex::encode(sha256.finalize()),
+        ))
+    })
+    .await
+    .map_err(|error| PumasError::Other(format!("Local digest task failed: {error}")))?
+}
+
 /// Run the reverse search for one set of local files.
 pub(crate) async fn identify_source(
     index: &dyn SourceIndex,
@@ -574,6 +677,7 @@ pub(crate) async fn identify_source(
         local_files: Vec::new(),
         embedded_metadata: BTreeMap::new(),
         reasons: Vec::new(),
+        incomplete: false,
     };
     if !files.iter().any(|file| file.weight) {
         identification
@@ -628,7 +732,7 @@ pub(crate) async fn identify_source(
         }
     }
     let mut search_failures = 0_usize;
-    let queries = search_queries(&files, &embedded);
+    let queries = search_queries(&files, &embedded, &input.search_hints);
     for query in &queries {
         match index
             .search_repositories(query, SEARCH_RESULTS_PER_QUERY)
@@ -760,6 +864,7 @@ pub(crate) async fn identify_source(
             .push("No candidate repository publishes these files".into());
         SourceIdentificationStatus::Unidentified
     };
+    identification.incomplete = search_failures > 0 || unavailable_checks > 0;
     identification.local_files = files;
     Ok(identification)
 }

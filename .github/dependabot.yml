@@ -14,8 +14,9 @@ updates:
         patterns:
           - "*"
 
-  # rust/Cargo.lock. A lockfile change also needs regenerated release
-  # attribution (scripts/release/generate-notices.py); CI rejects stale notices.
+  # rust/Cargo.lock. Release notices are generated from the lockfile at build
+  # time; the release-attribution job rejects a dependency without license
+  # text or with a license outside rust/deny.toml.
   - package-ecosystem: cargo
     directory: /rust
     schedule:

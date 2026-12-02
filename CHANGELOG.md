@@ -145,6 +145,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   seconds per attempt; each ranged request now has its own budget.
 - A refused S3 selection, such as a missing bucket, no longer blocks the next
   S3 import until the app restarts.
+- Third-party notices are generated during each release build from the locked
+  dependency inputs, embedded in every package and archive, and attached to the
+  GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.
+  The repository no longer carries the generated notices and inventories
+  (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
+  when a shipped dependency has no license text or declares a license outside
+  `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+- The notices now cover only what Pumas ships: the bundled Rust crates,
+  JavaScript and Electron. They no longer reproduce the licenses of runtimes
+  Pumas downloads from upstream on request (managed CPython and uv, ONNX
+  Runtime), which Pumas does not redistribute. The Torch acceptance run no
+  longer downloads the CPython full archive to collect its licenses.
+
+### Fixed
+
+- A companion backfill dry run now reports the metadata changes the real run
+  makes, per model, in a new `metadata_changes` list (field, `before`,
+  `after`, and kind `fill`, `change` or `remove`). Before, it listed only the
+  files to fetch, so a `requires_custom_code` flip from a stored
+  `config.json` `auto_map`, the card and license records, and keys dropped
+  when `metadata.json` is rewritten were invisible until the real run. The
+  dry run and the real run compute the record with the same code, and the
+  real run reports the changes it applied in the same list. To know the
+  card and license digests and a planned `config.json`'s `auto_map`, the dry
+  run now reads those few planned files into memory, verified against the
+  Hub's published hashes; it still stores and writes nothing.
+- Companion backfill errors now carry their real reason instead of always
+  `hub_unavailable`. New reasons: `repository_moved`, `repository_not_found`,
+  `unauthorized` (gated, private or a rejected token) and `local_failure`;
+  `revision_unavailable` now means the revision itself is missing, and
+  `hub_unavailable` is kept for network failures, rate limits and server
+  errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
+  `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
+  follows it only when the model's pinned commit, or its weight digests,
+  are confirmed in the new repository, and it never changes the recorded
+  `repo_id`.
+- A companion backfill no longer skips models as `model_busy` because a
+  short library change, such as a reconcile, held the library at the
+  moment of placement. Placement now waits for the library within the
+  backfill's configured transfer retry policy
+  (`PUMAS_HF_DOWNLOAD_MAX_RETRIES`, `PUMAS_HF_DOWNLOAD_MAX_RETRY_ELAPSED_SECS`)
+  and wakes as soon as a holder in this process releases it. The wait is
+  reported per model in `root_wait_ms`. The backfill also announces its own
+  placement to the file watcher, as it indexes the model itself; before,
+  that placement triggered a reconcile that held the library while the next
+  model, whose verified files were already staged, tried to place them.
+- A library backfill now removes the staged transfers left by earlier runs
+  that no current plan can resume or reuse, for example after a model's
+  revision or missing files changed. Stages a current plan can still use
+  are kept. The report counts them in `stale_stages_removed` and lists
+  any that could not be removed in `stale_stage_errors`.
+- A copied import, and the metadata written while a download's auxiliary
+  files are stored, now set `requires_custom_code` and `custom_code_sources`
+  from the stored `config.json` `auto_map` instead of recording `false`.
 
 ## [0.8.2] - 2026-12-01
 

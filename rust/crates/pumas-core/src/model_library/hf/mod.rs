@@ -30,8 +30,8 @@ mod types;
 
 pub use auth::HfAuthStatus;
 pub(crate) use companion_backfill::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    LocalWeight,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
 };
 pub(crate) use lifecycle::TaskContext as DownloadInvocationContext;
 pub use types::{

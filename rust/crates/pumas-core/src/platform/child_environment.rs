@@ -172,11 +172,22 @@ pub const THIRD_PARTY_TELEMETRY_OPT_OUT: &[(&str, &str)] = &[
 /// Keeps third-party libraries off the Hugging Face Hub. Pumas downloads every
 /// model file into the library; runtimes and conversions read only what is
 /// there, so a missing file fails the load instead of being fetched behind
-/// Pumas into the Hugging Face cache.
+/// Pumas into the Hugging Face cache. Nor do they fetch code: a load never
+/// downloads kernels or other code from the Hub to run.
 ///
 /// - `HF_HUB_OFFLINE`: `huggingface_hub`, and through it Transformers,
 ///   Diffusers and sentence-transformers.
-pub const HUGGING_FACE_HUB_OFFLINE: &[(&str, &str)] = &[("HF_HUB_OFFLINE", "1")];
+/// - `USE_HUB_KERNELS`: Transformers' hub-kernels integration. Transformers
+///   5 swaps layers such as activations for compiled kernels it fetches from
+///   the Hub (`kernels-community/...`) on every load unless this is off; with
+///   the Hub offline the fetch fails, and the load with it.
+/// - `DIFFUSERS_DISABLE_REMOTE_CODE`: Diffusers' processors that download
+///   their kernels from the Hub refuse instead.
+pub const HUGGING_FACE_HUB_OFFLINE: &[(&str, &str)] = &[
+    ("HF_HUB_OFFLINE", "1"),
+    ("USE_HUB_KERNELS", "0"),
+    ("DIFFUSERS_DISABLE_REMOTE_CODE", "1"),
+];
 
 /// Everything Pumas sets for processes that may load third-party libraries:
 /// [`THIRD_PARTY_TELEMETRY_OPT_OUT`] and [`HUGGING_FACE_HUB_OFFLINE`].

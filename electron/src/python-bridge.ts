@@ -1078,6 +1078,9 @@ export class PythonBridge {
     try {
       return await this.callRequest(method, params, sourceCall);
     } catch (error) {
+      // S3 failures cross IPC without their cause on purpose: it can carry
+      // credentials or transport detail (see s3-import-rpc.ts).
+      // eslint-disable-next-line preserve-caught-error
       if (sourceCall) throw new Error(S3_RPC_FAILURE);
       throw error;
     }
@@ -1215,6 +1218,8 @@ export class PythonBridge {
         finish(error instanceof Error ? error : new Error(String(error)));
         req.destroy();
       } finally {
+        // Drop the only reference to a body that can carry S3 credentials.
+        // eslint-disable-next-line no-useless-assignment
         requestBody = '';
       }
     });

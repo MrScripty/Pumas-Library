@@ -123,6 +123,15 @@ each now a regression test:
   scratch root produced an equal record in all 66 fields, timestamps excepted
   (`bundle_format: diffusers_directory`, `size_bytes` 2 419 224 082 on
   both).
+- **S7 sharded set.** The real library's `ibm-granite/granite-speech-4.1-2b`
+  directory (claimed; the library's directory name does not search). It was
+  confirmed at `823ca793`. All 18 files of the package were reused from
+  disk and nothing was fetched: 3 shards plus `out_llm.safetensors`
+  (SHA-256), and the shard index, configs, tokenizer, chat template, sample
+  and README (Git blob id). A fresh download of the same request produced an
+  equal record in all 66 fields, timestamps excepted (`task:
+  automatic-speech-recognition`, `license: apache-2.0`, `size_bytes`
+  4 843 672 007).
 - **S7 partial match.** The library's May copy of
   `ibm-granite/granite-speech-4.1-2b-plus` (claimed) was **not** confirmed:
   the repository changed since (D4). It is reported as `needs_confirmation`

@@ -1871,3 +1871,11 @@ real library's Hugging Face download records):
 | Saved keychain source (GNOME Keyring) | create, list (`has_stored_secret: true`), `start_s3_source_import` completed, update to anonymous removed the secret, delete; no secret in any RPC result or in `s3-sources.json`; a Secret Service search for the service afterwards returns no items |
 | No keychain (`DBUS_SESSION_BUS_ADDRESS` pointing nowhere) | keychain status `unavailable` with its reason; keychain save refused with the reason; default-chain source saved |
 | Saved profile source | import completed with credentials from an isolated shared-credentials profile |
+
+Review fixes on #208 (live, same setup, no keychain session): a prefix import
+whose finalization failed (destination occupied) reported `retained_work: true`
+and retry `ready`; after the destination was freed, `retry_s3_model_transfer`
+finalized from the adopted, still-staged files without a new transfer
+(`audio/vits/mms-tts-eng`). Without a keychain, a non-keychain source was
+updated and deleted. Twelve concurrent `create_s3_source` calls kept all twelve
+sources. Secrets are removed only after the configuration change is committed.

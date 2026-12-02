@@ -725,7 +725,6 @@ impl PumasApi {
             elapsed: SELECTION_RETRY,
             backoff: crate::network::RetryConfig::default(),
         };
-        control.phase(S3ModelImportPhase::Selecting);
         let S3ReaderConfig {
             endpoint,
             region,
@@ -734,6 +733,41 @@ impl PumasApi {
             allow_http,
             operation_timeout,
         } = request.source;
+        let source_uri = if request.follow_aws_region {
+            format!("s3://{bucket}/{}", request.prefix)
+        } else {
+            format!(
+                "{}/{bucket}/{}",
+                endpoint.trim_end_matches('/'),
+                request.prefix
+            )
+        };
+        let importer = self.primary().model_importer.clone();
+        // A retry after the transfer finished but finalization failed resumes
+        // at finalization: the adopted files are still in the operation's stage.
+        if let Some(file_sha256) = consumer.adopted_files(&demand)? {
+            let stage = importer
+                .open_acquisition_stage(prefix_stage_name(&demand.operation), false)
+                .await?
+                .ok_or_else(|| PumasError::Validation {
+                    field: "s3.retained_work".into(),
+                    message: "This import's files were already published; check the library for the model".into(),
+                })?;
+            control.begin_finalization()?;
+            return importer
+                .finalize_staged_download(
+                    stage,
+                    StagedDownloadSpec {
+                        official_name: request.official_name,
+                        family: request.family,
+                        source_uri,
+                        file_sha256,
+                    },
+                )
+                .await
+                .map_err(S3ModelImportError::Operation);
+        }
+        control.phase(S3ModelImportPhase::Selecting);
         let fallback_auth = clone_authentication(&request.options.authentication);
         let parallelism = request.options.parallelism;
         let reader = connect_cancellable(
@@ -813,15 +847,6 @@ impl PumasApi {
         let retry = request
             .retry
             .unwrap_or_else(|| derived_s3_retry_policy(largest));
-        let source_uri = if request.follow_aws_region {
-            format!("s3://{bucket}/{}", request.prefix)
-        } else {
-            format!(
-                "{}/{bucket}/{}",
-                endpoint.trim_end_matches('/'),
-                request.prefix
-            )
-        };
         let selection = selected.into_selection();
         control.0.bundle_progress.send_modify(|progress| {
             progress.files_total = selection.manifest().files().len();
@@ -831,7 +856,6 @@ impl PumasApi {
                 .iter()
                 .try_fold(0_u64, |sum, file| sum.checked_add(file.expected_size()?));
         });
-        let importer = self.primary().model_importer.clone();
         let stage = importer
             .open_acquisition_stage(prefix_stage_name(&demand.operation), true)
             .await?

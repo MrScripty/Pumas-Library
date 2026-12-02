@@ -1228,7 +1228,9 @@ async fn run_prefix(
             published_result.and_then(|r| r.model_id),
         ),
     };
-    // An unfinished transfer keeps its staged bytes and record for a retry.
+    // An unfinished transfer keeps its staged bytes and record for a retry, and
+    // so does a finished one whose finalization failed (its files are adopted
+    // and still staged; a retry resumes at finalization).
     let operation = request.operation_id.clone();
     let retained = state
         .api
@@ -1242,7 +1244,9 @@ async fn run_prefix(
                     && record.demand.operation == operation
                     && matches!(
                         record.phase,
-                        AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady
+                        AcquisitionPhase::Transferring
+                            | AcquisitionPhase::FilesReady
+                            | AcquisitionPhase::Adopted { .. }
                     )
             })
         })

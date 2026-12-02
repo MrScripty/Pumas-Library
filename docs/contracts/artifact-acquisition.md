@@ -476,7 +476,9 @@ above; those remain unchanged.
 - **Same pipeline as a Hugging Face download.** S3 is only the transport. The
   verified files are acquired into a library-private stage
   (`.tmp_import_s3-<digest of operation>`, reopened by a retry of the same
-  operation so a retained transfer resumes there), published as the model
+  operation so a retained transfer resumes there; a finished transfer whose
+  finalization failed before publication is retained too, and a retry resumes
+  at finalization from the adopted staged files), published as the model
   directory, and finalized by the in-place download finalization
   (`import_in_place` in `FinalizeDownload` mode) that finishes every Hugging
   Face download. Model type, task, metadata and companions therefore come from
@@ -526,7 +528,10 @@ above; those remain unchanged.
   over D-Bus on Linux, through the maintained `keyring` crate) under service
   `pumas-library.s3-source` and the source ID. Results report
   `has_stored_secret`, never the secret; the keychain's own error text is
-  never forwarded. `list_s3_sources` also reports the keychain status. Without
+  never forwarded. `list_s3_sources` also reports the keychain status. Every
+  read-change-write of the file is serialized in the owner process, and a
+  secret is deleted only after the configuration that stops using it is
+  committed; non-keychain sources never touch the keychain. Without
   a keychain (for example headless Linux with no Secret Service) saving a
   secret is refused with that reason, and anonymous, default-chain, profile and
   one-import credentials keep working. Leaving `keychain` mode or deleting the

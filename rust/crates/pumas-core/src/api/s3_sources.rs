@@ -265,6 +265,23 @@ mod keychain {
     }
 }
 
+/// Serializes every read-change-write of the saved-source file in this
+/// process (one Pumas owner per library), so overlapping RPC commands cannot
+/// lose or resurrect sources.
+static SOURCES_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Remove a secret its source no longer uses. The configuration change is
+/// already committed, so a keychain failure leaves an unreferenced entry; it
+/// is reported without its content.
+async fn forget_secret(id: &str) {
+    let key = id.to_owned();
+    match blocking(move || keychain::delete(&key)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(reason)) => tracing::warn!("Could not remove an unused S3 source secret: {reason}"),
+        Err(_) => tracing::warn!("Could not remove an unused S3 source secret"),
+    }
+}
+
 fn keychain_refused(reason: String) -> PumasError {
     PumasError::Validation {
         field: "s3.keychain".into(),
@@ -351,6 +368,7 @@ impl PumasApi {
             (Some(secret), true) => validate_secret(secret)?,
             (None, false) => {}
         }
+        let _serialized = SOURCES_LOCK.lock().await;
         let mut document = self.read_s3_sources().await?;
         if document.sources.len() >= MAX_SOURCES {
             return Err(invalid("too many saved sources; delete one first"));
@@ -387,14 +405,18 @@ impl PumasApi {
         secret: S3SecretUpdate,
     ) -> Result<S3SavedSource> {
         config.validate()?;
+        let _serialized = SOURCES_LOCK.lock().await;
         let mut document = self.read_s3_sources().await?;
         let index = document
             .sources
             .iter()
             .position(|source| source.id == id)
             .ok_or_else(|| invalid("no saved source has this ID"))?;
+        let was_keychain =
+            document.sources[index].config.credentials == S3SourceCredentialMode::Keychain;
         let keychain = config.credentials == S3SourceCredentialMode::Keychain;
         let key = id.to_owned();
+        let mut stored_new_secret = false;
         match secret {
             S3SecretUpdate::Replace(secret) => {
                 if !keychain {
@@ -404,20 +426,29 @@ impl PumasApi {
                 blocking(move || keychain::store(&key, &secret))
                     .await?
                     .map_err(keychain_refused)?;
+                stored_new_secret = !was_keychain;
             }
             S3SecretUpdate::Keep if keychain => {
                 if !matches!(blocking(move || keychain::load(&key)).await?, Ok(Some(_))) {
                     return Err(invalid("a keychain source needs its credentials"));
                 }
             }
-            S3SecretUpdate::Keep => {
-                blocking(move || keychain::delete(&key))
-                    .await?
-                    .map_err(keychain_refused)?;
-            }
+            S3SecretUpdate::Keep => {}
         }
         document.sources[index].config = config.clone();
-        self.write_s3_sources(document).await?;
+        if let Err(error) = self.write_s3_sources(document).await {
+            // The old configuration is still current; drop a secret it never had.
+            if stored_new_secret {
+                let key = id.to_owned();
+                let _ = blocking(move || keychain::delete(&key)).await;
+            }
+            return Err(error);
+        }
+        // Only after the new configuration is committed does a secret it no
+        // longer uses go away; a failure leaves the configuration correct.
+        if was_keychain && !keychain {
+            forget_secret(id).await;
+        }
         Ok(S3SavedSource {
             id: id.to_owned(),
             config,
@@ -425,19 +456,19 @@ impl PumasApi {
         })
     }
 
-    /// Delete a source and its stored secret. Returns whether it existed.
+    /// Delete a source and, after the configuration change is committed, its
+    /// stored secret. Returns whether it existed.
     pub async fn delete_s3_source(&self, id: &str) -> Result<bool> {
+        let _serialized = SOURCES_LOCK.lock().await;
         let mut document = self.read_s3_sources().await?;
-        let before = document.sources.len();
-        document.sources.retain(|source| source.id != id);
-        if document.sources.len() == before {
+        let Some(index) = document.sources.iter().position(|source| source.id == id) else {
             return Ok(false);
-        }
-        let key = id.to_owned();
-        blocking(move || keychain::delete(&key))
-            .await?
-            .map_err(keychain_refused)?;
+        };
+        let removed = document.sources.remove(index);
         self.write_s3_sources(document).await?;
+        if removed.config.credentials == S3SourceCredentialMode::Keychain {
+            forget_secret(id).await;
+        }
         Ok(true)
     }
 

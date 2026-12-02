@@ -486,6 +486,10 @@ pub struct ModelMetadata {
     /// HuggingFace repository ID (e.g. "TheBloke/Llama-2-7B-GGUF").
     #[serde(default)]
     pub repo_id: Option<String>,
+    /// Earlier IDs of `repo_id`: names the Hub redirected to it after the
+    /// publisher renamed or moved the repository, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id_aliases: Option<Vec<String>>,
     /// Upstream publisher or organization segment from the repository ID.
     #[serde(default)]
     pub publisher: Option<String>,

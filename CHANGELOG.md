@@ -205,6 +205,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `model_index.json` before choosing where to put the files, and imports file
   the package under the category its record states. Image-conditioned
   pipelines record `image-to-video` or `image-to-image`.
+- A package that ships its weights both in a safe format and as a pickle
+  (for example `model.safetensors` beside a slightly larger
+  `pytorch_model.bin` in a full Transformers repository) is recorded with the
+  safe file as its primary, so engines no longer refuse it. Imports,
+  downloads and S3 finalization pick the primary file the same way: a safe
+  format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
+  the largest.
 - A model placed from a staged download (an S3 prefix, for example) is filed
   under the category its record states: without a hint, a GGUF went to
   `unknown/` while its record said `llm`.
@@ -338,8 +345,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
   `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
   follows it only when the model's pinned commit, or its weight digests,
-  are confirmed in the new repository, and it never changes the recorded
-  `repo_id`.
+  are confirmed in the new repository. It then records the move: `repo_id`
+  (and a download URL or publisher that named the old repository) names the
+  new repository and the old ID is kept in `repo_id_aliases`, also when no
+  companion file is missing.
 - A companion backfill no longer skips models as `model_busy` because a
   short library change, such as a reconcile, held the library at the
   moment of placement. Placement now waits for the library within the

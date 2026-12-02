@@ -558,6 +558,32 @@ pub(crate) struct CompanionRecord {
     inventory: CompanionInventory,
 }
 
+/// The Hub redirected the recorded repository `from` to `to` (the publisher
+/// renamed or moved it) and the model's identity was confirmed there: the
+/// record names `to` and keeps `from` in `repo_id_aliases`. Its download URL
+/// and publisher follow when they named the old repository. Returns whether
+/// anything changed.
+pub(crate) fn record_repository_rename(metadata: &mut ModelMetadata, from: &str, to: &str) -> bool {
+    if from == to || metadata.repo_id.as_deref() != Some(from) {
+        return false;
+    }
+    metadata.repo_id = Some(to.to_string());
+    let aliases = metadata.repo_id_aliases.get_or_insert_with(Vec::new);
+    aliases.retain(|alias| alias != to);
+    if !aliases.iter().any(|alias| alias == from) {
+        aliases.push(from.to_string());
+    }
+    let url = |repo: &str| format!("{}/{repo}", super::hf::HF_HUB_BASE);
+    if metadata.download_url.as_deref() == Some(url(from).as_str()) {
+        metadata.download_url = Some(url(to));
+    }
+    let owner = |repo: &str| repo.split('/').next().unwrap_or_default().to_string();
+    if metadata.publisher.as_deref() == Some(owner(from).as_str()) {
+        metadata.publisher = Some(owner(to));
+    }
+    true
+}
+
 impl CompanionRecord {
     /// Hash the stored card and license. `previous` supplies source URLs to
     /// keep when no source is given. Blocking.
@@ -652,6 +678,51 @@ impl CompanionRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_repository_is_recorded_with_its_old_id_as_an_alias() {
+        let mut metadata = ModelMetadata {
+            repo_id: Some("Comfy-Org/flux2-dev".into()),
+            download_url: Some("https://huggingface.co/Comfy-Org/flux2-dev".into()),
+            publisher: Some("Comfy-Org".into()),
+            ..Default::default()
+        };
+        assert!(record_repository_rename(
+            &mut metadata,
+            "Comfy-Org/flux2-dev",
+            "Comfy-Org/Flux-2-Dev"
+        ));
+        assert_eq!(metadata.repo_id.as_deref(), Some("Comfy-Org/Flux-2-Dev"));
+        assert_eq!(
+            metadata.repo_id_aliases,
+            Some(vec!["Comfy-Org/flux2-dev".to_string()])
+        );
+        assert_eq!(
+            metadata.download_url.as_deref(),
+            Some("https://huggingface.co/Comfy-Org/Flux-2-Dev")
+        );
+        assert_eq!(metadata.publisher.as_deref(), Some("Comfy-Org"));
+        // Settled: the record no longer names the old repository.
+        assert!(!record_repository_rename(
+            &mut metadata,
+            "Comfy-Org/flux2-dev",
+            "Comfy-Org/Flux-2-Dev"
+        ));
+        // A move to another owner moves the publisher with it.
+        assert!(record_repository_rename(
+            &mut metadata,
+            "Comfy-Org/Flux-2-Dev",
+            "black-forest-labs/Flux-2-Dev"
+        ));
+        assert_eq!(metadata.publisher.as_deref(), Some("black-forest-labs"));
+        assert_eq!(
+            metadata.repo_id_aliases,
+            Some(vec![
+                "Comfy-Org/flux2-dev".to_string(),
+                "Comfy-Org/Flux-2-Dev".to_string()
+            ])
+        );
+    }
 
     #[test]
     fn classifies_cards_licenses_code_and_metadata_by_rule() {

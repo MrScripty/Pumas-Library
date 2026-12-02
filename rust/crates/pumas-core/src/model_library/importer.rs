@@ -1049,45 +1049,17 @@ impl ModelImporter {
 
     /// Find primary file in directory and detect its type.
     fn find_primary_and_detect(&self, dir: &Path) -> Result<ModelTypeInfo> {
-        // Find the largest model file
-        let mut largest: Option<(PathBuf, u64)> = None;
-
-        for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-
-            let ext = entry
-                .path()
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("");
-
-            // Only consider model files
-            if !crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext) {
-                continue;
-            }
-
-            if let Ok(meta) = entry.metadata() {
-                let size = meta.len();
-                if largest.is_none() || size > largest.as_ref().unwrap().1 {
-                    largest = Some((entry.path().to_path_buf(), size));
-                }
-            }
-        }
-
-        if let Some((path, _)) = largest {
-            identify_model_type(&path)
-        } else {
-            Ok(ModelTypeInfo::default())
+        match self.choose_primary_file(dir)? {
+            Some(path) => identify_model_type(&path),
+            None => Ok(ModelTypeInfo::default()),
         }
     }
 
-    /// Choose the primary model file from a directory.
-    ///
-    /// The primary file is typically the largest model file.
+    /// Choose the primary model file from a directory: a safe weight format
+    /// before a pickle-based one, then the largest
+    /// ([`crate::model_library::primary_file_key`]).
     fn choose_primary_file(&self, dir: &Path) -> Result<Option<PathBuf>> {
-        let mut largest: Option<(PathBuf, u64)> = None;
+        let mut best: Option<(PathBuf, (u8, u64))> = None;
 
         for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
@@ -1113,14 +1085,14 @@ impl ModelImporter {
             }
 
             if let Ok(meta) = entry.metadata() {
-                let size = meta.len();
-                if largest.is_none() || size > largest.as_ref().unwrap().1 {
-                    largest = Some((entry.path().to_path_buf(), size));
+                let key = crate::model_library::primary_file_key(&filename, meta.len());
+                if best.as_ref().is_none_or(|(_, previous)| key > *previous) {
+                    best = Some((entry.path().to_path_buf(), key));
                 }
             }
         }
 
-        Ok(largest.map(|(p, _)| p))
+        Ok(best.map(|(path, _)| path))
     }
 
     /// Create metadata for an imported model.

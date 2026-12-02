@@ -7,8 +7,8 @@
 //! `upstream_revision`) or the model directory name.
 
 use crate::model_library::companion_files::{
-    custom_code_sources, model_files, names_custom_code, scan_companions, sha256_of_file,
-    CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
+    custom_code_sources, model_files, names_custom_code, record_repository_rename, scan_companions,
+    sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
 };
 use crate::model_library::{
     companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
@@ -397,7 +397,15 @@ fn local_weights(metadata: &ModelMetadata, files: &[(String, u64)]) -> Vec<Local
     if let Some(sha256) = whole_model_sha256 {
         if let Some(primary) = weights
             .iter_mut()
-            .max_by(|left, right| left.size.cmp(&right.size).then(right.path.cmp(&left.path)))
+            // The file the record's digest belongs to: its primary.
+            .max_by(|left, right| {
+                crate::model_library::primary_file_key(&left.path, left.size)
+                    .cmp(&crate::model_library::primary_file_key(
+                        &right.path,
+                        right.size,
+                    ))
+                    .then(right.path.cmp(&left.path))
+            })
         {
             primary.sha256.get_or_insert(sha256);
         }
@@ -575,8 +583,20 @@ async fn execute(
     let Some((client, plan)) = fetch else {
         return report;
     };
-    // Nothing to fetch: the model is up to date and nothing is recorded.
+    // The Hub redirected the recorded repository and the model's identity was
+    // confirmed there: the record follows it, keeping the old ID as an alias.
+    let rename = plan
+        .moved_to
+        .clone()
+        .and_then(|moved_to| report.repo_id.clone().map(|from| (from, moved_to)));
+    // Nothing to fetch: the model is up to date, and only a rename is recorded.
     if plan.files.is_empty() {
+        if let Some(rename) = rename {
+            match record_rename_only(library, &model_dir, rename, dry_run).await {
+                Ok(changes) => report.metadata_changes = changes,
+                Err(message) => report.message = Some(message),
+            }
+        }
         return report;
     }
     let source = CompanionSource {
@@ -584,7 +604,7 @@ async fn execute(
         revision: plan.revision.as_str().to_string(),
     };
     let result = if dry_run {
-        preview_record(library, &client, &model_dir, &plan, source)
+        preview_record(library, &client, &model_dir, &plan, source, rename)
             .await
             .map(|recorded| (None, recorded))
     } else {
@@ -597,6 +617,7 @@ async fn execute(
             &model_dir,
             &plan,
             source,
+            rename,
             &mut root_wait,
         )
         .await
@@ -626,6 +647,34 @@ async fn execute(
             refused(report, failure_outcome(reason), reason, message)
         }
     }
+}
+
+/// Record only that the recorded repository moved, for a model whose
+/// companions are already stored. A dry run reports the change it would make.
+async fn record_rename_only(
+    library: &Arc<ModelLibrary>,
+    model_dir: &Path,
+    (from, to): (String, String),
+    dry_run: bool,
+) -> std::result::Result<Vec<CompanionMetadataChange>, String> {
+    let rename = move |metadata: &mut ModelMetadata| {
+        record_repository_rename(metadata, &from, &to);
+    };
+    let rewrite = if dry_run {
+        library.preview_metadata_update(model_dir, rename).await
+    } else {
+        let rewrite = library.update_metadata_reporting(model_dir, rename).await;
+        if rewrite.is_ok() {
+            library
+                .index_model_dir(model_dir)
+                .await
+                .map_err(|error| unrecorded(dry_run, &error))?;
+        }
+        rewrite
+    };
+    rewrite
+        .map(|rewrite| metadata_changes(rewrite.as_ref()))
+        .map_err(|error| unrecorded(dry_run, &error))
 }
 
 /// Why a model's backfill stopped.
@@ -685,6 +734,7 @@ async fn preview_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
+    rename: Option<(String, String)>,
 ) -> std::result::Result<Recorded, Failure> {
     let scan_dir = model_dir.to_path_buf();
     let present = match tokio::task::spawn_blocking(move || scan_companions(&scan_dir))
@@ -751,6 +801,9 @@ async fn preview_record(
             let rewrite = library
                 .preview_metadata_update(model_dir, move |metadata| {
                     record.apply(metadata);
+                    if let Some((from, to)) = &rename {
+                        record_repository_rename(metadata, from, to);
+                    }
                 })
                 .await
                 .map_err(metadata_failed)?;
@@ -826,6 +879,7 @@ async fn acquire_root_grant(
 /// another change holds the library, placement waits within [`RootWait`]; a
 /// model still busy after that leaves the verified stage for the next run.
 /// `root_wait` receives how long placement waited for the library.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_and_record(
     library: &Arc<ModelLibrary>,
     client: &HuggingFaceClient,
@@ -833,6 +887,7 @@ async fn fetch_and_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
+    rename: Option<(String, String)>,
     root_wait: &mut Option<std::time::Duration>,
 ) -> std::result::Result<(BTreeSet<String>, Recorded), Failure> {
     let staged = client
@@ -890,6 +945,9 @@ async fn fetch_and_record(
             let rewrite = library
                 .update_metadata_reporting(model_dir, move |metadata| {
                     record.apply(metadata);
+                    if let Some((from, to)) = &rename {
+                        record_repository_rename(metadata, from, to);
+                    }
                 })
                 .await
                 .map_err(metadata_failed)?;

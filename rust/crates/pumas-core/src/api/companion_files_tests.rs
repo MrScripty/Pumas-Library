@@ -933,6 +933,14 @@ async fn backfill_follows_a_renamed_repository_only_when_the_identity_holds() {
     assert_eq!(renamed.reason, None);
     assert_eq!(renamed.repo_id.as_deref(), Some("acme/old-name"));
     assert_eq!(renamed.moved_to.as_deref(), Some("acme/model"));
+    // The dry run reports the move it would record.
+    assert!(
+        renamed
+            .metadata_changes
+            .iter()
+            .any(|change| change.field == "repo_id"),
+        "{renamed:?}"
+    );
     let unconfirmed = model("llm/acme/unconfirmed");
     assert_eq!(unconfirmed.outcome, CompanionBackfillOutcome::Skipped);
     assert_eq!(
@@ -956,10 +964,37 @@ async fn backfill_follows_a_renamed_repository_only_when_the_identity_holds() {
         .load_metadata(&model_dir)
         .unwrap()
         .unwrap();
+    // The confirmed move is recorded; the old ID stays as an alias.
+    assert_eq!(metadata.repo_id.as_deref(), Some("acme/model"));
     assert_eq!(
-        metadata.repo_id.as_deref(),
-        Some("acme/old-name"),
-        "the backfill never re-points a model"
+        metadata.repo_id_aliases,
+        Some(vec!["acme/old-name".to_string()])
+    );
+    assert!(fetched.models[0]
+        .metadata_changes
+        .iter()
+        .any(|change| change.field == "repo_id"));
+
+    // A model whose companions are all stored still follows the move.
+    let library = &api.primary().model_library;
+    let mut stale = metadata.clone();
+    stale.repo_id = Some("acme/old-name".into());
+    stale.repo_id_aliases = None;
+    library.save_metadata(&model_dir, &stale).await.unwrap();
+    let up_to_date = api
+        .backfill_model_companion_files("llm/acme/renamed", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        up_to_date.models[0].outcome,
+        CompanionBackfillOutcome::UpToDate,
+        "{up_to_date:?}"
+    );
+    let followed = library.load_metadata(&model_dir).unwrap().unwrap();
+    assert_eq!(followed.repo_id.as_deref(), Some("acme/model"));
+    assert_eq!(
+        followed.repo_id_aliases,
+        Some(vec!["acme/old-name".to_string()])
     );
     assert_eq!(
         metadata.model_card_artifact.unwrap().source_url.as_deref(),

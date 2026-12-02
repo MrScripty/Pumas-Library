@@ -934,7 +934,9 @@ fn download_completion_info(state: &DownloadState) -> Option<DownloadCompletionI
             filename: state
                 .files
                 .iter()
-                .max_by_key(|file| file.size.unwrap_or(0))
+                .max_by_key(|file| {
+                    crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+                })
                 .map(|file| file.filename.clone())
                 .unwrap_or_else(|| state.filename.clone()),
             filenames: state
@@ -1059,7 +1061,9 @@ impl PreparedDownloadTask {
         let verified_primary_sha256 = files
             .iter()
             .filter(|file| file.size.is_some())
-            .max_by_key(|file| file.size.unwrap_or(0))
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
             .and_then(|file| file.sha256.as_deref());
         let mut states = self.downloads.write().await;
         let state = current_worker_state(
@@ -4143,7 +4147,9 @@ impl HuggingFaceClient {
             let known_sha256 = files
                 .iter()
                 .filter(|file| file.size.is_some())
-                .max_by_key(|file| file.size.unwrap_or(0))
+                .max_by_key(|file| {
+                    crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+                })
                 .and_then(|file| file.sha256.clone());
             let mut huggingface_evidence = remote_evidence.clone();
             if let Some(ref mut evidence) = huggingface_evidence {
@@ -6108,7 +6114,9 @@ impl HuggingFaceClient {
         };
         let known_sha256 = files
             .iter()
-            .max_by_key(|file| file.size.unwrap_or(0))
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
             .and_then(|file| file.sha256.clone());
 
         let launch_plan = {

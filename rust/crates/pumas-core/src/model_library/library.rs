@@ -7713,12 +7713,13 @@ fn render_migration_execution_markdown(report: &MigrationExecutionReport) -> Str
     output
 }
 
-/// Find the primary model file in a directory: the largest model file that is
-/// not a multimodal projector. A directory holding only a projector still
+/// Find the primary model file in a directory: the model file that is not a
+/// multimodal projector, in a safe weight format before a pickle-based one,
+/// and the largest among those (`primary_file_key`). A directory holding only a projector still
 /// returns it, so the caller can report what it found.
 ///
 /// This is used for hash verification - the hashes in metadata correspond to the
-/// primary (largest) model file in the directory.
+/// primary model file in the directory, chosen by the same key.
 fn find_primary_model_file(model_dir: &Path) -> Option<PathBuf> {
     find_primary_model_file_in_selection(model_dir, None)
 }
@@ -7727,8 +7728,10 @@ fn find_primary_model_file_in_selection(
     model_dir: &Path,
     selected_paths: Option<&std::collections::HashSet<PathBuf>>,
 ) -> Option<PathBuf> {
-    let mut largest: Option<(PathBuf, u64)> = None;
-    let mut largest_projector: Option<(PathBuf, u64)> = None;
+    // Ranked by `primary_file_key`: a safe weight format before a
+    // pickle-based one, then the largest.
+    let mut largest: Option<(PathBuf, (u8, u64))> = None;
+    let mut largest_projector: Option<(PathBuf, (u8, u64))> = None;
 
     // Packages keep their layout, so weights can sit at any depth
     // (`weights/quant/model.gguf`). Hidden entries are Pumas's own or
@@ -7770,16 +7773,16 @@ fn find_primary_model_file_in_selection(
         }
 
         if let Ok(meta) = entry.metadata() {
-            let size = meta.len();
+            let key = crate::model_library::primary_file_key(&filename, meta.len());
             let slot = if crate::runtime_profiles::mmproj::is_projector_file_name(&filename) {
                 &mut largest_projector
             } else {
                 &mut largest
             };
-            if slot.as_ref().is_none_or(|(path, previous_size)| {
-                size > *previous_size || (size == *previous_size && entry.path() < path.as_path())
+            if slot.as_ref().is_none_or(|(path, previous)| {
+                key > *previous || (key == *previous && entry.path() < path.as_path())
             }) {
-                *slot = Some((entry.path().to_path_buf(), size));
+                *slot = Some((entry.path().to_path_buf(), key));
             }
         }
     }
@@ -16144,6 +16147,34 @@ mod tests {
         assert_eq!(
             find_primary_model_file(model_dir),
             Some(model_dir.join("mmproj-Q8_0.gguf"))
+        );
+    }
+
+    #[test]
+    fn primary_model_file_prefers_safe_weights_over_a_larger_pickle() {
+        // A full Transformers repository (openai/whisper-tiny) ships the same
+        // weights as safetensors and as a slightly larger pickle.
+        let temp_dir = TempDir::new().unwrap();
+        let model_dir = temp_dir.path();
+        std::fs::write(model_dir.join("model.safetensors"), vec![0u8; 60]).unwrap();
+        std::fs::write(model_dir.join("pytorch_model.bin"), vec![0u8; 64]).unwrap();
+        assert_eq!(
+            find_primary_model_file(model_dir),
+            Some(model_dir.join("model.safetensors"))
+        );
+        // Only pickle weights: the pickle is the primary.
+        std::fs::remove_file(model_dir.join("model.safetensors")).unwrap();
+        assert_eq!(
+            find_primary_model_file(model_dir),
+            Some(model_dir.join("pytorch_model.bin"))
+        );
+        assert!(
+            crate::model_library::primary_file_key("model.gguf", 1)
+                > crate::model_library::primary_file_key("model.ckpt", 1 << 40)
+        );
+        assert!(
+            crate::model_library::primary_file_key("model.pt", 1)
+                > crate::model_library::primary_file_key("tokenizer.json", 1 << 40)
         );
     }
 }

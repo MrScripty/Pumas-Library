@@ -70,7 +70,7 @@ pub struct DownloadCompletionInfo {
     pub download_id: String,
     /// Directory where the model file was placed.
     pub dest_dir: PathBuf,
-    /// Filename of the downloaded model (primary/largest file).
+    /// Filename of the downloaded model (the primary file: a safe weight format before a pickle-based one, then the largest).
     pub filename: String,
     /// All filenames in this download (for multi-file provenance).
     pub filenames: Vec<String>,

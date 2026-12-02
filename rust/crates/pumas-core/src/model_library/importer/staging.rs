@@ -228,7 +228,9 @@ impl ModelImporter {
                 let primary = files
                     .iter()
                     .filter(|file| is_model_file(&file.name))
-                    .max_by_key(|file| file.size);
+                    .max_by_key(|file| {
+                        crate::model_library::primary_file_key(&file.name, file.size.unwrap_or(0))
+                    });
                 let hashes = primary.map(|file| DualHash {
                     sha256: file.sha256.clone().expect("copy-time SHA256"),
                     blake3: file.blake3.clone().expect("copy-time BLAKE3"),

@@ -101,6 +101,10 @@ pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
                 pumas_app_manager::OllamaHttpClients::new().unwrap(),
             ),
             onnx_session_manager,
+            trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
+                reqwest::Client::new().into(),
+                crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
+            ),
         }
     }
 }

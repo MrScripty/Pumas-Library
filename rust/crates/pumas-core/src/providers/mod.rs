@@ -9,6 +9,7 @@ use crate::models::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutableArtifactFormat {
     Safetensors,
@@ -34,6 +35,7 @@ impl ExecutableArtifactFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ServingTask {
     ImageGeneration,
@@ -44,6 +46,8 @@ pub enum ServingTask {
     Reranking,
     /// Native decision models (llama.cpp `/v1/systemone`).
     Decision,
+    /// Image-to-3D generation into the artifact store (ADR 0010).
+    MeshGeneration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,6 +81,8 @@ pub enum ProviderBinaryLaunchTarget {
     LlamaCppDedicated,
     /// The ONNX host process (`pumas-rpc --onnx-host`) of an ONNX Runtime profile.
     OnnxHost,
+    /// trellis.cpp's `trellis-server` for one model's weights.
+    TrellisServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -120,6 +126,7 @@ pub enum ProviderServingAdapterKind {
     OllamaProviderApi,
     LlamaCppRuntime,
     OnnxRuntime,
+    TrellisCppRuntime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -129,6 +136,41 @@ pub enum ProviderServingPlacementPolicy {
     LlamaCppRuntime,
 }
 
+/// A field of a serve request that may differ from the selected runtime
+/// profile. Fields not listed for a mode must be left unset (or Auto for the
+/// device mode); serving validation refuses them with `unsupported_placement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ServingRequestControl {
+    DeviceMode,
+    DeviceId,
+    GpuLayers,
+    TensorSplit,
+    ContextSize,
+}
+
+impl ProviderServingPlacementPolicy {
+    /// Request fields a serve request may set for a profile in `provider_mode`.
+    /// `serving::placement` enforces the same table.
+    pub fn request_controls(
+        self,
+        provider_mode: RuntimeProviderMode,
+    ) -> Vec<ServingRequestControl> {
+        match (self, provider_mode) {
+            (Self::LlamaCppRuntime, RuntimeProviderMode::LlamaCppDedicated) => vec![
+                ServingRequestControl::DeviceMode,
+                ServingRequestControl::DeviceId,
+                ServingRequestControl::GpuLayers,
+                ServingRequestControl::TensorSplit,
+                ServingRequestControl::ContextSize,
+            ],
+            (Self::LlamaCppRuntime, _) => vec![ServingRequestControl::ContextSize],
+            (Self::ProfileOnly, _) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderUnloadBehavior {
@@ -136,6 +178,8 @@ pub enum ProviderUnloadBehavior {
     ProviderApi,
     RouterPreset,
     SessionManager,
+    /// Unloading stops the profile's dedicated process.
+    DedicatedProcess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +421,46 @@ impl ProviderBehavior {
         }
     }
 
+    /// trellis.cpp: one managed `trellis-server` per image-to-3D model,
+    /// launched from an installed trellis.cpp release on the GPU.
+    pub fn trellis_cpp() -> Self {
+        Self {
+            provider: RuntimeProviderId::TrellisCpp,
+            provider_modes: vec![RuntimeProviderMode::TrellisServe],
+            // The CPU path is not a supported serving mode: the server is
+            // launched with `--require-gpu`.
+            device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::SpecificDevice],
+            local_artifact_formats: vec![ExecutableArtifactFormat::Gguf],
+            serving_tasks: vec![ServingTask::MeshGeneration],
+            openai_endpoints: vec![],
+            launch_kinds: vec![ProviderLaunchKind::BinaryProcess],
+            managed_launch_strategies: vec![ProviderManagedLaunchStrategy {
+                provider_mode: RuntimeProviderMode::TrellisServe,
+                target: ProviderManagedLaunchTarget::BinaryProcess(
+                    ProviderBinaryLaunchTarget::TrellisServe,
+                ),
+            }],
+            managed_runtime_app_id: "trellis-cpp".to_string(),
+            managed_runtime_uninitialized_message:
+                "Version manager not initialized for trellis.cpp".to_string(),
+            managed_runtime_no_active_version_message:
+                "No trellis.cpp version is installed and active; install one from the trellis.cpp versions".to_string(),
+            managed_runtime_path_segment: "trellis-cpp".to_string(),
+            managed_runtime_base_port: 20_080,
+            provider_model_id_policy: ProviderModelIdPolicy::LibraryModelId,
+            gateway_alias_policy: ProviderGatewayAliasPolicy::LibraryModelId,
+            serving_adapter_kind: ProviderServingAdapterKind::TrellisCppRuntime,
+            serving_placement_policy: ProviderServingPlacementPolicy::ProfileOnly,
+            unload_behavior: ProviderUnloadBehavior::DedicatedProcess,
+            supports_managed_profiles: true,
+            supports_external_profiles: false,
+            supports_model_catalog: false,
+            supports_dedicated_model_processes: true,
+            supports_launch_on_serve: true,
+            supports_default_profile_fallback: false,
+        }
+    }
+
     pub fn supports_mode(&self, mode: RuntimeProviderMode) -> bool {
         self.provider_modes.contains(&mode)
     }
@@ -449,6 +533,7 @@ impl ProviderRegistry {
             ProviderBehavior::llama_cpp(),
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::torch(),
+            ProviderBehavior::trellis_cpp(),
         ])
     }
 
@@ -475,6 +560,7 @@ impl ProviderRegistry {
             RuntimeProviderId::LlamaCpp,
             RuntimeProviderId::OnnxRuntime,
             RuntimeProviderId::Torch,
+            RuntimeProviderId::TrellisCpp,
         ] {
             if let Some(behavior) = self.providers.get(&provider) {
                 providers.push(behavior);
@@ -502,7 +588,27 @@ mod tests {
         assert!(registry.contains(RuntimeProviderId::LlamaCpp));
         assert!(registry.contains(RuntimeProviderId::OnnxRuntime));
         assert!(registry.contains(RuntimeProviderId::Torch));
-        assert_eq!(registry.providers().len(), 4);
+        assert!(registry.contains(RuntimeProviderId::TrellisCpp));
+        assert_eq!(registry.providers().len(), 5);
+    }
+
+    #[test]
+    fn trellis_cpp_behavior_is_a_managed_dedicated_process_for_mesh_generation() {
+        let behavior = ProviderBehavior::trellis_cpp();
+        assert!(behavior.supports_mode(RuntimeProviderMode::TrellisServe));
+        assert!(behavior.supports_serving_task(ServingTask::MeshGeneration));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Gguf));
+        assert!(behavior.openai_endpoints.is_empty());
+        assert_eq!(
+            behavior.managed_launch_target(RuntimeProviderMode::TrellisServe),
+            Some(ProviderManagedLaunchTarget::BinaryProcess(
+                ProviderBinaryLaunchTarget::TrellisServe
+            ))
+        );
+        assert!(behavior.supports_management_mode(RuntimeManagementMode::Managed));
+        assert!(!behavior.supports_management_mode(RuntimeManagementMode::External));
+        assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::TrellisServe));
+        assert_eq!(behavior.managed_runtime_app_id, "trellis-cpp");
     }
 
     #[test]

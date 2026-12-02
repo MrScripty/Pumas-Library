@@ -11,6 +11,7 @@ from typing import Any, Optional
 import torch
 
 from device_manager import DeviceManager
+from video_generation import DIFFUSERS_VIDEO
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ NON_TEXT_MODEL_TYPES = frozenset(
         "cohere-asr",
         "nunchaku-z-image-turbo",
         "flux2-klein-9b-kv-fp8",
+        DIFFUSERS_VIDEO,
         "text-embedding",
         "text-rerank",
     }
@@ -68,7 +70,7 @@ class ModelSlot:
     _loaded: Optional[LoadedModel] = field(default=None, repr=False)
 
     def to_dict(self) -> dict:
-        return {
+        slot = {
             "slot_id": self.slot_id,
             "model_name": self.model_name,
             "model_path": self.model_path,
@@ -78,6 +80,11 @@ class ModelSlot:
             "ram_memory_bytes": self.ram_memory_bytes,
             "model_type": self.model_type,
         }
+        # A loaded video slot reports the generation facts its package declares.
+        facts = getattr(getattr(self._loaded, "model", None), "facts", None)
+        if self.model_type == DIFFUSERS_VIDEO and facts is not None:
+            slot["generation"] = facts.to_dict()
+        return slot
 
 
 class ModelManager:
@@ -163,7 +170,11 @@ class ModelManager:
             async with lock:
                 loaded = None
                 try:
-                    if pipeline_path is not None:
+                    if model_type == DIFFUSERS_VIDEO:
+                        worker = asyncio.create_task(
+                            asyncio.to_thread(self._load_video, model_path, resolved_device)
+                        )
+                    elif pipeline_path is not None:
                         worker = asyncio.create_task(
                             asyncio.to_thread(
                                 self._load_diffusion,
@@ -293,6 +304,23 @@ class ModelManager:
             # synchronize failure never masks the loader's own error.
             finish_device_work(device, failure)
 
+    @staticmethod
+    def _load_video(model_path, device) -> LoadedModel:
+        from pathlib import Path
+
+        from diffusion import finish_device_work
+        from video_generation import load_video_pipeline
+
+        failure = None
+        try:
+            adapter = load_video_pipeline(Path(model_path), device)
+            return LoadedModel(adapter, None, device, DIFFUSERS_VIDEO)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            finish_device_work(device, failure)
+
     @asynccontextmanager
     async def image_lease(self, model_name: str):
         """Reject queued work and retain the same device lease used by loading."""
@@ -326,6 +354,24 @@ class ModelManager:
             raise SlotConflict("runtime_busy", "Text runtime is busy")
         async with lock:
             yield slot._loaded
+
+    @asynccontextmanager
+    async def video_lease(self, model_name: str):
+        """Hold the slot's device lease for one video generation.
+
+        Queued work is refused rather than waited for, matching image_lease.
+        The caller keeps the lease until its generation worker has stopped.
+        """
+        slot = next((s for s in self.slots.values() if s.model_name == model_name), None)
+        if slot is None or slot.state != SlotState.READY or slot._loaded is None:
+            raise KeyError(model_name)
+        if slot.model_type != DIFFUSERS_VIDEO:
+            raise ValueError("Selected model does not support video generation")
+        lock = self._get_device_lock(slot.device)
+        if lock.locked():
+            raise SlotConflict("runtime_busy", "Video runtime is busy")
+        async with lock:
+            yield slot._loaded.model
 
     @asynccontextmanager
     async def audio_lease(self, model_name: str):

@@ -1,0 +1,30 @@
+{
+  "id": "trellis-cpp",
+  "displayName": "trellis.cpp",
+  "description": "Downloaded trellis.cpp server, one process per image-to-3D model, for textured GLB meshes",
+  "icon": "box",
+  "githubRepo": "pwilkin/trellis.cpp",
+  "installationType": "binary",
+
+  "capabilities": {
+    "hasVersionManagement": true,
+    "supportsShortcuts": false,
+    "hasDependencies": false,
+    "hasConnectionUrl": false,
+    "hasModelLibrary": true,
+    "hasStats": false
+  },
+
+  "modelCompatibility": {
+    "supportedFormats": ["gguf"]
+  },
+
+  "panelLayout": [
+    {"type": "version_manager"},
+    {"type": "runtime_profiles", "config": {"provider": "trellis_cpp"}},
+    {"type": "model_library", "config": {"filter": "gguf"}}
+  ],
+
+  "sidebarPriority": 23,
+  "enabledByDefault": true
+}

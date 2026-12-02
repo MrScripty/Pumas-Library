@@ -87,7 +87,7 @@
         "to": "LICENSE.txt"
       },
       {
-        "from": "../docs/release-attribution/0.8.2/THIRD-PARTY-NOTICES.txt",
+        "from": "../build/release-attribution/default/THIRD-PARTY-NOTICES.txt",
         "to": "THIRD-PARTY-NOTICES.txt"
       }
     ],

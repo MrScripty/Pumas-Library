@@ -574,6 +574,31 @@ async fn empty_complete_and_empty_advancing_pages_are_honest() {
 }
 
 #[tokio::test]
+async fn model_selection_skips_console_folder_markers_but_discovery_refuses_them() {
+    let keys = [("models/", 0), ("models/a.gguf", 8)];
+    // Unversioned single-GGUF selection: one listing page, then one pinning HEAD.
+    let fixture = Fixture::serve(vec![
+        xml(&page("models/", &keys, false, None, None, 100)),
+        head(None, Some("\"selected\"")),
+    ])
+    .await;
+    let selection = anonymous(fixture.endpoint.clone())
+        .select_prefix_model("models/", None)
+        .await
+        .unwrap();
+    assert_eq!(selection.primary(), "a.gguf");
+    assert_eq!(selection.listed_objects(), 1);
+    assert_eq!(fixture.finish().await.len(), 2);
+
+    let fixture = Fixture::serve(vec![xml(&page("models/", &keys, false, None, None, 2))]).await;
+    assert!(anonymous(fixture.endpoint.clone())
+        .enumerate_prefix("models/", limits())
+        .await
+        .is_err());
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn list_to_head_races_or_mutable_missing_versions_fail_closed() {
     for response in [
         head(Some("null"), Some("\"selected\"")),

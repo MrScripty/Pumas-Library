@@ -95,6 +95,7 @@ import {
   decodeRuntimeStopOutcome,
   decodeRuntimeProfilesSnapshotResponse,
   decodeRuntimeProvidersOutcome,
+  decodeModelRunOptionsOutcome,
   decodeServingStatusResponse,
   decodeHfModelSearchOutcome,
   decodeSetDefaultVersionOutcome,
@@ -487,6 +488,9 @@ const electronAPI = {
   ),
   get_runtime_providers: () =>
     validatedApiCall('get_runtime_providers', decodeRuntimeProvidersOutcome),
+  get_model_run_options: (modelId: string) =>
+    validatedApiCall('get_model_run_options', decodeModelRunOptionsOutcome,
+      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'get_model_run_options request')),
   get_runtime_profiles_snapshot: () =>
     validatedApiCall('get_runtime_profiles_snapshot', decodeRuntimeProfilesSnapshotResponse),
   list_runtime_profile_updates_since: (cursor?: string | null, limit?: number) =>
@@ -764,6 +768,21 @@ const electronAPI = {
     apiCall('import_external_diffusers_directory', spec),
   classify_model_import_paths: (paths: string[]) =>
     apiCall('classify_model_import_paths', { paths }),
+  plan_model_import: (items: Array<{ path: string; repo_id?: string | null; paths?: string[] }>) =>
+    apiCall('plan_model_import', { items }),
+  start_source_import: (request: {
+    path: string;
+    repo_id: string;
+    revision?: string | null;
+    fetch_missing: boolean;
+    paths?: string[];
+  }) => apiCall('start_source_import', request),
+  reidentify_imported_models: (
+    modelIds: string[] | null,
+    dryRun: boolean,
+    claims?: Record<string, string>
+  ) => apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun, claims }),
+  get_source_lookup_status: () => apiCall('get_source_lookup_status', {}),
   get_network_status: () => validatedApiCall('get_network_status', decodeNetworkStatusResponse),
 
   // ========================================

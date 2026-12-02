@@ -1,0 +1,23 @@
+orch-server/image_api.py", line 234, in generate_image
+    return await owned_generation(adapter, payload, request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/torch-server/image_api.py", line 144, in owned_generation
+    image = worker.result()
+  File "<scratch>/pumas-torch-native-cpu-j55k47p7/launcher-data/managed-python/python/0800c1ab76812b8a0a424e27c9a0c6ff818175e26b32d40b165081b5e041a8c5/cpython-3.14.7-linux-x86_64-gnu/lib/python3.14/asyncio/threads.py", line 26, in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<scratch>/pumas-torch-native-cpu-j55k47p7/launcher-data/managed-python/python/0800c1ab76812b8a0a424e27c9a0c6ff818175e26b32d40b165081b5e041a8c5/cpython-3.14.7-linux-x86_64-gnu/lib/python3.14/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "<scratch>/pumas-torch-native-cpu-j55k47p7/launcher-data/managed-python/python/0800c1ab76812b8a0a424e27c9a0c6ff818175e26b32d40b165081b5e041a8c5/cpython-3.14.7-linux-x86_64-gnu/lib/python3.14/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "<repo>/torch-server/tests_native/test_image_failures.py", line 53, in fail
+    raise error
+RuntimeError: fixture
+ok
+test_nunchaku_compat (unittest.loader.ModuleSkipped.test_nunchaku_compat) ... skipped 'Nunchaku is an optional extra this runtime did not install'
+test_1920x1080_rounds_inference_up_then_center_crops (test_nunchaku_dimensions.NunchakuDimensionTests.test_1920x1080_rounds_inference_up_then_center_crops) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.600s
+
+OK (skipped=1)

@@ -26,6 +26,10 @@ pub enum Capability {
     /// Relevance of each document to a query, scored by a reranker
     /// (llama.cpp `/v1/rerank`).
     Rerank,
+    /// A video clip generated from a prompt, returned as an artifact.
+    VideoGeneration,
+    /// A 3D mesh (glTF binary) generated from an image, returned as an artifact.
+    MeshGeneration,
 }
 impl Capability {
     pub fn path(self) -> Option<&'static str> {
@@ -36,11 +40,18 @@ impl Capability {
             Self::Decision => "/v1/systemone",
             Self::Rerank => "/v1/rerank",
             Self::ImageGeneration => "/v1/images/generations",
-            Self::AudioTranscription | Self::AudioClassification => return None,
+            Self::AudioTranscription
+            | Self::AudioClassification
+            | Self::VideoGeneration
+            | Self::MeshGeneration => return None,
         })
     }
     pub fn text_generation(self) -> bool {
         matches!(self, Self::ChatGeneration | Self::TextGeneration)
+    }
+    /// Generation that produces an artifact and may stream progress.
+    pub fn artifact_generation(self) -> bool {
+        matches!(self, Self::VideoGeneration | Self::MeshGeneration)
     }
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -107,6 +118,10 @@ pub enum OperationInput {
     Rerank {
         query: String,
         documents: Vec<String>,
+    },
+    /// One prompt made of text and media parts, for generation.
+    Prompt {
+        parts: Vec<ContentPart>,
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -177,6 +192,12 @@ pub enum ContentPart {
         sample_count: u64,
         data_base64: String,
     },
+    /// The video primitive: an encoded clip in its declared container. Pumas
+    /// checks the container signature; the serving runtime decodes and samples.
+    Video {
+        encoding: VideoEncoding,
+        data_base64: String,
+    },
 }
 impl ContentPart {
     pub fn modality(&self) -> Modality {
@@ -184,9 +205,21 @@ impl ContentPart {
             Self::Text { .. } => Modality::Text,
             Self::Image { .. } => Modality::Image,
             Self::Audio { .. } => Modality::Audio,
+            Self::Video { .. } => Modality::Video,
         }
     }
 }
+/// The container of an encoded video clip.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEncoding {
+    /// ISO base media file format (MP4, MOV).
+    Mp4,
+    /// WebM (Matroska).
+    Webm,
+}
+
 /// A modality primitive: one kind of data, the same whether it is a model's
 /// input or its output. `json` and `vector` are output-only result kinds.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -202,6 +235,8 @@ pub enum Modality {
     Json,
     /// Embedding vectors.
     Vector,
+    /// A 3D asset as a glTF 2.0 binary (`model/gltf-binary`).
+    Mesh,
 }
 /// What a served model accepts and produces, as its runtime declares it.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -209,6 +244,16 @@ pub enum Modality {
 pub struct ModalitySet {
     pub input: Vec<Modality>,
     pub output: Vec<Modality>,
+    /// Modalities the model declares that cannot be used now, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<UnavailableModality>,
+}
+/// A declared modality that cannot be used now.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnavailableModality {
+    pub modality: Modality,
+    pub reason: String,
 }
 /// An audio clip for inputs that list clips instead of message parts.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -253,6 +298,10 @@ pub enum OutputFormat {
     Labels,
     Decisions,
     RelevanceScores,
+    /// A generated video, returned as an artifact reference.
+    VideoArtifact,
+    /// A generated glTF binary mesh, returned as an artifact reference.
+    MeshArtifact,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +337,77 @@ pub enum OperationOptions {
         #[serde(default)]
         top_n: Option<usize>,
     },
+    VideoGeneration {
+        width: u32,
+        height: u32,
+        /// Frames to generate, including the first.
+        frames: u32,
+        /// Playback rate of the clip; the model's own rate by default.
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        seed: Option<u32>,
+        /// Denoising steps; the pipeline's own default when omitted.
+        #[serde(default)]
+        steps: Option<u32>,
+        /// Classifier-free guidance scale, finite and non-negative; the
+        /// pipeline's own default when omitted.
+        #[serde(default)]
+        guidance: Option<f64>,
+    },
+    /// Every field is optional. Accepted values are the serving runtime's
+    /// declarations, reported in the descriptor's `option_bounds`.
+    MeshGeneration {
+        /// Omitted, Pumas picks a random seed and reports it in the result.
+        #[serde(default)]
+        seed: Option<u32>,
+        /// Geometry resolution (trellis.cpp: 512, 1024 or 1536); the
+        /// runtime's own default when omitted.
+        #[serde(default)]
+        resolution: Option<u32>,
+        /// How the subject is cut from the image's background.
+        #[serde(default)]
+        background_removal: Option<MeshBackgroundRemoval>,
+        /// How the textured surface is unwrapped into its texture atlas.
+        #[serde(default)]
+        uv_unwrap: Option<MeshUvUnwrap>,
+        /// Encoding of the textures inside the GLB.
+        #[serde(default)]
+        texture_format: Option<MeshTextureFormat>,
+    },
+}
+/// Background removal before image-to-3D generation.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshBackgroundRemoval {
+    /// Keep an image's own alpha; otherwise remove the background with the
+    /// model's matting network.
+    Auto,
+    /// Always use the model's matting network (BiRefNet).
+    Matting,
+    /// Key out a plain light background by threshold.
+    Threshold,
+}
+/// UV unwrapping of a generated mesh.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshUvUnwrap {
+    /// Charted atlas (xatlas): tight packing, slower.
+    Atlas,
+    /// Six-way box projection: faster, looser packing.
+    Box,
+}
+/// Texture image encoding inside a generated GLB.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshTextureFormat {
+    /// WebP textures through the `EXT_texture_webp` glTF extension.
+    Webp,
+    /// PNG textures, readable by every glTF 2.0 viewer.
+    Png,
 }
 /// Languages the Cohere ASR transcription adapter accepts.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -346,6 +466,34 @@ pub enum OperationResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         input_tokens: Option<u64>,
     },
+    /// A generated clip, stored as an artifact.
+    Video {
+        artifact: ArtifactRef,
+        width: u32,
+        height: u32,
+        frames: u32,
+        fps: u32,
+        seed: u32,
+    },
+    /// A generated glTF 2.0 binary mesh, stored as an artifact. `vertices`
+    /// and `faces` are counted from the GLB's own accessors.
+    Mesh {
+        artifact: ArtifactRef,
+        vertices: u64,
+        faces: u64,
+        seed: u32,
+    },
+}
+/// A generated file in the Pumas artifact store, fetched with
+/// `GET /v1/artifacts/{id}`.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ArtifactRef {
+    pub id: String,
+    pub media_type: String,
+    pub bytes: u64,
+    /// Lowercase hexadecimal SHA-256 of the bytes.
+    pub sha256: String,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -518,7 +666,19 @@ pub enum StreamEvent {
     },
     Completed {
         request_id: String,
-        finish_reason: FinishReason,
+        /// Present for text generation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        finish_reason: Option<FinishReason>,
+        /// Present for artifact generation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<OperationResult>,
+    },
+    /// Progress of an admitted artifact generation.
+    Progress {
+        request_id: String,
+        phase: String,
+        step: u32,
+        total_steps: u32,
     },
     Failed {
         request_id: String,
@@ -531,6 +691,7 @@ impl StreamEvent {
             Self::Started { .. } => "started",
             Self::Delta { .. } => "delta",
             Self::Completed { .. } => "completed",
+            Self::Progress { .. } => "progress",
             Self::Failed { .. } => "failed",
         }
     }
@@ -555,9 +716,29 @@ pub struct CapabilitiesResponse {
     /// Context window configured for this serving, when the runtime reports it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
+    /// The license the library records for the served model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<ModelLicense>,
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
+}
+/// The license terms the library records for a model's files. Pumas downloads
+/// weights for a caller and does not redistribute them; the terms are the
+/// publisher's, and a caller decides whether its use complies.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelLicense {
+    /// The license the publisher declares, as recorded (for example `mit`,
+    /// or `other` when the terms are in the model card).
+    pub declared: String,
+    /// The stored license file, relative to the model's directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_file: Option<String>,
+    /// The stored model card, relative to the model's directory; it states
+    /// the terms when `declared` is `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_card_file: Option<String>,
 }
 /// `GET /v1/served-models`: every served (model, profile) pair exactly once.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -587,6 +768,9 @@ pub struct ServedModelEntry {
     pub context_tokens: Option<u32>,
     /// True when the alias is also served by another profile; callers must send `profile`.
     pub profile_required: bool,
+    /// The license the library records for the served model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<ModelLicense>,
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
@@ -620,6 +804,9 @@ pub enum SemanticTask {
     MultimodalEmbedding,
     Decision,
     Rerank,
+    TextToVideo,
+    #[serde(rename = "image_to_3d")]
+    ImageTo3d,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -636,8 +823,10 @@ pub enum InputFormat {
     ContentBatch,
     Decision,
     Rerank,
-    /// Messages whose parts include audio.
+    /// Messages whose parts include audio or video.
     MessagesMultimodal,
+    /// One prompt of text and media parts.
+    Prompt,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -690,6 +879,12 @@ pub struct OptionBound {
     pub option: OptionName,
     pub minimum: f64,
     pub maximum: f64,
+    /// Accepted values are multiples of this, when the adapter declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiple_of: Option<f64>,
+    /// With `multiple_of`: accepted values are `offset + k * multiple_of`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -727,6 +922,18 @@ pub enum OptionName {
     AudioSeconds,
     /// Sample rate of an audio clip, in Hz.
     SampleRate,
+    /// Encoded bytes of all video clips in one request.
+    TotalVideoBytes,
+    /// Frames of a generated clip.
+    Frames,
+    /// Playback frames per second of a generated clip.
+    Fps,
+    /// Denoising steps of a generated clip.
+    Steps,
+    /// Guidance scale of a generated clip.
+    Guidance,
+    /// Geometry resolution of a generated mesh.
+    Resolution,
 }
 
 #[cfg(test)]
@@ -831,6 +1038,8 @@ mod image_to_text_schema_tests {
                 json!("multimodal_embedding"),
                 json!("decision"),
                 json!("rerank"),
+                json!("video_generation"),
+                json!("mesh_generation"),
             ],
             "new capabilities are appended; consumers ignore ones they do not use"
         );

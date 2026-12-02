@@ -404,3 +404,95 @@ fn extraction_budget_scales_with_the_archive_and_explains_refusals() {
     let error = large.admit(1).unwrap_err().to_string();
     assert!(error.contains("64x"), "{error}");
 }
+
+/// A trellis.cpp server archive is flat: the server and the libraries it loads
+/// beside itself, some as relative links. Extraction keeps the links, makes the
+/// server executable, and the receipt's entry is that regular file.
+#[cfg(unix)]
+#[test]
+fn trellis_cpp_archive_extracts_its_server_and_library_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let archive = tarball(
+        &[
+            ("./trellis-server", b"\x7fELF server", 0o644),
+            ("./libcudart.so.13.1.80", b"cudart", 0o644),
+        ],
+        &[
+            ("./libcudart.so.13", "libcudart.so.13.1.80"),
+            ("./libcudart.so", "libcudart.so.13"),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trellis-cuda-linux-x64.tar.gz");
+    std::fs::write(&path, archive).unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    VersionInstaller::extract_native_archive_from(
+        NativeRuntime::TrellisCpp,
+        File::open(&path).unwrap(),
+        &stage,
+        "trellis-cuda-linux-x64.tar.gz",
+    )
+    .unwrap();
+    let server = stage.join(NativeRuntime::TrellisCpp.entry_relative_path());
+    assert_eq!(
+        std::fs::metadata(&server).unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    assert_eq!(
+        pumas_library::trellis_cpp_distribution::installed_cuda_major(&stage),
+        Some(13)
+    );
+
+    // An archive without the server is refused with the reason.
+    let empty = dir.path().join("empty.tar.gz");
+    std::fs::write(&empty, tarball(&[("./trellis-cli", b"cli", 0o755)], &[])).unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let error = VersionInstaller::extract_native_archive_from(
+        NativeRuntime::TrellisCpp,
+        File::open(&empty).unwrap(),
+        &other,
+        "trellis-cuda-linux-x64.tar.gz",
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("not a server archive"));
+}
+
+#[test]
+fn trellis_cpp_asset_follows_the_build_the_tag_names() {
+    use pumas_library::trellis_cpp_distribution as distribution;
+    let names = [
+        "trellis-cuda-linux-x64.tar.gz",
+        "trellis-cuda12-linux-x64.tar.gz",
+        "trellis-vulkan-linux-x64.tar.gz",
+        "trellis-cuda-windows-x64.zip",
+        "trellis-vulkan-windows-x64.zip",
+    ];
+    let assets: Vec<GitHubAsset> = names
+        .iter()
+        .map(|name| GitHubAsset {
+            name: (*name).into(),
+            size: 1,
+            download_url: format!("https://example.invalid/{name}"),
+            content_type: None,
+        })
+        .collect();
+    if distribution::host_unavailable_reason().is_some() {
+        assert!(VersionInstaller::select_trellis_cpp_asset("v0.8.1+cuda", &assets).is_err());
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        VersionInstaller::select_trellis_cpp_asset("v0.8.1+cuda12", &assets)
+            .unwrap()
+            .name,
+        "trellis-cuda12-linux-x64.tar.gz"
+    );
+    assert!(
+        VersionInstaller::select_trellis_cpp_asset("v0.8.1", &assets)
+            .unwrap_err()
+            .to_string()
+            .contains("does not name a build")
+    );
+}

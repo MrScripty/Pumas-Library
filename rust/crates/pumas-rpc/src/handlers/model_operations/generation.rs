@@ -59,12 +59,21 @@ fn prepare(
     };
     let (prompt, image) = match &request.input {
         OperationInput::Text { text } => (text.clone(), None),
+        OperationInput::Image {
+            encoding,
+            data_base64,
+        } => (String::new(), Some((*encoding, data_base64.clone()))),
         OperationInput::Prompt { parts } => {
             let mut texts = Vec::new();
             let mut image = None;
             for part in parts {
                 match part {
                     ContentPart::Text { text } => texts.push(text.as_str()),
+                    ContentPart::Image { .. } if image.is_some() => {
+                        return Err(Rejection::invalid(
+                            "this video pipeline takes one conditioning image",
+                        ))
+                    }
                     ContentPart::Image {
                         encoding,
                         data_base64,
@@ -85,9 +94,10 @@ fn prepare(
             ))
         }
     };
+    // A diffusers video pipeline's call requires its text prompt.
     if prompt.trim().is_empty() || prompt.chars().count() > MAX_PROMPT_CHARACTERS {
         return Err(Rejection::invalid(format!(
-            "the prompt must be 1-{MAX_PROMPT_CHARACTERS} characters"
+            "this video pipeline needs a text prompt of 1-{MAX_PROMPT_CHARACTERS} characters"
         )));
     }
     if image.is_some() && !facts.accepts_image {
@@ -547,6 +557,48 @@ mod tests {
         assert_eq!(refused.code, ErrorCode::UnsupportedModality);
         let (_, image) = prepare(&request(with_image, 49, Some(16)), &facts(true, None)).unwrap();
         assert!(image.is_some());
+    }
+
+    #[test]
+    fn the_pipeline_takes_one_conditioning_image_and_needs_text() {
+        let image = || ContentPart::Image {
+            encoding: ImageEncoding::Png,
+            data_base64: "AA==".into(),
+        };
+        // A second image is refused rather than replacing the first.
+        let two_images = OperationInput::Prompt {
+            parts: vec![
+                ContentPart::Text {
+                    text: "blend".into(),
+                },
+                image(),
+                image(),
+            ],
+        };
+        let refused = prepare(&request(two_images, 49, Some(16)), &facts(true, None))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(
+            refused.message.contains("one conditioning image"),
+            "{}",
+            refused.message
+        );
+        // Image input alone is admitted by the grammar, but the pipeline's
+        // call needs its text prompt.
+        let image_only = OperationInput::Image {
+            encoding: ImageEncoding::Png,
+            data_base64: "AA==".into(),
+        };
+        let refused = prepare(&request(image_only, 49, Some(16)), &facts(true, None))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(
+            refused.message.contains("needs a text prompt"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]

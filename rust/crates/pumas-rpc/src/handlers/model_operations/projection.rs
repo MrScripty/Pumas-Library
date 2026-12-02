@@ -1,5 +1,9 @@
 use super::types::*;
+use pumas_library::models::RuntimeProviderId;
 use serde_json::{json, Value};
+
+/// Bound on a requested voice name; runtimes report voices as short labels.
+const MAX_VOICE_BYTES: usize = 128;
 
 /// Closed typed admission precedes every provider-facing effect.
 pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> {
@@ -195,6 +199,11 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
             let bytes_per_sample = match encoding {
                 AudioEncoding::PcmS16le => 2,
                 AudioEncoding::PcmF32le => 4,
+                AudioEncoding::File => {
+                    return Err(Rejection::invalid(
+                        "audio files are decoded to PCM before they reach a runtime",
+                    ))
+                }
             };
             let declared_bytes = sample_count
                 .checked_mul(u64::from(*channels))
@@ -228,6 +237,32 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 "language": language.map_or_else(|| json!("en"), |language| json!(language)),
             }));
         }
+        (
+            Capability::SpeechGeneration,
+            OperationInput::Text { text },
+            OperationOptions::Speech { voice },
+            OutputFormat::PcmS16le | OutputFormat::PcmF32le,
+        ) => {
+            if text.trim().is_empty() {
+                return Err(Rejection::invalid("input.text must not be blank"));
+            }
+            if let Some(voice) = voice {
+                if voice.is_empty()
+                    || voice.len() > MAX_VOICE_BYTES
+                    || voice.trim() != voice
+                    || voice.chars().any(char::is_control)
+                {
+                    return Err(Rejection::invalid(format!(
+                        "options.voice must be a voice name of 1-{MAX_VOICE_BYTES} bytes \
+                         without surrounding whitespace or control characters; the \
+                         capability descriptor lists the voices"
+                    )));
+                }
+            }
+            // The speech adapter owns the provider request; this is its
+            // validated input.
+            return Ok(json!({"input": text, "voice": voice}));
+        }
         (Capability::TextGeneration, OperationInput::Text { .. }, _, OutputFormat::Text) => {
             return Err(Rejection::invalid("input.text must not be blank"));
         }
@@ -246,6 +281,7 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
             max_tokens,
             temperature,
             top_p,
+            ref sampling,
         } => {
             if max_tokens == Some(0) {
                 return Err(Rejection::invalid("options.max_tokens must be at least 1"));
@@ -269,6 +305,18 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
             }
             if let Some(v) = top_p {
                 body["top_p"] = json!(v);
+            }
+            if let Some(sampling) = sampling {
+                let values = serde_json::to_value(sampling)
+                    .map_err(|_| Rejection::invalid("options.sampling is not valid JSON"))?;
+                let values = values
+                    .as_object()
+                    .ok_or_else(|| Rejection::invalid("options.sampling must be an object"))?;
+                pumas_library::models::validate_basalt_sampling_options(values)
+                    .map_err(|error| Rejection::invalid(error.to_string()))?;
+                for (key, value) in values {
+                    body[key] = value.clone();
+                }
             }
             body["n"] = json!(1);
         }
@@ -306,6 +354,7 @@ pub fn validate_image_to_text_request(request: &OperationRequest) -> Result<(), 
             max_tokens,
             temperature,
             top_p,
+            ..
         } if max_tokens.is_none_or(|v| v >= 1)
             && temperature.is_none_or(|v| v.is_finite() && (0.0..=2.0).contains(&v))
             && top_p.is_none_or(|v| v.is_finite() && (0.0..=1.0).contains(&v)) =>
@@ -317,16 +366,12 @@ pub fn validate_image_to_text_request(request: &OperationRequest) -> Result<(), 
         )),
     }
 }
-/// Shape checks for artifact generation before any adapter sees it: the
-/// options belong to the capability, sizes are positive, and the prompt has
-/// the parts the capability needs. Image bytes are decoded by the adapter's
-/// projection; the adapter's declared bounds are checked at admission.
+/// Option checks for artifact generation before any adapter sees it: the
+/// options belong to the capability and sizes are positive. Which input
+/// modalities a request may carry is the served model's declaration, checked
+/// at resolution (ADR 0005); how many of each the adapter takes is checked by
+/// the adapter at admission.
 pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rejection> {
-    let parts: Vec<&ContentPart> = match &request.input {
-        OperationInput::Prompt { parts } => parts.iter().collect(),
-        _ => Vec::new(),
-    };
-    let count = |modality: Modality| parts.iter().filter(|p| p.modality() == modality).count();
     match (request.capability, &request.options) {
         (
             Capability::VideoGeneration,
@@ -350,34 +395,9 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                     "video_generation guidance must be a finite number of at least 0",
                 ));
             }
-            match &request.input {
-                OperationInput::Text { .. } => Ok(()),
-                OperationInput::Prompt { .. }
-                    if count(Modality::Text) >= 1
-                        && count(Modality::Image) <= 1
-                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
-                {
-                    Ok(())
-                }
-                _ => Err(Rejection::invalid(
-                    "video_generation takes text, or a prompt of text parts and at most one image part",
-                )),
-            }
+            Ok(())
         }
-        (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => {
-            match &request.input {
-                OperationInput::Image { .. } | OperationInput::Text { .. } => Ok(()),
-                OperationInput::Prompt { .. }
-                    if count(Modality::Image) <= 1
-                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
-                {
-                    Ok(())
-                }
-                _ => Err(Rejection::invalid(
-                    "mesh_generation takes an image, text, or a prompt of text parts and at most one image part",
-                )),
-            }
-        }
+        (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => Ok(()),
         (capability, _) => Err(Rejection::invalid(format!(
             "{} options must be of kind \"{}\"",
             serde_json::to_value(capability)
@@ -434,6 +454,7 @@ fn options_kind(options: &OperationOptions) -> &'static str {
         OperationOptions::Rerank { .. } => "rerank",
         OperationOptions::VideoGeneration { .. } => "video_generation",
         OperationOptions::MeshGeneration { .. } => "mesh_generation",
+        OperationOptions::Speech { .. } => "speech",
     }
 }
 pub fn valid_model(value: &str) -> bool {
@@ -603,7 +624,11 @@ fn truncate_embedding(mut vector: Vec<f32>, dimensions: usize) -> Option<Vec<f32
 }
 
 /// Extract only the public typed fields, validating coherence instead of forwarding provider JSON.
-pub fn result(request: &OperationRequest, value: Value) -> Result<OperationResult, ErrorCode> {
+pub fn result(
+    request: &OperationRequest,
+    value: Value,
+    provider: RuntimeProviderId,
+) -> Result<OperationResult, ErrorCode> {
     let invalid = ErrorCode::InvalidProviderResult;
     if value.get("error").is_some() {
         return Err(ErrorCode::ProviderFailure);
@@ -618,6 +643,9 @@ pub fn result(request: &OperationRequest, value: Value) -> Result<OperationResul
                 return Err(invalid);
             }
             let choice = &choices[0];
+            let finish_reason: FinishReason =
+                serde_json::from_value(choice.get("finish_reason").cloned().ok_or(invalid)?)
+                    .map_err(|_| invalid)?;
             let text = if matches!(
                 request.capability,
                 Capability::ChatGeneration | Capability::ImageToText
@@ -632,16 +660,23 @@ pub fn result(request: &OperationRequest, value: Value) -> Result<OperationResul
                 {
                     return Err(invalid);
                 }
-                message
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .ok_or(invalid)?
+                match message.get("content") {
+                    Some(Value::String(text)) => text.as_str(),
+                    // Basalt uses null when generation ends without answer text.
+                    Some(Value::Null)
+                        if provider == RuntimeProviderId::Basalt
+                            && matches!(
+                                finish_reason,
+                                FinishReason::Stop | FinishReason::Length
+                            ) =>
+                    {
+                        ""
+                    }
+                    _ => return Err(invalid),
+                }
             } else {
                 choice.get("text").and_then(Value::as_str).ok_or(invalid)?
             };
-            let finish_reason: FinishReason =
-                serde_json::from_value(choice.get("finish_reason").cloned().ok_or(invalid)?)
-                    .map_err(|_| invalid)?;
             Ok(OperationResult::Text {
                 text: text.to_owned(),
                 finish_reason,
@@ -737,6 +772,7 @@ mod image_to_text_projection_tests {
                 max_tokens: None,
                 temperature: None,
                 top_p: None,
+                sampling: None,
             },
             stream: false,
         }
@@ -751,6 +787,7 @@ mod image_to_text_projection_tests {
             max_tokens: Some(0),
             temperature: None,
             top_p: None,
+            sampling: None,
         };
         assert_eq!(
             provider_request(&r).map_err(|rejection| rejection.code),
@@ -760,6 +797,7 @@ mod image_to_text_projection_tests {
             max_tokens: Some(u32::MAX),
             temperature: None,
             top_p: None,
+            sampling: None,
         };
         validate_image_to_text_request(&r).unwrap();
         r = request();
@@ -782,6 +820,7 @@ mod image_to_text_projection_tests {
             max_tokens: Some(2049),
             temperature: None,
             top_p: None,
+            sampling: None,
         };
         assert_eq!(provider_request(&r).unwrap()["max_tokens"], 2049);
     }
@@ -790,11 +829,48 @@ mod image_to_text_projection_tests {
     fn vision_result_projects_finite_assistant_text_and_discards_private_fields() {
         let payload = json!({"choices":[{"index":0,"message":{"role":"assistant","content":"a small red square","private":"hidden"},"finish_reason":"stop"}],"model":"private-provider-id","usage":{"private":true}});
         assert_eq!(
-            result(&request(), payload).unwrap(),
+            result(&request(), payload, RuntimeProviderId::LlamaCpp).unwrap(),
             OperationResult::Text {
                 text: "a small red square".into(),
                 finish_reason: FinishReason::Stop
             }
+        );
+    }
+
+    #[test]
+    fn basalt_reasoning_only_at_the_token_limit_projects_an_empty_truncation() {
+        let payload = json!({"choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"thinking"},"finish_reason":"length"}]});
+        assert_eq!(
+            result(&request(), payload.clone(), RuntimeProviderId::Basalt).unwrap(),
+            OperationResult::Text {
+                text: String::new(),
+                finish_reason: FinishReason::Length,
+            }
+        );
+        assert_eq!(
+            result(&request(), payload, RuntimeProviderId::LlamaCpp),
+            Err(ErrorCode::InvalidProviderResult)
+        );
+    }
+
+    #[test]
+    fn basalt_reasoning_only_at_a_normal_stop_projects_an_empty_answer() {
+        let mut request = request();
+        request.capability = Capability::ChatGeneration;
+        request.input = OperationInput::Text {
+            text: "Think silently".into(),
+        };
+        let payload = json!({"choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"thinking"},"finish_reason":"stop"}]});
+        assert_eq!(
+            result(&request, payload.clone(), RuntimeProviderId::Basalt),
+            Ok(OperationResult::Text {
+                text: String::new(),
+                finish_reason: FinishReason::Stop,
+            })
+        );
+        assert_eq!(
+            result(&request, payload, RuntimeProviderId::LlamaCpp),
+            Err(ErrorCode::InvalidProviderResult)
         );
     }
 
@@ -810,7 +886,8 @@ mod image_to_text_projection_tests {
             assert_eq!(
                 result(
                     &request(),
-                    json!({"choices":[{"index":0,"message":message,"finish_reason":"stop"}]})
+                    json!({"choices":[{"index":0,"message":message,"finish_reason":"stop"}]}),
+                    RuntimeProviderId::LlamaCpp
                 ),
                 Err(ErrorCode::InvalidProviderResult)
             );
@@ -818,12 +895,17 @@ mod image_to_text_projection_tests {
         assert_eq!(
             result(
                 &request(),
-                json!({"choices":[{"index":0,"message":{"role":"assistant","content":"caption"},"finish_reason":"tool_calls"}]})
+                json!({"choices":[{"index":0,"message":{"role":"assistant","content":"caption"},"finish_reason":"tool_calls"}]}),
+                RuntimeProviderId::LlamaCpp
             ),
             Err(ErrorCode::InvalidProviderResult)
         );
         assert_eq!(
-            result(&request(), json!({"error":{},"choices":[]})),
+            result(
+                &request(),
+                json!({"error":{},"choices":[]}),
+                RuntimeProviderId::LlamaCpp
+            ),
             Err(ErrorCode::ProviderFailure)
         );
     }

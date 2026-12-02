@@ -206,6 +206,23 @@ pub fn infer_architecture_family_for_download(
     request: &DownloadRequest,
     evidence: Option<&HuggingFaceEvidence>,
 ) -> String {
+    infer_architecture_family(
+        evidence,
+        &[
+            Some(request.official_name.as_str()),
+            request.repo_id.split_once('/').map(|(_, name)| name),
+        ],
+        &request.family,
+    )
+}
+
+/// The same inference for any download source: declared config facts first,
+/// then the given names, then the requested family.
+pub(crate) fn infer_architecture_family(
+    evidence: Option<&HuggingFaceEvidence>,
+    names: &[Option<&str>],
+    family: &str,
+) -> String {
     let mut candidates = Vec::new();
 
     if let Some(evidence) = evidence {
@@ -215,9 +232,8 @@ pub fn infer_architecture_family_for_download(
         }
     }
 
-    candidates.push(Some(request.official_name.as_str()));
-    candidates.push(request.repo_id.split_once('/').map(|(_, name)| name));
-    candidates.push(Some(request.family.as_str()));
+    candidates.extend(names.iter().copied());
+    candidates.push(Some(family));
 
     for candidate in candidates.into_iter().flatten() {
         if let Some(family) = extract_versioned_family(candidate) {
@@ -229,7 +245,7 @@ pub fn infer_architecture_family_for_download(
         return normalize_architecture_family(config_model_type);
     }
 
-    normalize_architecture_family(&request.family)
+    normalize_architecture_family(family)
 }
 
 /// Normalize a family/config token while preserving version separators.

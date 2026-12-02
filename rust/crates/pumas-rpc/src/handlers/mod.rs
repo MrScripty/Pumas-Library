@@ -13,6 +13,8 @@ mod ollama;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway;
 #[cfg(feature = "inference-plugins")]
+mod openai_gateway_audio;
+#[cfg(feature = "inference-plugins")]
 mod openai_gateway_images;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_onnx;
@@ -25,6 +27,8 @@ mod process;
 mod runtime_profiles;
 #[cfg(feature = "inference-plugins")]
 mod serving;
+#[cfg(feature = "inference-plugins")]
+mod serving_basalt;
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp;
 #[cfg(feature = "inference-plugins")]
@@ -93,6 +97,8 @@ pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_art
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
+#[cfg(feature = "inference-plugins")]
+pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -472,8 +478,29 @@ pub async fn handle_status_telemetry_update_events(
     )
 }
 
-/// Main JSON-RPC handler.
+/// Main JSON-RPC handler, without a disconnect signal (unit tests).
+#[cfg(test)]
 pub async fn handle_rpc(State(state): State<Arc<AppState>>, body: Bytes) -> impl IntoResponse {
+    rpc_call(state, None, body).await
+}
+
+/// The `/rpc` route: the JSON-RPC handler with the caller's disconnect
+/// signal, which ends a long model operation when the desktop gives up.
+pub async fn handle_rpc_route(
+    State(state): State<Arc<AppState>>,
+    disconnect: Option<axum::Extension<crate::http_transport::RequestDisconnect>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    rpc_call(state, disconnect, body).await
+}
+
+async fn rpc_call(
+    state: Arc<AppState>,
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] disconnect: Option<
+        axum::Extension<crate::http_transport::RequestDisconnect>,
+    >,
+    body: Bytes,
+) -> (StatusCode, Json<JsonRpcResponse>) {
     let request = match AdmittedRpcRequest::decode(&body) {
         Ok(request) => request,
         Err(admission) => {
@@ -501,6 +528,30 @@ pub async fn handle_rpc(State(state): State<Arc<AppState>>, body: Bytes) -> impl
         );
     }
     let method = request.command.method().to_string();
+
+    // Typed model operations over JSON-RPC: the same request and response
+    // envelopes as `POST /v1/model-operations` and `GET /v1/served-models`.
+    #[cfg(feature = "inference-plugins")]
+    if let RpcCommand::Legacy {
+        method: name,
+        params,
+    } = &request.command
+    {
+        if let Some(operation) = model_operations::rpc_operation(name) {
+            let state = state.clone();
+            let params = params.clone();
+            return execute_rpc_call(
+                id,
+                &method,
+                Box::pin(async move {
+                    Ok(RpcOutcome::Legacy(
+                        model_operations::rpc(state, disconnect, operation, &params).await,
+                    ))
+                }),
+            )
+            .await;
+        }
+    }
 
     execute_rpc_call(
         id,
@@ -663,6 +714,55 @@ async fn dispatch_admitted_command(
                 let _ = operation_id;
                 Ok(RpcOutcome::S3Discovery(
                     crate::contract::S3DiscoveryOutcome::Unavailable,
+                ))
+            }
+        }
+        RpcCommand::StartS3PrefixImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                state
+                    .s3_imports
+                    .admit_prefix(*request)
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
+                ))
+            }
+        }
+        source_command @ (RpcCommand::ListS3Sources
+        | RpcCommand::CreateS3Source { .. }
+        | RpcCommand::UpdateS3Source { .. }
+        | RpcCommand::DeleteS3Source { .. }) => {
+            #[cfg(feature = "s3")]
+            {
+                Ok(RpcOutcome::S3Sources(
+                    crate::s3_sources::dispatch(state, source_command).await,
+                ))
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = source_command;
+                Ok(RpcOutcome::S3Sources(
+                    crate::contract::S3SourcesOutcome::Unavailable,
+                ))
+            }
+        }
+        RpcCommand::StartS3SourceImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                crate::s3_sources::start_import(state, *request)
+                    .await
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
                 ))
             }
         }
@@ -1401,6 +1501,8 @@ async fn source_commands_report_unavailable_without_s3_feature() {
         RpcCommand::StartAuthenticatedS3PrefixDiscovery { request: serde_json::from_value(serde_json::json!({"source":discovery,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret","session_token":null}})).unwrap() },
         RpcCommand::GetS3PrefixDiscovery { operation_id: Some(id.into()) },
         RpcCommand::CancelS3PrefixDiscovery { operation_id: id.into() },
+        RpcCommand::StartS3PrefixImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"uri":"s3://fixture-bucket/models/","family":"fixture","official_name":"Fixture"})).unwrap()) },
+        RpcCommand::StartS3SourceImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"source_id":id,"family":"fixture","official_name":"Fixture"})).unwrap()) },
         RpcCommand::StartS3ModelBundleImport {request:serde_json::from_value(bundle.clone()).unwrap()},
         RpcCommand::StartAuthenticatedS3ModelBundleImport {request:serde_json::from_value(serde_json::json!({"source":bundle,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret"}})).unwrap()},
 
@@ -1793,6 +1895,10 @@ async fn dispatch_method(
             models::import_external_diffusers_directory(state, params).await
         }
         "classify_model_import_paths" => models::classify_model_import_paths(state, params).await,
+        "plan_model_import" => models::plan_model_import(state, params).await,
+        "start_source_import" => models::start_source_import(state, params).await,
+        "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
+        "get_source_lookup_status" => models::get_source_lookup_status(state, params).await,
         "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
         "lookup_hf_metadata_for_bundle_directory" => {
             models::lookup_hf_metadata_for_bundle_directory(state, params).await
@@ -2740,7 +2846,10 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 5);
+            assert_eq!(
+                providers.len(),
+                5 + usize::from(pumas_library::basalt_distribution::available()),
+            );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

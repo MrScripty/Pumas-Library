@@ -86,12 +86,22 @@ bound.
 
 ### Generation capabilities
 
-- **`video_generation`** (semantic task `text_to_video`): input `text`, or a
-  new `prompt` input (one item of text and image parts) for image-conditioned
-  generation when the model declares image input. Options
+- **Generation inputs are the model's declared input modalities** (owner
+  decision, 2026-12-01). Text-to-3D and image-to-3D, text-to-video and
+  image-to-video are not separate capabilities or client-side chains; they are
+  the input modalities a served model declares. `video_generation` and
+  `mesh_generation` accept `text`, `image`, or a `prompt` of text and image
+  parts, and each descriptor's `input_modalities` is what the serving model or
+  runtime declares. A part in an undeclared modality is refused with
+  `unsupported_modality` naming that set (the ADR 0005 rule). How many parts of
+  each kind the adapter takes (for example one conditioning image, a required
+  text prompt) is the adapter's declaration, checked at admission with the
+  reason. A text-to-3D model, when one is added, needs no new capability.
+- **`video_generation`** (semantic task `text_to_video`): a diffusers pipeline
+  declares text, and image when it or its sibling takes one. Options
   `{"kind":"video_generation","width","height","frames","fps","seed"}`.
-- **`mesh_generation`** (semantic task `image_to_3d`): input `image`; a model
-  that declares text input may also take `text` or `prompt`. Options
+- **`mesh_generation`** (semantic task `image_to_3d`): TRELLIS.2 through
+  trellis.cpp declares image input only. Options
   `{"kind":"mesh_generation","seed"}`.
 - **Option bounds are the adapter's declarations.** Dimensions and frame
   counts must be multiples the pipeline's own components declare (VAE spatial
@@ -127,9 +137,11 @@ bound.
   like llama.cpp, rather than a Torch extra. See
   [3D through trellis.cpp](#3d-through-trelliscpp). Other providers report
   `mesh_generation` unavailable with `unsupported_adapter`.
-- **Text-to-3D is composition.** A caller chains `image_generation` and
-  `mesh_generation`. Pumas offers text input for `mesh_generation` only when a
-  served model declares it.
+- **Text-to-3D is a declared input modality, not a chain.** It replaces the
+  earlier decision that a caller chains `image_generation` and
+  `mesh_generation`. A text-to-3D model declares text input and is served by
+  `mesh_generation` unchanged. trellis.cpp's optional text→image→3D mode
+  (through stable-diffusion.cpp) is not used.
 - **3D input is out of scope for 0.9.0.** No runtime serves it. `mesh` input is
   refused as an undeclared modality.
 

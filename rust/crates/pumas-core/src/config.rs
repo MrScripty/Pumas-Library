@@ -199,6 +199,7 @@ pub enum AppId {
     LlamaCpp,
     Torch,
     OnnxRuntime,
+    Basalt,
     /// trellis.cpp (`trellis-server`), the managed native runtime that serves
     /// image-to-3D generation (ADR 0010).
     TrellisCpp,
@@ -212,6 +213,7 @@ impl AppId {
             AppId::LlamaCpp => "llama-cpp",
             AppId::Torch => "torch",
             AppId::OnnxRuntime => "onnx-runtime",
+            AppId::Basalt => "basalt",
             AppId::TrellisCpp => "trellis-cpp",
         }
     }
@@ -221,7 +223,7 @@ impl AppId {
     /// Every supported runtime is an external, downloaded runtime. ONNX Runtime
     /// executes in-process, but its native library is a downloaded version.
     pub fn has_version_manager(&self) -> bool {
-        true
+        *self != AppId::Basalt || crate::basalt_distribution::available()
     }
 
     /// Return whether installed versions are publisher-verified native release
@@ -229,7 +231,7 @@ impl AppId {
     pub fn uses_native_archive_installer(&self) -> bool {
         matches!(
             self,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::TrellisCpp
+            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp
         )
     }
 
@@ -240,6 +242,7 @@ impl AppId {
             AppId::LlamaCpp => "ggml-org/llama.cpp",
             AppId::Torch => "pytorch/pytorch",
             AppId::OnnxRuntime => "microsoft/onnxruntime",
+            AppId::Basalt => "jesdga95/basalt",
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
         }
     }
@@ -251,6 +254,7 @@ impl AppId {
             AppId::LlamaCpp => "llama-cpp-versions",
             AppId::Torch => "torch-versions",
             AppId::OnnxRuntime => "onnx-runtime-versions",
+            AppId::Basalt => "basalt-versions",
             AppId::TrellisCpp => "trellis-cpp-versions",
         }
     }
@@ -263,6 +267,7 @@ impl AppId {
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
             AppId::OnnxRuntime | AppId::TrellisCpp => 0,
+            AppId::Basalt => 18091,
         }
     }
 
@@ -273,6 +278,7 @@ impl AppId {
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
             AppId::OnnxRuntime | AppId::TrellisCpp => "",
+            AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
 
@@ -284,6 +290,7 @@ impl AppId {
             "llama-cpp" | "llamacpp" | "llama.cpp" => Some(AppId::LlamaCpp),
             "torch" => Some(AppId::Torch),
             "onnx-runtime" | "onnxruntime" | "onnx_runtime" => Some(AppId::OnnxRuntime),
+            "basalt" => Some(AppId::Basalt),
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
             _ => None,
         }

@@ -3,13 +3,15 @@ use crate::{contract::*, server::AppState};
 use pumas_library::{
     acquisition::{
         AcquisitionConsumer, AcquisitionPhase, AcquisitionRecord, AcquisitionRetryPolicy,
-        AcquisitionService, ReservedDirectory, S3Addressing, S3ConditionalManifestEntry,
-        S3ManifestEntry, S3ReaderConfig, Sha256Evidence,
+        AcquisitionService, ReservedDirectory, S3Addressing, S3Authentication,
+        S3ConditionalManifestEntry, S3ManifestEntry, S3ReaderConfig, S3ReaderOptions,
+        S3TransferParallelism, Sha256Evidence,
     },
     models::ModelImportSpec,
     network::RetryConfig,
     PumasError, Result, S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest,
     S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportRequest,
+    S3PrefixModelImportRequest,
 };
 use std::{
     path::{Path, PathBuf},
@@ -34,12 +36,40 @@ enum ImportSelection {
     Versioned(Vec<S3ManifestEntry>),
     ConditionalObject,
     ConditionalManifest(Vec<S3ConditionalManifestEntry>),
+    Prefix(Box<PrefixSelection>),
 }
+/// Non-secret facts of a prefix import. Explicit secrets travel separately in
+/// the job's one-use credential slot; ambient modes are re-resolved per attempt.
+#[derive(Clone)]
+struct PrefixSelection {
+    /// `None` means AWS S3 derived from region and bucket.
+    endpoint: Option<(String, S3Addressing)>,
+    region: String,
+    bucket: String,
+    prefix: String,
+    allow_loopback_http: bool,
+    primary: Option<String>,
+    /// The requester's model-type and task hints.
+    model_type: Option<String>,
+    pipeline_tag: Option<String>,
+    auth: PrefixAuth,
+}
+#[derive(Clone)]
+enum PrefixAuth {
+    Anonymous,
+    DefaultChain,
+    Profile(String),
+    Explicit,
+}
+/// One request budget for each listing page, HEAD and ranged GET; whole
+/// transfers are bounded by the size-derived acquisition budget instead.
+const PREFIX_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 struct RetainedTransfer {
     request: S3ImportParams,
     entries: ImportSelection,
-    reservation: ReservedDirectory,
+    /// Desktop reservation; prefix imports stage inside the library instead.
+    reservation: Option<ReservedDirectory>,
     record: AcquisitionRecord,
     authenticated: bool,
 }
@@ -173,6 +203,96 @@ impl S3Imports {
             }
             Err(error) => Ok(S3ImportOutcome::Rejected { error }),
         }
+    }
+    /// Admit an `s3://bucket/prefix` import. The backend detects the model's
+    /// layout and primary weight; progress is observed through
+    /// `get_s3_model_bundle_import` and cancellation through `cancel_s3_model_import`.
+    pub(crate) fn admit_prefix(&self, request: S3PrefixImportParams) -> Result<S3ImportOutcome> {
+        let preflight =
+            || -> std::result::Result<_, PublicError> {
+                request.validate()?;
+                let uri = pumas_library::acquisition::S3Uri::parse(&request.uri)
+                    .map_err(|error| PublicError::invalid_params_because(error.to_string()))?;
+                let region = request.region.clone().unwrap_or_else(|| "us-east-1".into());
+                let endpoint = request.endpoint.clone().zip(request.addressing).map(
+                    |(endpoint, addressing)| {
+                        (
+                            endpoint,
+                            match addressing {
+                                S3AddressingWire::Path => S3Addressing::Path,
+                                S3AddressingWire::VirtualHosted => S3Addressing::VirtualHosted,
+                            },
+                        )
+                    },
+                );
+                let selection = PrefixSelection {
+                    endpoint,
+                    region,
+                    bucket: uri.bucket,
+                    prefix: uri.prefix,
+                    allow_loopback_http: request.allow_loopback_http,
+                    primary: request.primary.clone(),
+                    model_type: request.model_type.clone(),
+                    pipeline_tag: request.pipeline_tag.clone(),
+                    auth: PrefixAuth::Anonymous,
+                };
+                // In-memory construction proves the endpoint/bucket/region shape
+                // before any job, reservation or network admission.
+                pumas_library::acquisition::S3Reader::new(prefix_source_config(&selection))
+                    .map_err(|error| PublicError::invalid_params_because(error.to_string()))?;
+                Ok(selection)
+            };
+        let mut selection = match preflight() {
+            Ok(selection) => selection,
+            Err(error) => return Ok(S3ImportOutcome::Rejected { error }),
+        };
+        let credentials = match request.credentials {
+            S3PrefixCredentialsWire::Anonymous => None,
+            S3PrefixCredentialsWire::DefaultChain => {
+                selection.auth = PrefixAuth::DefaultChain;
+                None
+            }
+            S3PrefixCredentialsWire::Profile { profile } => {
+                selection.auth = PrefixAuth::Profile(profile);
+                None
+            }
+            S3PrefixCredentialsWire::Explicit(credentials) => {
+                selection.auth = PrefixAuth::Explicit;
+                match credentials.into_native() {
+                    Ok(credentials) => Some(credentials),
+                    Err(error) => return Ok(S3ImportOutcome::Rejected { error }),
+                }
+            }
+        };
+        let (endpoint, addressing) = selection.endpoint.clone().unwrap_or_else(|| {
+            let aws =
+                S3ReaderConfig::aws(&selection.region, &selection.bucket, PREFIX_REQUEST_TIMEOUT);
+            (aws.endpoint, aws.addressing)
+        });
+        // The shared job template records identity and catalog metadata; the
+        // prefix selection owns the actual source and authentication facts.
+        let template = S3ImportParams {
+            operation_id: request.operation_id,
+            endpoint,
+            region: selection.region.clone(),
+            bucket: selection.bucket.clone(),
+            addressing: match addressing {
+                S3Addressing::Path => S3AddressingWire::Path,
+                S3Addressing::VirtualHosted => S3AddressingWire::VirtualHosted,
+            },
+            key: selection.prefix.clone(),
+            read_mode: S3ReadMode::Conditional,
+            version_id: String::new(),
+            filename: selection.primary.clone().unwrap_or_default(),
+            sha256: String::new(),
+            family: request.family,
+            official_name: request.official_name,
+        };
+        self.admit_ready(
+            template,
+            credentials,
+            Some(ImportSelection::Prefix(Box::new(selection))),
+        )
     }
     pub(crate) fn bundle_snapshot(&self, id: Option<&str>) -> Result<S3BundleImportObservation> {
         let state = self.0.lock().map_err(|_| unavailable())?;
@@ -346,7 +466,9 @@ impl S3Imports {
         }
         let credentials = match request.credentials {
             Some(credentials) => {
-                if let Err(error) = credentials.preflight(source_config(&retained.request)) {
+                if let Err(error) =
+                    retry_credentials_preflight(&retained.entries, &retained.request, &credentials)
+                {
                     return Ok(S3ImportOutcome::Rejected { error });
                 }
                 Some(credentials.into_native().map_err(|_| unavailable())?)
@@ -424,10 +546,27 @@ impl S3Imports {
     }
 }
 /// A fixed reason per S3 source failure kind. Text the S3 service sent back
-/// (protocol errors) and client internals are never forwarded.
-fn source_failure_reason(error: &pumas_library::acquisition::S3ReaderError) -> &'static str {
+/// (protocol errors) and client internals are never forwarded. Refusals carry
+/// the store's documented reason and corrective action.
+fn source_failure_reason(
+    error: &pumas_library::acquisition::S3ReaderError,
+) -> std::borrow::Cow<'static, str> {
     use pumas_library::acquisition::S3ReaderError;
     match error {
+        S3ReaderError::Refused(reason) => {
+            format!("The object store refused the request: {reason}.").into()
+        }
+        // Configuration reasons are fixed, Pumas-authored phrases.
+        S3ReaderError::Configuration(reason) => {
+            format!("The S3 source configuration was refused: {reason}.").into()
+        }
+        other => source_failure_text(other).into(),
+    }
+}
+fn source_failure_text(error: &pumas_library::acquisition::S3ReaderError) -> &'static str {
+    use pumas_library::acquisition::S3ReaderError;
+    match error {
+        S3ReaderError::Refused(_) => "The object store refused the request.",
         S3ReaderError::Configuration(_) => "The S3 source configuration was refused.",
         S3ReaderError::Manifest(_) => "The S3 file selection was refused.",
         S3ReaderError::Client(_) => "The S3 client could not be constructed.",
@@ -601,6 +740,10 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
         attempt: _,
     } = job;
     let retry = retry.map(|retained| *retained);
+    if let ImportSelection::Prefix(selection) = &entries {
+        let selection = (**selection).clone();
+        return run_prefix(state, request, selection, credentials, control, retry).await;
+    }
     if matches!(
         control.subscribe().borrow().phase,
         S3ModelImportPhase::Cancelled
@@ -632,7 +775,8 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
         }
         let records = store.acquisitions()?;
         if let Some(retained) = retry {
-            retained.reservation.validate()?;
+            let reservation = retained.reservation.ok_or_else(unavailable)?;
+            reservation.validate()?;
             let current = records.get(&retained.record.id).ok_or_else(unavailable)?;
             if current != &retained.record
                 || !matches!(
@@ -651,7 +795,7 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
                         .into(),
                 });
             }
-            return Ok(retained.reservation);
+            return Ok(reservation);
         }
         if records.values().any(|r| {
             r.demand.consumer == "model.s3.workflow"
@@ -736,6 +880,7 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
     let store = state.api.acquisition().store().clone();
     let receipts = state.api.acquisition().clone();
     let operation = template.operation_id.clone();
+    let first_attempt = previous.is_none();
     let retained_record = if drained_operation {
         consumer
             .run_blocking("observe exact retained S3 transfer", move || {
@@ -773,20 +918,71 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
     } else {
         None
     };
+    // A first attempt that failed before any acquisition was admitted (for
+    // example a refused listing or a wrong region) holds only its empty
+    // reservation. Release it so the refusal does not occupy the import slot.
+    let (result, reservation) = match retained_record {
+        None if drained_operation && first_attempt => {
+            let store = state.api.acquisition().store().clone();
+            let operation = template.operation_id.clone();
+            let unused = reservation;
+            let released = consumer
+                .run_blocking("release unused S3 reservation", move || {
+                    Ok((|| -> Result<Option<ReservedDirectory>> {
+                        if store.acquisitions()?.values().any(|r| {
+                            r.demand.consumer == "model.s3.workflow"
+                                && r.demand.operation == operation
+                        }) {
+                            return Ok(Some(unused));
+                        }
+                        unused.clear_contents()?;
+                        unused.remove_empty()?;
+                        Ok(None)
+                    })())
+                })
+                .await;
+            match released {
+                Ok(Ok(None)) => (without_retained_work(result), None),
+                Ok(Ok(Some(unused))) => (result, Some(unused)),
+                _ => (result, None),
+            }
+        }
+        _ => (result, Some(reservation)),
+    };
     if consumer.shutdown().await.is_err() {
         return (failure(PublicError::internal(), true, None), None);
     }
     // Both scopes have drained before the original physical reservation becomes retryable.
     (
         result,
-        retained_record.map(|record| RetainedTransfer {
-            request: template,
-            entries: original_entries,
-            reservation,
-            record,
-            authenticated,
-        }),
+        retained_record
+            .zip(reservation)
+            .map(|(record, reservation)| RetainedTransfer {
+                request: template,
+                entries: original_entries,
+                reservation: Some(reservation),
+                record,
+                authenticated,
+            }),
     )
+}
+
+fn without_retained_work(result: S3ImportResultWire) -> S3ImportResultWire {
+    match result {
+        S3ImportResultWire::Failed {
+            error,
+            published_model_id,
+            ..
+        } => S3ImportResultWire::Failed {
+            error,
+            retained_work: false,
+            published_model_id,
+        },
+        S3ImportResultWire::Cancelled { .. } => S3ImportResultWire::Cancelled {
+            retained_work: false,
+        },
+        other => other,
+    }
 }
 
 enum NativeImportRequest {
@@ -870,6 +1066,7 @@ fn make_request(
                 retry: native.retry,
             },
         )),
+        ImportSelection::Prefix(_) => Err(unavailable()),
         ImportSelection::ConditionalManifest(entries) => Ok(
             NativeImportRequest::ConditionalManifest(S3ConditionalBundleModelImportRequest {
                 operation_id: native.operation_id,
@@ -921,6 +1118,196 @@ fn reserve(root: PathBuf, id: &str) -> Result<ReservedDirectory> {
             Ok(())
         },
     )
+}
+
+/// A prefix import stages in the library (named for its operation) and is
+/// finalized like any download, so it needs no desktop reservation. A failed
+/// transfer whose record is unfinished stays retryable under the same ID.
+async fn run_prefix(
+    state: &AppState,
+    request: S3ImportParams,
+    selection: PrefixSelection,
+    credentials: Option<pumas_library::acquisition::S3Credentials>,
+    control: S3ModelImportControl,
+    retry: Option<RetainedTransfer>,
+) -> (S3ImportResultWire, Option<RetainedTransfer>) {
+    if matches!(
+        control.subscribe().borrow().phase,
+        S3ModelImportPhase::Cancelled
+    ) {
+        return (
+            S3ImportResultWire::Cancelled {
+                retained_work: retry.is_some(),
+            },
+            retry,
+        );
+    }
+    let authenticated = credentials.is_some();
+    let operation_id = match request.operation_id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return (
+                failure(
+                    PublicError::invalid_params_because("invalid operation ID"),
+                    false,
+                    None,
+                ),
+                None,
+            )
+        }
+    };
+    let authentication = match (&selection.auth, credentials) {
+        (PrefixAuth::Anonymous, None) => S3Authentication::Anonymous,
+        (PrefixAuth::DefaultChain, None) => S3Authentication::DefaultChain,
+        (PrefixAuth::Profile(name), None) => S3Authentication::Profile(name.clone()),
+        (PrefixAuth::Explicit, Some(credentials)) => S3Authentication::Explicit(credentials),
+        _ => {
+            return (
+                failure(
+                    PublicError::invalid_params_because(
+                        "explicit credentials are required exactly for the explicit mode",
+                    ),
+                    false,
+                    None,
+                ),
+                None,
+            )
+        }
+    };
+    let native = S3PrefixModelImportRequest {
+        operation_id,
+        source: prefix_source_config(&selection),
+        options: S3ReaderOptions {
+            authentication,
+            parallelism: S3TransferParallelism::default(),
+        },
+        prefix: selection.prefix.clone(),
+        primary: selection.primary.clone(),
+        family: request.family.clone(),
+        official_name: request.official_name.clone(),
+        tags: None,
+        model_type: selection.model_type.clone(),
+        pipeline_tag: selection.pipeline_tag.clone(),
+        retry: None,
+        follow_aws_region: selection.endpoint.is_none(),
+    };
+    let result = state.api.import_s3_prefix_model(native, control).await;
+    let result = match result {
+        Ok(result) => {
+            return match (result.success, result.model_id) {
+                (true, Some(model_id)) => (S3ImportResultWire::Completed { model_id }, None),
+                (_, model_id) => (
+                    failure(
+                        PublicError::unavailable_because(
+                            result
+                                .error
+                                .unwrap_or_else(|| "The model could not be finalized.".into()),
+                        ),
+                        false,
+                        model_id,
+                    ),
+                    None,
+                ),
+            }
+        }
+        Err(S3ModelImportError::Operation(PumasError::DownloadCancelled)) => {
+            S3ImportResultWire::Cancelled {
+                retained_work: false,
+            }
+        }
+        Err(S3ModelImportError::Operation(error)) => {
+            failure(PublicError::from_pumas(&error), false, None)
+        }
+        Err(S3ModelImportError::Source(error)) => failure(
+            PublicError::unavailable_because(source_failure_reason(&error)),
+            false,
+            None,
+        ),
+        Err(S3ModelImportError::Drain {
+            published_result, ..
+        }) => failure(
+            PublicError::internal(),
+            false,
+            published_result.and_then(|r| r.model_id),
+        ),
+    };
+    // An unfinished transfer keeps its staged bytes and record for a retry, and
+    // so does a finished one whose finalization failed (its files are adopted
+    // and still staged; a retry resumes at finalization).
+    let operation = request.operation_id.clone();
+    let retained = state
+        .api
+        .acquisition()
+        .store()
+        .acquisitions()
+        .ok()
+        .and_then(|records| {
+            records.into_values().find(|record| {
+                record.demand.consumer == "model.s3.workflow"
+                    && record.demand.operation == operation
+                    && matches!(
+                        record.phase,
+                        AcquisitionPhase::Transferring
+                            | AcquisitionPhase::FilesReady
+                            | AcquisitionPhase::Adopted { .. }
+                    )
+            })
+        })
+        .map(|record| RetainedTransfer {
+            request,
+            entries: ImportSelection::Prefix(Box::new(selection)),
+            reservation: None,
+            record,
+            authenticated,
+        });
+    let result = match (result, retained.is_some()) {
+        (
+            S3ImportResultWire::Failed {
+                error,
+                published_model_id,
+                ..
+            },
+            true,
+        ) => S3ImportResultWire::Failed {
+            error,
+            retained_work: true,
+            published_model_id,
+        },
+        (S3ImportResultWire::Cancelled { .. }, true) => S3ImportResultWire::Cancelled {
+            retained_work: true,
+        },
+        (result, _) => result,
+    };
+    (result, retained)
+}
+
+fn prefix_source_config(selection: &PrefixSelection) -> S3ReaderConfig {
+    match &selection.endpoint {
+        Some((endpoint, addressing)) => S3ReaderConfig {
+            endpoint: endpoint.clone(),
+            region: selection.region.clone(),
+            bucket: selection.bucket.clone(),
+            addressing: *addressing,
+            allow_http: selection.allow_loopback_http,
+            operation_timeout: PREFIX_REQUEST_TIMEOUT,
+        },
+        None => S3ReaderConfig::aws(&selection.region, &selection.bucket, PREFIX_REQUEST_TIMEOUT),
+    }
+}
+
+/// Fresh retry credentials for a retained transfer. Prefix sources may be
+/// loopback HTTP (local MinIO); the HTTPS-only constructor preflight would
+/// refuse them, so they get shape validation here and their reader is built by
+/// `S3Reader::connect`, which applies the loopback rule, when the retry runs.
+fn retry_credentials_preflight(
+    entries: &ImportSelection,
+    request: &S3ImportParams,
+    credentials: &S3CredentialParams,
+) -> std::result::Result<(), PublicError> {
+    match entries {
+        ImportSelection::Prefix(_) => credentials.validate_only(),
+        _ => credentials.preflight(source_config(request)),
+    }
 }
 
 fn source_config(request: &S3ImportParams) -> S3ReaderConfig {

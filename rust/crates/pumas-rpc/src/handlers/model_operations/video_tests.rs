@@ -15,12 +15,12 @@ fn descriptor(capability: Capability, input_modalities: &[Modality]) -> Capabili
         ),
         Capability::VideoGeneration => (
             SemanticTask::TextToVideo,
-            vec![InputFormat::Text, InputFormat::Prompt],
+            super::generation_input_formats(),
             vec![OutputFormat::VideoArtifact],
         ),
         Capability::MeshGeneration => (
             SemanticTask::ImageTo3d,
-            vec![InputFormat::PngBase64, InputFormat::JpegBase64],
+            super::generation_input_formats(),
             vec![OutputFormat::MeshArtifact],
         ),
         other => panic!("no fixture for {other:?}"),
@@ -35,6 +35,7 @@ fn descriptor(capability: Capability, input_modalities: &[Modality]) -> Capabili
         streaming: false,
         availability: Availability::Available,
         option_bounds: vec![],
+        voices: vec![],
     }
 }
 
@@ -244,14 +245,6 @@ fn generation_refuses_mismatched_options_and_extra_media() {
     let mut value = base.clone();
     value["options"] = json!({"kind":"mesh_generation"});
     assert_eq!(refuse(value), ErrorCode::InvalidRequest);
-    let mut value = base;
-    value["options"] = json!({"kind":"video_generation","width":832,"height":480,"frames":49});
-    value["input"] = json!({"kind":"prompt","parts":[
-        {"kind":"text","text":"blend"},
-        {"kind":"image","encoding":"png","data_base64":"AA=="},
-        {"kind":"image","encoding":"png","data_base64":"AA=="}
-    ]});
-    assert_eq!(refuse(value), ErrorCode::InvalidRequest);
 }
 
 #[test]
@@ -375,4 +368,58 @@ fn video_bounds_advertise_steps_and_guidance_without_model_limits() {
         json!({"option":"guidance","minimum":0.0,"maximum":f64::from(u32::MAX)})
     );
     assert!(super::video_generation_bounds(None).is_empty());
+}
+
+#[test]
+fn generation_inputs_follow_the_model_declaration() {
+    // An image-to-3D model declares image input only: text is refused,
+    // naming what the model accepts; a text-to-3D model would declare text.
+    let image_to_3d = descriptor(Capability::MeshGeneration, &[Modality::Image]);
+    let text = json!({"kind":"text","text":"a ceramic teapot"});
+    let rejection = request(text.clone(), "mesh_artifact")
+        .resolve(std::slice::from_ref(&image_to_3d))
+        .unwrap_err();
+    assert_eq!(rejection.code, ErrorCode::UnsupportedModality);
+    assert!(
+        rejection.message.contains("mesh_generation accepts image"),
+        "{}",
+        rejection.message
+    );
+    let text_to_3d = descriptor(Capability::MeshGeneration, &[Modality::Text]);
+    let operation = request(text, "mesh_artifact")
+        .resolve(&[text_to_3d])
+        .unwrap();
+    assert_eq!(operation.capability, Capability::MeshGeneration);
+
+    // An image-to-video model takes image input, alone or with text; how many
+    // images it takes is the adapter's declaration, checked at admission.
+    let video = descriptor(
+        Capability::VideoGeneration,
+        &[Modality::Text, Modality::Image],
+    );
+    let mut value = json!({
+        "contract_version": 1, "request_id": "video-1", "model": "ltx",
+        "input": {"kind":"image","encoding":"png","data_base64":"AA=="},
+        "output": "video_artifact",
+        "options": {"kind":"video_generation","width":768,"height":512,"frames":121},
+    });
+    let operation = serde_json::from_value::<ModalityRequest>(value.clone())
+        .unwrap()
+        .resolve(std::slice::from_ref(&video))
+        .unwrap();
+    assert!(matches!(operation.input, OperationInput::Image { .. }));
+    let text_only = descriptor(Capability::VideoGeneration, &[Modality::Text]);
+    value["input"] = json!({"kind":"prompt","parts":[
+        {"kind":"text","text":"fly"},
+        {"kind":"image","encoding":"png","data_base64":"AA=="}
+    ]});
+    let rejection = serde_json::from_value::<ModalityRequest>(value)
+        .unwrap()
+        .resolve(&[text_only])
+        .unwrap_err();
+    assert!(
+        rejection.message.contains("video_generation accepts text"),
+        "{}",
+        rejection.message
+    );
 }

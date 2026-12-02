@@ -21,10 +21,16 @@ mod conditional_tests;
 mod list_xml;
 mod manifest;
 mod prefix;
+mod prefix_model;
 mod sdk;
+mod source;
 pub use conditional_manifest::S3ConditionalManifestEntry;
 pub use manifest::{S3ManifestEntry, S3ManifestSelection};
 pub use prefix::{S3PrefixError, S3PrefixLimits, S3PrefixListing, S3PrefixObject};
+pub use prefix_model::{S3ModelLayout, S3PrefixModelSelection};
+pub use source::{
+    S3Authentication, S3ReaderOptions, S3RefusalReason, S3TransferParallelism, S3Uri,
+};
 
 #[cfg(test)]
 mod auth_tests;
@@ -91,6 +97,14 @@ impl S3Credentials {
     }
 }
 
+impl S3Credentials {
+    /// An in-memory copy for one bounded follow-up request on the same
+    /// acquisition (for example a region redirect). Never serialized.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 impl std::fmt::Debug for S3Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("S3Credentials([REDACTED])")
@@ -100,6 +114,11 @@ impl std::fmt::Debug for S3Credentials {
 enum Authentication {
     Anonymous,
     Explicit(S3Credentials),
+    /// Explicit credentials signing plain HTTP to a literal loopback origin.
+    LoopbackExplicit(S3Credentials),
+    /// A resolved ambient provider (default chain or named profile).
+    Ambient(aws_credential_types::provider::SharedCredentialsProvider),
+    LoopbackAmbient(aws_credential_types::provider::SharedCredentialsProvider),
     #[cfg(test)]
     LoopbackFixture(S3Credentials),
 }
@@ -111,6 +130,7 @@ pub struct S3Reader {
     bucket: String,
     addressing: S3Addressing,
     timeout: Duration,
+    parallelism: S3TransferParallelism,
 }
 
 /// Version, validator, and byte-size evidence observed from a selected object.
@@ -121,9 +141,15 @@ pub struct S3ObjectSelection {
     key: Path,
     bucket: String,
     version: Option<String>,
+    /// Whether GETs name `version` (explicit VersionId selections). Prefix
+    /// selections only check the observed VersionId: public buckets often
+    /// grant `s3:GetObject` but not `s3:GetObjectVersion`, and If-Match on
+    /// the pinned strong ETag already fixes the representation.
+    send_version: bool,
     etag: String,
     size: u64,
     timeout: Duration,
+    parallelism: S3TransferParallelism,
     manifest: ArtifactManifest,
 }
 
@@ -151,6 +177,10 @@ pub enum S3ReaderError {
     TimedOut,
     #[error("S3 destination write failed: {0}")]
     Write(#[from] std::io::Error),
+    /// The store refused the request for a documented reason; see the reason
+    /// for the corrective action. Provider message text is never retained.
+    #[error("S3 request refused: {0}")]
+    Refused(S3RefusalReason),
 }
 
 impl S3Reader {
@@ -234,14 +264,38 @@ impl S3Reader {
             ));
         }
         let (credential, allow_http) = match authentication {
-            Authentication::Anonymous => (None, config.allow_http),
+            Authentication::Anonymous => (sdk::Identity::Anonymous, config.allow_http),
             Authentication::Explicit(credentials) => {
                 if endpoint.scheme() != "https" {
                     return Err(S3ReaderError::Configuration(
                         "authenticated S3 requires HTTPS",
                     ));
                 }
-                (Some(credentials.0), false)
+                (sdk::Identity::Static(credentials.0), false)
+            }
+            Authentication::Ambient(provider) => {
+                if endpoint.scheme() != "https" {
+                    return Err(S3ReaderError::Configuration(
+                        "authenticated S3 requires HTTPS",
+                    ));
+                }
+                (sdk::Identity::Provider(provider), false)
+            }
+            Authentication::LoopbackExplicit(credentials) => {
+                if endpoint.scheme() != "http" || !source::loopback_origin(&endpoint) {
+                    return Err(S3ReaderError::Configuration(
+                        "plaintext signing requires a literal loopback origin",
+                    ));
+                }
+                (sdk::Identity::Static(credentials.0), true)
+            }
+            Authentication::LoopbackAmbient(provider) => {
+                if endpoint.scheme() != "http" || !source::loopback_origin(&endpoint) {
+                    return Err(S3ReaderError::Configuration(
+                        "plaintext signing requires a literal loopback origin",
+                    ));
+                }
+                (sdk::Identity::Provider(provider), true)
             }
             #[cfg(test)]
             Authentication::LoopbackFixture(credentials) => {
@@ -256,13 +310,13 @@ impl S3Reader {
                         "fixture requires literal loopback HTTP",
                     ));
                 }
-                (Some(credentials.0), true)
+                (sdk::Identity::Static(credentials.0), true)
             }
         };
         if config.region.is_empty() || config.region.chars().any(char::is_control) {
             return Err(S3ReaderError::Configuration("region must be nonempty text"));
         }
-        if credential.is_some()
+        if !matches!(credential, sdk::Identity::Anonymous)
             && !config
                 .region
                 .bytes()
@@ -307,6 +361,7 @@ impl S3Reader {
             bucket: config.bucket,
             addressing: config.addressing,
             timeout: config.operation_timeout,
+            parallelism: S3TransferParallelism::default(),
         })
     }
 
@@ -380,6 +435,8 @@ impl S3Reader {
             etag,
             size,
             timeout: self.timeout,
+            parallelism: self.parallelism,
+            send_version: true,
             manifest,
         })
     }
@@ -438,7 +495,7 @@ impl S3ObjectSelection {
                 .get_object()
                 .bucket(&self.bucket)
                 .key(self.key.as_ref())
-                .set_version_id(self.version.clone())
+                .set_version_id(self.version.clone().filter(|_| self.send_version))
                 .if_match(&self.etag)
                 .range(format!("bytes={}-{}", range.start, range.end - 1))
                 .send()
@@ -522,6 +579,22 @@ impl S3ObjectSelection {
             })?;
         let deadline =
             transfer_deadline.map_or(attempt_deadline, |limit| limit.min(attempt_deadline));
+        let remaining = self.size.saturating_sub(resume);
+        let chunk = self.parallelism.chunk_bytes.get() as u64;
+        if remaining > chunk {
+            // Large remainder: bounded concurrent ranged GETs, each under the
+            // per-request budget, written strictly in order. The whole file is
+            // bounded by the owner's transfer deadline rather than by one
+            // request budget, so large objects are not capped by it.
+            return Ok(super::http::HttpArtifactResponse {
+                body: self.ranged_chunks(resume),
+                resumed: resume > 0,
+                total_size: Some(self.size),
+                resource,
+                strong_etag: Some(self.etag.clone()),
+                deadline: transfer_deadline,
+            });
+        }
         let body = if self.size == 0 && resume == 0 {
             // There is no valid byte range for an empty object. Immutable
             // selection retains its existing HEAD-only transfer optimization;
@@ -559,8 +632,48 @@ impl S3ObjectSelection {
     }
 }
 
+impl S3ObjectSelection {
+    /// Ordered stream of `[resume, size)` split into chunk-sized ranges, with
+    /// at most `connections` GETs in flight. Each range is fully received and
+    /// length-checked before it is yielded; If-Match/VersionId, Content-Range,
+    /// size and ETag checks are those of [`Self::read_range`]. Dropping the
+    /// stream stops polling every in-flight request.
+    fn ranged_chunks(
+        &self,
+        resume: u64,
+    ) -> futures::stream::BoxStream<'static, crate::Result<bytes::Bytes>> {
+        let chunk = self.parallelism.chunk_bytes.get() as u64;
+        let size = self.size;
+        let ranges = (0..)
+            .map(move |index: u64| resume + index * chunk)
+            .take_while(move |start| *start < size)
+            .map(move |start| start..(start + chunk).min(size));
+        let selection = self.clone();
+        futures::stream::iter(ranges)
+            .map(move |range| {
+                let selection = selection.clone();
+                async move {
+                    let capacity = usize::try_from(range.end - range.start)
+                        .map_err(|_| acquisition_error(S3ReaderError::InvalidRange))?;
+                    let mut buffer = Vec::with_capacity(capacity);
+                    selection
+                        .read_range(range, &mut buffer)
+                        .await
+                        .map_err(acquisition_error)?;
+                    Ok(bytes::Bytes::from(buffer))
+                }
+            })
+            .buffered(self.parallelism.connections.get())
+            .boxed()
+    }
+}
+
 fn acquisition_error(error: S3ReaderError) -> crate::PumasError {
     match error {
+        S3ReaderError::Refused(S3RefusalReason::Throttled) => crate::PumasError::Network {
+            message: "S3 acquisition protocol failed".into(),
+            cause: Some(error.to_string()),
+        },
         S3ReaderError::TimedOut | S3ReaderError::Protocol(_) | S3ReaderError::Client(_) => {
             crate::PumasError::Network {
                 message: "S3 acquisition protocol failed".into(),

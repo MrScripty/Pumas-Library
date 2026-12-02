@@ -35,10 +35,11 @@ unsound = "all"
 yanked = "warn"
 
 [licenses]
-# Derived from the licenses declared by the shipped dependency closure
-# (docs/release-attribution/<version>/inventory.json) plus the workspace's
-# build-only and binding dependencies. Adding a license here is a licensing
-# decision: record it with the release's attribution review.
+# Derived from the licenses declared by the shipped dependency closure plus the
+# workspace's build-only and binding dependencies. This list is also the policy
+# scripts/release/generate-notices.py enforces on every shipped Rust and
+# JavaScript dependency when it generates the release notices. Adding a license
+# here is a licensing decision: record it with the release's attribution review.
 allow = [
   "0BSD",
   "Apache-2.0",
@@ -51,6 +52,9 @@ allow = [
   "MIT",
   "MIT-0",
   "MPL-2.0",
+  # The bundled Atkinson Hyperlegible fonts (@fontsource packages, calm GUI,
+  # #187) ship under the SIL Open Font License with their license text.
+  "OFL-1.1",
   "Unicode-3.0",
   "Unlicense",
   "Zlib",

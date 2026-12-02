@@ -17,10 +17,12 @@ import subprocess
 import tomllib
 
 import headless_inference as package
+import release_attribution
 import s3_build_provenance as provenance
 
 TARGETS = package.TARGETS
-# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe);
+# `voice-archives` with the inference plugins (speech packages' `.npz` voices).
 CORE_FEATURES = [
     "gpu-monitor",
     "hf-client",
@@ -28,6 +30,7 @@ CORE_FEATURES = [
     "onnx-runtime",
     "process-manager",
     "s3",
+    "voice-archives",
 ]
 RPC_FEATURES = ["inference-plugins", "s3"]
 require = package.require
@@ -132,7 +135,7 @@ def attribution_directory(repository):
     with (Path(repository) / "rust/Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
     require(package.matches(version, package.VERSION, 96), "v0.8 attribution version required")
-    return Path("docs/release-attribution") / f"{version}-s3"
+    return release_attribution.relative_directory("s3")
 
 
 def produce(
@@ -214,7 +217,7 @@ def produce(
         )
     require(
         package.sha256(notices_file)
-        == package.sha256(repository / notices_directory / "THIRD-PARTY-NOTICES.txt"),
+        == package.sha256(repository / notices_directory / release_attribution.NOTICES),
         "supplied notices differ from checked S3 attribution",
     )
     require(
@@ -282,7 +285,7 @@ def produce(
     )
     require(
         package.sha256(notices_file)
-        == package.sha256(repository / notices_directory / "THIRD-PARTY-NOTICES.txt"),
+        == package.sha256(repository / notices_directory / release_attribution.NOTICES),
         "supplied notices changed during build",
     )
     require(

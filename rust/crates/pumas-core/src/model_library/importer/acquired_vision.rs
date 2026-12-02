@@ -129,3 +129,38 @@ impl ModelImporter {
             .await
     }
 }
+
+/// Cross-check the declared roles against the files' own GGUF structure: the
+/// primary declares a model architecture and the projector is a `clip`
+/// projector. Roles come from the issued selection; this is not a
+/// compatibility or inference attestation.
+pub(super) fn check_roles(
+    inputs: &mut [super::staging::VerifiedCopyInput],
+    primary: usize,
+    projector: &str,
+) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+    if inputs.len() != 2 {
+        return Err(super::acquired::recovery_required(
+            "Vision import requires exactly two files",
+        ));
+    }
+    for (index, input) in inputs.iter_mut().enumerate() {
+        input.file.seek(SeekFrom::Start(0))?;
+        let architecture = super::acquired_vision_gguf::architecture(&mut input.file)?;
+        input.file.seek(SeekFrom::Start(0))?;
+        let arch = architecture.as_str();
+        let role_ok = if index == primary {
+            !arch.is_empty() && arch != "clip"
+        } else {
+            input.receipt.path == projector && arch == "clip"
+        };
+        if !role_ok {
+            return Err(PumasError::Validation {
+                field: "import.acquired_package".into(),
+                message: "Vision roles require GGUF v3 with a declared primary architecture and clip projector structure".into(),
+            });
+        }
+    }
+    Ok(())
+}

@@ -94,3 +94,21 @@ pub fn inject_foreign_ready_instance(
     )
     .unwrap();
 }
+
+/// Wait until the client closes a loopback fixture connection.
+///
+/// Linux reports that close as end of stream. macOS reports ECONNRESET when
+/// the client discards response bytes it never read. Both prove the close;
+/// received data or any other error fails with `context`.
+#[cfg(feature = "s3")]
+pub async fn assert_peer_closed<S>(socket: &mut S, context: &str)
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    let mut byte = [0];
+    match tokio::io::AsyncReadExt::read(socket, &mut byte).await {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("{context}: expected the client to close, got {other:?}"),
+    }
+}

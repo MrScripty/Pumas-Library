@@ -1,0 +1,385 @@
+//! Audio containers through the host's FFmpeg.
+//!
+//! FFmpeg is host-owned, as for video (ADR 0010): Pumas finds the `ffmpeg`
+//! executable on the `PATH` it passes to the runtimes it launches, never
+//! installs it, and reports its absence as the reason a format is refused.
+//! Pumas decodes audio files to the PCM primitive before any runtime sees
+//! them, so llama.cpp and Torch receive the same samples, and encodes speech
+//! results into the container a caller asks for. WAV needs no FFmpeg.
+//!
+//! Each conversion runs one `ffmpeg` child on pipes: the caller's bytes on
+//! stdin, the converted bytes on stdout (bounded), its own error text on
+//! stderr (bounded, reported only as a reason). No path or URL from a caller
+//! ever reaches the command line; the input is always `pipe:0`.
+use super::audio::{self, Pcm};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The decoded audio a request may carry: the 30-second bound at 192 kHz,
+/// stereo, 16-bit, plus a WAV header.
+const MAX_DECODED_BYTES: usize = 30 * 192_000 * 2 * 2 + 4096;
+/// The encoded speech the response may carry.
+const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 4096;
+
+/// A container a speech result can be encoded into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::handlers) enum SpeechContainer {
+    Mp3,
+    /// Opus in Ogg.
+    Opus,
+    Flac,
+    /// AAC in ADTS.
+    Aac,
+}
+
+impl SpeechContainer {
+    pub(in crate::handlers) fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "mp3" => Self::Mp3,
+            "opus" => Self::Opus,
+            "flac" => Self::Flac,
+            "aac" => Self::Aac,
+            _ => return None,
+        })
+    }
+    pub(in crate::handlers) fn content_type(self) -> &'static str {
+        match self {
+            Self::Mp3 => "audio/mpeg",
+            Self::Opus => "audio/ogg",
+            Self::Flac => "audio/flac",
+            Self::Aac => "audio/aac",
+        }
+    }
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::Mp3 => &["-c:a", "libmp3lame", "-f", "mp3"],
+            Self::Opus => &["-c:a", "libopus", "-f", "ogg"],
+            Self::Flac => &["-c:a", "flac", "-f", "flac"],
+            Self::Aac => &["-c:a", "aac", "-f", "adts"],
+        }
+    }
+}
+
+/// A regular file the runtime can execute (on Unix, with an execute bit).
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
+/// The host tool's executable on `path`.
+fn locate(path: Option<&OsStr>, tool: &str) -> Option<PathBuf> {
+    let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+    path.map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .map(|directory| directory.join(&file))
+        .find(|candidate| executable(candidate))
+}
+
+/// The one reason every FFmpeg-backed feature gives for missing host tools.
+fn needs(purpose: &str, tools: &str) -> String {
+    format!("{purpose} needs {tools} on the PATH of the runtime; install FFmpeg on this host")
+}
+
+/// The host tool's executable on `path`, or the reason `purpose` cannot run.
+fn find_tool(path: Option<&OsStr>, tool: &str, purpose: &str) -> Result<PathBuf, String> {
+    locate(path, tool).ok_or_else(|| needs(purpose, tool))
+}
+
+/// The reason `purpose` cannot run when any of `tools` is missing from
+/// `path`, naming every missing one; `None` when all are present. Runtimes
+/// that run FFmpeg themselves (llama.cpp video) are checked with this too.
+pub(super) fn missing_tools(path: Option<&OsStr>, tools: &[&str], purpose: &str) -> Option<String> {
+    let missing: Vec<&str> = tools
+        .iter()
+        .copied()
+        .filter(|tool| locate(path, tool).is_none())
+        .collect();
+    (!missing.is_empty()).then(|| needs(purpose, &missing.join(" and ")))
+}
+
+fn ffmpeg(purpose: &str) -> Result<PathBuf, String> {
+    find_tool(std::env::var_os("PATH").as_deref(), "ffmpeg", purpose)
+}
+
+/// Whether the host has FFmpeg; tests that need it skip without it.
+#[cfg(test)]
+pub(in crate::handlers) fn available() -> bool {
+    ffmpeg("audio conversion").is_ok()
+}
+
+/// What went wrong converting audio. `Unavailable` is a missing host tool;
+/// `Invalid` is input or output FFmpeg could not convert, with its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::handlers) enum ConversionError {
+    Unavailable(String),
+    Invalid(String),
+}
+
+/// Run `ffmpeg` with `arguments` between `pipe:0` and `pipe:1`.
+async fn run(
+    program: &Path,
+    arguments: &[&str],
+    input: &[u8],
+    max_output: usize,
+) -> Result<Vec<u8>, ConversionError> {
+    let mut child = tokio::process::Command::new(program)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-i",
+            "pipe:0",
+        ])
+        .args(arguments)
+        .arg("pipe:1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // A dropped request (disconnect, shutdown) ends the conversion.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            ConversionError::Unavailable(format!("FFmpeg could not be started: {}", error.kind()))
+        })?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let write = async move {
+        // FFmpeg may stop reading early (a broken pipe) on input it rejects;
+        // its own error text says why.
+        let _ = stdin.write_all(input).await;
+        drop(stdin);
+    };
+    // Output past the bound kills FFmpeg at once: it may be blocked writing
+    // into the pipe, and waiting for it would never end.
+    let read = async {
+        let mut output = Vec::new();
+        let mut chunk = vec![0_u8; 64 * 1024];
+        loop {
+            let read = stdout
+                .read(&mut chunk)
+                .await
+                .map_err(|_| ConversionError::Invalid("FFmpeg output could not be read".into()))?;
+            if read == 0 {
+                return Ok(output);
+            }
+            if output.len() + read > max_output {
+                let _ = child.start_kill();
+                return Err(ConversionError::Invalid(format!(
+                    "the converted audio is larger than {max_output} bytes"
+                )));
+            }
+            output.extend_from_slice(&chunk[..read]);
+        }
+    };
+    // Error text is drained to the end so FFmpeg never blocks on it; only
+    // its beginning is kept.
+    let errors = async {
+        let mut kept = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        while let Ok(read) = stderr.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            let room = MAX_STDERR_BYTES.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..read.min(room)]);
+        }
+        kept
+    };
+    let ((), output, errors) = tokio::join!(write, read, errors);
+    let status = child
+        .wait()
+        .await
+        .map_err(|_| ConversionError::Invalid("FFmpeg did not finish".into()))?;
+    let output = output?;
+    if !status.success() {
+        let reason = String::from_utf8_lossy(&errors)
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .unwrap_or("no reason given")
+            .chars()
+            .take(300)
+            .collect::<String>();
+        return Err(ConversionError::Invalid(format!(
+            "FFmpeg could not convert the audio: {reason}"
+        )));
+    }
+    Ok(output)
+}
+
+/// Decode an audio file of any format the host's FFmpeg reads into PCM.
+/// WAV of 16-bit or float PCM is read without FFmpeg. More than two channels
+/// are averaged to one.
+pub(in crate::handlers) async fn decode(file: &[u8]) -> Result<Pcm, ConversionError> {
+    if let Ok(pcm) = audio::read_wav(file) {
+        return Ok(pcm);
+    }
+    let program = ffmpeg("audio in a format other than 16-bit or float WAV")
+        .map_err(ConversionError::Unavailable)?;
+    let wav = run(
+        &program,
+        &[
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-map_metadata",
+            "-1",
+            "-acodec",
+            "pcm_s16le",
+            "-f",
+            "wav",
+        ],
+        file,
+        MAX_DECODED_BYTES,
+    )
+    .await?;
+    let pcm = audio::read_streamed_wav(&wav).map_err(ConversionError::Invalid)?;
+    Ok(if pcm.channels > 2 {
+        audio::downmix(pcm)
+    } else {
+        pcm
+    })
+}
+
+/// Encode PCM into `container` with the host's FFmpeg.
+pub(in crate::handlers) async fn encode(
+    pcm: &Pcm,
+    container: SpeechContainer,
+) -> Result<Vec<u8>, ConversionError> {
+    let program = ffmpeg(&format!(
+        "speech in {} format",
+        format!("{container:?}").to_lowercase()
+    ))
+    .map_err(ConversionError::Unavailable)?;
+    let wav = audio::write_wav(pcm);
+    run(&program, container.arguments(), &wav, MAX_ENCODED_BYTES).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::audio::SampleFormat;
+    use super::*;
+
+    /// The PCM encoding a decoded file arrives in.
+    const DECODED_ENCODING: SampleFormat = SampleFormat::S16le;
+
+    #[test]
+    fn a_missing_tool_names_itself_and_ffmpeg() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = std::env::join_paths([directory.path()]).unwrap();
+        let reason = find_tool(Some(&path), "ffmpeg", "audio in MP3").unwrap_err();
+        assert_eq!(
+            reason,
+            "audio in MP3 needs ffmpeg on the PATH of the runtime; install FFmpeg on this host"
+        );
+        assert!(find_tool(None, "ffmpeg", "x").is_err());
+        let tool = directory
+            .path()
+            .join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&tool, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Not executable yet.
+            assert!(find_tool(Some(&path), "ffmpeg", "x").is_err());
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(find_tool(Some(&path), "ffmpeg", "x").unwrap(), tool);
+    }
+
+    #[test]
+    fn speech_containers_name_their_formats() {
+        for (name, container, content_type) in [
+            ("mp3", SpeechContainer::Mp3, "audio/mpeg"),
+            ("opus", SpeechContainer::Opus, "audio/ogg"),
+            ("flac", SpeechContainer::Flac, "audio/flac"),
+            ("aac", SpeechContainer::Aac, "audio/aac"),
+        ] {
+            assert_eq!(SpeechContainer::parse(name), Some(container));
+            assert_eq!(container.content_type(), content_type);
+        }
+        assert_eq!(SpeechContainer::parse("wav"), None);
+    }
+
+    #[tokio::test]
+    async fn wav_decodes_without_ffmpeg() {
+        let pcm = Pcm {
+            encoding: SampleFormat::S16le,
+            sample_rate_hz: 16_000,
+            channels: 1,
+            data: vec![1, 0, 2, 0],
+        };
+        assert_eq!(decode(&audio::write_wav(&pcm)).await.unwrap(), pcm);
+    }
+
+    /// MP3 and Ogg round trips through the host's FFmpeg, when it has one.
+    #[tokio::test]
+    async fn containers_round_trip_through_host_ffmpeg() {
+        if !available() {
+            eprintln!("skipping: no ffmpeg on PATH");
+            return;
+        }
+        // One second of a 440 Hz tone at 16 kHz.
+        let samples: Vec<u8> = (0..16_000)
+            .flat_map(|n| {
+                let value =
+                    (f32::sin(n as f32 * 440.0 * std::f32::consts::TAU / 16_000.0) * 8000.0) as i16;
+                value.to_le_bytes()
+            })
+            .collect();
+        let pcm = Pcm {
+            encoding: SampleFormat::S16le,
+            sample_rate_hz: 16_000,
+            channels: 1,
+            data: samples,
+        };
+        for container in [
+            SpeechContainer::Mp3,
+            SpeechContainer::Opus,
+            SpeechContainer::Flac,
+            SpeechContainer::Aac,
+        ] {
+            let file = encode(&pcm, container).await.unwrap();
+            let decoded = decode(&file).await.unwrap();
+            assert_eq!(decoded.encoding, DECODED_ENCODING, "{container:?}");
+            // Lossy codecs pad and resample; the length stays near one second.
+            let seconds = decoded.frames() as f64 / f64::from(decoded.sample_rate_hz);
+            assert!((0.9..1.2).contains(&seconds), "{container:?}: {seconds}");
+        }
+        // Output past the bound ends FFmpeg instead of waiting on a full pipe.
+        let program = ffmpeg("test").unwrap();
+        let file = encode(&pcm, SpeechContainer::Flac).await.unwrap();
+        let bounded = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run(&program, &["-f", "wav"], &file, 1024),
+        )
+        .await
+        .expect("an oversized conversion must end");
+        assert!(matches!(
+            bounded,
+            Err(ConversionError::Invalid(reason)) if reason.contains("larger than 1024 bytes")
+        ));
+        assert!(matches!(
+            decode(b"not audio at all").await,
+            Err(ConversionError::Invalid(reason)) if reason.starts_with("FFmpeg could not convert")
+        ));
+    }
+}

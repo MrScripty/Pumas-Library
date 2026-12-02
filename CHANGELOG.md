@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Speech output: the new `speech_generation` capability turns text into
+  audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
+  llama.cpp models that declare speech output, such as LFM3-Audio and
+  LFM3-Omni, speak through llama.cpp's `/tts` with the voices their session
+  lists; Torch speaks with text-to-waveform models such as MMS-TTS (VITS).
+- Speech recognition on more runtimes: `audio_transcription` now runs on
+  llama.cpp models that take audio (through llama.cpp's own transcription
+  route) and on any Torch speech-to-text or CTC architecture the installed
+  Transformers implements, such as Whisper, instead of Cohere ASR only. Which
+  task a Torch audio model loads for comes from its recorded task, or from its
+  architecture when none is recorded.
+- Audio in any format the host's FFmpeg reads: every audio input, part or
+  clip may be a file (`encoding: "file"`), such as MP3, Ogg Vorbis or Opus,
+  FLAC or WAV, which Pumas decodes to PCM before any runtime sees it.
+  `/v1/audio/speech` answers `wav` or `pcm` without FFmpeg and `mp3`, `opus`,
+  `flac` or `aac` with it. Without FFmpeg, WAV still works and other formats
+  are refused with a reason naming FFmpeg.
+- Speech voices come from the runtime or the model's own files: llama.cpp's
+  voice list, or a package's `voice_aliases`, `voices` list or file, speaker
+  map or `voices/` directory. Torch multi-speaker models take the speakers
+  they declare. KittenTTS voices are read from the package rather than a list
+  in Pumas; a package that declares none offers only its default voice.
+- OpenAI-compatible `POST /v1/audio/transcriptions` and
+  `POST /v1/audio/speech`, and the JSON-RPC methods
+  `run_model_operation`, `get_served_models` and `get_model_capabilities` for
+  the desktop. Models that cannot transcribe or speak say why on their
+  capability descriptors.
 - `get_runtime_providers` reports each engine's artifact formats, serving
   tasks, which modes start on the first request, and which serve-request
   fields each mode accepts per load. New `get_model_run_options` answers,
@@ -16,6 +43,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   for the rest) and how much GPU and system memory each placement would add
   against the memory free now. The estimate covers the weights only and
   says so.
+- Import a model straight from an S3 bucket: give `s3://bucket/prefix` and
+  Pumas lists it, recognises a GGUF, safetensors, diffusers or ONNX model from
+  its files, and downloads and publishes it into the library (RPC
+  `start_s3_prefix_import`). It works with AWS S3 and S3-compatible stores
+  (MinIO, Cloudflare R2, Backblaze B2, Wasabi, Ceph) using path or
+  virtual-host addressing, custom endpoints and regions, and follows an AWS
+  bucket's real region. Credentials can come from the standard AWS chain
+  (environment, shared profile, SSO, instance metadata), a named profile,
+  keys typed for one import, or none for public buckets; Pumas never stores
+  them. Large files download over several parallel ranged connections and
+  continue from where they stopped after a dropped connection. Files are
+  checked against the store's SHA-256 checksum when it has one and otherwise
+  hashed as they arrive. Refusals now say why: access denied, wrong secret,
+  expired key, wrong region, clock skew, missing bucket, throttling or no
+  credentials found.
+- S3 import is now built into every release (desktop, inference-disabled and
+  headless). Before, shipped builds answered every S3 request as unavailable.
+- An S3 import now publishes exactly what a Hugging Face download of the same
+  files publishes. The model type, task, license and card come from the files
+  and the package's own `config.json` and `README.md` card, so packages the
+  first S3 import refused, such as VITS text-to-speech and Stable Diffusion
+  with a classic CLIP tokenizer, now import. A package without a card records
+  the card as absent.
+- S3 imports take the same optional `model_type` and `pipeline_tag` hints as a
+  Hugging Face download (`start_s3_prefix_import`, `start_s3_source_import`).
+  A GGUF embedding model with no card, for example, lands as an embedding
+  model when asked for `embedding`/`feature-extraction`; a task the package's
+  own card declares still wins, and the record keeps the requested values.
+- Saved S3 sources (RPC `create_s3_source`, `list_s3_sources`,
+  `update_s3_source`, `delete_s3_source`, `start_s3_source_import`). Access
+  keys are stored only in the OS keychain (Keychain, Credential Manager or a
+  Secret Service such as GNOME Keyring); the rest of the source is ordinary
+  Pumas configuration. Where no keychain exists, saving a key is refused with
+  the reason, and profile, credential-chain and one-import keys still work.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
@@ -32,7 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   prompt, and a conditioning image when the installed diffusers has an
   image-to-video pipeline for the package. It reports the pipeline's size and
   frame rules as bounds, accepts optional `steps` and `guidance`, can stream
-  per-step progress, and returns the clip as a generated artifact. Packages
+  per-step progress, and returns the clip as a generated artifact. Generation inputs
+  follow what each model declares: text, an image, or both; a part the model
+  does not declare is refused, naming what it accepts. Packages
   that declare their quantization (SDNQ, bitsandbytes, torchao and others)
   load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
   is encoded with the host's FFmpeg. Generated artifacts are listed,
@@ -57,31 +120,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   driver too old for the build's CUDA version, with the official download.
   `/v1/served-models` and `/v1/capabilities` report the license the library
   records for each model.
-
-### Changed
-
-- New calm desktop GUI. The window has a title bar with search and the
-  Pumas API address, a rail of places and engines (the ring shows whether
-  an engine is installed, stopped or running, and its memory share), one
-  main view, and a memory band with a segment per loaded model in its
-  engine's colour. Running a model is one guided panel: choose the engine
-  (engines that cannot open the model say why), where it runs with a memory
-  fit check, and the context length; more settings fold away. Each engine
-  has its own page with what it has loaded, which library models it opens,
-  presets and versions. Light and dark themes follow the system until you
-  pick one. Hold-to-delete also works by holding Space or Enter.
-
-## [0.8.2] - 2026-12-01
-
-See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1
-was tagged but never released: its build's dependency scan refused `url`
-2.5.8 (see Security), so no downloads were produced. 0.8.2 contains
-everything listed for it. The raw-device and Windows Torch fixes below were
-already in the 0.8.0 downloads, which were built after the 0.8.0 notes were
-written; they are listed here for the first time.
-
-### Added
-
 - Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
   or too old is refused before anything downloads, with the reason (the CUDA
   version the build needs and what the driver supports) and NVIDIA's driver
@@ -92,27 +130,141 @@ written; they are listed here for the first time.
   "invalid selection" error.
 - The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
   `mps_tensor` capability, with a reason when it is unavailable.
-- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
-  GitHub API (`api.github.com`) when listing or resolving runtime releases,
-  which lifts the anonymous rate limit. Pumas never stores the token, never
-  logs it, and never passes it to runtimes or other child processes. Without
-  it, requests stay anonymous as before. CI passes the job's short-lived
-  `github.token`, so no credential is committed.
+- Automatic Torch installs on Windows now use an NVIDIA GPU, as on Linux.
+  They try the CUDA builds the installed driver supports, newest first, then
+  the CPU build. When the driver is missing or too old, only the CPU build is
+  tried, and the selection says why and links NVIDIA's driver download. The
+  `preview_torch_runtime` result for `build: "auto"` lists the builds it will
+  try (`preview.automatic`).
+- Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
+  compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
+  A Torch runtime installed before this change still refuses such a model,
+  and the reason now says to install that Torch version again to add it.
+- When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
+  is left out, with its reason, and Torch image support keeps everything
+  else. Before, a missing image package left out all image support. The
+  runtime probe reports each of these packages separately (`sdnq_backend`,
+  `video_io`).
 
 ### Changed
 
-- Release assets are named with one scheme again, the `PumasLibrary_` scheme
-  of v0.7.0:
-  `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind
-  is `Headless`, `Setup` or `Portable` and the inference build is the
-  unsuffixed default. Release metadata uses the same prefix
-  (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
-  v0.8.0 mixed four styles (`Pumas.Library-*`, `Pumas.Library.*`,
-  `pumas-library-electron_*`, `pumas-rpc-*`), so scripts that download 0.8.0
-  assets by name need the new names from 0.8.2 on.
+- A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
+  is now refused with `capability_unavailable` and the reason, instead of
+  `unsupported_modality`.
+- The 0.8.0 explicit S3 imports (`import_s3_model`,
+  `import_s3_conditional_model`, `import_s3_conditional_bundle`) and the
+  `import_acquired_*` library calls now classify and record a package through
+  the download pipeline, like a Hugging Face download or an S3 prefix import.
+  The fixed allowlist of model types, layouts and member formats is gone:
+  packages it refused (no `tokenizer.json`, an unlisted Transformers model
+  type, package code, an ONNX graph it could not parse, a GGUF with a
+  projector) now import, and their records carry the task, license, card and
+  code the files declare. Signatures, receipts and reconciliation are
+  unchanged. An incomplete shard set, a primary that is not a weight file or
+  whose header cannot be read, and a pickle without acknowledgment are still
+  refused, each with its reason. A diffusers bundle without a task tag
+  records `text-to-image`, as a Hugging Face download does.
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
+- A local import can now be a download whose bytes are already on disk.
+  `plan_model_import` searches backwards from the files to the repository,
+  revision and files they came from: GGUF embedded metadata, the original
+  file names and Hugging Face search nominate candidates, and a candidate is
+  confirmed only when every weight file equals a published file by SHA-256.
+  `start_source_import` then runs the download of that source with the
+  local bytes in place, so the record is the one a download makes (repo,
+  revision, Hugging Face evidence, task, license, model card, artifact ID).
+  Files the local copy lacks, such as the model card or config, are fetched
+  only with consent, and are named when it is withheld. The import wizard
+  offers this for verified files.
+- `reidentify_imported_models` re-identifies existing imported records in
+  place, from their recorded digests and original file names. It is a dry
+  run unless asked otherwise and applies only byte-confirmed sources.
 
 ### Fixed
 
+- On Windows, importing a model folder with subfolders (a Diffusers package,
+  for example) as a download of its source failed with "Access is denied".
+  The staged copy still held its subfolders open when it was moved into the
+  library, which Windows refuses. Those handles are now closed first, and an
+  I/O failure while staging names the operation and the path.
+- Importing a model folder by copying it keeps every file name and subfolder
+  exactly. Before, only Diffusers folders did; other folders had names
+  rewritten and subfolders flattened, so a sharded Transformers package's
+  `model.safetensors.index.json` became `model_safetensors_index.json` and
+  the model lost its weights. A single imported file is still renamed as
+  before.
+- Registering a folder outside the library in place is refused with a clear
+  reason and what to do instead (copy it in with `import_model`, import it as
+  a download of its source, or register a Diffusers folder where it is),
+  instead of "download recovery path is outside its verified filesystem
+  authority". In-place import still only registers folders already in the
+  library.
+- Import metadata lookups no longer guess. A GGUF is no longer matched to
+  the safetensors repository it was converted from, a name match always
+  requires confirmation (a reranker was matched to an unrelated mlx
+  repository without it), lookups use the recorded original file name, and
+  a refetch without a recorded repository identifies the model by its bytes
+  instead of deriving an owner from the model ID's family segment. The
+  import wizard no longer turns embedded GGUF metadata into a match itself,
+  and never forwards a match that needs confirmation.
+- Finished downloads no longer stay marked `pending_online_lookup`.
+- Diffusers packages, sharded safetensors sets and model directories import
+  through the download of their source too. Shards match by SHA-256; configs,
+  tokenizers and shard indexes match by size and Git blob id, and matching
+  local copies are reused instead of fetched. Only what the local copy lacks
+  is fetched, with consent. A partial match is reported and needs
+  confirmation.
+- Pumas looks up the source of every imported model without one once, in the
+  background, and applies it only when the bytes confirm it. Ambiguous or
+  name-only matches are recorded for the user to confirm; models with no
+  match are marked `lookup_not_found` with when and why and are not retried
+  automatically. Offline or rate-limited lookups are retried later.
+  `get_source_lookup_status` shows the progress, and
+  `reidentify_imported_models` can retry a model or confirm one of several
+  identical repositories (`claims`).
+- Torch transcription no longer needs a model-specific loader, so a Cohere
+  ASR model in a runtime that lacks librosa is refused at load with that
+  reason (reinstall the runtime to add the audio packages) instead of failing
+  without one.
+- When a Torch runtime cannot serve a text embedder or reranker because
+  Transformers does not import, the reason now says to install that Torch
+  version again or select another one. It used to ask for "an adapter that
+  includes Transformers", but Torch installs no longer have adapters. A
+  runtime refused for another reason, such as a protocol mismatch, now
+  reports that reason instead.
+- A Torch embedder or reranker whose weights need a quantization package the
+  install lacks, such as the NVFP4 `compressed-tensors` packages, is now
+  refused with the method and format it declares. It used to fail with
+  "Torch runtime failed to load model; inspect its log".
+- An ONNX embedder whose output holds NaN or infinity now fails with that
+  reason, naming the input and suggesting the CPU or another precision. Such
+  output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
+  It used to surface as "The ONNX provider could not complete the request".
+- Large S3 files no longer fail when one download takes longer than about 30
+  seconds per attempt; each ranged request now has its own budget.
+- A refused S3 selection, such as a missing bucket, no longer blocks the next
+  S3 import until the app restarts.
+- Third-party notices are generated during each release build from the locked
+  dependency inputs, embedded in every package and archive, and attached to the
+  GitHub release as `PumasLibrary_<version>_ThirdPartyNotices.txt`, as before.
+  The repository no longer carries the generated notices and inventories
+  (`docs/release-attribution/`, about 200,000 lines per release). CI now fails
+  when a shipped dependency has no license text or declares a license outside
+  `rust/deny.toml`. Provenance records the SHA-256 of the attached notices.
+- The notices now cover only what Pumas ships: the bundled Rust crates,
+  JavaScript and Electron. They no longer reproduce the licenses of runtimes
+  Pumas downloads from upstream on request (managed CPython and uv, ONNX
+  Runtime), which Pumas does not redistribute. The Torch acceptance run no
+  longer downloads the CPython full archive to collect its licenses.
 - On Windows the Torch sidecar refused every library model ("model_path must
   be inside an approved model root"): Pumas gave it the library root in its
   canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
@@ -140,6 +292,78 @@ written; they are listed here for the first time.
   selected version still cannot). Afterwards your default version is
   selected if one is installed, otherwise none is, and a reinstall of the
   removed version must be selected again.
+- A companion backfill dry run now reports the metadata changes the real run
+  makes, per model, in a new `metadata_changes` list (field, `before`,
+  `after`, and kind `fill`, `change` or `remove`). Before, it listed only the
+  files to fetch, so a `requires_custom_code` flip from a stored
+  `config.json` `auto_map`, the card and license records, and keys dropped
+  when `metadata.json` is rewritten were invisible until the real run. The
+  dry run and the real run compute the record with the same code, and the
+  real run reports the changes it applied in the same list. To know the
+  card and license digests and a planned `config.json`'s `auto_map`, the dry
+  run now reads those few planned files into memory, verified against the
+  Hub's published hashes; it still stores and writes nothing.
+- Companion backfill errors now carry their real reason instead of always
+  `hub_unavailable`. New reasons: `repository_moved`, `repository_not_found`,
+  `unauthorized` (gated, private or a rejected token) and `local_failure`;
+  `revision_unavailable` now means the revision itself is missing, and
+  `hub_unavailable` is kept for network failures, rate limits and server
+  errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
+  `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
+  follows it only when the model's pinned commit, or its weight digests,
+  are confirmed in the new repository, and it never changes the recorded
+  `repo_id`.
+- A companion backfill no longer skips models as `model_busy` because a
+  short library change, such as a reconcile, held the library at the
+  moment of placement. Placement now waits for the library within the
+  backfill's configured transfer retry policy
+  (`PUMAS_HF_DOWNLOAD_MAX_RETRIES`, `PUMAS_HF_DOWNLOAD_MAX_RETRY_ELAPSED_SECS`)
+  and wakes as soon as a holder in this process releases it. The wait is
+  reported per model in `root_wait_ms`. The backfill also announces its own
+  placement to the file watcher, as it indexes the model itself; before,
+  that placement triggered a reconcile that held the library while the next
+  model, whose verified files were already staged, tried to place them.
+- A library backfill now removes the staged transfers left by earlier runs
+  that no current plan can resume or reuse, for example after a model's
+  revision or missing files changed. Stages a current plan can still use
+  are kept. The report counts them in `stale_stages_removed` and lists
+  any that could not be removed in `stale_stage_errors`.
+- A copied import, and the metadata written while a download's auxiliary
+  files are stored, now set `requires_custom_code` and `custom_code_sources`
+  from the stored `config.json` `auto_map` instead of recording `false`.
+
+## [0.8.2] - 2026-12-01
+
+See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1
+was tagged but never released: its build's dependency scan refused `url`
+2.5.8 (see Security), so no downloads were produced. 0.8.2 contains
+everything listed for it. The raw-device and Windows Torch fixes below were
+already in the 0.8.0 downloads, which were built after the 0.8.0 notes were
+written; they are listed here for the first time.
+
+### Added
+
+- Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
+  GitHub API (`api.github.com`) when listing or resolving runtime releases,
+  which lifts the anonymous rate limit. Pumas never stores the token, never
+  logs it, and never passes it to runtimes or other child processes. Without
+  it, requests stay anonymous as before. CI passes the job's short-lived
+  `github.token`, so no credential is committed.
+
+### Changed
+
+- Release assets are named with one scheme again, the `PumasLibrary_` scheme
+  of v0.7.0:
+  `PumasLibrary_<version>_<Kind>_<OS>_<arch>[_NoInference].<ext>`, where Kind
+  is `Headless`, `Setup` or `Portable` and the inference build is the
+  unsuffixed default. Release metadata uses the same prefix
+  (`_Checksums_SHA256.txt`, `_Provenance.jsonl`, `_ThirdPartyNotices.txt`).
+  v0.8.0 mixed four styles (`Pumas.Library-*`, `Pumas.Library.*`,
+  `pumas-library-electron_*`, `pumas-rpc-*`), so scripts that download 0.8.0
+  assets by name need the new names from 0.8.2 on.
+
+### Fixed
+
 - ONNX Runtime can be installed again. Since 2026-11-17 the
   `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
   panel failed with "GitHub API returned 404" and ONNX profiles could not

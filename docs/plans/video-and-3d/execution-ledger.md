@@ -142,3 +142,7 @@
   Serving is Linux-only for now (the process owner launches only Torch and
   ONNX Runtime elsewhere); the GUI projection is pending the GUI agent.
 - **S6:** plan moved to `Verifying`; A9 needs the stack merged with CI green.
+- **D4 revised (owner, 2026-12-01):** generation inputs follow each model's
+  declared input modalities; the caller-composition decision for text-to-3D is
+  superseded. Both generation capabilities accept `text`, `image` or `prompt`,
+  narrowed by `input_modalities`; adapters check their own part counts.

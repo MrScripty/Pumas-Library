@@ -67,12 +67,11 @@ impl Fixture {
                 socket.write_all(&response).await.unwrap();
                 if unfinished && i + 1 == count {
                     started.take().unwrap().send(()).unwrap();
-                    let mut byte = [0];
-                    assert_eq!(
-                        socket.read(&mut byte).await.unwrap(),
-                        0,
-                        "drain must close stalled response"
-                    );
+                    crate::support::assert_peer_closed(
+                        &mut socket,
+                        "drain must close stalled response",
+                    )
+                    .await;
                 }
                 socket.shutdown().await.unwrap();
             }

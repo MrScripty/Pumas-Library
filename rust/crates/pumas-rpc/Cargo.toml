@@ -23,10 +23,11 @@ cap-std = { workspace = true, optional = true }
 same-file = { version = "1.0.6", optional = true }
 
 # Async runtime
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal", "process", "io-util"] }
 
 # HTTP server
-axum = { workspace = true }
+# `multipart` reads the OpenAI-compatible transcription upload (multer).
+axum = { workspace = true, features = ["multipart"] }
 # Own HTTP/1 connection shutdown; these versions already exist in Cargo.lock.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
@@ -37,7 +38,7 @@ tower-http = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "=0.23.1"
-crc32fast = "=1.5.4"
+crc32fast = "=1.5.5"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Safe API; build the checksum-pinned bundled libjpeg-turbo statically by default.
 turbojpeg = { version = "=1.5.1", default-features = false, features = ["cmake"] }
@@ -70,12 +71,15 @@ s3 = ["pumas-library/s3", "dep:cap-std", "dep:same-file"]
 # Weak forwarding preserves the inference-disabled dependency boundary.
 test-support = ["pumas-app-manager?/test-support"]
 export-contract = ["dep:schemars", "dep:tempfile", "pumas-library/contract-schema"]
-default = ["inference-plugins"]
+# S3 import ships in every desktop release; see docs/contracts/artifact-acquisition.md.
+default = ["inference-plugins", "basalt", "s3"]
+basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",
     "pumas-library/onnx-runtime",
     "pumas-library/process-manager",
     "pumas-library/gpu-monitor",
+    "pumas-library/voice-archives",
 ]
 
 [[test]]

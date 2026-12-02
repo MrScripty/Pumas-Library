@@ -645,7 +645,7 @@ async fn changed_or_corrupt_last_member_blocks_whole_set_model_handoff() {
 }
 
 #[tokio::test]
-async fn bundle_refuses_other_weights_executable_auxiliaries_and_reserved_metadata() {
+async fn bundle_publishes_any_companion_but_refuses_reserved_metadata() {
     for auxiliary in ["extra.safetensors", "script.py", "metadata.json"] {
         let root = tempfile::TempDir::new().unwrap();
         let stage = tempfile::TempDir::new().unwrap();
@@ -672,13 +672,6 @@ async fn bundle_refuses_other_weights_executable_auxiliaries_and_reserved_metada
             .await;
         consumer.shutdown().await.unwrap();
         close(&api).await;
-        assert!(
-            matches!(
-                result,
-                Err(PumasError::Validation { .. } | PumasError::ImportFailed { .. })
-            ),
-            "{auxiliary}"
-        );
         assert_eq!(fixture.finish().await.len(), 4);
         let record = api
             .acquisition()
@@ -688,6 +681,21 @@ async fn bundle_refuses_other_weights_executable_auxiliaries_and_reserved_metada
             .into_values()
             .next()
             .unwrap();
+        if auxiliary != "metadata.json" {
+            // Another weight file or package code is a companion like any
+            // other, as in a download; code is recorded, never executed.
+            assert!(result.unwrap().success, "{auxiliary}");
+            assert!(matches!(record.phase, AcquisitionPhase::Adopted { .. }));
+            assert_eq!(api.model_library().index().list_all().unwrap().len(), 1);
+            continue;
+        }
+        assert!(
+            matches!(
+                result,
+                Err(PumasError::Validation { .. } | PumasError::ImportFailed { .. })
+            ),
+            "{auxiliary}"
+        );
         assert!(matches!(record.phase, AcquisitionPhase::Using { .. }));
         assert!(consumer.completion_receipt(&record).unwrap().is_some());
         assert!(api.model_library().index().list_all().unwrap().is_empty());

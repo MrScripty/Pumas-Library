@@ -6,8 +6,9 @@ use super::serving::{
 };
 use crate::server::AppState;
 use pumas_app_manager::torch_client::{
-    ComputeDevice, ImageModelComponents, SlotState, TorchClient,
+    ComputeDevice, ImageModelComponents, SlotState, TorchClient, TorchCompatibilityError,
     TORCH_AUDIO_TRANSCRIPTION_CAPABILITY, TORCH_IMAGE_GENERATION_CAPABILITY,
+    TORCH_SPEECH_GENERATION_CAPABILITY, TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
     TORCH_VIDEO_GENERATION_CAPABILITY,
 };
 use pumas_library::models::{
@@ -45,11 +46,12 @@ pub(super) async fn serve_torch_model(
         .model_library()
         .get_model(&request.model_id)
         .await?;
-    if record
+    if let Some(record) = record
         .as_ref()
-        .is_some_and(|record| record.model_type == "audio")
+        .filter(|record| record.model_type == "audio")
     {
-        return serve_torch_audio_model(state, request, operation).await;
+        let metadata = record.metadata.clone();
+        return serve_torch_audio_model(state, request, operation, &metadata).await;
     }
     if record
         .as_ref()
@@ -239,46 +241,27 @@ pub(super) async fn serve_torch_model(
     .await
 }
 
-/// The Transformers config `model_type` of the Cohere ASR models Torch serves.
-const COHERE_ASR_CONFIG_TYPE: &str = "cohere_asr";
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
-
-/// The package directory of a library audio model Torch can transcribe with,
-/// or the reason it cannot.
-async fn cohere_package(state: &AppState, model_id: &str) -> Result<PathBuf, String> {
-    let descriptor = state
-        .api
-        .resolve_model_execution_descriptor(model_id)
-        .await
-        .map_err(|error| format!("The audio model's files could not be resolved: {error}"))?;
-    let entry = PathBuf::from(descriptor.entry_path);
-    let root = match tokio::fs::metadata(&entry).await {
-        Ok(metadata) if metadata.is_dir() => entry,
-        Ok(_) => entry
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or("The audio model has no package directory")?,
-        Err(_) => return Err("The audio model's files are missing from the library".into()),
+/// The speech task a library audio model's record declares, as the Torch
+/// sidecar names it. A record that states no speech task leaves the choice to
+/// the runtime, which takes the one task the package's architecture
+/// implements (`speech`) and refuses with its reason otherwise.
+fn torch_speech_task(metadata: &Value) -> &'static str {
+    use pumas_app_manager::torch_client::{
+        TORCH_SPEECH_RECOGNITION_MODEL_TYPE, TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
     };
-    let config = root.join("config.json");
-    let declared = match tokio::fs::metadata(&config).await {
-        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES => {
-            tokio::fs::read(&config)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|value| value["model_type"].as_str().map(str::to_owned))
-        }
-        _ => None,
-    };
-    match declared.as_deref() {
-        Some(COHERE_ASR_CONFIG_TYPE) => Ok(root),
-        Some(other) => Err(format!(
-            "Torch transcribes Cohere ASR models; this model's config.json declares model_type \"{other}\""
-        )),
-        None => Err("Torch transcribes Cohere ASR models; this audio model has no readable config.json".into()),
+    let declared = ["pipeline_tag", "task_type_primary"]
+        .into_iter()
+        .filter_map(|key| metadata.get(key).and_then(Value::as_str))
+        .find(|task| !matches!(*task, "" | "unknown"));
+    match declared {
+        Some("automatic-speech-recognition") => TORCH_SPEECH_RECOGNITION_MODEL_TYPE,
+        Some("text-to-speech" | "text-to-audio") => TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
+        _ => TORCH_SPEECH_ANY_MODEL_TYPE,
     }
 }
+
+/// The sidecar load type that asks it to choose the speech task.
+const TORCH_SPEECH_ANY_MODEL_TYPE: &str = "speech";
 
 /// The device a managed Torch profile loads an audio or text model on. The
 /// profile owns device visibility, so CUDA device zero is its first visible
@@ -297,14 +280,19 @@ fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
     }
 }
 
-/// Serve a Cohere ASR library model through the managed Torch runtime.
+/// Serve a library audio model through the managed Torch runtime, to
+/// transcribe or to speak as its record declares. The sidecar checks that
+/// the package's architecture implements that task with the installed
+/// Transformers; Pumas holds no per-model code (ADR 0007).
 async fn serve_torch_audio_model(
     state: &AppState,
     request: ServeModelRequest,
     operation: &pumas_library::serving::ServingLoadOperation,
+    metadata: &Value,
 ) -> pumas_library::Result<Value> {
     let fail = |code, message: &str| serving_error(code, message, &request);
-    let package = match cohere_package(state, &request.model_id).await {
+    let task = torch_speech_task(metadata);
+    let package = match package_dir(state, &request.model_id).await {
         Ok(package) => package,
         Err(reason) => {
             return non_critical_failure_response(
@@ -318,16 +306,18 @@ async fn serve_torch_audio_model(
         Ok(started) => started,
         Err(refusal) => return Ok(refusal),
     };
-    if let Err(error) = client
-        .verify_runtime(TORCH_AUDIO_TRANSCRIPTION_CAPABILITY)
-        .await
-    {
-        tracing::warn!(%error, "Selected Torch runtime cannot transcribe audio");
+    let capability = if task == TORCH_SPEECH_SYNTHESIS_MODEL_TYPE {
+        TORCH_SPEECH_GENERATION_CAPABILITY
+    } else {
+        TORCH_AUDIO_TRANSCRIPTION_CAPABILITY
+    };
+    if let Err(error) = client.verify_runtime(capability).await {
+        tracing::warn!(%error, "Selected Torch runtime cannot serve speech");
         return non_critical_failure_response(
             state,
             fail(
                 ModelServeErrorCode::ProviderLoadFailed,
-                "Selected Torch runtime cannot transcribe audio; reinstall or repair it so it includes the audio route",
+                "Selected Torch runtime cannot serve speech models; reinstall or repair it so it includes the speech routes",
             ),
         )
         .await;
@@ -348,7 +338,7 @@ async fn serve_torch_audio_model(
             &package.to_string_lossy(),
             &request.model_id,
             &audio_device(request.config.device_mode),
-            Some("cohere-asr"),
+            Some(task),
         )
         .await
     {
@@ -359,14 +349,16 @@ async fn serve_torch_audio_model(
                 state,
                 fail(
                     ModelServeErrorCode::ProviderLoadFailed,
-                    "Cohere ASR did not become ready in this Torch runtime; inspect its runtime log",
+                    "The speech model did not become ready in this Torch runtime; inspect its runtime log",
                 ),
             )
             .await;
         }
         Err(error) => {
-            // The sidecar's reason names what is missing, such as Transformers >=5.4.
-            let reason = format!("Cohere ASR could not load in this Torch runtime: {error}");
+            // The sidecar's reason names what is missing: an architecture the
+            // installed Transformers does not implement for the task, or a
+            // package (such as librosa) the runtime does not include.
+            let reason = format!("The speech model could not load in this Torch runtime: {error}");
             return non_critical_failure_response(
                 state,
                 fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
@@ -374,14 +366,12 @@ async fn serve_torch_audio_model(
             .await;
         }
     };
+    let capability = match slot.model_type.as_deref() {
+        Some(TORCH_SPEECH_SYNTHESIS_MODEL_TYPE) => TORCH_SPEECH_GENERATION_CAPABILITY,
+        _ => TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
+    };
     publish_torch_slot(
-        state,
-        &request,
-        operation,
-        &owned,
-        &client,
-        &slot,
-        TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
+        state, &request, operation, &owned, &client, &slot, capability,
     )
     .await
 }
@@ -587,12 +577,18 @@ async fn serve_torch_text_model(
         Ok(started) => started,
         Err(refusal) => return Ok(refusal),
     };
-    if let Err(error) = client.verify_runtime(kind.capability).await {
-        tracing::warn!(%error, "Selected Torch runtime cannot serve {}", kind.operation);
-        let reason = format!(
-            "Selected Torch runtime cannot serve {}; it needs Transformers and Jinja, which this install does not include. Install a Torch runtime with an adapter that includes Transformers",
+    let incompatible = match client.handshake().await {
+        Ok(handshake) => handshake
+            .check_compatible(kind.capability)
+            .err()
+            .map(|error| text_runtime_refusal(kind.operation, &error)),
+        Err(error) => Some(format!(
+            "Selected Torch runtime cannot serve {}: its handshake failed: {error}",
             kind.operation
-        );
+        )),
+    };
+    if let Some(reason) = incompatible {
+        tracing::warn!(%reason, "Selected Torch runtime cannot serve {}", kind.operation);
         return non_critical_failure_response(
             state,
             fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
@@ -653,6 +649,24 @@ async fn serve_torch_text_model(
         kind.capability,
     )
     .await
+}
+
+/// Why the selected Torch runtime cannot serve a text embedder or reranker.
+///
+/// The sidecar advertises the text capabilities when Transformers and Jinja
+/// import. Every install Pumas makes resolves the text packages with the
+/// other modalities, so an install without them predates that or failed to
+/// import them; the remedy is another install, not a different adapter.
+fn text_runtime_refusal(operation: &str, error: &TorchCompatibilityError) -> String {
+    match error {
+        TorchCompatibilityError::MissingCapability { .. } => format!(
+            "Selected Torch runtime cannot serve {operation}: Transformers and Jinja do not \
+             import in this install. Every Torch install Pumas makes now includes them; remove \
+             this Torch version and install it again, or select another installed Torch version \
+             for the profile"
+        ),
+        other => format!("Selected Torch runtime cannot serve {operation}: {other}"),
+    }
 }
 
 /// Start (or reuse) the profile's managed Torch runtime and wait until it
@@ -1059,6 +1073,28 @@ pub(super) async fn unserve_torch_model(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_runtime_without_the_text_stack_is_refused_with_an_existing_remedy() {
+        let missing = TorchCompatibilityError::MissingCapability {
+            capability: pumas_app_manager::torch_client::TORCH_RERANK_CAPABILITY,
+        };
+        let reason = text_runtime_refusal("rerank scores", &missing);
+        assert!(reason.contains("Transformers and Jinja do not import"));
+        assert!(reason.contains("install it again"));
+        // Torch installs have no adapter choice any more; the reason must not
+        // send the user looking for one.
+        assert!(!reason.to_lowercase().contains("adapter"));
+
+        // Other incompatibilities keep their own reason.
+        let mismatch = TorchCompatibilityError::ProtocolMismatch {
+            actual: 2,
+            expected: 3,
+        };
+        let reason = text_runtime_refusal("embeddings", &mismatch);
+        assert!(reason.contains("protocol 2 is incompatible"));
+        assert!(!reason.contains("Transformers"));
+    }
 
     #[test]
     fn a_gpu_profile_loads_on_the_platform_gpu() {

@@ -17,7 +17,8 @@ import tomllib
 
 TARGET = "x86_64-unknown-linux-gnu"
 RPC_FEATURES = ["default", "inference-plugins", "s3"]
-# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe).
+# `nvidia-driver` comes with `onnx-runtime` and the Torch manager (host driver probe);
+# `voice-archives` with the inference plugins (speech packages' `.npz` voices).
 CORE_FEATURES = [
     "gpu-monitor",
     "hf-client",
@@ -25,6 +26,7 @@ CORE_FEATURES = [
     "onnx-runtime",
     "process-manager",
     "s3",
+    "voice-archives",
 ]
 SOURCE_VERSION = json.loads((Path(__file__).resolve().parents[2] / "package.json").read_text())[
     "version"

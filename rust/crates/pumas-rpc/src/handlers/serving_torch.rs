@@ -182,13 +182,16 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
-    if model_occupies_a_slot(&client, &request.model_id).await? {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This image model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This image model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -321,13 +324,16 @@ async fn serve_torch_audio_model(
         )
         .await;
     }
-    if model_occupies_a_slot(&client, &request.model_id).await? {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This audio model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This audio model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -427,13 +433,16 @@ async fn serve_torch_video_model(
         )
         .await;
     }
-    if model_occupies_a_slot(&client, &request.model_id).await? {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This video model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This video model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -508,27 +517,31 @@ impl TextEncoderKind {
     }
 }
 
-/// Whether a live Torch slot already holds `model_id`.
+/// Why `model_id` cannot load now because of its Torch slots, if it cannot.
 ///
 /// A slot left in the error state by a failed load holds nothing: it is
 /// released here so loading again reaches the model and reports its own
-/// reason, instead of "already occupies a Torch slot".
-async fn model_occupies_a_slot(
+/// reason, instead of `occupied`. A loading or ready slot still occupies the
+/// model; a failed slot the sidecar will not release refuses with its reason.
+async fn slot_refusal(
     client: &TorchClient,
     model_id: &str,
-) -> pumas_library::Result<bool> {
-    let mut occupied = false;
+    occupied: &str,
+) -> pumas_library::Result<Option<String>> {
+    let mut refusal = None;
     for slot in client.list_slots().await? {
         if slot.model_name != model_id {
             continue;
         }
-        if slot.state == SlotState::Error {
-            client.unload_model(&slot.slot_id).await?;
-        } else {
-            occupied = true;
+        if slot.state != SlotState::Error {
+            refusal = Some(occupied.to_string());
+        } else if let Err(error) = client.unload_model(&slot.slot_id).await {
+            return Ok(Some(format!(
+                "This model's failed Torch slot could not be released: {error}"
+            )));
         }
     }
-    Ok(occupied)
+    Ok(refusal)
 }
 
 /// The package directory holding a library model's Transformers files.
@@ -615,13 +628,16 @@ async fn serve_torch_text_model(
         )
         .await;
     }
-    if model_occupies_a_slot(&client, &request.model_id).await? {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -1115,9 +1131,14 @@ mod tests {
         assert!(!reason.contains("Transformers"));
     }
 
-    /// Serve `/api/slots` with `slots` and record each request line.
+    const FAILED_SLOT: &str = r#"{"slots":[{"slot_id":"failed","model_name":"audio/whisper-tiny","model_path":"/fixture","device":"cpu","state":"error"}]}"#;
+    const UNLOADED: (u16, &str) = (200, r#"{"status":"ok"}"#);
+
+    /// Serve `/api/slots` with `slots`, answer `/api/unload` with `unload`'s
+    /// status and body, and record each request.
     async fn spawn_slot_stub(
         slots: &'static str,
+        unload: (u16, &'static str),
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1156,13 +1177,13 @@ mod tests {
                 let request = String::from_utf8_lossy(&buffer).into_owned();
                 let line = request.lines().next().unwrap_or_default().to_string();
                 recorded.lock().unwrap().push(request);
-                let body = if line.starts_with("GET /api/slots") {
-                    slots
+                let (status, body) = if line.starts_with("GET /api/slots") {
+                    (200, slots)
                 } else {
-                    r#"{"status":"ok"}"#
+                    unload
                 };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -1174,15 +1195,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_load_releases_its_slot_so_loading_again_reports_its_own_reason() {
-        let (endpoint, requests) = spawn_slot_stub(
-            r#"{"slots":[{"slot_id":"failed","model_name":"audio/whisper-tiny","model_path":"/fixture","device":"cpu","state":"error"}]}"#,
-        )
-        .await;
+        let (endpoint, requests) = spawn_slot_stub(FAILED_SLOT, UNLOADED).await;
         let client = TorchClient::new(Some(&endpoint));
 
-        assert!(!model_occupies_a_slot(&client, "audio/whisper-tiny")
-            .await
-            .unwrap());
+        assert_eq!(
+            slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                .await
+                .unwrap(),
+            None
+        );
 
         let requests = requests.lock().unwrap();
         let unload = requests
@@ -1190,6 +1211,29 @@ mod tests {
             .find(|request| request.starts_with("POST /api/unload"))
             .expect("the failed slot is unloaded");
         assert!(unload.contains(r#""slot_id":"failed""#));
+    }
+
+    #[tokio::test]
+    async fn a_failed_slot_the_sidecar_keeps_refuses_with_its_reason() {
+        let (endpoint, _) = spawn_slot_stub(
+            FAILED_SLOT,
+            (
+                409,
+                r#"{"detail":{"code":"runtime_busy","message":"Cannot unload a model while its device is busy"}}"#,
+            ),
+        )
+        .await;
+        let client = TorchClient::new(Some(&endpoint));
+
+        let reason = slot_refusal(&client, "audio/whisper-tiny", "occupied")
+            .await
+            .unwrap()
+            .expect("the load is refused");
+        assert!(
+            reason.starts_with("This model's failed Torch slot could not be released"),
+            "{reason}"
+        );
+        assert!(reason.contains("device is busy"), "{reason}");
     }
 
     #[tokio::test]
@@ -1201,12 +1245,16 @@ mod tests {
                 )
                 .into_boxed_str(),
             );
-            let (endpoint, requests) = spawn_slot_stub(slots).await;
+            let (endpoint, requests) = spawn_slot_stub(slots, UNLOADED).await;
             let client = TorchClient::new(Some(&endpoint));
 
-            assert!(model_occupies_a_slot(&client, "audio/whisper-tiny")
-                .await
-                .unwrap());
+            assert_eq!(
+                slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("occupied")
+            );
             // Another model's failed slot is not this load's to release.
             assert!(requests
                 .lock()

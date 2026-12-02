@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TorchInstallPreview } from './TorchInstallPreview';
 import {
@@ -12,12 +12,14 @@ type ReadySelection = Extract<TorchRuntimePreviewOutcome, { status: 'ready' }>;
 const getOptions = vi.fn<() => Promise<TorchRuntimeOptions>>();
 const getReleaseOptions = vi.fn<(tag: string) => Promise<TorchReleaseOptionsOutcome>>();
 const getSelection = vi.fn<(request: TorchRuntimePreviewRequest) => Promise<TorchRuntimePreviewOutcome>>();
+const openUrl = vi.fn<(url: string) => Promise<unknown>>();
 
 vi.mock('../api/adapter', () => ({
   api: {
     get_torch_runtime_options: () => getOptions(),
     get_torch_release_options: (tag: string) => getReleaseOptions(tag),
     preview_torch_runtime: (request: TorchRuntimePreviewRequest) => getSelection(request),
+    open_url: (url: string) => openUrl(url),
   },
 }));
 
@@ -316,6 +318,66 @@ describe('TorchInstallPreview', () => {
     expect(alert).toHaveTextContent('GPU driver required');
     expect(alert).toHaveTextContent('https://www.nvidia.com/en-us/drivers/');
     expect(onInstall).not.toHaveBeenCalled();
+  });
+
+  it('shows the automatic build plan and installs only after it is confirmed', async () => {
+    const onInstall = vi.fn();
+    getSelection.mockImplementation(async (request) => {
+      const ready = readySelection(request);
+      return { ...ready, preview: { ...ready.preview, automatic: {
+        candidates: ['cu130', 'cu128', 'cpu'], cpuOnlyReason: null,
+        driverState: null, driverCuda: '13.0', downloadUrl: null,
+      } } };
+    });
+    render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={onInstall} />);
+    fireEvent.click(await readyInstallButton());
+    const plan = await screen.findByRole('group', { name: 'Automatic build plan' });
+    expect(within(plan).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['cu130', 'cu128', 'cpu']);
+    expect(plan).toHaveTextContent('supports CUDA 13.0');
+    expect(onInstall).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Install with this plan' }));
+    expect(onInstall).toHaveBeenCalledWith('selection-token');
+    expect(getSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why an automatic plan is CPU only and links the driver download', async () => {
+    const reason = 'No NVIDIA driver is installed, so only the CPU build is tried.';
+    getSelection.mockImplementation(async (request) => {
+      const ready = readySelection(request);
+      return { ...ready, preview: { ...ready.preview, automatic: {
+        candidates: ['cpu'], cpuOnlyReason: reason, driverState: 'missing',
+        driverCuda: null, downloadUrl: 'https://www.nvidia.com/en-us/drivers/',
+      } } };
+    });
+    render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={vi.fn()} />);
+    fireEvent.click(await readyInstallButton());
+    const plan = await screen.findByRole('group', { name: 'Automatic build plan' });
+    expect(plan).toHaveTextContent('No NVIDIA driver is installed');
+    expect(plan).toHaveTextContent(reason);
+    fireEvent.click(within(plan).getByRole('button', { name: 'NVIDIA driver download' }));
+    expect(openUrl).toHaveBeenCalledWith('https://www.nvidia.com/en-us/drivers/');
+  });
+
+  it('plans again when the confirmed selection has expired', async () => {
+    const onInstall = vi.fn();
+    getSelection.mockImplementation(async (request) => {
+      const ready = readySelection(request);
+      return { ...ready, preview: { ...ready.preview, expiresInSeconds: 1, automatic: {
+        candidates: ['cpu'], cpuOnlyReason: null, driverState: null, driverCuda: null, downloadUrl: null,
+      } } };
+    });
+    render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={onInstall} />);
+    fireEvent.click(await readyInstallButton());
+    const confirm = await screen.findByRole('button', { name: 'Install with this plan' });
+    const later = Date.now() + 5_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      fireEvent.click(confirm);
+      await waitFor(() => expect(getSelection).toHaveBeenCalledTimes(2));
+      expect(onInstall).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('does not install a rejected or mismatched selection', async () => {

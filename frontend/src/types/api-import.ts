@@ -444,6 +444,14 @@ export interface BackgroundLookupStatus {
   last_pass_at?: string | null;
 }
 
+/** The lookup answer one library record holds, whoever recorded it. */
+export interface RecordedSourceLookup {
+  model_id: string;
+  lookup: SourceLookupRecord;
+}
+
 export interface SourceLookupStatusResponse extends BaseResponse {
   status: BackgroundLookupStatus;
+  /** Every record's persisted answer (applied, needs_confirmation, lookup_not_found). */
+  records?: RecordedSourceLookup[];
 }

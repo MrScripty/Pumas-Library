@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest';
+import { decodeArtifactListing, decodeModelCapabilities, decodeOperationReply, type CapabilityDescriptor } from '../../api/modelOperations';
+import { base64ToBytes, boundValues, buildRequest, emptyDraft, numericOptions, pcmToWav, type TryDraft } from './tryOperation';
+
+const target = { model: 'mms-tts', profile: 'torch-default', requestId: 'desktop-try-1' };
+
+function descriptor(patch: Partial<CapabilityDescriptor>): CapabilityDescriptor {
+  return {
+    capability: 'speech_generation', semantic_task: 'text_to_speech', input_formats: ['text'],
+    output_formats: ['pcm_s16le', 'pcm_f32le'], input_modalities: ['text'], output_modalities: ['audio'],
+    availability: { state: 'available' }, option_bounds: [], voices: [], option_choices: [],
+    ...patch,
+  };
+}
+
+function draft(base: CapabilityDescriptor, patch: Partial<TryDraft>): TryDraft {
+  return { ...emptyDraft(base), ...patch };
+}
+
+const png = { name: 'cat.png', type: 'image/png', size: 4, base64: 'iVBORw==' };
+
+describe('buildRequest', () => {
+  it('speaks with the declared output format and only a chosen voice', () => {
+    const speech = descriptor({ voices: ['alba', 'bob'] });
+    expect(buildRequest(speech, draft(speech, { text: 'Hello', output: 'pcm_f32le', voice: 'alba' }), target)).toEqual({
+      ok: true,
+      request: {
+        contract_version: 1, request_id: 'desktop-try-1', model: 'mms-tts', profile: 'torch-default',
+        capability: 'speech_generation', stream: false,
+        input: { kind: 'text', text: 'Hello' }, output: 'pcm_f32le', options: { kind: 'speech', voice: 'alba' },
+      },
+    });
+    const plain = buildRequest(speech, draft(speech, { text: 'Hello' }), target);
+    expect(plain.ok && plain.request['options']).toEqual({ kind: 'speech' });
+    expect(buildRequest(speech, draft(speech, {}), target)).toEqual({ ok: false, missing: 'Text' });
+  });
+
+  it('sends an audio file as encoding file for transcription', () => {
+    const stt = descriptor({ capability: 'audio_transcription', input_formats: ['pcm_s16le', 'audio_file'], output_formats: ['text'] });
+    const built = buildRequest(stt, draft(stt, { audio: { name: 'a.mp3', type: 'audio/mpeg', size: 3, base64: 'AAAA' } }), target);
+    expect(built.ok && built.request['input']).toEqual({ kind: 'audio', encoding: 'file', data_base64: 'AAAA' });
+    expect(built.ok && built.request['options']).toEqual({ kind: 'audio' });
+    expect(buildRequest(stt, draft(stt, {}), target)).toEqual({ ok: false, missing: 'Audio file' });
+  });
+
+  it('reranks one document per line with a declared top_n', () => {
+    const rerank = descriptor({ capability: 'rerank', input_formats: ['rerank'], output_formats: ['relevance_scores'],
+      option_bounds: [{ option: 'top_n', minimum: 1, maximum: 100 }, { option: 'input_tokens', minimum: 1, maximum: 512 }] });
+    expect(numericOptions(rerank).map((bound) => bound.option)).toEqual(['top_n']);
+    const built = buildRequest(rerank, draft(rerank, { text: 'cats', lines: 'a cat\n\n a dog \n', numbers: { top_n: '1' } }), target);
+    expect(built.ok && built.request['input']).toEqual({ kind: 'rerank', query: 'cats', documents: ['a cat', 'a dog'] });
+    expect(built.ok && built.request['options']).toEqual({ kind: 'rerank', top_n: 1 });
+  });
+
+  it('embeds several lines as a batch only when the model takes one', () => {
+    const embed = descriptor({ capability: 'text_embedding', input_formats: ['text', 'text_batch'], output_formats: ['embeddings_float32'] });
+    const batch = buildRequest(embed, draft(embed, { lines: 'one\ntwo' }), target);
+    expect(batch.ok && batch.request['input']).toEqual({ kind: 'text_batch', texts: ['one', 'two'] });
+    const single = descriptor({ ...embed, input_formats: ['text'] });
+    const joined = buildRequest(single, draft(single, { lines: 'one\ntwo' }), target);
+    expect(joined.ok && joined.request['input']).toEqual({ kind: 'text', text: 'one\ntwo' });
+  });
+
+  it('prefills a video pipeline defaults and requires the sizes it does not declare', () => {
+    const video = descriptor({
+      capability: 'video_generation', input_formats: ['text', 'prompt'], output_formats: ['video_artifact'], input_modalities: ['text', 'image'],
+      option_bounds: [
+        { option: 'width', minimum: 32, maximum: 4294967295, multiple_of: 32, default: 768 },
+        { option: 'height', minimum: 32, maximum: 4294967295, multiple_of: 32, default: 512 },
+        { option: 'frames', minimum: 1, maximum: 4294967295, multiple_of: 8, offset: 1 },
+        { option: 'seed', minimum: 0, maximum: 4294967295 },
+      ],
+    });
+    const start = emptyDraft(video);
+    expect(start.numbers).toEqual({ width: '768', height: '512' });
+    expect(buildRequest(video, { ...start, text: 'a fox' }, target)).toEqual({ ok: false, missing: 'Frames' });
+    const built = buildRequest(video, { ...start, text: 'a fox', image: png, numbers: { ...start.numbers, frames: '25' } }, target);
+    expect(built.ok && built.request['input']).toEqual({ kind: 'prompt', parts: [{ kind: 'text', text: 'a fox' }, { kind: 'image', encoding: 'png', data_base64: 'iVBORw==' }] });
+    expect(built.ok && built.request['options']).toEqual({ kind: 'video_generation', width: 768, height: 512, frames: 25 });
+  });
+
+  it('sends one image for an image-to-3D model with the chosen declared options', () => {
+    const mesh = descriptor({
+      capability: 'mesh_generation', input_formats: ['png_base64', 'jpeg_base64'], output_formats: ['mesh_artifact'], input_modalities: ['image'],
+      option_bounds: [{ option: 'resolution', minimum: 512, maximum: 1536, multiple_of: 512 }],
+      option_choices: [{ option: 'uv_unwrap', values: ['atlas', 'box'] }],
+    });
+    expect(buildRequest(mesh, draft(mesh, { text: 'ignored' }), target)).toEqual({ ok: false, missing: 'Image' });
+    const built = buildRequest(mesh, draft(mesh, { image: png, numbers: { resolution: '1024' }, choices: { uv_unwrap: 'box', texture_format: '' } }), target);
+    expect(built.ok && built.request['input']).toEqual({ kind: 'image', encoding: 'png', data_base64: 'iVBORw==' });
+    expect(built.ok && built.request['options']).toEqual({ kind: 'mesh_generation', resolution: 1024, uv_unwrap: 'box' });
+  });
+});
+
+describe('presentation helpers', () => {
+  it('lists the exact values of a small stepped bound', () => {
+    expect(boundValues({ option: 'resolution', minimum: 512, maximum: 1536, multiple_of: 512 })).toEqual([512, 1024, 1536]);
+    expect(boundValues({ option: 'width', minimum: 32, maximum: 4294967295, multiple_of: 32 })).toBeNull();
+    expect(boundValues({ option: 'seed', minimum: 0, maximum: 10 })).toBeNull();
+  });
+
+  it('wraps PCM in a playable WAV header', () => {
+    const wav = pcmToWav(new Uint8Array([1, 0, 2, 0]), { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 });
+    const view = new DataView(wav.buffer);
+    expect(new TextDecoder().decode(wav.slice(0, 4))).toBe('RIFF');
+    expect(view.getUint32(24, true)).toBe(16000);
+    expect(view.getUint16(34, true)).toBe(16);
+    expect(view.getUint32(40, true)).toBe(4);
+    expect(Array.from(wav.slice(44))).toEqual([1, 0, 2, 0]);
+    expect(Array.from(base64ToBytes('AQID'))).toEqual([1, 2, 3]);
+  });
+});
+
+describe('model operation decoders', () => {
+  it('keeps descriptor declarations and tolerates additive fields', () => {
+    const decoded = decodeModelCapabilities({
+      model: 'trellis', profile: 'trellis-default', max_request_bytes: 33554432, future_field: true,
+      capabilities: [{ capability: 'mesh_generation', semantic_task: 'image_to_3d', input_formats: ['png_base64'], output_formats: ['mesh_artifact'],
+        input_modalities: ['image'], output_modalities: ['mesh'], streaming: true, availability: { state: 'available' },
+        option_bounds: [{ option: 'resolution', minimum: 512, maximum: 1536, multiple_of: 512 }],
+        option_choices: [{ option: 'background_removal', values: ['auto', 'matting'], default: 'auto' }] }],
+    });
+    expect(decoded.ok).toBe(true);
+    expect(decoded.ok === true && decoded.value.capabilities[0]?.option_choices[0]?.default).toBe('auto');
+    expect(decodeModelCapabilities({ model: 'x', profile: 'y', max_request_bytes: 'big', capabilities: [] }).ok).toBe(false);
+  });
+
+  it('keeps a refusal reason verbatim and rejects an unknown result', () => {
+    expect(decodeOperationReply({ contract_version: 1, request_id: null, error: { code: 'unsupported_modality', outcome: 'not_admitted', message: 'mesh_generation accepts image' } }))
+      .toEqual({ ok: 'refused', failure: { code: 'unsupported_modality', message: 'mesh_generation accepts image' } });
+    expect(decodeOperationReply({ result: { kind: 'hologram' } }).ok).toBe(false);
+    const mesh = decodeOperationReply({ result: { kind: 'mesh', artifact: { id: 'a'.repeat(32), media_type: 'model/gltf-binary', bytes: 10, sha256: 'b'.repeat(64) }, vertices: 3, faces: 1, seed: 7 } });
+    expect(mesh.ok === true && mesh.value.kind).toBe('mesh');
+    expect(decodeOperationReply({ result: { kind: 'video', artifact: { id: '../x', media_type: 'video/webm', bytes: 1, sha256: '' }, width: 1, height: 1, frames: 1, fps: 1, seed: 1 } }).ok).toBe(false);
+  });
+
+  it('reads the artifact store listing with a limit that is not in force', () => {
+    const decoded = decodeArtifactListing({
+      artifacts: [], total_bytes: 0, recent_evictions: [],
+      retention: { max_bytes: null, max_bytes_source: null, max_bytes_unavailable_reason: 'PUMAS_GENERATED_ARTIFACTS_MAX_BYTES is not a number', max_age_seconds: 60, max_age_source: 'setting' },
+    });
+    expect(decoded.ok === true && decoded.value.retention.max_bytes_unavailable_reason).toContain('MAX_BYTES');
+  });
+});

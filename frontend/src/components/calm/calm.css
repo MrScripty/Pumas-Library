@@ -323,6 +323,21 @@
 .calm .message.error { color: var(--error); }
 .calm .message.warn { color: var(--warn); }
 
+/* Try a served model */
+.calm .try { margin-top: 18px; display: grid; gap: 10px; }
+.calm .try h3 { margin: 0; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.calm .try-form { display: grid; gap: 2px; }
+.calm .try-form textarea.input { height: auto; padding: 8px 10px; resize: vertical; font: inherit; }
+.calm .try-form input[type=file].input { padding: 6px 8px; height: auto; }
+.calm .try-run { display: flex; align-items: center; gap: 10px; }
+.calm .try-result { padding: 12px; border-radius: 12px; background: var(--ink); display: grid; gap: 8px; }
+.calm .try-label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.calm .try-text { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
+.calm .try-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; }
+.calm .try-list li { display: flex; justify-content: space-between; gap: 12px; }
+.calm .try-doc { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.calm .try-save { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+
 /* Engine page */
 .calm .p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .calm .p-head .engine { width: 56px; height: 56px; }

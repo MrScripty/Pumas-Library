@@ -387,11 +387,7 @@ TEXT = (
     # Transformers loads compressed-tensors packages, NVFP4 and FP8, with it.
     "compressed-tensors",
 )
-# sdnq is the backend of SDNQ-quantized diffusers packages (quant_method
-# "sdnq"); the video adapter imports it before loading such a package. av
-# (PyAV) is the video I/O diffusers' video pipelines import at call time, for
-# example LTX-2 image conditioning's H.264 re-compression.
-IMAGE = ("torchvision", "diffusers", "accelerate", "peft", "sdnq", "av")
+IMAGE = ("torchvision", "diffusers", "accelerate", "peft")
 # Accelerate is listed with audio too: Cohere ASR needs it even when the image
 # packages could not install.
 AUDIO = ("accelerate", "librosa", "soundfile", "soxr", "numpy", "scipy")
@@ -405,8 +401,10 @@ MODALITIES = tuple(MODALITY_PACKAGES)
 # without taking that modality down: each is requested with its modality, and
 # when no compatible wheel exists only that package is left out, with its
 # reason in `omitted_packages`. The probe reports each one separately.
-# sdnq is the backend of SDNQ-quantized diffusers packages; av (PyAV) is the
-# video I/O diffusers' video pipelines import.
+# sdnq is the backend of SDNQ-quantized diffusers packages (quant_method
+# "sdnq"); the video adapter imports it before loading such a package. av
+# (PyAV) is the video I/O diffusers' video pipelines import at call time, for
+# example LTX-2 image conditioning's H.264 re-compression.
 COMPONENTS = {"sdnq": "image", "av": "image"}
 # Model-family floors, never pins. Cohere ASR's native Transformers support
 # starts at 5.4.0 and needs Torch >=2.4. A floor is skipped where the selected

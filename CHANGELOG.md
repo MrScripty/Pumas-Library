@@ -164,10 +164,11 @@ written; they are listed here for the first time.
   try (`preview.automatic`).
 - Every Torch install now includes `compressed-tensors`, so NVFP4 and FP8
   compressed-tensors models (for example Qwen3-Embedding-8B-NVFP4) can load.
-- Torch installs include `sdnq` and PyAV (`av`) with image support. If a
-  platform has no wheel for one of them, only that package is left out, with
-  its reason, and image support keeps everything else. The runtime probe
-  reports each one (`sdnq_backend`, `video_io`).
+- When a platform has no wheel for `sdnq` or PyAV (`av`), only that package
+  is left out, with its reason, and Torch image support keeps everything
+  else. Before, a missing image package left out all image support. The
+  runtime probe reports each of these packages separately (`sdnq_backend`,
+  `video_io`).
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never

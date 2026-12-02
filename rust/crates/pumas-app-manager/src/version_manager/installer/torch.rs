@@ -1191,17 +1191,7 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
             "compressed-tensors",
         ],
     ),
-    (
-        "image",
-        &[
-            "torchvision",
-            "diffusers",
-            "accelerate",
-            "peft",
-            "sdnq",
-            "av",
-        ],
-    ),
+    ("image", &["torchvision", "diffusers", "accelerate", "peft"]),
     (
         "audio",
         &[

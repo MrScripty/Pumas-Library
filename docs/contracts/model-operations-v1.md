@@ -54,7 +54,7 @@ These rules apply to every route in this contract.
 | `model` | yes | Served model alias. |
 | `profile` | no | Exact serving profile; needed only when the alias is served by more than one profile. |
 | `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, `prompt`, or the reserved `audio`. |
-| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `video_artifact`, `mesh_artifact`, or the reserved `labels`, `pcm_s16le`, `pcm_f32le`. |
+| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `video_artifact`, `mesh_artifact`, `pcm_s16le`, `pcm_f32le` (speech), or the reserved `labels`. |
 | `capability` | no | Selects one capability explicitly. |
 | `semantic_task` | no | Narrows resolution to one semantic task. |
 | `options` | no | Tagged options; defaults apply per capability. `image_generation` requires width and height. |
@@ -111,7 +111,9 @@ profile, so requests must name `profile`), optional `license`, `modalities` (see
 [Modalities](#modalities)), and `capabilities` (the same descriptors as
 below). `license` is what the library records for the model's files:
 `declared` (the publisher's declaration as recorded, for example `mit`, or
-`other` when the model card states the terms), and `license_file` and
+`other` when the model card states the terms; a placeholder the library
+records while the license is unknown, such as `license_unknown`, is not a
+declaration, and `license` is omitted when nothing declares one), and `license_file` and
 `model_card_file` (paths inside the model's directory) when the library
 stores them. Pumas downloads weights for its user and does not
 redistribute them; the terms are the publisher's, and the consumer decides
@@ -135,9 +137,11 @@ the same serving identity again before handing work to a provider.
 
 The implemented capabilities are `chat_generation`, `text_generation`,
 `text_embedding`, `image_generation`, `image_to_text`, `multimodal_embedding`,
-`decision` and `rerank`. Vision-language models (`image-text-to-text`) offer chat,
-text generation and image-to-text. Non-text input needs a llama.cpp session
-(dedicated or router) with the model's projector loaded. A model with no
+`decision`, `rerank`, `audio_transcription` and `speech_generation`. Vision-language models (`image-text-to-text`) offer chat,
+text generation and image-to-text where the provider supports each operation.
+Non-text input for llama.cpp needs an active session (dedicated or router)
+with the model's projector loaded. Basalt provides chat and reports whether
+the loaded pack supports image input. A model with no
 recorded task is described by its runtime: when llama.cpp publishes the
 model's architecture and it declares text output, the model offers chat and
 text generation, and image-to-text if it declares image input.
@@ -168,8 +172,10 @@ within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
-documents as the model's reference scorer does. `audio_transcription` is offered for
-audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
+documents as the model's reference scorer does. llama.cpp computes that in
+float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` and
+`speech_generation` are described in [Speech](#speech).
 `audio_classification` is reserved and unavailable. `video_generation` and
 `mesh_generation` are described under [Modalities](#modalities). Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.
@@ -207,6 +213,8 @@ Capability inputs and outputs:
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
+| `audio_transcription` | `audio` | `text` | `audio` (optional) |
+| `speech_generation` | `text` | `pcm_s16le` or `pcm_f32le` | `speech` (optional) |
 | `video_generation` | `text`, or `prompt` with text and image parts where declared | `video_artifact` | `video_generation` |
 | `mesh_generation` | `image` | `mesh_artifact` | `mesh_generation` (optional) |
 
@@ -220,7 +228,9 @@ truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
 [ADR 0007](../adr/0007-model-declarations.md)); a model with none recorded is
-mean-pooled and L2-normalized. A served ONNX model computes either embeddings
+mean-pooled and L2-normalized. Embeddings holding NaN or infinity, such as an fp16 graph whose
+activations overflow on one device, are refused with that reason instead of
+being returned. A served ONNX model computes either embeddings
 or rerank scores, chosen from its record when it is served, and the other
 capability is unavailable. ONNX rerank scores are the cross-encoder's raw
 logits; its descriptor reports the document (`input_count`), character and
@@ -275,11 +285,16 @@ which is proxied unchanged.
 
 A finite success has `contract_version`, the original `request_id`, and a
 tagged `result`: `text` with `text` and `finish_reason`; `embeddings` with finite
-float32 `vectors`; `image` with `png_base64` and `seed`; `decisions` as above; or `relevance_scores` as above. Only recognized text
+float32 `vectors`; `image` with `png_base64` and `seed`; `decisions` as above;
+`relevance_scores` as above; or `audio`, the [audio primitive](#speech). Only recognized text
 finish reasons (`stop`, `length`, `content_filter`) are accepted. The projection
 checks a single text choice, embedding count/index/dimension coherence, and
 rejects incoherent provider results. Provider envelopes and internal errors are
 not exposed.
+
+For Basalt, a normal stop or token-limit finish without visible answer text
+returns an empty `text` string with the reported finish reason. The typed
+response omits reasoning.
 
 Errors follow [Errors](#errors). A request ID is never forwarded as a provider
 idempotency key, and generation is never replayed.
@@ -325,14 +340,29 @@ exactly `sample_count × channels × sample size` bytes in canonical padded
 base64. Float samples must be finite and in [-1, 1]. A request holds at most
 4 clips and 16 MiB of audio; descriptors that declare audio advertise these
 as `audio_count`, `total_audio_bytes`, `audio_seconds` and `sample_rate`.
-Pumas never parses audio containers: it wraps the declared PCM in a WAV
-header for the runtime. Audio parts are accepted in user messages only.
+Pumas wraps the declared PCM in a WAV header for the runtime. Audio parts
+are accepted in user messages only.
+
+Any audio input, part or clip may instead be an audio file:
+`{"kind":"audio","encoding":"file","data_base64":"..."}` with no
+`sample_rate_hz`, `channels` or `sample_count`. The file may be in any
+format the host's FFmpeg decodes (WAV, MP3, Ogg Vorbis and Opus, FLAC, AAC,
+...). Pumas decodes it to `pcm_s16le` at its own sample rate before
+validation, so every runtime receives PCM; more than two channels are
+averaged to one, and the decoded audio must meet the bounds above. 16-bit
+or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
+Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
+installs it. Without it, any other format is refused with
+`capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
+read is refused with `invalid_request` and FFmpeg's reason. A request holds
+at most 4 audio files. Transcription descriptors list `audio_file` among
+their input formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
 messages without that request still resolve to `image_to_text`, as in
-earlier releases. Speech output and `vector` input are not available in
-this release; a model may still declare them.
+earlier releases. `vector` input is not available in this release; a model
+may still declare it. Speech output is the `speech_generation` capability.
 
 A video part is `{"kind":"video","encoding":"mp4"|"webm","data_base64":"..."}`:
 an encoded clip in canonical padded base64 whose bytes start with the named
@@ -455,12 +485,19 @@ cancel interface, so:
   otherwise finish the cancelled work. Nothing is published. While it
   restarts, the model is briefly not listed in `/v1/served-models`, and
   requests are refused.
-- **Memory restart.** After each generation Pumas reads the process's
-  resident memory and restarts it when it is above
+- **Memory restart.** After each generation, completed or failed, Pumas
+  reads the process's resident memory and restarts it when it is above
   `PUMAS_TRELLIS_MAX_RSS_BYTES` (a positive whole number of bytes; unset, half
   of the host's physical memory; an invalid value is refused with its reason
   in the log and no limit runs). The runtime's memory was observed to grow
   between identical requests.
+- **A restart never undoes a user's stop.** A restart applies only to the
+  process the generation ran on. If that process was already stopped or
+  replaced (by `stop_runtime_profile`, `unserve_model`, `serve_model` or
+  `launch_runtime_profile`, or by exiting), nothing is restarted. Those calls
+  are ordered with a restart of the same profile: one that arrives while a
+  restart runs waits for it and then applies, so a stop issued during a
+  restart stops the restarted process.
 
 trellis.cpp is a version-managed runtime (`trellis-cpp`): the listing offers
 every build of every current release as `<tag>+cuda` (CUDA 13, compute
@@ -500,29 +537,116 @@ and a limit that is not in force has null value and source plus
 `recent_evictions`, newest first (at most the last 100): `{id, media_type,
 bytes, created_unix, evicted_unix, reason}` with `reason` `age` or `size`.
 
-## Audio transcription
+## Speech
 
-Audio transcription and audio classification are different capabilities even
-when both produce text. `audio_transcription` is available for audio models a
-Torch runtime serves; `audio_classification` is reserved and unavailable.
-Audio as a content part (see [Modalities](#modalities)) is a separate path for
-models that take audio in chat.
+Speech has two capabilities, discovered like every other one: each served
+model's descriptors say whether it can transcribe or speak now, and why not.
 
-The audio input is `kind: "audio"`, `encoding` (`pcm_s16le` or
-`pcm_f32le`), `sample_rate_hz`, `channels`, `sample_count` (frames per channel),
-and `data_base64`. Supported conversion is 8–192 kHz, one or two channels, and
-at most 30 seconds; float32 samples must be finite and in [-1, 1]. The adapter
-converts supported input to mono 16 kHz PCM16LE; it must not relabel samples.
-Audio options take an optional `language` (`en de fr it es pt el nl pl vi zh
-ar ja ko`, default `en`) and optional `max_output_tokens`. The transcription
-adapter generates up to 512 tokens, so the descriptor advertises
-`max_output_tokens` 512–512 and any other value is refused with that reason.
-A result whose generation reached that bound reports `finish_reason: "length"`.
+| Capability | Runtime | Served when |
+| --- | --- | --- |
+| `audio_transcription` | llama.cpp | the model declares audio input and text output (`/v1/models` architecture) and its loaded session has the projector's audio ready (`/props`). llama.cpp transcribes through its own `/v1/audio/transcriptions`, so it owns the prompt. |
+| `audio_transcription` | Torch | the model is loaded for speech recognition. |
+| `speech_generation` | llama.cpp | the model declares audio output and its loaded session lists voices (`/props` `voices`). Pumas calls llama.cpp's `/tts`. |
+| `speech_generation` | Torch | the model is loaded for speech synthesis. |
 
-Availability states why transcription cannot run: `unsupported_adapter` for a
-provider other than Torch, `model_task_mismatch` for a Torch model that is not
-an audio model, and `runtime_unavailable` while its runtime or slot is not
-ready. Every Torch runtime resolves the audio packages with the other general
-modalities (current releases, Transformers 5.4 or newer where its Torch allows)
-and loads the model from local files only, without repository code. Its
-install probe reports Cohere ASR unavailable, with the reason, when it cannot.
+Torch loads an audio model for the task its library record declares
+(`automatic-speech-recognition`, or `text-to-speech`/`text-to-audio`); a
+record with no task lets the runtime take the one task the package's
+architecture implements. The package's `config.json` `model_type` must be a
+speech-to-text or CTC architecture (recognition) or a text-to-waveform
+architecture (synthesis) in the installed Transformers; otherwise the load
+is refused with that reason, as it is when the runtime lacks a package the
+architecture needs (for example librosa). Models load from local files only,
+without repository code. Pumas holds no per-model code.
+
+Availability reasons: `model_task_mismatch` when the model does the other
+speech task, is a decision model, or its recorded task or runtime
+declaration rules the operation out; `runtime_unavailable` while the runtime,
+slot or session is not ready (llama.cpp: no audio projector loaded, or no
+voices listed); `unsupported_adapter` for providers without a speech adapter
+(Ollama, ONNX Runtime).
+
+**Transcription input** is `kind: "audio"`, `encoding` (`pcm_s16le` or
+`pcm_f32le`), `sample_rate_hz`, `channels`, `sample_count` (frames per
+channel), and `data_base64`. Supported input is 8–192 kHz, one or two
+channels, and at most 30 seconds; float32 samples must be finite and in
+[-1, 1]. Options are `{"kind":"audio"}` with an optional `language`
+(`en de fr it es pt el nl pl vi zh ar ja ko`) and, on Torch only, an
+optional `max_output_tokens`. Torch converts input to mono 16 kHz PCM16LE
+without relabelling samples, and passes the language (default `en`) to the
+model's processor or generator when the model takes one. It generates up to
+512 tokens, fewer when the model's decoder declares fewer positions; its
+descriptor advertises `max_output_tokens` 512–512 and any other value is
+refused. A result that reached the bound reports `finish_reason: "length"`.
+llama.cpp takes the language as given and no `max_output_tokens`; it does not
+report whether its own limit cut a transcript, so its results report
+`stop`.
+
+**Speech input** is `{"kind":"text","text":"..."}` with output `pcm_s16le`
+or `pcm_f32le`, and options `{"kind":"speech","voice":"..."}` with `voice`
+optional. A descriptor that offers voices lists them in `voices`; a voice
+outside that list (or any voice when none is listed) is refused before the
+provider. Voices come from the runtime or from the model's own files, never
+from a list in Pumas:
+
+- llama.cpp: the voices its loaded session lists in `/props`.
+- Torch: the speakers the package declares in a `config.json` speaker map
+  (`id2speaker`/`id2spk`, or `speaker_id`/`spk2id`/`speaker2id`); a named
+  voice is passed to the model as its speaker id, for a model whose forward
+  pass takes one.
+
+A model that declares no voices takes only its default voice. The result is
+the audio primitive:
+
+```json
+{"kind":"audio","encoding":"pcm_s16le","sample_rate_hz":24000,"channels":1,
+ "sample_count":61440,"data_base64":"..."}
+```
+
+The sample rate is the model's own; `sample_count` counts frames per
+channel. Pumas converts the runtime's samples to the requested encoding
+(float to 16-bit by scaling, rounding and saturating; 16-bit to float
+exactly) and refuses non-finite or out-of-range float samples as
+`invalid_provider_result`. The result must fit the 32 MiB response bound.
+
+Before this capability existed, a request for `pcm_s16le` or `pcm_f32le`
+output was refused with `unsupported_modality`. It now resolves to
+`speech_generation`, so a model that cannot speak refuses with
+`capability_unavailable` and that capability's reason.
+
+### OpenAI-compatible speech routes
+
+Both routes run the typed operation above and project its result or error;
+errors keep the typed `code`, `outcome` and reason in
+`{"error":{"message","type":"pumas_error","code","outcome"}}` with the same
+HTTP status.
+
+- `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
+  (an audio file in any format the host's FFmpeg decodes, as above; WAV
+  needs none), `model` (a served alias) and optional `language` and
+  `response_format` (`json`, the default, answering `{"text":"..."}`, or
+  `text`). Other or repeated fields and other formats are refused with the
+  supported ones named.
+- `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
+  with `model`, `input`, optional `voice`, and optional `response_format` and
+  `speed` (`1` only). The audio is 16-bit PCM at the model's sample rate:
+  `wav` (the default, `audio/wav`) and `pcm` (raw samples, `audio/pcm`, with
+  the rate and channels in `x-pumas-sample-rate` and `x-pumas-channels`) need
+  no FFmpeg; `mp3` (`audio/mpeg`), `opus` (Ogg, `audio/ogg`), `flac`
+  (`audio/flac`) and `aac` (ADTS, `audio/aac`) are encoded with the host's
+  FFmpeg and are refused with `capability_unavailable` naming FFmpeg without
+  it. Unlike OpenAI's `pcm`, the raw samples are at the model's own rate,
+  not 24 kHz.
+
+### JSON-RPC
+
+The desktop reaches the same operations over JSON-RPC: `run_model_operation`
+(`{"request": <model operation request>}`), `get_served_models` and
+`get_model_capabilities` (`{"model", "profile"?}`). Each returns the HTTP
+route's JSON body as its result, including the typed error envelope. A JSON-RPC
+reply is one value, so `stream: true` is refused there (`invalid_request`,
+`not_admitted`); stream through `POST /v1/model-operations`.
+
+## Basalt generation defaults
+
+A loaded Basalt profile advertises chat generation and the modalities its owned session reports. Set per-model defaults through the model inference settings JSON-RPC methods. For a single operation, `options.kind` is `text_generation`. Alongside `temperature`, `top_p`, and `max_tokens`, the optional `sampling` object accepts `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, and `seed`. Pumas rejects sampling objects for providers that have not enabled these settings. Explicit values override saved settings. See [Managed Basalt](../runtimes/basalt.md).

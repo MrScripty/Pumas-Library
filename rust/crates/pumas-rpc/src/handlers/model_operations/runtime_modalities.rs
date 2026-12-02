@@ -16,6 +16,9 @@ use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
 const MAX_MODELS_BYTES: usize = 256 * 1024;
 const MAX_PROPS_BYTES: usize = 64 * 1024;
+/// Bounds on the voice names a runtime reports; they are labels, not data.
+const MAX_VOICES: usize = 256;
+const MAX_VOICE_BYTES: usize = 128;
 
 /// One observation of a served model's modalities.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,6 +34,10 @@ pub(super) struct Observation {
     /// The runtime published the model's own declaration (llama.cpp
     /// `/v1/models` architecture), not a fixed provider default.
     pub runtime_declared: bool,
+    /// The loaded session can speak now (llama.cpp `/props` lists voices).
+    pub speech_live: bool,
+    /// Voices the loaded session offers for speech output.
+    pub voices: Vec<String>,
 }
 
 impl Observation {
@@ -66,6 +73,9 @@ pub(super) struct Hints<'a> {
     pub media_task: bool,
     /// The recorded task or category may be a native decision model.
     pub decision: bool,
+    /// A Torch audio model speaks (text in, audio out) rather than
+    /// transcribes; its slot or record says which.
+    pub speech_output: bool,
 }
 
 /// Observe a served model.
@@ -77,10 +87,28 @@ pub(super) async fn observe(
     let model_type = hints.model_type;
     match served.provider {
         RuntimeProviderId::LlamaCpp => llama_cpp(state, served, hints).await,
+        RuntimeProviderId::Basalt => {
+            let Some(health) = super::super::serving_basalt::model_health(state, served).await
+            else {
+                return Observation::default();
+            };
+            let mut result = fixed([Modality::Text], [Modality::Text]);
+            result.runtime_declared = true;
+            if health.images {
+                result.declared.input.push(Modality::Image);
+                result.live.insert(Modality::Image);
+            }
+            result
+        }
         RuntimeProviderId::OnnxRuntime => fixed(
             [Modality::Text],
             [pooled_output(model_type, Modality::Vector)],
         ),
+        RuntimeProviderId::Torch if model_type == Some("audio") && hints.speech_output => {
+            let mut observation = fixed([Modality::Text], [Modality::Audio]);
+            observation.speech_live = true;
+            observation
+        }
         RuntimeProviderId::Torch if model_type == Some("audio") => {
             fixed([Modality::Audio], [Modality::Text])
         }
@@ -117,6 +145,8 @@ fn fixed<const I: usize, const O: usize>(
         decisions: false,
         observed: true,
         runtime_declared: false,
+        speech_live: false,
+        voices: Vec::new(),
     }
 }
 
@@ -178,13 +208,32 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
             }
         },
     );
-    let live: BTreeSet<Modality> = props
-        .filter(|props| {
-            props["is_sleeping"].as_bool() == Some(false)
-                && props["build_info"]
-                    .as_str()
-                    .is_some_and(|v| !v.is_empty() && v.len() <= 256)
+    let props = props.filter(|props| {
+        props["is_sleeping"].as_bool() == Some(false)
+            && props["build_info"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty() && v.len() <= 256)
+    });
+    // A session that can speak lists its voices; names over the bounds are
+    // not offered rather than truncated.
+    let voices = props.as_ref().and_then(|props| props["voices"].as_array());
+    let speech_live = voices.is_some();
+    let voices: Vec<String> = voices
+        .map(|voices| {
+            voices
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|voice| {
+                    !voice.is_empty()
+                        && voice.len() <= MAX_VOICE_BYTES
+                        && !voice.chars().any(char::is_control)
+                })
+                .take(MAX_VOICES)
+                .map(str::to_owned)
+                .collect()
         })
+        .unwrap_or_default();
+    let live: BTreeSet<Modality> = props
         .map(|props| {
             props["modalities"]
                 .as_object()
@@ -238,6 +287,9 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
             decisions: false,
             observed,
             runtime_declared: false,
+            // Without the model's declaration speech output is not offered.
+            speech_live: false,
+            voices: Vec::new(),
         };
     };
     let names = |key: &str| -> Vec<String> {
@@ -264,8 +316,8 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         output.insert(Modality::Json);
     } else {
         output.insert(pooled_output(model_type, Modality::Text));
-        // Speech output is declared by the runtime even though Pumas has no
-        // transport for it yet; discovery reports what the model produces.
+        // Speech output is declared by the runtime; `/tts` serves it when
+        // the loaded session reports voices.
         output.extend(
             outputs
                 .iter()
@@ -274,6 +326,7 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         );
     }
     let mut live: BTreeSet<Modality> = live.into_iter().filter(|m| input.contains(m)).collect();
+    let speech_live = speech_live && output.contains(&Modality::Audio) && !decisions;
     // llama.cpp reports video for a model whose projector supports it, but
     // decodes clips by running ffmpeg and ffprobe; without them every clip
     // fails with a generic load error. Report the reason instead.
@@ -297,6 +350,8 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
         decisions,
         observed: true,
         runtime_declared: true,
+        speech_live,
+        voices,
     }
 }
 
@@ -307,44 +362,8 @@ fn missing_video_tools() -> Option<String> {
     missing_tools(std::env::var_os("PATH").as_deref(), &["ffmpeg", "ffprobe"])
 }
 
-/// A regular file the runtime can execute (on Unix, with an execute bit).
-fn executable(path: &std::path::Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
-}
-
 fn missing_tools(path: Option<&std::ffi::OsStr>, tools: &[&str]) -> Option<String> {
-    let directories: Vec<_> = path
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect();
-    let missing: Vec<&str> = tools
-        .iter()
-        .copied()
-        .filter(|tool| {
-            let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-            !directories
-                .iter()
-                .any(|directory| executable(&directory.join(&file)))
-        })
-        .collect();
-    (!missing.is_empty()).then(|| {
-        format!(
-            "video input needs {} on the PATH of the runtime; install FFmpeg on this host",
-            missing.join(" and ")
-        )
-    })
+    super::ffmpeg::missing_tools(path, tools, "video input")
 }
 
 /// The provider endpoint base, when it can carry appended API paths.

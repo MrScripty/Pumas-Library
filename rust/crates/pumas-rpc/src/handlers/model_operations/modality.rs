@@ -52,8 +52,11 @@ pub enum Input {
     },
     Audio {
         encoding: AudioEncoding,
+        #[serde(default)]
         sample_rate_hz: u32,
+        #[serde(default)]
         channels: u16,
+        #[serde(default)]
         sample_count: u64,
         data_base64: String,
     },
@@ -107,8 +110,11 @@ pub enum Part {
     },
     Audio {
         encoding: AudioEncoding,
+        #[serde(default)]
         sample_rate_hz: u32,
+        #[serde(default)]
         channels: u16,
+        #[serde(default)]
         sample_count: u64,
         data_base64: String,
     },
@@ -141,9 +147,10 @@ impl Output {
             Self::Labels => OutputFormat::Labels,
             Self::Decisions => OutputFormat::Decisions,
             Self::RelevanceScores => OutputFormat::RelevanceScores,
+            Self::PcmS16le => OutputFormat::PcmS16le,
+            Self::PcmF32le => OutputFormat::PcmF32le,
             Self::VideoArtifact => OutputFormat::VideoArtifact,
             Self::MeshArtifact => OutputFormat::MeshArtifact,
-            Self::PcmS16le | Self::PcmF32le => return None,
         })
     }
     fn name(self) -> &'static str {
@@ -213,7 +220,122 @@ impl Input {
         }
     }
 }
+/// The fields of one audio input, part or clip, for decoding an audio file
+/// into PCM in place.
+pub(super) struct AudioFields<'a> {
+    pub encoding: &'a mut AudioEncoding,
+    pub sample_rate_hz: &'a mut u32,
+    pub channels: &'a mut u16,
+    pub sample_count: &'a mut u64,
+    pub data_base64: &'a mut String,
+}
+
+macro_rules! audio_fields {
+    ($encoding:expr, $rate:expr, $channels:expr, $count:expr, $data:expr) => {
+        AudioFields {
+            encoding: $encoding,
+            sample_rate_hz: $rate,
+            channels: $channels,
+            sample_count: $count,
+            data_base64: $data,
+        }
+    };
+}
+
+fn content_audio(part: &mut ContentPart) -> Option<AudioFields<'_>> {
+    match part {
+        ContentPart::Audio {
+            encoding,
+            sample_rate_hz,
+            channels,
+            sample_count,
+            data_base64,
+        } => Some(audio_fields!(
+            encoding,
+            sample_rate_hz,
+            channels,
+            sample_count,
+            data_base64
+        )),
+        _ => None,
+    }
+}
+
 impl ModalityRequest {
+    /// Every audio input, part or clip given as a file (`encoding: "file"`).
+    pub(super) fn audio_files(&mut self) -> Vec<AudioFields<'_>> {
+        let mut found = Vec::new();
+        match &mut self.input {
+            Input::Audio {
+                encoding,
+                sample_rate_hz,
+                channels,
+                sample_count,
+                data_base64,
+            } => found.push(audio_fields!(
+                encoding,
+                sample_rate_hz,
+                channels,
+                sample_count,
+                data_base64
+            )),
+            Input::Messages { messages } => {
+                for message in messages {
+                    if let Content::Parts(parts) = &mut message.content {
+                        for part in parts {
+                            if let Part::Audio {
+                                encoding,
+                                sample_rate_hz,
+                                channels,
+                                sample_count,
+                                data_base64,
+                            } = part
+                            {
+                                found.push(audio_fields!(
+                                    encoding,
+                                    sample_rate_hz,
+                                    channels,
+                                    sample_count,
+                                    data_base64
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Input::ImageMessages { messages } => {
+                for message in messages {
+                    found.extend(message.content.iter_mut().filter_map(content_audio));
+                }
+            }
+            Input::ContentBatch { items } => {
+                for item in items {
+                    found.extend(item.parts.iter_mut().filter_map(content_audio));
+                }
+            }
+            Input::Prompt { parts } => {
+                found.extend(parts.iter_mut().filter_map(content_audio));
+            }
+            Input::Decision { audio, .. } => {
+                for clip in audio {
+                    found.push(audio_fields!(
+                        &mut clip.encoding,
+                        &mut clip.sample_rate_hz,
+                        &mut clip.channels,
+                        &mut clip.sample_count,
+                        &mut clip.data_base64
+                    ));
+                }
+            }
+            Input::Text { .. }
+            | Input::TextBatch { .. }
+            | Input::Image { .. }
+            | Input::Rerank { .. } => {}
+        }
+        found.retain(|fields| *fields.encoding == AudioEncoding::File);
+        found
+    }
+
     pub fn validate(&self) -> Result<(), Rejection> {
         if self.contract_version != CONTRACT_VERSION {
             return Err(Rejection::new(
@@ -456,6 +578,7 @@ impl ModalityRequest {
                 max_tokens: Some(512),
                 temperature: None,
                 top_p: None,
+                sampling: None,
             });
         let operation = self.operation(Capability::ImageToText, input, OutputFormat::Text, options);
         projection::validate_image_to_text_request(&operation)?;
@@ -497,6 +620,7 @@ impl ModalityRequest {
                 max_tokens: None,
                 temperature: None,
                 top_p: None,
+                sampling: None,
             });
         let operation = self.operation(
             Capability::ChatGeneration,
@@ -770,12 +894,14 @@ impl ModalityRequest {
                         max_tokens: None,
                         temperature: None,
                         top_p: None,
+                        sampling: None,
                     }
                 }
                 Capability::ImageToText => OperationOptions::TextGeneration {
                     max_tokens: Some(512),
                     temperature: None,
                     top_p: None,
+                    sampling: None,
                 },
                 Capability::TextEmbedding | Capability::MultimodalEmbedding => {
                     OperationOptions::Embeddings { dimensions: None }
@@ -788,6 +914,7 @@ impl ModalityRequest {
                 }
                 Capability::Decision => OperationOptions::Decision {},
                 Capability::Rerank => OperationOptions::Rerank { top_n: None },
+                Capability::SpeechGeneration => OperationOptions::Speech { voice: None },
                 Capability::ImageGeneration => {
                     return Err(Rejection::invalid(
                         "image_generation requires options {\"kind\":\"image_generation\",\"width\":...,\"height\":...}",
@@ -1217,6 +1344,10 @@ fn accepts(descriptor: &CapabilityDescriptor, input: &OperationInput, explicit_c
             encoding: AudioEncoding::PcmF32le,
             ..
         } => InputFormat::PcmF32le,
+        OperationInput::Audio {
+            encoding: AudioEncoding::File,
+            ..
+        } => InputFormat::AudioFile,
     };
     descriptor.input_formats.contains(&format)
 }
@@ -1254,6 +1385,7 @@ mod image_to_text_resolver_tests {
                 }
             },
             option_bounds: vec![],
+            voices: vec![],
         }
     }
 
@@ -1312,6 +1444,7 @@ mod image_to_text_resolver_tests {
                 max_tokens: Some(0),
                 temperature: None,
                 top_p: None,
+                sampling: None,
             },
         ] {
             let mut r = request(image());
@@ -1429,11 +1562,13 @@ mod image_to_text_resolver_tests {
                 max_tokens: Some(0),
                 temperature: None,
                 top_p: None,
+                sampling: None,
             },
             OperationOptions::TextGeneration {
                 max_tokens: None,
                 temperature: Some(f64::NAN),
                 top_p: None,
+                sampling: None,
             },
         ] {
             let mut r = request(image());

@@ -41,7 +41,7 @@ sys.modules["torch"] = torch
 serve = importlib.import_module("serve")
 app = serve.create_app()
 assert serve.TORCH_PROTOCOL == 3
-assert serve.TORCH_CAPABILITIES == ("image_generation", "audio_transcription")
+assert serve.TORCH_CAPABILITIES == ("image_generation", "audio_transcription", "speech_generation")
 for name in (
     "serve", "control_api", "device_manager", "model_manager", "audio_api",
     "audio_input", "audio_contract", "image_api", "openai_api", "diffusion", "validation",
@@ -49,7 +49,7 @@ for name in (
 ):
     module = sys.modules[name]
     assert Path(module.__file__).resolve().is_relative_to(root), (name, module.__file__)
-assert "loaders.cohere_asr_loader" not in sys.modules
+assert "loaders.speech_loader" not in sys.modules
 print("EMBEDDED_IMAGE_TEXT_IMPORT_CLOSURE_OK")
 """
 
@@ -78,7 +78,7 @@ class EmbeddedRuntimeImportTests(unittest.TestCase):
             "audio_api.py",
             "audio_input.py",
             "audio_contract.py",
-            "loaders/cohere_asr_loader.py",
+            "loaders/speech_loader.py",
             "text_api.py",
             "loaders/text_encoder_loader.py",
             "runtime_compat.py",

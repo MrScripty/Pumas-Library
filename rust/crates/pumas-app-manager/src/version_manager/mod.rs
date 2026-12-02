@@ -79,7 +79,8 @@ pub use torch_inspection::{
     TorchRuntimeOptions,
 };
 pub use torch_preview::{
-    TorchArtifact, TorchPreview, TorchPreviewOutcome, TorchPreviewRejectionReason,
+    TorchArtifact, TorchAutomaticBuilds, TorchHostDriverIssue, TorchHostDriverState, TorchPreview,
+    TorchPreviewOutcome, TorchPreviewRejectionReason, TORCH_MACOS_CUDA_REFUSAL,
 };
 pub use torch_verified::{TorchVerifiedPackage, TorchVerifiedRuntime};
 
@@ -297,6 +298,7 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
     root.join(match app_id {
         AppId::Torch => ".active-version-torch",
         AppId::OnnxRuntime => ".active-version-onnx-runtime",
+        AppId::Basalt => ".active-version-basalt",
         AppId::TrellisCpp => ".active-version-trellis-cpp",
         AppId::Ollama | AppId::LlamaCpp => ".active-version",
     })
@@ -341,6 +343,10 @@ pub struct VersionManager {
     #[cfg(test)]
     torch_admission_pause: Option<Arc<TorchAdmissionPause>>,
     torch_install_selections: torch_preview::TorchInstallSelections,
+    /// The host driver tests present to Torch CUDA selections, so they do
+    /// not depend on the machine running them.
+    #[cfg(test)]
+    nvidia_driver_override: Option<pumas_library::platform::nvidia_driver::NvidiaDriverStatus>,
     #[cfg(test)]
     torch_publication_pause: Option<Arc<installer::TorchPublicationPause>>,
     #[cfg(test)]
@@ -503,6 +509,10 @@ impl VersionManager {
             #[cfg(test)]
             torch_admission_pause: None,
             torch_install_selections: Arc::new(Mutex::new(Default::default())),
+            #[cfg(test)]
+            nvidia_driver_override: Some(
+                pumas_library::platform::nvidia_driver::NvidiaDriverStatus::Supports(13_000),
+            ),
             #[cfg(test)]
             torch_publication_pause: None,
             #[cfg(test)]
@@ -1236,27 +1246,13 @@ impl VersionManager {
             } else {
                 Some(match preview_id {
                     Some(id) => self.consume_torch_install_selection(id, tag).await?,
-                    None => torch_preview::TorchInstallSelection {
-                        tag: tag.to_owned(),
-                        build: "auto".to_owned(),
-                        python: "auto".to_owned(),
-                        extras: Vec::new(),
-                        verified_constraints: None,
-                        created: std::time::Instant::now(),
-                    },
+                    None => self.automatic_torch_selection(tag).await?,
                 })
             }
             #[cfg(not(test))]
             Some(match preview_id {
                 Some(id) => self.consume_torch_install_selection(id, tag).await?,
-                None => torch_preview::TorchInstallSelection {
-                    tag: tag.to_owned(),
-                    build: "auto".to_owned(),
-                    python: "auto".to_owned(),
-                    extras: Vec::new(),
-                    verified_constraints: None,
-                    created: std::time::Instant::now(),
-                },
+                None => self.automatic_torch_selection(tag).await?,
             })
         } else if preview_id.is_some() {
             return Err(PumasError::InstallationFailed {
@@ -1617,15 +1613,22 @@ impl VersionManager {
             }
         }
 
-        // Check if active
+        // The active version stays unless it is a Torch runtime that fails
+        // its identity check: it cannot start, removing it is its repair (a
+        // validated runtime is never edited in place). Afterwards the
+        // user's default is selected if it is installed, as at startup when
+        // the selected version is invalid; otherwise none is.
+        let removing_active = self.state.read().await.get_active_version().as_deref() == Some(tag);
+        if removing_active
+            && !(self.app_id == AppId::Torch && self.verify_torch_identity(tag).await.is_err())
         {
-            let state = self.state.read().await;
-            if state.get_active_version().as_deref() == Some(tag) {
-                return Err(PumasError::Other(
-                    "Cannot remove the currently active version".to_string(),
-                ));
-            }
+            return Err(PumasError::Other(
+                "Cannot remove the currently active version; select another version first"
+                    .to_string(),
+            ));
         }
+        let active_marker =
+            removing_active.then(|| active_version_path(&self.launcher_root, self.app_id));
 
         #[cfg(test)]
         if let Some(pause) = &self.removal_pause {
@@ -1653,6 +1656,14 @@ impl VersionManager {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(PumasError::io_with_path(error, &version_path)),
+            }
+            // A reinstall of the same tag must be selected again explicitly.
+            if let Some(marker) = &active_marker {
+                match std::fs::remove_file(marker) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(PumasError::io_with_path(error, marker)),
+                }
             }
             metadata.remove_installed_version(&removed_tag, Some(app_id))
         };
@@ -6024,6 +6035,7 @@ mod tests {
                 python: "auto".into(),
                 extras: Vec::new(),
                 verified_constraints: None,
+                automatic_builds: vec!["cpu".into()],
                 created: std::time::Instant::now()
                     - torch_preview::PREVIEW_TTL
                     - Duration::from_secs(1),
@@ -6455,6 +6467,54 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("keep")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_damaged_active_torch_version_can_be_removed_and_is_no_longer_selected() {
+        use std::os::unix::fs::PermissionsExt;
+        let (manager, _root) = create_torch_test_manager().await;
+        register_test_version(&manager, "damaged").await;
+        assert!(manager.set_active_version("damaged").await.unwrap());
+        // Its Torch no longer imports as the recorded version.
+        let python =
+            pumas_library::platform::paths::venv_python(&manager.version_path("damaged").unwrap());
+        std::fs::write(&python, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(manager.verify_torch_identity("damaged").await.is_err());
+
+        assert!(manager.remove_version("damaged").await.unwrap());
+        assert!(!manager.version_path("damaged").unwrap().exists());
+        assert!(manager.get_installed_versions().await.unwrap().is_empty());
+        assert_eq!(manager.get_active_version().await.unwrap(), None);
+        // A reinstall of the same tag is not selected again by a stale marker.
+        assert!(!manager.active_version_file().exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn removing_a_damaged_selected_torch_version_falls_back_to_the_users_default() {
+        use std::os::unix::fs::PermissionsExt;
+        let (manager, _root) = create_torch_test_manager().await;
+        register_test_version(&manager, "damaged").await;
+        register_test_version(&manager, "chosen-default").await;
+        assert!(manager
+            .set_default_version(Some("chosen-default"))
+            .await
+            .unwrap());
+        assert!(manager.set_active_version("damaged").await.unwrap());
+        let python =
+            pumas_library::platform::paths::venv_python(&manager.version_path("damaged").unwrap());
+        std::fs::write(&python, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(manager.remove_version("damaged").await.unwrap());
+        // The default is the user's own explicit choice, as at startup when
+        // the selected version is invalid; nothing else is chosen for them.
+        assert_eq!(
+            manager.get_active_version().await.unwrap().as_deref(),
+            Some("chosen-default")
         );
     }
 

@@ -207,7 +207,7 @@ impl HostGpu {
 
 #[cfg(feature = "onnx-runtime")]
 fn nvidia_compute_capabilities() -> Option<Vec<(i32, i32)>> {
-    crate::onnx_runtime::cuda_driver::probe_compute_capabilities()
+    crate::platform::nvidia_driver::probe_compute_capabilities()
 }
 
 #[cfg(not(feature = "onnx-runtime"))]

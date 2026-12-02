@@ -381,6 +381,14 @@ async fn acquire(
                 );
                 assert_eq!(metadata.task_classification_confidence, Some(0.0));
                 assert_eq!(metadata.task_type_primary.as_deref(), Some("image-to-text"));
+            } else {
+                // Nothing declares the type, so the published files are
+                // redetected from their signature, as a download is.
+                assert_eq!(metadata.model_type.as_deref(), Some("llm"));
+                assert_eq!(
+                    metadata.model_type_resolution_source.as_deref(),
+                    Some("model-type-file-signature")
+                );
             }
             assert_eq!(
                 api.model_library().get_primary_model_file(id),
@@ -623,13 +631,14 @@ async fn full_selection_receipt_and_owned_bindings_are_required() {
         Fault::WrongProjector,
         Fault::ReplacedPath,
         Fault::Cancel,
-        Fault::Generic,
     ] {
         assert!(
             !import(pair(), PRIMARY, fault).await.0,
             "accepted {fault:?}"
         );
     }
+    // Without the vision roles the pair is an ordinary package of files.
+    assert!(import(pair(), PRIMARY, Fault::Generic).await.0);
 }
 #[tokio::test]
 async fn acquired_content_changes_keep_original_checksum_evidence() {

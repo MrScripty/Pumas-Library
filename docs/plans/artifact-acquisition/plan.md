@@ -1,14 +1,24 @@
 # Plan: source-neutral artifact acquisition
 
 **Plan status:** `Verifying`. Q1 and Q3 source work is merged and ships in
-0.8.0; their objective gates (AQ-HTTP, AQ-S3) are not accepted. Q2 and Q4 are
-`Planned` and have not started. No slice is currently being implemented.
-**Objective acceptance status:** `pending`.
-**Current phase:** acceptance evidence for AQ-HTTP, then admission of Q2.
-**Exactly one next slice:** AQ-HTTP acceptance on current `main` — rerun the
-pending AC01–AC10, AC15, AC16 and AC18 claims against the shipped source and
-record the deployed retained-state population (schema 6/7, old writers,
-rollback) before any live-root mutation. Q2 and runtime R1 stay gated on it.
+0.8.0; Q2 (exact Torch wheel acquisition) was implemented on 2026-11-12 ahead
+of AQ-HTTP. The Q3 usability slice Q3-U (S3 prefix import, credential chain,
+parallel ranged transfer, reasoned refusals, S3 in every release build) is
+merged in PR #192. **AQ-S3 is accepted** (owner decision, 2026-12-01: the
+public-bucket evidence is sufficient); AQ-HTTP and AQ-PACKAGES are not
+accepted; Q4 is `Planned`.
+**Objective acceptance status:** `partial` — AQ-S3 accepted on the live MinIO
+runs and the anonymous AWS run against `jumpstart-cache-prod-us-east-1`
+(ledger, 2026-12-01 Q3-U, pipeline and AQ-S3 entries); every other claim is
+pending. Since PR #208, S3 is only a transport into the same download pipeline
+as Hugging Face (library-private stage, then `finalize_staged_download`); its
+MinIO runs were repeated on that path, while the anonymous AWS run was recorded
+on the Q3-U path before it.
+**Current phase:** acceptance evidence. AQ-HTTP needs current-head evidence.
+**Exactly one next slice:** AQ-HTTP acceptance on current `main` (pending
+AC01–AC10, AC15, AC16, AC18 and the deployed retained-state inventory); runtime
+R1 stays gated on it. Authenticated-AWS and remote non-AWS S3 runs remain
+useful additional evidence but no longer gate AQ-S3.
 
 **Status review (2026-11-04, v0.8.0):** The Q1 shared HTTP lifecycle, neutral
 persistence/handoff and HF/llama.cpp consumer cutover merged through PR #34
@@ -19,8 +29,10 @@ and the 2026-10-09 v0.8 integrations (PRs #59, #60, #61 and #68). The shipping
 implementation is `rust/crates/pumas-core/src/acquisition/`; behavior is owned by
 the [artifact acquisition contract](../../contracts/artifact-acquisition.md).
 No plan record changed between 2026-10-09 and this review, and v0.8.0
-qualification does not depend on these gates. Q2 has no source yet: the Torch installer does not
-consume the acquisition owner. Evidence bound to pre-merge branch heads is
+qualification does not depend on these gates. Q2 source has since landed: Torch
+wheels go through the shared acquisition owner as consumer `runtime.torch`
+(`0f579224`), and ONNX Runtime is a version-managed native runtime (`faa8d0e8`);
+AQ-PACKAGES is not accepted. Evidence bound to pre-merge branch heads is
 historical; acceptance needs fresh exact-head evidence. Dated slice reports,
 command-log archives and generated evidence for merged slices were removed in
 this review and remain in Git history
@@ -29,8 +41,8 @@ this review and remain in Git history
 **Canonical plan path:** `docs/plans/artifact-acquisition/plan.md`.
 **Owner:** Pumas acquisition integration. The repository owner assigns the
 implementation and integration roles when admitting source work.
-**Operation:** `verify` this plan for AQ-HTTP; `start` Q2 only after AQ-HTTP is
-accepted. Work starts from current `main`; the earlier `work/acquisition-q1-http`
+**Operation:** `verify` this plan (AQ-S3, AQ-HTTP, AQ-PACKAGES). Work starts
+from current `main`; the earlier `work/acquisition-q1-http`
 and `work/artifact-acquisition-runtime-plan` branches are no longer the
 integration path.
 
@@ -126,6 +138,59 @@ The existing download schema, recovery admissions, root markers, hidden history 
 
 Reopen after each interrupted publication boundary to source, destination or an explicit uncertainty state. Do not mark completion, delete partials, auto-retry imports/installations, or replay Pending cleanup from guessed facts. New readers reject unknown future formats. Older writers must be retired or isolated; a new format number cannot constrain an old binary. Rollback requires evidence about both stores and subsequent authored changes, not just a backup file.
 
+### AD9 — S3 prefix import is the user-facing S3 path (Q3-U, 2026-12-01)
+
+The owner's goal is "download remote models from S3 object stores". The 0.8.0
+contracts required a caller-authored SHA-256 per file, versioned buckets for
+discovery, explicit keys and HTTPS-only signing, and capped every whole-file
+read by one 30-second request budget; release builds did not enable `s3`.
+Q3-U adds one backend-owned path, specified in
+[contract §6 "Prefix model import"](../../contracts/artifact-acquisition.md#prefix-model-import-s3bucketprefix):
+`s3://bucket/prefix` → layout detection from names and declarations →
+per-object strong-ETag (and VersionId) pins → the same manifest, acquisition
+owner and custody → a library-private stage → the in-place download
+finalization every Hugging Face download uses (owner decision 2026-12-01: "S3
+is just another protocol for fetching the files"). Integrity is a stored
+whole-object SHA-256 checksum when present, otherwise SHA-256 computed at
+custody. Credentials are explicitly selected (anonymous, explicit, AWS default
+chain, named profile) and never stored. `aws-config` is admitted for the
+credential chain only, over Pumas' reqwest transport (its default HTTPS client
+stays excluded and the dependency check enforces that). Saved sources keep
+non-secret configuration in Pumas configuration and secrets only in the OS
+keychain (owner decision 2026-12-01). The earlier pin/digest contracts are
+unchanged; since 2026-12-01 their packages are classified and recorded by the
+same download pipeline (the bounded acquired-package qualifier is deleted).
+
+## Decisions pending owner
+
+Reversible choices made to keep Q3-U moving; each is recorded in the contract.
+
+1. **Stored per-source secrets.** Decided 2026-12-01: OS keychain through
+   `keyring`; refused with a reason where no keychain exists. Implemented.
+2. **Custody digest as model integrity.** Files without a stored SHA-256
+   checksum are admitted on the SHA-256 computed at custody from bytes read
+   under If-Match on the pinned strong ETag, as Hugging Face files without an
+   LFS digest are. Requiring declared digests would make most real buckets
+   unusable.
+3. **Plaintext signing.** Signed HTTP is admitted only to literal loopback
+   origins (local MinIO). LAN stores without TLS (e.g. `http://192.168.x.y`)
+   are refused; widening to private ranges is an owner call.
+4. **Transfer budget.** Prefix imports derive the per-file elapsed budget from
+   the largest object (10 min + 1 s per 256 KiB; 5 attempts + 1 per GiB) and
+   use 4 × 16 MiB ranged GETs with a 120 s per-request budget. These are tuning
+   defaults, not caps on model size.
+5. **Acquired-package qualification breadth.** Decided 2026-12-01: S3 is one
+   transport into one download pipeline. Prefix imports go through the
+   download finalization; the 0.8.0 explicit-pin S3 imports and
+   `ModelImporter::import_acquired_*` now classify and record through the same
+   resolver and record builder (signatures, receipts and reconciliation
+   unchanged), and the bounded qualifier and its allowlist are deleted.
+6. **Model-type and task hints.** Decided 2026-12-01: `start_s3_prefix_import`
+   and `start_s3_source_import` take optional `model_type` and `pipeline_tag`
+   the way a Hugging Face download does; a task the package declares still
+   wins. S3 records keep `pending_online_lookup: true` (one automatic lookup;
+   not-found is recorded).
+
 ## Milestones and release gates
 
 Each row is one coherent semantic unit including producer and actual consumers. [Write sets](reports/write-sets.md) are part of the row's allowed paths; each implementation admission binds the exact changed files and tests before editing.
@@ -133,8 +198,8 @@ Each row is one coherent semantic unit including producer and actual consumers. 
 | Milestone | Goal | Dependencies | Gate / evidence | State |
 | --- | --- | --- | --- | --- |
 | **Q1** | Shared HTTP lifecycle, neutral persistence/handoff, and real HF/native consumer cutover; existing UI outcomes preserved. | Source/retained-state preparation and active recovery-owner handoff. No runtime milestone. | `AQ-HTTP`: AC01–AC10, AC15, AC16, AC18; real HF model import and native archive extraction plus corresponding UI/contract/cancellation/reopen evidence. | Implemented (merged, ships in 0.8.0); AQ-HTTP not accepted |
-| **Q2** | Exact wheel-file-set acquisition and local-only consumption in the existing Torch installer. | AQ-HTTP. | `AQ-PACKAGES`: AC11, AC12 and Q1 regression evidence affected by this composition; network-denied installation and actual package identity. | Implemented by owner request ahead of AQ-HTTP (2026-11-12, after a DNS outage discarded a partial Torch wheel); fixture evidence only; AQ-PACKAGES not accepted |
-| **Q3** | S3-compatible acquisition using the same lifecycle, direct explicit source workflow, tested credentials/version semantics, and a real model import through the existing model-facing operations. | AQ-HTTP. (Implemented ahead of Q2 by delegated slices.) | `AQ-S3`: AC13, AC14 and source-neutrality regressions; native AWS S3, one non-AWS compatible service, local MinIO, and S3-to-model-library evidence. | Implemented against controlled HTTPS fixtures (ships behind the `s3` feature in 0.8.0); live AWS/non-AWS/MinIO evidence absent; AQ-S3 not accepted |
+| **Q2** | Exact wheel-file-set acquisition and local-only consumption in the existing Torch installer. | AQ-HTTP. | `AQ-PACKAGES`: AC11, AC12 and Q1 regression evidence affected by this composition; network-denied installation and actual package identity. | Implemented by owner request ahead of AQ-HTTP (2026-11-12, after a DNS outage discarded a partial Torch wheel; `0f579224`, consumer `runtime.torch`); ONNX Runtime became a version-managed native runtime (`faa8d0e8`); fixture evidence only; AQ-PACKAGES not accepted |
+| **Q3** | S3-compatible acquisition using the same lifecycle, direct explicit source workflow, tested credentials/version semantics, and a real model import through the existing model-facing operations. | AQ-HTTP. (Implemented ahead of Q2 by delegated slices.) | `AQ-S3`: AC13, AC14 and source-neutrality regressions; native AWS S3, one non-AWS compatible service, local MinIO, and S3-to-model-library evidence. | Implemented (0.8.0 pin/digest contracts behind `s3`); usability slice **Q3-U** implemented 2026-12-01 — `s3://bucket/prefix` import with layout detection, AWS chain/profile/explicit/anonymous credentials, loopback MinIO, parallel ranged resumable transfer, reasoned refusals, `s3` in every release build. Live evidence: local MinIO (path-style, versioned + unversioned, private + anonymous, mid-file outage resume, refusals, profile and env-chain credentials) and anonymous AWS public bucket with wrong-region follow. Authenticated AWS and a remote non-AWS service pending owner credentials; AQ-S3 accepted 2026-12-01 by owner decision on the anonymous AWS and local MinIO runs (authenticated AWS and a non-AWS service waived) |
 | **Q4** | Complete affected public/installed/native qualification, migration documentation and removal of superseded authority. | Q1–Q3 implemented. | `AQ-COMPLETE`: all AC01–AC18 satisfied and all four milestones Accepted; packaged/independent-consumer/native-platform evidence in AC17. | Planned |
 
 [Dependency gates](reports/dependency-gates.md) is the single gate-status and consumer-handoff record. Every gate is currently **not ready**. A gate opens only after its claims pass for identified material source, supported API and stated target scope; availability is not inferred from a commit label or partial implementation. Material incompatible changes require targeted re-verification of affected gates.
@@ -152,7 +217,11 @@ Independent read-only review covers durable migration, credential/destination au
 
 ## Blockers, re-plan triggers and limits
 
-No source blocker. AQ-HTTP is blocked on evidence, not code: the deployed retained-state population (schema 6/7 libraries, overlapping old writers, rollback) is uninventoried, and AC10 representative resource bounds, AC16 public-client compatibility and AC17 platform/deployment qualification have no current-head evidence. Schema-7 conversion stays explicit and offline ([library upgrade](../../library-upgrade.md)); Pending cleanup remains refused. AQ-S3 is blocked on live AWS S3, one non-AWS compatible service and local MinIO environments, which have not been supplied ([provider record](reports/s3-composed-provider-qualification-2026-10-05.md)). Missing native/GPU/GUI/network credentials block only the claims that require them.
+No source blocker. AQ-S3 is accepted on the owner's decision of 2026-12-01
+without authenticated AWS or a remote non-AWS service (R2, B2, Wasabi or
+Ceph); runs against those remain optional evidence. Local MinIO evidence used MinIO built from its official source tag
+`RELEASE.2025-10-15T17-29-55Z` because dl.min.io now answers 410 for binaries.
+AQ-HTTP is blocked on evidence, not code: the deployed retained-state population (schema 6/7 libraries, overlapping old writers, rollback) is uninventoried, and AC10 representative resource bounds, AC16 public-client compatibility and AC17 platform/deployment qualification have no current-head evidence. Schema-7 conversion stays explicit and offline ([library upgrade](../../library-upgrade.md)); Pending cleanup remains refused. Missing native/GPU/GUI/network credentials block only the claims that require them.
 
 Re-plan when a new consumer changes authority, the proposed state store cannot preserve supported recovery, a file lease cannot survive required worker cleanup, a source cannot establish required identity, an S3 dependency cannot provide the selected API/target, or downstream semantics leak into acquisition. Adding a file within an already admitted owner only amends its concrete write set.
 

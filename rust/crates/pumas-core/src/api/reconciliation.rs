@@ -559,13 +559,9 @@ fn start_reconciliation_with_inputs(
     let runtime_tasks = inputs.runtime_tasks.clone();
     let started =
         runtime_tasks.start_owned("reconcile local model library", move |context| async move {
-            match execute_reconciliation(inputs, scope, reason, run, context).await {
-                // Forced callers still receive this expected authority conflict,
-                // while the runtime owner observes a settled operation.
-                Err(error @ PumasError::DownloadRootBusy) => Ok(Err(error)),
-                Err(error) => Err(error),
-                Ok(changes) => Ok(Ok(changes)),
-            }
+            settle_for_runtime_owner(
+                execute_reconciliation(inputs, scope, reason, run, context).await,
+            )
         });
     match started {
         Ok(result) => result,
@@ -575,6 +571,33 @@ fn start_reconciliation_with_inputs(
             result
         }
     }
+}
+
+/// Split a reconciliation outcome between its waiting caller and the runtime
+/// owner. Expected refusals reach a waiting caller as errors, while the owner
+/// observes a settled operation; only real failures fail the owned task (and
+/// with it, instance shutdown).
+fn settle_for_runtime_owner(
+    outcome: Result<Vec<(String, String)>>,
+) -> Result<Result<Vec<(String, String)>>> {
+    match outcome {
+        // Busy download custody is an expected authority conflict.
+        Err(error @ PumasError::DownloadRootBusy) => Ok(Err(error)),
+        // A copied publication that cannot be verified is refused and left
+        // unadopted for diagnosis. A background pass (for example one the
+        // file watcher starts after a folder is moved by hand) observes that
+        // state; it is not a failed operation.
+        Err(error @ PumasError::Validation { .. }) if is_unadopted_publication(&error) => {
+            tracing::warn!(%error, "Reconciliation left a copied publication unadopted");
+            Ok(Err(error))
+        }
+        Err(error) => Err(error),
+        Ok(changes) => Ok(Ok(changes)),
+    }
+}
+
+fn is_unadopted_publication(error: &PumasError) -> bool {
+    matches!(error, PumasError::Validation { field, .. } if field == "import_publication")
 }
 
 async fn execute_reconciliation(
@@ -1000,9 +1023,6 @@ fn infer_in_place_spec(model_dir: PathBuf, model_id: &str) -> InPlaceImportSpec 
         license_status: None,
     }
 }
-
-const IMPORTABLE_MODEL_EXTENSIONS: &[&str] =
-    &["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"];
 
 fn has_pending_download_artifacts(model_dir: &Path) -> bool {
     WalkDir::new(model_dir)
@@ -1663,7 +1683,7 @@ fn has_importable_model_files(model_dir: &Path) -> bool {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            IMPORTABLE_MODEL_EXTENSIONS.contains(&ext.as_str())
+            crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext.as_str())
         })
 }
 
@@ -1895,6 +1915,36 @@ async fn run_scope(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn unadopted_publication_refusal_settles_for_the_runtime_owner() {
+        let refusal = PumasError::Validation {
+            field: "import_publication".into(),
+            message: "Copied publication could not be verified; left unadopted for diagnosis"
+                .into(),
+        };
+        // The waiting caller still receives the refusal...
+        let settled = settle_for_runtime_owner(Err(refusal)).expect("owner sees a settled run");
+        assert!(matches!(
+            settled,
+            Err(PumasError::Validation { ref field, .. }) if field == "import_publication"
+        ));
+        assert!(matches!(
+            settle_for_runtime_owner(Err(PumasError::DownloadRootBusy)),
+            Ok(Err(PumasError::DownloadRootBusy))
+        ));
+        // ...while any other validation or failure still fails the owned task.
+        let other = PumasError::Validation {
+            field: "model_id".into(),
+            message: "bad".into(),
+        };
+        assert!(settle_for_runtime_owner(Err(other)).is_err());
+        assert!(settle_for_runtime_owner(Err(PumasError::Other("io".into()))).is_err());
+        assert!(matches!(
+            settle_for_runtime_owner(Ok(Vec::new())),
+            Ok(Ok(_))
+        ));
+    }
 
     #[test]
     fn desired_retry_wakes_coalesce_and_stop_after_three_attempts() {

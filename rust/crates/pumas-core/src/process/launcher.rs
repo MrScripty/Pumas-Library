@@ -71,8 +71,9 @@ impl BinaryLaunchConfig {
         entry: impl AsRef<Path>,
     ) -> Self {
         let version_dir = version_dir.as_ref().to_path_buf();
-        // The "binary" here is the venv's Python interpreter.
-        let binary_path = version_dir.join("venv").join("bin").join("python");
+        // The "binary" here is the venv's Python interpreter, at its
+        // OS-native place (`Scripts\python.exe` on Windows).
+        let binary_path = crate::platform::venv_python(&version_dir);
         let pid_file = version_dir.join("torch.pid");
 
         Self {
@@ -165,6 +166,21 @@ impl BinaryLaunchConfig {
             log_file: None,
             ready_timeout: Duration::from_secs(60),
             health_check_url: Some(format!("http://{host}:{port}")),
+        }
+    }
+
+    pub(crate) fn basalt(tag: &str, version_dir: &Path) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            version_dir: version_dir.to_path_buf(),
+            binary_path: version_dir.join(crate::basalt_distribution::SERVER_PYTHON),
+            command: None,
+            extra_args: Vec::new(),
+            env_vars: HashMap::new(),
+            pid_file: version_dir.join("basalt.pid"),
+            log_file: None,
+            ready_timeout: Duration::from_secs(120),
+            health_check_url: None,
         }
     }
 
@@ -639,6 +655,18 @@ impl ProcessLauncher {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn torch_launches_the_venv_python_at_its_native_path() {
+        let version_dir = Path::new("torch-versions").join("v2.14.0");
+        let config = BinaryLaunchConfig::torch("v2.14.0", &version_dir, "serve.py");
+        let expected = if cfg!(windows) {
+            version_dir.join("venv").join("Scripts").join("python.exe")
+        } else {
+            version_dir.join("venv").join("bin").join("python")
+        };
+        assert_eq!(config.binary_path, expected);
+    }
 
     #[test]
     fn test_binary_launch_config_profile_overrides() {

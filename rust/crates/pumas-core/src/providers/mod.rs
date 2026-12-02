@@ -9,11 +9,13 @@ use crate::models::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutableArtifactFormat {
     Safetensors,
     Gguf,
     Onnx,
+    Basalt,
 }
 
 impl ExecutableArtifactFormat {
@@ -22,6 +24,7 @@ impl ExecutableArtifactFormat {
             "safetensors" => Some(Self::Safetensors),
             "gguf" => Some(Self::Gguf),
             "onnx" => Some(Self::Onnx),
+            "basalt" => Some(Self::Basalt),
             _ => None,
         }
     }
@@ -34,6 +37,7 @@ impl ExecutableArtifactFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ServingTask {
     ImageGeneration,
@@ -79,6 +83,7 @@ pub enum ProviderBinaryLaunchTarget {
     LlamaCppDedicated,
     /// The ONNX host process (`pumas-rpc --onnx-host`) of an ONNX Runtime profile.
     OnnxHost,
+    BasaltServe,
     /// trellis.cpp's `trellis-server` for one model's weights.
     TrellisServe,
 }
@@ -124,6 +129,7 @@ pub enum ProviderServingAdapterKind {
     OllamaProviderApi,
     LlamaCppRuntime,
     OnnxRuntime,
+    BasaltRuntime,
     TrellisCppRuntime,
 }
 
@@ -132,6 +138,45 @@ pub enum ProviderServingAdapterKind {
 pub enum ProviderServingPlacementPolicy {
     ProfileOnly,
     LlamaCppRuntime,
+    BasaltDedicated,
+}
+
+/// A field of a serve request that may differ from the selected runtime
+/// profile. Fields not listed for a mode must be left unset (or Auto for the
+/// device mode); serving validation refuses them with `unsupported_placement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ServingRequestControl {
+    DeviceMode,
+    DeviceId,
+    GpuLayers,
+    TensorSplit,
+    ContextSize,
+}
+
+impl ProviderServingPlacementPolicy {
+    /// Request fields a serve request may set for a profile in `provider_mode`.
+    /// `serving::placement` enforces the same table.
+    pub fn request_controls(
+        self,
+        provider_mode: RuntimeProviderMode,
+    ) -> Vec<ServingRequestControl> {
+        match (self, provider_mode) {
+            (Self::LlamaCppRuntime, RuntimeProviderMode::LlamaCppDedicated) => vec![
+                ServingRequestControl::DeviceMode,
+                ServingRequestControl::DeviceId,
+                ServingRequestControl::GpuLayers,
+                ServingRequestControl::TensorSplit,
+                ServingRequestControl::ContextSize,
+            ],
+            (Self::LlamaCppRuntime, _) => vec![ServingRequestControl::ContextSize],
+            // Basalt serves one model per process; only the context size may
+            // differ from the profile (serving::placement checks its range).
+            (Self::BasaltDedicated, _) => vec![ServingRequestControl::ContextSize],
+            (Self::ProfileOnly, _) => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -339,6 +384,49 @@ impl ProviderBehavior {
         }
     }
 
+    pub fn basalt() -> Self {
+        let app = crate::config::AppId::Basalt;
+        Self {
+            provider: RuntimeProviderId::Basalt,
+            provider_modes: vec![RuntimeProviderMode::BasaltServe],
+            device_modes: vec![
+                RuntimeDeviceMode::Auto,
+                RuntimeDeviceMode::Gpu,
+                RuntimeDeviceMode::SpecificDevice,
+            ],
+            local_artifact_formats: vec![ExecutableArtifactFormat::Basalt],
+            serving_tasks: vec![ServingTask::Chat, ServingTask::ImageToText],
+            openai_endpoints: vec![
+                OpenAiGatewayEndpoint::Models,
+                OpenAiGatewayEndpoint::ChatCompletions,
+            ],
+            launch_kinds: vec![ProviderLaunchKind::BinaryProcess],
+            managed_launch_strategies: vec![ProviderManagedLaunchStrategy {
+                provider_mode: RuntimeProviderMode::BasaltServe,
+                target: ProviderManagedLaunchTarget::BinaryProcess(
+                    ProviderBinaryLaunchTarget::BasaltServe,
+                ),
+            }],
+            managed_runtime_app_id: app.as_str().into(),
+            managed_runtime_uninitialized_message: "Basalt version manager is unavailable".into(),
+            managed_runtime_no_active_version_message:
+                "Install and activate a Basalt version first".into(),
+            managed_runtime_path_segment: app.as_str().into(),
+            managed_runtime_base_port: app.default_port(),
+            provider_model_id_policy: ProviderModelIdPolicy::LibraryModelId,
+            gateway_alias_policy: ProviderGatewayAliasPolicy::LibraryModelId,
+            serving_adapter_kind: ProviderServingAdapterKind::BasaltRuntime,
+            serving_placement_policy: ProviderServingPlacementPolicy::BasaltDedicated,
+            unload_behavior: ProviderUnloadBehavior::DedicatedProcess,
+            supports_managed_profiles: true,
+            supports_external_profiles: false,
+            supports_model_catalog: true,
+            supports_dedicated_model_processes: true,
+            supports_launch_on_serve: true,
+            supports_default_profile_fallback: false,
+        }
+    }
+
     pub fn torch() -> Self {
         Self {
             provider: RuntimeProviderId::Torch,
@@ -491,13 +579,17 @@ pub struct ProviderRegistry {
 
 impl ProviderRegistry {
     pub fn builtin() -> Self {
-        Self::from_behaviors([
+        let mut behaviors = vec![
             ProviderBehavior::ollama(),
             ProviderBehavior::llama_cpp(),
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::torch(),
             ProviderBehavior::trellis_cpp(),
-        ])
+        ];
+        if crate::basalt_distribution::available() {
+            behaviors.push(ProviderBehavior::basalt());
+        }
+        Self::from_behaviors(behaviors)
     }
 
     pub fn from_behaviors(behaviors: impl IntoIterator<Item = ProviderBehavior>) -> Self {
@@ -524,6 +616,7 @@ impl ProviderRegistry {
             RuntimeProviderId::OnnxRuntime,
             RuntimeProviderId::Torch,
             RuntimeProviderId::TrellisCpp,
+            RuntimeProviderId::Basalt,
         ] {
             if let Some(behavior) = self.providers.get(&provider) {
                 providers.push(behavior);
@@ -552,7 +645,14 @@ mod tests {
         assert!(registry.contains(RuntimeProviderId::OnnxRuntime));
         assert!(registry.contains(RuntimeProviderId::Torch));
         assert!(registry.contains(RuntimeProviderId::TrellisCpp));
-        assert_eq!(registry.providers().len(), 5);
+        assert_eq!(
+            registry.contains(RuntimeProviderId::Basalt),
+            crate::basalt_distribution::available()
+        );
+        assert_eq!(
+            registry.providers().len(),
+            5 + usize::from(crate::basalt_distribution::available())
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-"""Private audio transcription operation: mounting, refusals and leasing."""
+"""Private speech operations: mounting, refusals and leasing."""
 
 import asyncio
 import base64
@@ -19,7 +19,12 @@ from test_validation_and_app import (  # noqa: E402
 _install_dependency_stubs()
 
 import serve  # noqa: E402
-from audio_api import TranscriptionRequest, transcribe_audio  # noqa: E402
+from audio_api import (  # noqa: E402
+    SpeechRequest,
+    TranscriptionRequest,
+    synthesize_speech,
+    transcribe_audio,
+)
 from fastapi import HTTPException  # noqa: E402
 from model_manager import LoadedModel, ModelManager, ModelSlot, SlotConflict, SlotState  # noqa: E402
 from test_model_manager import _FakeDeviceManager  # noqa: E402
@@ -48,34 +53,41 @@ def request(lease, disconnected=False):
 
 
 def loaded():
-    return SimpleNamespace(model="model", tokenizer="processor")
+    return SimpleNamespace(model="speech-model", tokenizer=None)
+
+
+LEASED = []
 
 
 @asynccontextmanager
-async def ready_lease(_model_id):
+async def ready_lease(_model_id, task):
+    LEASED.append(task)
     yield loaded()
 
 
 class AudioRouteTests(unittest.TestCase):
     def test_route_is_private_and_advertised(self):
         app = serve.create_app()
-        self.assertIn("/api/audio/transcriptions", [route.path for route in app.routes])
+        paths = [route.path for route in app.routes]
+        self.assertIn("/api/audio/transcriptions", paths)
+        self.assertIn("/api/audio/speech", paths)
         self.assertIn("audio_transcription", serve.TORCH_CAPABILITIES)
+        self.assertIn("speech_generation", serve.TORCH_CAPABILITIES)
 
     def test_transcribes_with_the_leased_model(self):
         seen = {}
 
-        def fake_transcribe(model, processor, data, language, cancel):
-            seen.update(model=model, processor=processor, bytes=len(data), language=language)
+        def fake_transcribe(model, data, language, cancel):
+            seen.update(model=model, bytes=len(data), language=language)
             return "ask not", "stop"
 
+        LEASED.clear()
         payload = TranscriptionRequest(model_id="asr", audio=pcm(), language="en")
-        with patch("loaders.cohere_asr_loader.transcribe", fake_transcribe):
+        with patch("loaders.speech_loader.transcribe", fake_transcribe):
             result = asyncio.run(transcribe_audio(payload, request(ready_lease)))
         self.assertEqual(result, {"text": "ask not", "finish_reason": "stop"})
-        self.assertEqual(
-            seen, {"model": "model", "processor": "processor", "bytes": 3200, "language": "en"}
-        )
+        self.assertEqual(seen, {"model": "speech-model", "bytes": 3200, "language": "en"})
+        self.assertEqual(LEASED, ["speech-recognition"])
 
     def test_audio_conversion_runs_off_the_event_loop(self):
         offloaded = []
@@ -87,7 +99,7 @@ class AudioRouteTests(unittest.TestCase):
 
         payload = TranscriptionRequest(model_id="asr", audio=pcm())
         with (
-            patch("loaders.cohere_asr_loader.transcribe", lambda *a: ("x", "stop")),
+            patch("loaders.speech_loader.transcribe", lambda *a: ("x", "stop")),
             patch.object(asyncio, "to_thread", to_thread),
         ):
             asyncio.run(transcribe_audio(payload, request(ready_lease)))
@@ -95,17 +107,17 @@ class AudioRouteTests(unittest.TestCase):
 
     def test_refusals_carry_codes_and_reasons(self):
         @asynccontextmanager
-        async def missing(_):
+        async def missing(*_):
             raise KeyError("asr")
             yield  # pragma: no cover
 
         @asynccontextmanager
-        async def wrong(_):
+        async def wrong(*_):
             raise ValueError("not audio")
             yield  # pragma: no cover
 
         @asynccontextmanager
-        async def busy(_):
+        async def busy(*_):
             raise SlotConflict("runtime_busy", "Audio runtime is busy")
             yield  # pragma: no cover
 
@@ -134,15 +146,44 @@ class AudioRouteTests(unittest.TestCase):
             self.assertTrue(failed.exception.detail["message"])
 
     def test_disconnect_cancels_and_discards_the_late_result(self):
-        def slow(model, processor, data, language, cancel):
+        def slow(model, data, language, cancel):
             cancel.wait(5)
             return "late", "stop"
 
         payload = TranscriptionRequest(model_id="asr", audio=pcm())
-        with patch("loaders.cohere_asr_loader.transcribe", slow):
+        with patch("loaders.speech_loader.transcribe", slow):
             with self.assertRaises(HTTPException) as failed:
                 asyncio.run(transcribe_audio(payload, request(ready_lease, disconnected=True)))
         self.assertEqual(failed.exception.status_code, 499)
+
+
+class SpeechRouteTests(unittest.TestCase):
+    def test_synthesizes_with_the_leased_model(self):
+        audio = {"encoding": "pcm_f32le", "sample_rate_hz": 16000, "channels": 1}
+
+        def fake_synthesize(model, text, speaker_id, cancel):
+            return {**audio, "model": model, "text": text}
+
+        LEASED.clear()
+        payload = SpeechRequest(model_id="tts", text="hello there")
+        with patch("loaders.speech_loader.synthesize", fake_synthesize):
+            result = asyncio.run(synthesize_speech(payload, request(ready_lease)))
+        self.assertEqual(result, {**audio, "model": "speech-model", "text": "hello there"})
+        self.assertEqual(LEASED, ["speech-synthesis"])
+
+    def test_blank_text_and_voices_are_refused_with_reasons(self):
+        for payload in (
+            SpeechRequest(model_id="tts", text="   "),
+            SpeechRequest(model_id="tts", text="hi", voice="female"),
+        ):
+            with self.subTest(payload=payload), self.assertRaises(HTTPException) as failed:
+                asyncio.run(synthesize_speech(payload, request(ready_lease)))
+            self.assertEqual(failed.exception.status_code, 400)
+            self.assertEqual(failed.exception.detail["code"], "invalid_request")
+
+    def test_requests_are_closed(self):
+        with self.assertRaises(Exception):
+            SpeechRequest(model_id="tts", text="hi", speed=1.0)
 
 
 class AudioLeaseTests(unittest.IsolatedAsyncioTestCase):
@@ -151,26 +192,32 @@ class AudioLeaseTests(unittest.IsolatedAsyncioTestCase):
         slot = ModelSlot(
             "s1", "asr", "/models/asr", "cpu", state=SlotState.READY, model_type=model_type
         )
-        slot._loaded = LoadedModel("model", "processor", "cpu", model_type)
+        slot._loaded = LoadedModel("model", None, "cpu", model_type)
         manager.slots[slot.slot_id] = slot
         return manager
 
-    async def test_lease_admits_only_ready_cohere_slots_and_refuses_queued_work(self):
-        manager = self.manager_with("cohere-asr")
-        async with manager.audio_lease("asr") as held:
-            self.assertEqual(held.tokenizer, "processor")
+    async def test_lease_admits_only_ready_slots_of_the_task_and_refuses_queued_work(self):
+        manager = self.manager_with("speech-recognition")
+        async with manager.audio_lease("asr", "speech-recognition") as held:
+            self.assertEqual(held.model, "model")
             with self.assertRaises(SlotConflict):
-                async with manager.audio_lease("asr"):
+                async with manager.audio_lease("asr", "speech-recognition"):
                     pass
         with self.assertRaises(KeyError):
-            async with manager.audio_lease("other"):
+            async with manager.audio_lease("other", "speech-recognition"):
+                pass
+        with self.assertRaisesRegex(ValueError, "does not generate speech"):
+            async with manager.audio_lease("asr", "speech-synthesis"):
                 pass
         with self.assertRaises(ValueError):
-            async with self.manager_with("text-generation").audio_lease("asr"):
+            async with self.manager_with("text-generation").audio_lease(
+                "asr", "speech-recognition"
+            ):
                 pass
-        with self.assertRaises(ValueError):
-            async with self.manager_with("cohere-asr").text_lease("asr"):
-                pass
+        for task in ("speech-recognition", "speech-synthesis"):
+            with self.assertRaises(ValueError):
+                async with self.manager_with(task).text_lease("asr"):
+                    pass
 
 
 if __name__ == "__main__":

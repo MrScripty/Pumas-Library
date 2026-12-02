@@ -195,7 +195,7 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
     setIsSaving(true);
     setSaveError(null);
     try {
-      const profile = draftToProfile(draft);
+      const profile = draftToProfile(draft, providerInfo);
       const response = await electronAPI.upsert_runtime_profile(profile);
       if (!response.success) {
         setSaveError(response.error ?? 'Failed to save runtime profile');

@@ -5,6 +5,7 @@ import {
   buildEntries,
   buildImportBatchSpecs,
   buildReviewFindings,
+  isSourceImport,
 } from './modelImportWorkflowHelpers';
 import { runMetadataLookup } from './modelImportMetadataLookup';
 import type {
@@ -43,6 +44,7 @@ export function useModelImportWorkflow({
   const [failedCount, setFailedCount] = useState(0);
   const [lookupProgress, setLookupProgress] = useState({ current: 0, total: 0 });
   const [expandedMetadata, setExpandedMetadata] = useState<Set<string>>(new Set());
+  const [fetchMissingConsent, setFetchMissingConsent] = useState(false);
   const {
     showEmbeddedMetadata,
     showAllEmbeddedMetadata,
@@ -55,12 +57,9 @@ export function useModelImportWorkflow({
     [entries]
   );
 
-  const lookupEntries = useMemo(
-    () => entries.filter(
-      (entry) => entry.kind === 'single_file' || entry.kind === 'external_diffusers_bundle'
-    ),
-    [entries]
-  );
+  // Every entry is looked up: files, bundles and model directories all get a
+  // backend import plan.
+  const lookupEntries = entries;
 
   const nonFileEntries = useMemo(
     () => entries.filter((entry) => entry.kind !== 'single_file'),
@@ -145,11 +144,20 @@ export function useModelImportWorkflow({
   }, []);
 
   const performMetadataLookup = useCallback(async () => {
-    const entriesToProcess = lookupEntries.map((entry) => ({
-      path: entry.path,
-      filename: entry.filename,
-      kind: entry.kind,
-    }));
+    const entriesToProcess = lookupEntries.map((entry) => {
+      const setPaths = entry.shardedSetKey
+        ? entries
+          .filter((candidate) => candidate.shardedSetKey === entry.shardedSetKey)
+          .map((candidate) => candidate.path)
+        : undefined;
+      return {
+        path: entry.path,
+        filename: entry.filename,
+        kind: entry.kind,
+        setKey: entry.shardedSetKey,
+        setPaths,
+      };
+    });
     setStep('lookup');
     setLookupProgress({ current: 0, total: entriesToProcess.length });
 
@@ -162,16 +170,20 @@ export function useModelImportWorkflow({
       setEntries,
       setLookupProgress,
     });
-  }, [lookupEntries]);
+  }, [entries, lookupEntries]);
 
   const startImport = useCallback(async () => {
     if (!allPickleAcknowledged || entries.length === 0) return;
 
     setStep('importing');
     const invalidFileEntries = fileEntries.filter((entry) => entry.validFileType === false);
-    const batchEntries = entries.filter(
+    const importable = entries.filter(
       (entry) => !(entry.kind === 'single_file' && entry.validFileType === false)
     );
+    // Entries with a byte-confirmed source are ingested as a download of it;
+    // everything else is a copied import that the backend identifies later.
+    const sourceEntries = importable.filter((entry) => isSourceImport(entry, fetchMissingConsent));
+    const batchEntries = importable.filter((entry) => !sourceEntries.includes(entry));
 
     const batchSpecs = buildImportBatchSpecs(batchEntries);
 
@@ -189,7 +201,52 @@ export function useModelImportWorkflow({
       }));
 
       let imported = 0;
+      let started = 0;
       let failed = invalidFileEntries.length;
+
+      // One source import per model: the files of a shard set go together.
+      const sourceUnits = new Map<string, ImportEntryStatus[]>();
+      for (const entry of sourceEntries) {
+        const key = entry.shardedSetKey ?? entry.path;
+        sourceUnits.set(key, [...(sourceUnits.get(key) ?? []), entry]);
+      }
+      for (const unit of sourceUnits.values()) {
+        const [first] = unit;
+        const plan = first?.importPlan;
+        const pkg = plan?.package;
+        if (!first || !plan || !pkg) continue;
+        const unitPaths = new Set(unit.map((entry) => entry.path));
+        const markUnit = (change: Partial<ImportEntryStatus>) => setEntries((prev) => prev.map(
+          (candidate) => (unitPaths.has(candidate.path) ? { ...candidate, ...change } : candidate)
+        ));
+        try {
+          const response = await importAPI.startSourceImport({
+            path: first.path,
+            repo_id: pkg.repo_id,
+            revision: pkg.revision,
+            fetch_missing: plan.requires_fetch_consent && fetchMissingConsent,
+            paths: first.shardedSetKey ? [...unitPaths] : [],
+          });
+          // A started download is not a finished import: it is counted
+          // separately and shown as completing.
+          started += response.success ? 1 : 0;
+          failed += response.success ? 0 : 1;
+          const download = response.import;
+          markUnit({
+            status: response.success ? 'success' : 'error',
+            error: response.success ? undefined : response.error,
+            sourceDownload: download
+              ? { downloadId: download.download_id, repoId: download.repo_id }
+              : undefined,
+          });
+        } catch (error) {
+          failed += 1;
+          markUnit({
+            status: 'error',
+            error: error instanceof Error ? error.message : 'Import failed',
+          });
+        }
+      }
 
       if (batchSpecs.length > 0) {
         const result = await importAPI.importBatch(batchSpecs);
@@ -215,7 +272,7 @@ export function useModelImportWorkflow({
       setFailedCount(failed);
       setStep('complete');
 
-      if (imported > 0) {
+      if (imported > 0 || started > 0) {
         onImportComplete();
       }
     } catch (error) {
@@ -228,7 +285,11 @@ export function useModelImportWorkflow({
       setFailedCount(entries.length);
       setStep('complete');
     }
-  }, [allPickleAcknowledged, entries, fileEntries, onImportComplete]);
+  }, [allPickleAcknowledged, entries, fetchMissingConsent, fileEntries, onImportComplete]);
+
+  const toggleFetchMissingConsent = useCallback(() => {
+    setFetchMissingConsent((value) => !value);
+  }, []);
 
   const proceedToLookup = useCallback(() => {
     if (lookupEntries.length === 0) {
@@ -243,6 +304,14 @@ export function useModelImportWorkflow({
     (entry) => entry.securityTier === 'pickle' && entry.securityAcknowledged
   ).length;
   const invalidFileCount = fileEntries.filter((entry) => entry.validFileType === false).length;
+  // Models (not entries) that need consent: files, shard sets (once) and
+  // directories alike.
+  const fetchConsentCount = new Set(
+    entries
+      .filter((entry) => entry.importPlan?.ingest === 'download'
+        && entry.importPlan.requires_fetch_consent)
+      .map((entry) => entry.shardedSetKey ?? entry.path)
+  ).size;
   const verifiedCount = fileEntries.filter(
     (entry) => entry.hfMetadata?.match_method === 'hash'
       && entry.hfMetadata.match_confidence === 1.0
@@ -277,6 +346,9 @@ export function useModelImportWorkflow({
     showEmbeddedMetadata,
     showAllEmbeddedMetadata,
     allPickleAcknowledged,
+    fetchMissingConsent,
+    fetchConsentCount,
+    toggleFetchMissingConsent,
     toggleMetadataExpand,
     toggleMetadataSource,
     toggleShowAllEmbeddedMetadata,

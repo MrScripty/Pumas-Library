@@ -1,3 +1,4 @@
+import { fixupConfigRules } from '@eslint/compat';
 import js from '@eslint/js';
 import react from 'eslint-plugin-react';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
@@ -12,8 +13,11 @@ export default tseslint.config(
     extends: [
       js.configs.recommended,
       ...tseslint.configs.strictTypeChecked,
-      react.configs.flat.recommended,
-      jsxA11y.flatConfigs.recommended,
+      // eslint-plugin-react 7.37 and eslint-plugin-jsx-a11y 6.10 still call
+      // rule-context methods that ESLint 10 removed (for example
+      // context.getFilename). fixupConfigRules supplies them; drop it once
+      // both plugins declare ESLint 10 support.
+      ...fixupConfigRules([react.configs.flat.recommended, jsxA11y.flatConfigs.recommended]),
     ],
     languageOptions: {
       ecmaVersion: 2022,

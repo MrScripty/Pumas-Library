@@ -285,6 +285,12 @@ describe('public non-GGUF registration through actual desktop layers', () => {
     ['complete Diffusers components', diffusers, 'unet/model.safetensors', true, false],
     ['complete SDXL components', sdxl, 'unet/model.safetensors', true, false],
     ['required processor package', processorPackage, 'model-00001-of-00002.safetensors', false, false],
+    // Packages the removed allowlist refused import like a download of the same files.
+    ['ONNX external tensor package', externalOnnx, 'model.onnx', false, false],
+    ['package without its processor', () => { const files = processorPackage(); files.delete('preprocessor_config.json'); return files; }, 'model-00001-of-00002.safetensors', false, false],
+    ['incomplete Diffusers layout', () => { const files = diffusers(); files.delete('vae/model.safetensors'); return files; }, 'unet/model.safetensors', false, false],
+    ['other Diffusers pipeline class', () => { const files = diffusers(); const index = parsed(bytes(files, 'model_index.json')); index['_class_name'] = 'FluxPipeline'; files.set('model_index.json', json(index)); return files; }, 'unet/model.safetensors', false, false],
+    ['package naming its own code', () => { const files = transformer(); files.set('config.json', json({ model_type: 'llama', auto_map: { AutoModel: 'custom.Model' } })); return files; }, 'model-00001-of-00002.safetensors', false, false],
   ] as const) it(`registers ${name} with exact paths and byte evidence`, async () => {
     const files = make(); const env = await fixture(files); const imported = vi.fn();
     render(<S3ModelImportDialog onClose={vi.fn()} onImported={imported} />);
@@ -313,13 +319,8 @@ describe('public non-GGUF registration through actual desktop layers', () => {
   }, 30000);
 
   for (const [name, make, primary] of [
-    ['ONNX external tensor package', externalOnnx, 'model.onnx'],
     ['missing shard', () => { const files = transformer(); files.delete('model-00002-of-00002.safetensors'); return files; }, 'model-00001-of-00002.safetensors'],
-    ['missing processor', () => { const files = processorPackage(); files.delete('preprocessor_config.json'); return files; }, 'model-00001-of-00002.safetensors'],
     ['malformed safetensors', () => { const files = transformer(); files.set('model-00001-of-00002.safetensors', Buffer.from('malformed')); return files; }, 'model-00001-of-00002.safetensors'],
-    ['missing Diffusers component', () => { const files = diffusers(); files.delete('vae/model.safetensors'); return files; }, 'unet/model.safetensors'],
-    ['unsupported pipeline class', () => { const files = diffusers(); const index = parsed(bytes(files, 'model_index.json')); index['_class_name'] = 'FluxPipeline'; files.set('model_index.json', json(index)); return files; }, 'unet/model.safetensors'],
-    ['custom code', () => { const files = transformer(); files.set('config.json', json({ model_type: 'llama', auto_map: { AutoModel: 'custom.Model' } })); return files; }, 'model-00001-of-00002.safetensors'],
   ] as const) it(`acquires selected bytes and refuses ${name} before registration`, async () => {
     const files = make(); const env = await fixture(files); const imported = vi.fn();
     render(<S3ModelImportDialog onClose={vi.fn()} onImported={imported} />);

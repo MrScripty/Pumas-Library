@@ -23,7 +23,17 @@ vi.mock('../api/adapter', () => ({
 import type { ModelDownloadUpdateNotification } from '../types/api';
 import type { DownloadProgressOutcome } from '@pumas/desktop-contract';
 import { useActiveModelDownload } from './useActiveModelDownload';
-import { Header } from '../components/Header';
+import { TitleBar } from '../components/calm/TitleBar';
+import { getHeaderStatusInfo } from '../components/HeaderStatus';
+
+function titleBarProps(status: ReturnType<typeof getHeaderStatusInfo>) {
+  return {
+    query: '', onQueryChange: vi.fn(), searchPlaceholder: 'Search', status, gatewayUrl: null,
+    onCopy: vi.fn(), downloadCount: 0, onShowDownloads: vi.fn(), isCheckingLauncherUpdates: false,
+    launcherUpdateAvailable: false, launcherLatestVersion: null, onCheckLauncherUpdates: vi.fn(),
+    onDownloadLauncherUpdate: vi.fn(), themeLabel: 'Theme', onToggleTheme: vi.fn(), onMinimize: vi.fn(), onClose: vi.fn(),
+  };
+}
 
 function progressOutcome(overrides: Partial<DownloadProgressOutcome>): DownloadProgressOutcome {
   return {
@@ -91,11 +101,10 @@ describe('useActiveModelDownload', () => {
     listModelDownloadsMock.mockReturnValueOnce(new Promise(resolve => { resolveList = resolve; }));
     function DownloadHeader() {
       const { activeDownload, activeDownloadCount } = useActiveModelDownload();
-      return createElement(Header, {
-        launcherUpdateAvailable: false, onMinimize: vi.fn(), onClose: vi.fn(),
+      return createElement(TitleBar, titleBarProps(getHeaderStatusInfo({
         networkAvailable: true, modelLibraryLoaded: true,
         activeModelDownload: activeDownload, activeModelDownloadCount: activeDownloadCount,
-      });
+      })));
     }
     const { unmount } = render(createElement(DownloadHeader));
     const push = (status: 'downloading' | 'completed') => downloadUpdateCallback?.({
@@ -358,12 +367,11 @@ describe('useActiveModelDownload', () => {
     listModelDownloadsMock.mockRejectedValueOnce(new Error('Download registry unreadable'));
     function DownloadHeader() {
       const { activeDownload, activeDownloadCount, activeDownloadError } = useActiveModelDownload();
-      return createElement(Header, {
-        launcherUpdateAvailable: false, onMinimize: vi.fn(), onClose: vi.fn(),
+      return createElement(TitleBar, titleBarProps(getHeaderStatusInfo({
         networkAvailable: true, modelLibraryLoaded: true,
         activeModelDownload: activeDownload, activeModelDownloadCount: activeDownloadCount,
         activeModelDownloadError: activeDownloadError,
-      });
+      })));
     }
     const { unmount } = render(createElement(DownloadHeader));
     await flushMicrotasks();

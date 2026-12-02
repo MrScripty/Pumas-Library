@@ -24,6 +24,7 @@ export const RPC_METHOD_REGISTRY = {
     'get_library_status',
     'get_app_status',
     'get_runtime_providers',
+    'get_model_run_options',
     'get_runtime_profiles_snapshot',
     'list_runtime_profile_updates_since',
     'upsert_runtime_profile',
@@ -37,6 +38,9 @@ export const RPC_METHOD_REGISTRY = {
     'validate_model_serving_config',
     'serve_model',
     'unserve_model',
+    'run_model_operation',
+    'get_served_models',
+    'get_model_capabilities',
     'get_available_versions',
     'get_installed_versions',
     'get_active_version',
@@ -101,6 +105,10 @@ export const RPC_METHOD_REGISTRY = {
     'import_batch',
     'import_external_diffusers_directory',
     'classify_model_import_paths',
+    'plan_model_import',
+    'start_source_import',
+    'reidentify_imported_models',
+    'get_source_lookup_status',
     'lookup_hf_metadata_for_file',
     'lookup_hf_metadata_for_bundle_directory',
     'detect_sharded_sets',
@@ -231,6 +239,7 @@ export const RPC_METHOD_PARAM_VALIDATION = {
   get_runtime_providers: 'empty-record',
   get_runtime_profiles_snapshot: 'empty-record',
   get_serving_status: 'empty-record',
+  get_served_models: 'empty-record',
   // Rust decodes these with `empty()` and refuses any parameter.
   health_check: 'empty-record',
   shutdown: 'empty-record',
@@ -296,6 +305,11 @@ export const RPC_METHOD_REQUEST_SCHEMAS = {
   remove_version: REQUIRED_TAG_OPTIONAL_APP_ID_SCHEMA,
   get_version_info: REQUIRED_TAG_OPTIONAL_APP_ID_SCHEMA,
   get_model_download_status: REQUIRED_DOWNLOAD_ID_SCHEMA,
+  get_model_run_options: {
+    required: {
+      model_id: 'string',
+    },
+  },
   resolve_model_execution_descriptor: {
     required: {
       model_id: 'string',
@@ -382,6 +396,21 @@ export const RPC_METHOD_REQUEST_SCHEMAS = {
   unserve_model: {
     required: {
       request: 'unknown-record',
+    },
+  },
+  // Typed model operations: the request is the `POST /v1/model-operations`
+  // body, which Rust decodes against its closed contract.
+  run_model_operation: {
+    required: {
+      request: 'unknown-record',
+    },
+  },
+  get_model_capabilities: {
+    required: {
+      model: 'string',
+    },
+    optional: {
+      profile: 'string',
     },
   },
   ollama_list_models_for_profile: {

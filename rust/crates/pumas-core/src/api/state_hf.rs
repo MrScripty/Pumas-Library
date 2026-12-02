@@ -270,27 +270,36 @@ pub(super) async fn refetch_metadata_from_hf(
     }
 
     let model_dir = library.library_root().join(model_id);
-    let (current, primary_file) = load_hf_model_snapshot(
+    let (current, _primary_file) = load_hf_model_snapshot(
         primary.model_library.clone(),
         model_dir.clone(),
         model_id.to_string(),
     )
     .await?;
 
-    let repo_id = current
-        .as_ref()
-        .and_then(|m| m.repo_id.clone())
-        .or_else(|| {
-            let parts: Vec<&str> = model_id.splitn(3, '/').collect();
-            if parts.len() == 3 {
-                Some(format!("{}/{}", parts[1], parts[2]))
-            } else {
-                None
-            }
-        });
+    // A recorded repo_id is used as recorded. Without one the source is
+    // identified from the record's own bytes and original file names; it is
+    // never derived from the model ID, whose second segment is a family.
+    let (repo_id, match_method) = match current.as_ref().and_then(|m| m.repo_id.clone()) {
+        Some(repo_id) => (repo_id, "repo_id"),
+        None => {
+            let metadata = current.clone().unwrap_or_default();
+            let identification = crate::api::import_source::identify_recorded_model(
+                hf_client, &model_dir, &metadata,
+            )
+            .await?;
+            let source = identification.source.ok_or_else(|| PumasError::NotFound {
+                resource: format!(
+                    "a byte-confirmed Hugging Face source for {model_id} ({})",
+                    identification.reasons.join("; ")
+                ),
+            })?;
+            (source.repo_id, "hash")
+        }
+    };
 
-    let hf_result = if let Some(ref repo_id) = repo_id {
-        let model = hf_client.get_model_info(repo_id).await?;
+    let hf_result = {
+        let model = hf_client.get_model_info(&repo_id).await?;
         let translated_model_type = crate::api::hf::resolve_model_type_from_hints_async(
             library.index().clone(),
             vec![Some(model.kind.clone()), None, None],
@@ -314,7 +323,7 @@ pub(super) async fn refetch_metadata_from_hf(
                 .or_else(|| Some("license_unknown".to_string())),
             description: None,
             match_confidence: 1.0,
-            match_method: "repo_id".to_string(),
+            match_method: match_method.to_string(),
             requires_confirmation: false,
             hash_mismatch: false,
             matched_filename: None,
@@ -322,17 +331,6 @@ pub(super) async fn refetch_metadata_from_hf(
             fast_hash: None,
             expected_sha256: None,
         }
-    } else {
-        let file_path = primary_file.ok_or_else(|| PumasError::NotFound {
-            resource: format!("primary model file for: {}", model_id),
-        })?;
-        let filename = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        hf_client
-            .lookup_metadata(filename, Some(&file_path), None)
-            .await?
-            .ok_or_else(|| PumasError::NotFound {
-                resource: format!("HuggingFace metadata for: {}", model_id),
-            })?
     };
 
     library
@@ -350,11 +348,7 @@ pub(super) async fn lookup_hf_metadata_for_file(
     if let Some(ref client) = primary.hf_client {
         let path = crate::api::hf::validate_existing_local_file_lookup_path(file_path, "file_path")
             .await?;
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(file_path);
-        client.lookup_metadata(filename, Some(&path), None).await
+        crate::api::import_source::lookup_metadata_for_file(client, &path).await
     } else {
         Ok(None)
     }

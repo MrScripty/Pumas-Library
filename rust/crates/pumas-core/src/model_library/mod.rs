@@ -29,6 +29,7 @@ mod dependencies;
 pub(crate) mod dependency_pins;
 mod directory_import;
 mod download_recovery;
+pub(crate) mod source_identification;
 #[cfg(unix)]
 pub(crate) use download_recovery::stable_volume;
 pub(crate) use download_recovery::STABLE_VOLUME;
@@ -42,6 +43,9 @@ mod external_assets;
 mod hashing;
 mod hf;
 pub(crate) use hf::DownloadInvocationContext;
+mod basalt_pack;
+pub(crate) use hf::FileToDownload as SelectedDownloadFile;
+pub(crate) use package_selection::is_weight_index;
 mod hf_cache;
 mod identifier;
 mod importer;
@@ -61,6 +65,7 @@ mod task_signature;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod types;
+pub mod voices;
 mod watcher;
 
 pub(crate) use artifact_identity::versioned_architecture_family_from_text;
@@ -88,14 +93,14 @@ pub use download_recovery::{
 pub use download_store::DownloadPersistence;
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;
 pub use external_assets::{get_diffusers_component_manifest, MODEL_EXECUTION_CONTRACT_VERSION};
-pub use hashing::{compute_dual_hash, compute_fast_hash, DualHash};
+pub use hashing::{compute_dual_hash, compute_fast_hash, compute_sha256, DualHash};
 pub(crate) use hf::gguf_header::GgufHeaderEvidence;
 #[cfg(test)]
 pub(crate) use hf::gguf_header::{HttpGgufHeaderReader, ScriptedGgufHeaderReader};
 pub(crate) use hf::IntentDownloadObservation;
 pub(crate) use hf::{
-    place_companions, CompanionBackfillTarget, CompanionFetchPlan, CompanionPlanOutcome,
-    LocalWeight,
+    companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
+    CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
 };
 pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
@@ -103,13 +108,19 @@ pub use hf::{
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
-pub(crate) use importer::TEMP_IMPORT_PREFIX;
+#[cfg(feature = "s3")]
+pub(crate) use importer::DownloadHints;
+#[cfg(feature = "s3")]
+pub(crate) use importer::StagedDownloadSpec;
+pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
     InterruptedDownload, MissingShardRange, ModelImporter, OrphanScanResult, ShardIndexDiscovery,
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
+pub use library::license_status_unresolved;
+pub(crate) use library::MetadataRewrite;
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,
@@ -127,6 +138,7 @@ pub use metadata_v2::{
     normalize_recommended_backend, normalize_review_reasons, push_review_reason,
     validate_metadata_v2, validate_metadata_v2_with_index,
 };
+pub(crate) use model_type_resolver::resolve_model_type_with_rules_named;
 pub use model_type_resolver::{
     resolve_model_type_from_huggingface_evidence, resolve_model_type_with_rules,
     ModelTypeResolution,
@@ -145,3 +157,15 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
+
+/// Model-file extensions recognized by library discovery, import and recovery.
+pub(crate) const MODEL_FILE_EXTENSIONS: &[&str] = &[
+    "gguf",
+    "safetensors",
+    "pt",
+    "pth",
+    "ckpt",
+    "bin",
+    "onnx",
+    "basalt",
+];

@@ -2186,7 +2186,7 @@ fn validate_repo_id(value: &str) -> Result<()> {
     }
 }
 
-fn is_portable_relative_path(value: &str) -> bool {
+pub(crate) fn is_portable_relative_path(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_IDENTIFIER_BYTES
         && !value.chars().any(|character| {

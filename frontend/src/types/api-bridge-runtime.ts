@@ -31,6 +31,7 @@ import type {
   RuntimeProviderId,
   RuntimeProfilesSnapshotResponse,
   RuntimeProvidersResponse,
+  ModelRunOptionsResponse,
 } from './api-runtime-profiles';
 import type {
   ModelServeValidationResponse,
@@ -120,6 +121,7 @@ export interface DesktopBridgeRuntimeAPI {
 
   // Local Runtime Profiles
   get_runtime_providers(): Promise<RuntimeProvidersResponse>;
+  get_model_run_options(modelId: string): Promise<ModelRunOptionsResponse>;
   get_runtime_profiles_snapshot(): Promise<RuntimeProfilesSnapshotResponse>;
   list_runtime_profile_updates_since(
     cursor?: string | null,

@@ -142,8 +142,7 @@ fn parse_model_card_json(model_card_json: Option<&str>) -> Option<HashMap<String
     }
 }
 
-/// Model file extensions to consider for hash verification.
-const MODEL_EXTENSIONS: &[&str] = &["gguf", "safetensors", "pt", "pth", "ckpt", "bin", "onnx"];
+use super::MODEL_FILE_EXTENSIONS as MODEL_EXTENSIONS;
 
 /// Filename for model metadata in each model directory.
 const METADATA_FILENAME: &str = "metadata.json";
@@ -1088,6 +1087,14 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Hold the metadata write lock, as a concurrent writer would.
+    #[cfg(test)]
+    pub(crate) async fn hold_metadata_write_lock_for_test(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.write_lock.clone().lock_owned().await
+    }
+
     /// Save metadata to a model directory.
     ///
     /// # Arguments
@@ -1116,6 +1123,40 @@ impl ModelLibrary {
         model_dir: &Path,
         change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
     ) -> Result<()> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Write)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::update_metadata`], returning the `metadata.json` rewrite it
+    /// made, or `None` when the record was already current.
+    pub(crate) async fn update_metadata_reporting(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::WriteReporting)
+            .await
+    }
+
+    /// The rewrite [`Self::update_metadata_reporting`] would make now with
+    /// the same `change`, computed through the same normalization and checks
+    /// without writing anything.
+    pub(crate) async fn preview_metadata_update(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+    ) -> Result<Option<MetadataRewrite>> {
+        self.change_metadata(model_dir, change, MetadataProjectionEffect::Preview)
+            .await
+    }
+
+    async fn change_metadata(
+        &self,
+        model_dir: &Path,
+        change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
+        effect: MetadataProjectionEffect,
+    ) -> Result<Option<MetadataRewrite>> {
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1129,7 +1170,7 @@ impl ModelLibrary {
             .await?
             .unwrap_or_default();
         change(&mut metadata);
-        save_metadata_projection_async(self.clone(), model_dir.to_path_buf(), metadata).await
+        project_metadata_async(self.clone(), model_dir.to_path_buf(), metadata, effect).await
     }
 
     /// Load user overrides from a model directory.
@@ -1240,11 +1281,14 @@ impl ModelLibrary {
             None => false,
         };
         if kittentts_metadata_candidate(metadata) || kitten_config {
+            // Inside the import stage only config.json is read; a voices
+            // archive's entries are read once the package is published.
             let settings = kittentts_settings_from_choices(
                 config
                     .as_ref()
-                    .map(kittentts_choices_from_config)
-                    .unwrap_or_else(default_kittentts_voice_options),
+                    .and_then(super::voices::voices_from_config)
+                    .map(|declared| declared.voices)
+                    .unwrap_or_default(),
             );
             return Ok(self.apply_kittentts_runtime_projection(model_id, metadata, settings));
         }
@@ -5251,11 +5295,50 @@ async fn load_baseline_metadata_value_async(
         })?
 }
 
+/// One rewrite of a model's `metadata.json`: the stored document and the one
+/// written in its place. A key of `before` that is absent from `after` is
+/// dropped by the rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MetadataRewrite {
+    /// The stored document, `None` when there was none.
+    pub before: Option<Value>,
+    pub after: Value,
+}
+
+/// What a metadata projection does with the document it computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataProjectionEffect {
+    Write,
+    /// Write, and return the rewrite.
+    WriteReporting,
+    /// Return the rewrite that `WriteReporting` would make; write nothing.
+    Preview,
+}
+
 async fn save_metadata_projection_async(
     library: ModelLibrary,
     model_dir: PathBuf,
     metadata: ModelMetadata,
 ) -> Result<()> {
+    project_metadata_async(
+        library,
+        model_dir,
+        metadata,
+        MetadataProjectionEffect::Write,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Normalize `metadata` for `model_dir` and, unless it equals the stored
+/// record, write it (or, for a preview, only report it). Every effect runs the
+/// same checks, so a preview fails where the write would.
+async fn project_metadata_async(
+    library: ModelLibrary,
+    model_dir: PathBuf,
+    metadata: ModelMetadata,
+    effect: MetadataProjectionEffect,
+) -> Result<Option<MetadataRewrite>> {
     library.clone().run_import_blocking("import library metadata effect", move || {
         let mut normalized = metadata;
         if let Some(model_id) = library.get_model_id(&model_dir) {
@@ -5275,12 +5358,31 @@ async fn save_metadata_projection_async(
             library.index.list_active_model_dependency_bindings(model_id, None)
         }).transpose()?.unwrap_or_default();
         apply_recommended_backend_hint(&mut normalized, &active_bindings);
+        let after = serde_json::to_value(&normalized)?;
         if let Some(existing) = existing {
-            if serde_json::to_value(existing)? == serde_json::to_value(&normalized)? {
-                return Ok(());
+            if serde_json::to_value(existing)? == after {
+                return Ok(None);
             }
         }
-        library.write_metadata_projection(&model_dir.join(METADATA_FILENAME), &normalized)
+        // Checked here, not only in the write, so a preview fails where the
+        // write would.
+        if normalized.import_publication.is_some() {
+            super::download_recovery::require_import_document_size(&normalized)?;
+        }
+        let path = model_dir.join(METADATA_FILENAME);
+        let rewrite = match effect {
+            MetadataProjectionEffect::Write => None,
+            MetadataProjectionEffect::WriteReporting | MetadataProjectionEffect::Preview => {
+                Some(MetadataRewrite {
+                    before: atomic_read_json::<Value>(&path)?,
+                    after,
+                })
+            }
+        };
+        if effect != MetadataProjectionEffect::Preview {
+            library.write_metadata_projection(&path, &normalized)?;
+        }
+        Ok(rewrite)
     }).await?
 }
 
@@ -5689,6 +5791,14 @@ impl ModelLibrary {
     /// An owned move that maintains the index itself must not reach the
     /// watcher as an external change at its destination.
     pub(crate) fn notify_owned_move_destination(&self, model_dir: &Path) {
+        self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
+    }
+
+    /// Files this library places in a model directory and indexes itself
+    /// (companion backfill) must not reach the watcher as an external
+    /// change, or its reconcile of the model would contend for the library
+    /// with the placement that follows.
+    pub(crate) fn notify_owned_model_write(&self, model_dir: &Path) {
         self.notify_metadata_projection_write(&model_dir.join(METADATA_FILENAME));
     }
 
@@ -6212,153 +6322,32 @@ fn normalize_library_owned_bundle_paths(model_dir: &Path, metadata: &mut ModelMe
     changed
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct KittenTtsVoiceOption {
-    label: String,
-    value: String,
-}
-
-fn default_kittentts_voice_options() -> Vec<KittenTtsVoiceOption> {
-    vec![
-        KittenTtsVoiceOption {
-            label: "Bella".to_string(),
-            value: "expr-voice-2-f".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Jasper".to_string(),
-            value: "expr-voice-2-m".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Luna".to_string(),
-            value: "expr-voice-3-f".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Bruno".to_string(),
-            value: "expr-voice-3-m".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Rosie".to_string(),
-            value: "expr-voice-4-f".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Hugo".to_string(),
-            value: "expr-voice-4-m".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Kiki".to_string(),
-            value: "expr-voice-5-f".to_string(),
-        },
-        KittenTtsVoiceOption {
-            label: "Leo".to_string(),
-            value: "expr-voice-5-m".to_string(),
-        },
-    ]
-}
-
-fn parse_kittentts_voice_value(raw: &Value, fallback_label: &str) -> String {
-    match raw {
-        Value::String(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                fallback_label.to_string()
-            } else {
-                trimmed.to_string()
-            }
-        }
-        Value::Object(obj) => {
-            for key in ["value", "id", "voice"] {
-                if let Some(parsed) = obj
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    return parsed.to_string();
-                }
-            }
-            fallback_label.to_string()
-        }
-        _ => fallback_label.to_string(),
-    }
-}
-
-fn kittentts_voice_choices(model_dir: &Path) -> Vec<KittenTtsVoiceOption> {
-    let config_path = model_dir.join("config.json");
-    let Ok(contents) = std::fs::read_to_string(config_path) else {
-        return default_kittentts_voice_options();
-    };
-    let Ok(config) = serde_json::from_str::<Value>(&contents) else {
-        return default_kittentts_voice_options();
-    };
-
-    kittentts_choices_from_config(&config)
-}
-
-fn kittentts_choices_from_config(config: &Value) -> Vec<KittenTtsVoiceOption> {
-    let mut voices = config
-        .get("voice_aliases")
-        .and_then(Value::as_object)
-        .map(|voice_map| {
-            voice_map
-                .iter()
-                .filter_map(|(label_raw, value_raw)| {
-                    let label = label_raw.trim();
-                    if label.is_empty() {
-                        return None;
-                    }
-                    Some(KittenTtsVoiceOption {
-                        label: label.to_string(),
-                        value: parse_kittentts_voice_value(value_raw, label),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    voices.sort_by(|a, b| {
-        a.label
-            .to_lowercase()
-            .cmp(&b.label.to_lowercase())
-            .then_with(|| a.value.cmp(&b.value))
-    });
-    voices.dedup_by(|a, b| {
-        a.label.eq_ignore_ascii_case(&b.label) && a.value.eq_ignore_ascii_case(&b.value)
-    });
-    if voices.is_empty() {
-        return default_kittentts_voice_options();
-    }
-
-    voices
-}
-
+/// The voices a KittenTTS package declares in its own files (`voice_aliases`,
+/// or its voices archive's entries); see `model_library::voices`.
 fn kittentts_inference_settings(model_dir: &Path) -> Vec<crate::models::InferenceParamSchema> {
-    kittentts_settings_from_choices(kittentts_voice_choices(model_dir))
+    kittentts_settings_from_choices(
+        super::voices::declared_voices(model_dir)
+            .map(|declared| declared.voices)
+            .unwrap_or_default(),
+    )
 }
 
+/// Settings for a KittenTTS package. The voice choices are only the ones the
+/// package declares; a package that declares none takes its runtime's
+/// default voice and offers no choice. The first declared voice by label is
+/// the default.
 fn kittentts_settings_from_choices(
-    mut allowed_voices: Vec<KittenTtsVoiceOption>,
+    allowed_voices: Vec<super::voices::VoiceOption>,
 ) -> Vec<crate::models::InferenceParamSchema> {
-    if allowed_voices.is_empty() {
-        allowed_voices.push(KittenTtsVoiceOption {
-            label: "Leo".to_string(),
-            value: "expr-voice-5-m".to_string(),
-        });
-    }
-    let default_voice = allowed_voices
-        .iter()
-        .find(|voice| voice.label.eq_ignore_ascii_case("Leo"))
-        .or_else(|| allowed_voices.first())
-        .map(|voice| voice.value.clone())
-        .unwrap_or_else(|| "expr-voice-5-m".to_string());
-
-    vec![
-        crate::models::InferenceParamSchema {
+    let mut settings = Vec::new();
+    if let Some(default_voice) = allowed_voices.first().map(|voice| voice.value.clone()) {
+        settings.push(crate::models::InferenceParamSchema {
             key: "voice".to_string(),
             label: "Voice".to_string(),
             param_type: crate::models::ParamType::String,
             default: serde_json::Value::String(default_voice),
             description: Some(
-                "Voice alias label and runtime value mapping from KittenTTS voice aliases"
+                "Voice label and the value the model takes, as the package declares them"
                     .to_string(),
             ),
             constraints: Some(crate::models::ParamConstraints {
@@ -6376,7 +6365,9 @@ fn kittentts_settings_from_choices(
                         .collect(),
                 ),
             }),
-        },
+        });
+    }
+    settings.extend([
         crate::models::InferenceParamSchema {
             key: "speed".to_string(),
             label: "Speed".to_string(),
@@ -6409,7 +6400,8 @@ fn kittentts_settings_from_choices(
                 allowed_values: None,
             }),
         },
-    ]
+    ]);
+    settings
 }
 
 fn is_metadata_artifact_filename(name: &str) -> bool {
@@ -6815,7 +6807,10 @@ fn normalize_confidence_score(confidence: f64) -> f64 {
     }
 }
 
-fn license_status_unresolved(status: Option<&str>) -> bool {
+/// Whether a recorded `license_status` names no license: absent, empty, or a
+/// placeholder such as `license_unknown`, `pending` or `unresolved` that the
+/// library writes while the license is unknown.
+pub fn license_status_unresolved(status: Option<&str>) -> bool {
     let Some(value) = status.map(|s| s.trim().to_lowercase()) else {
         return true;
     };
@@ -7514,10 +7509,13 @@ fn find_primary_model_file_in_selection(
     let mut largest: Option<(PathBuf, u64)> = None;
     let mut largest_projector: Option<(PathBuf, u64)> = None;
 
+    // Packages keep their layout, so weights can sit at any depth
+    // (`weights/quant/model.gguf`). Hidden entries are Pumas's own or
+    // repository plumbing, never weights.
     for entry in WalkDir::new(model_dir)
         .min_depth(1)
-        .max_depth(2) // Allow one level of nesting
         .into_iter()
+        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {
@@ -8365,7 +8363,8 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
 
     for tag in metadata.tags.iter().flatten() {
         match tag.trim().to_lowercase().as_str() {
-            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "tensorrt" | "bin" => {
+            "gguf" | "ggml" | "safetensors" | "pytorch" | "onnx" | "basalt" | "tensorrt"
+            | "bin" => {
                 formats.insert(tag.trim().to_lowercase());
             }
             _ => {}
@@ -8389,6 +8388,9 @@ fn collect_format_hints(metadata: &ModelMetadata) -> Vec<String> {
             }
             Some("onnx") => {
                 formats.insert("onnx".to_string());
+            }
+            Some("basalt") => {
+                formats.insert("basalt".to_string());
             }
             Some("bin") | Some("pt") | Some("pth") => {
                 formats.insert("pytorch".to_string());
@@ -13995,6 +13997,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn kittentts_settings_offer_only_the_voices_the_package_declares() {
+        let keys = |settings: &[crate::models::InferenceParamSchema]| {
+            settings
+                .iter()
+                .map(|setting| setting.key.clone())
+                .collect::<Vec<_>>()
+        };
+        // No declared voices: the runtime's default voice, no choice.
+        let none = kittentts_settings_from_choices(Vec::new());
+        assert!(!keys(&none).contains(&"voice".to_string()));
+        let declared = kittentts_settings_from_choices(vec![super::super::voices::VoiceOption {
+            label: "Kiki".into(),
+            value: "expr-voice-5-f".into(),
+        }]);
+        let voice = declared.iter().find(|s| s.key == "voice").unwrap();
+        assert_eq!(voice.default, Value::String("expr-voice-5-f".into()));
+    }
+
     #[tokio::test]
     async fn test_index_model_dir_autobinds_kittentts_runtime_dependencies() {
         let (_temp_dir, library) = setup_library().await;
@@ -14063,9 +14084,11 @@ mod tests {
             .iter()
             .find(|entry| entry.get("key").and_then(Value::as_str) == Some("voice"))
             .expect("voice setting should exist");
+        // The first voice the package declares, by label; Pumas holds no
+        // preferred KittenTTS voice.
         assert_eq!(
             voice_setting.get("default").and_then(Value::as_str),
-            Some("expr-voice-5-m")
+            Some("expr-voice-2-f")
         );
         let voice_allowed_values = voice_setting
             .get("constraints")
@@ -14131,7 +14154,7 @@ mod tests {
             .into_iter()
             .find(|setting| setting.key == "voice")
             .expect("persisted voice setting should exist");
-        assert_eq!(persisted_voice.default.as_str(), Some("expr-voice-5-m"));
+        assert_eq!(persisted_voice.default.as_str(), Some("expr-voice-2-f"));
 
         let binding_id = kittentts_runtime_binding_id(model_id);
         let initial_binding = library

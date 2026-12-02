@@ -30,7 +30,7 @@ Do not dispatch this merely because a PR is green. Complete native artifact and
 trained-model acceptance before the maintainer's later tag/publication decision.
 The same existing package jobs and final inventory checker serve rehearsals and
 tags; branch rehearsal does not imply a prerelease or final release. A tag must
-match source manifests exactly; the manifests identify `0.8.1`.
+match source manifests exactly; the manifests identify `0.8.2`.
 
 1. Update `CHANGELOG.md` and the version's release notes. Keep an empty
    `Unreleased` section for subsequent changes.
@@ -44,7 +44,9 @@ match source manifests exactly; the manifests identify `0.8.1`.
    tag. Inspect every platform result produced for that exact tag.
 5. Review the `release-candidate` workflow artifact. After the tag build
    succeeds, the Draft release workflow attaches the same files to the tag's
-   draft GitHub release. Publishing that draft is the maintainer's decision.
+   draft GitHub release. Publishing that draft is the maintainer's decision;
+   the draft is only a staging state. A published release is a full release
+   marked Latest, not a prerelease.
    The artifact contains all sixteen
    required files selected by [the artifact plan](scripts/release/artifact-plan.json):
    five full desktop installers (GUI with inference plugins), five
@@ -72,7 +74,7 @@ failures.
 ```bash
 pnpm install --frozen-lockfile
 npm run check:dependency-ownership
-npm run check:release-versions -- v0.8.1
+npm run check:release-versions -- v0.8.2
 node --test scripts/release/*.test.mjs
 ./scripts/rust/check.sh
 cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
@@ -90,6 +92,8 @@ pnpm --dir electron validate
 node electron/node_modules/electron/install.js
 pnpm --dir electron test
 cargo fetch --locked --manifest-path rust/Cargo.toml
+python3 scripts/release/generate-notices.py
+python3 scripts/release/generate-notices.py --features s3
 pnpm --dir electron check:desktop-contract
 pnpm --dir electron test:desktop-contract-generator
 pnpm --dir electron test:desktop-contract-conformance
@@ -153,13 +157,106 @@ The Rust workspace checks exclude `pumas_rustler` because it requires an Erlang
 host. `bindings/support-matrix.json` currently accepts no host-binding tuple;
 crate archives and host-binding bundles are not release assets.
 
-## Attribution and artifact metadata
+## Third-party notices
 
-The checked-in [attribution collection](docs/release-attribution/0.8.1/README.md)
-is embedded in desktop packages. After dependency or manifest changes, run
-`python3 scripts/release/generate-notices.py` and review the source-text inventory.
-CI and Electron beforePack reject missing or stale attribution. Preserve
-Electron/Chromium notices alongside the combined notice.
+Third-party notices are build output. Every build generates them from the
+locked inputs, embeds them in every artifact and attaches them to the release.
+Nothing generated is committed: the output directory is ignored by Git, and a
+lockfile or manifest change needs no notice commit.
+
+### Generating
+
+After `pnpm install --frozen-lockfile` and `cargo fetch --locked --manifest-path
+rust/Cargo.toml`, run:
+
+```bash
+python3 scripts/release/generate-notices.py                 # default profile
+python3 scripts/release/generate-notices.py --features s3   # S3 profile
+node scripts/release/check-attribution.cjs
+node scripts/release/check-attribution.cjs --features s3
+```
+
+Each profile writes `THIRD-PARTY-NOTICES.txt` and `inventory.json` to
+`build/release-attribution/<profile>/` (`--output DIR` writes elsewhere). The
+generator reads `cargo metadata`/`cargo tree` offline and the installed
+`node_modules`, so it needs both installs; it downloads nothing.
+
+| Profile | Closure | Embedded in |
+| --- | --- | --- |
+| `default` | `pumas-rpc` with default features: the locked normal/build Rust closure for Linux x86_64, macOS arm64 and Windows x86_64, the production JavaScript closure of `frontend` and `electron`, and Electron | Desktop installers (full and no-inference) and no-inference headless archives |
+| `s3` | The default closure with the `s3` feature named explicitly (the AWS SDK and its dependencies) | Inference headless archives |
+
+`s3` is now a default `pumas-rpc` feature, so both profiles currently resolve
+the same closure, AWS SDK included. The `s3` profile stays separate because the
+inference headless producer binds its own inventory, and because it keeps the
+S3 closure covered if the default ever drops the feature again.
+
+The notices cover only what Pumas redistributes: the Rust crates compiled into
+`pumas-rpc`, the JavaScript bundled into the desktop app, Electron (whose own
+`LICENSE.electron.txt` and `LICENSES.chromium.html` ship beside the executable)
+and the SQLite and JPEG code those crates build in. The Torch sidecar's Python
+source is Pumas's own code, compiled into `pumas-rpc` and written out with
+Pumas's `LICENSE`; the Python packages it imports are installed at run time.
+Runtimes, interpreters, wheels and models that Pumas downloads from their
+upstream on request (managed CPython and uv, Torch, llama.cpp, ONNX Runtime and
+others) are not redistributed by Pumas, so their licenses are not reproduced;
+they travel with the downloads. The Rust and JavaScript closures are
+conservative supersets: they list every package resolved for any desktop
+target, not only code that is linked. `inventory.json`
+records each package, the SHA-256 of each legal text, the release version and
+the SHA-256 of every input file the collection was generated from.
+
+### License gate
+
+Generation is the license check. It refuses, listing every problem at once, a
+dependency that has no license file, a license text that is empty or not UTF-8,
+no declared license or one it cannot parse, or a declared license that the
+`[licenses].allow` list in `rust/deny.toml` does not satisfy (an `OR` needs one
+allowed choice, an `AND` needs all). Adding a license to `rust/deny.toml` is
+a licensing decision for every shipped dependency, Rust and JavaScript alike.
+The `release-attribution` CI job runs both profiles on every trigger and blocks
+the run on a refusal.
+
+`check-attribution.cjs [--features s3]` checks a generated collection against
+the current checkout: input hashes, release version, the complete Rust closure
+and the pinned upstream texts. A missing, stale or other-version collection
+fails with the command that regenerates it. `rust/deny.toml` is one of the
+recorded inputs, so a policy change also needs a fresh generation. The
+Electron `beforePack` hook runs it on the default profile, and the headless
+archive and metadata writers apply the same freshness check
+(`release_attribution.load_current`), so no artifact can embed a leftover
+collection from another version or checkout.
+
+### Hand-maintained inputs
+
+`scripts/release/licenses/` is source, committed and reviewed like code. It
+holds upstream license texts pinned by `sources.json` (SHA-256 and source URL
+at an exact revision) for bundled crates whose published archives omit their
+license (`binrw`, `governor`, the `objc2` family, the `simd` crates and the
+`turbojpeg-sys` wrapper). The bundled JPEG codec keeps both its `LICENSE.md`
+and the IJG terms from `README.ijg`; the wrapper MIT text is pinned to the
+published crate's VCS revision. Add a text here only for a component Pumas
+ships.
+
+### Where the notices go
+
+| Artifact | Notices | Profile |
+| --- | --- | --- |
+| Desktop installers and portables, full and no-inference | `resources/THIRD-PARTY-NOTICES.txt`, from `extraResources` in `electron/package.json`. Electron's own `LICENSE.electron.txt` and `LICENSES.chromium.html` stay beside the executable and are part of the attribution. | `default` |
+| No-inference headless archives | `THIRD-PARTY-NOTICES.txt`, added by `make-headless-archive.py` | `default` |
+| Inference headless archives | `THIRD-PARTY-NOTICES.txt`, added and hash-bound by `headless_inference_build.py` | `s3` |
+| GitHub release | `PumasLibrary_<version>_ThirdPartyNotices.txt`, the default and S3 notices joined by `write-release-metadata.py` | both |
+
+In CI, the `release-attribution` job uploads both profiles as the
+`release-attribution` workflow artifact. Every packaging job and
+`release-candidate` downloads it into `build/release-attribution/`, so all
+sixteen artifacts and the release asset carry the same bytes; the package
+smoke checks compare each embedded file with it. The release provenance
+records each profile's input hashes and notice SHA-256 and the SHA-256 of the
+attached notices file, and the checksums file covers that file. Those digests,
+not a committed copy, are the evidence of what shipped.
+
+## Artifact metadata
 
 For Linux, use `python3 scripts/release/verify-deb-install.py CANDIDATE_DEB` for
 isolated native install/remove checks. Run `scripts/release/verify-packaged-onnx.py` with the extracted RPC
@@ -192,10 +289,10 @@ Pumas installed, and requires graceful shutdown. Its separately labeled fixture
 hashes and lifecycle log are execution evidence, not pretrained Nomic acceptance
 or embedding-quality evidence. No model weights are downloaded.
 
-The producer requires source version 0.8; older 0.7 sources fail before
-compilation. After manifest or dependency changes, regenerate/review the
-matching `<version>` and `<version>-s3` attribution directories. The generator and inference producer
-select those source-version paths without retaining a hard-coded 0.7 directory.
+The producer requires source version 0.8 or later; older 0.7 sources fail
+before compilation. It embeds the S3 profile generated for this build
+(`build/release-attribution/s3/`, see [Third-party notices](#third-party-notices))
+and refuses one that does not match the checkout.
 
 Headless archives bundle no runtime. Each contains exactly the RPC executable,
 `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, `protocol-schema.json`,
@@ -256,9 +353,12 @@ python3 scripts/release/write-release-metadata.py release-candidate --build-id l
 ```
 
 CI invokes the same generator with its actual run/attempt build identity. It
-requires unchanged tracked source and current default/S3 attribution inputs. It
-writes sixteen SPDX 2.3 package inventories, aggregate unsigned in-toto provenance,
-project license, combined default/S3 notices, and SHA-256 checksums over
+requires unchanged tracked source and both generated attribution profiles for
+this checkout and version in `build/release-attribution/` (CI downloads the
+`release-attribution` artifact; locally, generate them first). It
+writes sixteen SPDX 2.3 package inventories, aggregate unsigned in-toto provenance
+(including the SHA-256 of each profile's notices and of the attached notices
+file), project license, combined default/S3 notices, and SHA-256 checksums over
 all other final files. SPDX `filesAnalyzed=false` is intentional: these describe
 exact artifact bytes and referenced attribution inputs, not exhaustive
 extracted-file or native transitive component analysis. No artifact bundles an
@@ -320,8 +420,9 @@ Before tagging or publishing, satisfy the remaining artifact-plan obligations:
   version identity, and installation/startup on its target platform.
 - Exercise the required desktop, launcher-root recovery, and termination flows
   on every claimed target.
-- Generate current per-installer SPDX SBOMs, provenance, and third-party notices;
-  embed the accepted notices and project license in each distributable.
+- Generate current per-installer SPDX SBOMs, provenance, and third-party notices
+  from the release build's own `release-attribution` artifact; embed the
+  accepted notices and project license in each distributable.
 - Review the run's `current-vulnerability-results` artifact. The
   `dependency-audit` job scans Cargo (advisories and licenses), pnpm and the
   pinned Python inputs, and `release-candidate` refuses a review that failed or
@@ -361,7 +462,9 @@ Only after candidate QA and acceptance evidence pass, commit the prepared
 version, push that commit, and create/push `vX.Y.Z`. Re-run the candidate workflow
 for the tag and confirm it points to the reviewed commit. Upload the accepted
 installer and metadata set into a draft release and use the reviewed notes from
-`docs/release-notes-X.Y.Z.md`. Publication remains a maintainer action.
+`docs/release-notes-X.Y.Z.md`. Publication remains a maintainer action and
+publishes a full release marked Latest (`gh release edit vX.Y.Z --draft=false
+--prerelease=false --latest`), as the artifact plan's `stable` channel says.
 
 Do not move a published tag to repair a broken release. Fix and rehearse a new
 version. Failed workflow artifacts are diagnostics, never distribution assets.

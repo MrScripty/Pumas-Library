@@ -3,6 +3,7 @@ import { getElectronAPI } from '../api/adapter';
 import type { ServingStatusSnapshot } from '../types/api-serving';
 import type { ModelServeErrorCode } from '../types/api-serving';
 import type { RouterProfileSyncStatus } from '../types/api-serving';
+import type { RuntimeProviderId } from '../types/api-runtime-profiles';
 import { decodeRouterProfileSyncStatus } from '@pumas/desktop-contract';
 import { getLogger } from '../utils/logger';
 
@@ -23,7 +24,17 @@ export type ServingControlObservation =
   | { kind: 'known'; rows: ServingControlStatus[] }
   | { kind: 'unavailable'; message: string };
 
-const PROVIDERS = new Set(['ollama', 'llama_cpp', 'onnx_runtime', 'torch']);
+// Keyed by the generated provider union, so a provider the backend adds fails
+// type checking here instead of making every snapshot that serves it unreadable.
+const PROVIDER_IDS: Record<RuntimeProviderId, true> = {
+  ollama: true,
+  llama_cpp: true,
+  onnx_runtime: true,
+  torch: true,
+  trellis_cpp: true,
+  basalt: true,
+};
+const PROVIDERS = new Set<string>(Object.keys(PROVIDER_IDS));
 const LOAD_STATES = new Set(['requested', 'loading', 'loaded', 'unloading', 'unloaded', 'failed']);
 const ERROR_CODES = new Set<ModelServeErrorCode>([
   'invalid_request',

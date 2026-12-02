@@ -1,7 +1,6 @@
 import type {
   BundleComponentManifestEntry,
   BundleFormat,
-  HFMetadataLookupResult,
   ImportPathClassification,
   ModelImportSpec,
   ShardedSetGroup,
@@ -210,53 +209,42 @@ export function buildShardedSetState(groups: Record<string, ShardedSetGroup>): {
   return { fileToSetMap, sets };
 }
 
-export function extractEmbeddedRepoId(metadata: Record<string, unknown>): string | null {
-  const repoUrl = metadata['general.repo_url'];
-  if (typeof repoUrl === 'string') {
-    const match = repoUrl.match(/huggingface\.co\/([^/]+\/[^/]+)/);
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-
-  const quantizedBy = metadata['general.quantized_by'];
-  const name = metadata['general.name'];
-  if (quantizedBy && name) {
-    return `${String(quantizedBy)}/${String(name)}`;
-  }
-
-  return null;
-}
-
-export function buildEmbeddedMetadataMatch(
-  entry: ImportEntryStatus,
-  repoId: string
-): HFMetadataLookupResult {
-  return {
-    repo_id: repoId,
-    official_name: entry.suggestedOfficialName,
-    family: entry.suggestedFamily,
-    match_method: 'filename_exact',
-    match_confidence: 0.9,
-    requires_confirmation: false,
-  };
+/** A backend match the user has not confirmed is never applied. */
+function confirmedMetadata(entry: ImportEntryStatus) {
+  return entry.hfMetadata && !entry.hfMetadata.requires_confirmation
+    ? entry.hfMetadata
+    : undefined;
 }
 
 export function buildImportBatchSpecs(entries: ImportEntryStatus[]): ModelImportSpec[] {
-  return entries.map((entry) => ({
-    path: entry.path,
-    family:
-      entry.kind === 'external_diffusers_bundle'
-        ? preferredBundleFamily(entry)
-        : entry.hfMetadata?.family || entry.suggestedFamily,
-    official_name: entry.hfMetadata?.official_name || entry.suggestedOfficialName,
-    repo_id: entry.hfMetadata?.repo_id,
-    model_type:
-      entry.kind === 'external_diffusers_bundle'
-        ? 'diffusion'
-        : entry.hfMetadata?.model_type || entry.modelType,
-    subtype: entry.hfMetadata?.subtype,
-    tags: entry.hfMetadata?.tags,
-    security_acknowledged: entry.securityAcknowledged,
-  }));
+  return entries.map((entry) => {
+    const metadata = confirmedMetadata(entry);
+    return {
+      path: entry.path,
+      family:
+        entry.kind === 'external_diffusers_bundle'
+          ? preferredBundleFamily(entry)
+          : metadata?.family || entry.suggestedFamily,
+      official_name: metadata?.official_name || entry.suggestedOfficialName,
+      repo_id: metadata?.repo_id,
+      model_type:
+        entry.kind === 'external_diffusers_bundle'
+          ? 'diffusion'
+          : metadata?.model_type || entry.modelType,
+      subtype: metadata?.subtype,
+      tags: metadata?.tags,
+      security_acknowledged: entry.securityAcknowledged,
+    };
+  });
+}
+
+/**
+ * Whether the backend planned this entry as a download of its confirmed
+ * source, and the user's consent covers any files that must be fetched.
+ */
+export function isSourceImport(entry: ImportEntryStatus, fetchMissingConsent: boolean): boolean {
+  const plan = entry.importPlan;
+  return plan?.ingest === 'download'
+    && !plan.package?.existing_model_id
+    && (!plan.requires_fetch_consent || fetchMissingConsent);
 }

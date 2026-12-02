@@ -8,6 +8,12 @@
 //! generation cannot be stopped inside the server, so the adapter restarts the
 //! process; the admission guard is held through that restart.
 //!
+//! A restart stops the process and serves the model again. It is tied to the
+//! process the generation ran on, and it shares one per-profile lifecycle
+//! lock with a user's serve, launch, stop and unserve of that profile, so a
+//! user's stop that lands while a restart runs is applied after it, and a
+//! restart that finds its process already replaced or stopped does nothing.
+//!
 //! The server's resident memory grew between identical requests in the
 //! feasibility proof (6.6 GB to 9.2 GB), so after each generation Pumas reads
 //! it and restarts the process when it exceeds a limit. The limit is the
@@ -111,6 +117,47 @@ pub struct TrellisRuntimes {
     http: ProviderHttp,
     policy: RestartPolicy,
     slots: Mutex<HashMap<RuntimeProfileId, Arc<tokio::sync::Mutex<()>>>>,
+    lifecycles: Mutex<HashMap<RuntimeProfileId, Arc<tokio::sync::Mutex<()>>>>,
+    restarts: Mutex<HashMap<String, RestartRecord>>,
+}
+
+/// The restarts of one served model: how many began, whether one runs now,
+/// and the profile of the latest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestartRecord {
+    pub started: u64,
+    pub running: bool,
+    pub profile: Option<RuntimeProfileId>,
+}
+
+impl RestartRecord {
+    /// The profile of a restart that ran at some point between two reads of
+    /// the record (`self` first), if one did.
+    pub fn restarted_since(&self, earlier: &RestartRecord) -> Option<&RuntimeProfileId> {
+        (earlier.running || self.running || earlier.started != self.started)
+            .then_some(self.profile.as_ref())
+            .flatten()
+    }
+}
+
+/// Marks a model as restarting until dropped.
+pub struct RestartMark<'a> {
+    runtimes: &'a TrellisRuntimes,
+    model_id: String,
+}
+
+impl Drop for RestartMark<'_> {
+    fn drop(&mut self) {
+        if let Some(record) = self
+            .runtimes
+            .restarts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&self.model_id)
+        {
+            record.running = false;
+        }
+    }
 }
 
 impl TrellisRuntimes {
@@ -119,7 +166,50 @@ impl TrellisRuntimes {
             http,
             policy,
             slots: Mutex::new(HashMap::new()),
+            lifecycles: Mutex::new(HashMap::new()),
+            restarts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Hold a profile's lifecycle: a user's serve, launch, stop or unserve of
+    /// the profile and the restart after a generation each hold it for their
+    /// whole operation, so none of them interleaves with a restart's stop and
+    /// serve. Held for any profile; only trellis.cpp profiles restart.
+    pub async fn lifecycle(&self, profile: &RuntimeProfileId) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .lifecycles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(profile.clone())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Record that a model's restart on `profile` runs until the mark drops.
+    /// While it runs the model has no served row, so an unserve that names
+    /// no profile finds the restart here instead.
+    pub fn mark_restarting(&self, model_id: &str, profile: &RuntimeProfileId) -> RestartMark<'_> {
+        let mut restarts = self.restarts.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = restarts.entry(model_id.to_owned()).or_default();
+        record.started += 1;
+        record.running = true;
+        record.profile = Some(profile.clone());
+        RestartMark {
+            runtimes: self,
+            model_id: model_id.to_owned(),
+        }
+    }
+
+    /// A model's restarts so far; compare two reads to learn whether one ran
+    /// in between.
+    pub fn restarts_of(&self, model_id: &str) -> RestartRecord {
+        self.restarts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(model_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The client for a server endpoint: no proxy, no redirects, and no
@@ -254,5 +344,51 @@ mod tests {
         assert!(runtimes.try_admit(&second).is_some());
         drop(held);
         assert!(runtimes.try_admit(&first).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_profile_lifecycle_is_held_by_one_operation_at_a_time() {
+        let runtimes = TrellisRuntimes::new(
+            ProviderHttp::from(reqwest::Client::new()),
+            RestartPolicy::resolve(None, || Ok(1 << 30)),
+        );
+        let first = RuntimeProfileId::parse("trellis-a").unwrap();
+        let second = RuntimeProfileId::parse("trellis-b").unwrap();
+        let restart = runtimes.lifecycle(&first).await;
+        // A user's stop of the same profile waits for the restart.
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            runtimes.lifecycle(&first),
+        )
+        .await;
+        assert!(waiting.is_err());
+        // Another profile is independent.
+        drop(runtimes.lifecycle(&second).await);
+        drop(restart);
+        drop(runtimes.lifecycle(&first).await);
+    }
+
+    #[test]
+    fn a_restart_is_visible_while_it_runs_and_counted_after() {
+        let runtimes = TrellisRuntimes::new(
+            ProviderHttp::from(reqwest::Client::new()),
+            RestartPolicy::resolve(None, || Ok(1 << 30)),
+        );
+        let profile = RuntimeProfileId::parse("trellis-a").unwrap();
+        let before = runtimes.restarts_of("mesh/model");
+        assert_eq!(before, RestartRecord::default());
+        assert_eq!(before.restarted_since(&before), None);
+        let mark = runtimes.mark_restarting("mesh/model", &profile);
+        let during = runtimes.restarts_of("mesh/model");
+        assert!(during.running);
+        assert_eq!(during.restarted_since(&during), Some(&profile));
+        drop(mark);
+        let after = runtimes.restarts_of("mesh/model");
+        assert!(!after.running);
+        // Running at the first read, or begun and finished between the
+        // reads: either way the restart's profile is found.
+        assert_eq!(after.restarted_since(&during), Some(&profile));
+        assert_eq!(after.restarted_since(&before), Some(&profile));
+        assert_eq!(after.restarted_since(&after), None);
     }
 }

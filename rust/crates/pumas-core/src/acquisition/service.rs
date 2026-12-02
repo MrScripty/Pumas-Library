@@ -253,10 +253,24 @@ enum AcquisitionSource {
         source: AcquisitionHttpSource,
     },
     #[cfg(feature = "s3")]
-    S3(super::S3ObjectSelection),
+    S3(Box<super::S3ObjectSelection>),
 }
 
 impl AcquisitionSource {
+    /// Whether a live checkpoint may continue this file. Beyond the manifest's
+    /// own resume rule, an S3 selection always pins a strong ETag (and VersionId
+    /// when versioned) and sends If-Match on every range, and its continuation
+    /// proof must name that exact validator; a changed object fails with 412
+    /// instead of mixing representations. The whole-file SHA-256 computed at
+    /// custody still covers the assembled bytes.
+    fn permits_continuation(&self, manifest: &ArtifactManifest, file_index: usize) -> bool {
+        #[cfg(feature = "s3")]
+        if matches!(self, Self::S3(_)) {
+            return true;
+        }
+        manifest.permits_resume(file_index)
+    }
+
     fn request_identity(&self, selected: &super::ArtifactFile) -> String {
         match self {
             Self::Local { .. } => format!(
@@ -1398,7 +1412,7 @@ impl AcquisitionService {
                 checkpoint.record == operation.record
                     && checkpoint.owner.matches(workspace)
                     && checkpoint.request_url == url
-                    && operation.record.manifest.permits_resume(file_index)
+                    && source.permits_continuation(&operation.record.manifest, file_index)
                     && !(existing_without_receipt && attempt == 1)
                     && checkpoint.prefix.bytes > 0
                     && checkpoint.prefix.bytes == physical_length
@@ -2066,6 +2080,34 @@ impl AcquisitionConsumer {
         }).await
     }
 
+    /// List an explicit prefix and pin one model's file set under the same
+    /// bounded worker/scope authority as transfer. No durable acquisition is
+    /// admitted; a failed listing or member yields no selection.
+    #[cfg(feature = "s3")]
+    pub(crate) async fn resolve_s3_prefix_model(
+        &self,
+        reader: super::S3Reader,
+        prefix: String,
+        primary: Option<String>,
+        demand: &AcquisitionDemand,
+        retry: &AcquisitionRetryPolicy,
+        host: Box<dyn AcquisitionHost>,
+    ) -> Result<std::result::Result<super::S3PrefixModelSelection, super::S3PrefixError>> {
+        self.require_s3_transfer(demand, retry)?;
+        self.scope.run_worker_invocation(move |_| async move {
+            if host.cancel_requested() {
+                return Err(PumasError::DownloadCancelled);
+            }
+            tokio::select! {
+                biased;
+                _ = host.pause_requested() => {
+                    Err(if host.cancel_requested() { PumasError::DownloadCancelled } else { PumasError::DownloadPaused })
+                }
+                selection = reader.select_prefix_model(&prefix, primary.as_deref()) => Ok(selection),
+            }
+        }).await
+    }
+
     /// Resolve one digest-bound non-versioned object under this consumer's
     /// bounded task custody. Cancellation drains selection before returning.
     /// The one-file selection preserves Weak mutable provenance evidence while
@@ -2124,6 +2166,44 @@ impl AcquisitionConsumer {
 
     pub fn owner(&self) -> &str {
         &self.owner
+    }
+
+    /// Verified files of a finished transfer for `demand` whose consumer has
+    /// adopted them (path to custody SHA-256), for a consumer that finalizes
+    /// after adoption and may retry that finalization.
+    #[cfg(feature = "s3")]
+    pub(crate) fn adopted_files(
+        &self,
+        demand: &AcquisitionDemand,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+        Ok(self
+            .service
+            .store()
+            .acquisitions()?
+            .into_values()
+            .find(|record| {
+                record.demand == *demand && matches!(record.phase, AcquisitionPhase::Adopted { .. })
+            })
+            .map(|record| {
+                record
+                    .files
+                    .into_iter()
+                    .map(|file| (file.path, file.sha256))
+                    .collect()
+            }))
+    }
+
+    /// Whether an unfinished transfer for `demand` is retained, so a retry of
+    /// the same operation can resume it in its workspace.
+    #[cfg(feature = "s3")]
+    pub(crate) fn retained_transfer(&self, demand: &AcquisitionDemand) -> Result<bool> {
+        Ok(self.service.store().acquisitions()?.values().any(|record| {
+            record.demand == *demand
+                && matches!(
+                    record.phase,
+                    AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady
+                )
+        }))
     }
 
     /// Read and validate this consumer's completion receipt for an exact
@@ -2577,7 +2657,7 @@ impl AcquisitionConsumer {
                 demand: request.demand,
                 manifest: request.selection.manifest().clone(),
                 workspace: request.workspace,
-                sources: vec![AcquisitionSource::S3(request.selection)],
+                sources: vec![AcquisitionSource::S3(Box::new(request.selection))],
                 retry: request.retry,
             },
             host,
@@ -2614,7 +2694,10 @@ impl AcquisitionConsumer {
                 demand: request.demand,
                 manifest,
                 workspace: request.workspace,
-                sources: objects.into_iter().map(AcquisitionSource::S3).collect(),
+                sources: objects
+                    .into_iter()
+                    .map(|object| AcquisitionSource::S3(Box::new(object)))
+                    .collect(),
                 retry: request.retry,
             },
             host,

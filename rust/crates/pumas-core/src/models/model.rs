@@ -470,6 +470,10 @@ pub struct ModelMetadata {
     pub lookup_attempts: Option<u32>,
     #[serde(default)]
     pub last_lookup_attempt: Option<String>,
+    /// Outcome of the last reverse lookup of this record's source, manual or
+    /// automatic. Absent until a lookup reached an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<super::SourceLookupRecord>,
     // Conversion provenance tracking
     #[serde(default)]
     pub conversion_source: Option<ConversionSource>,
@@ -695,6 +699,7 @@ fn default_kind() -> String {
 /// - GGUF: Ollama, llama.cpp
 /// - SafeTensors: Candle, Diffusers, transformers, vLLM, MLX
 /// - ONNX: ONNX Runtime
+/// - Basalt: Basalt
 /// - PyTorch (.bin, .pt, .pth): transformers, Diffusers, vLLM, MLX
 pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
     use std::collections::HashSet;
@@ -725,6 +730,9 @@ pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
             }
             "onnx" => {
                 engines.insert("onnx-runtime");
+            }
+            "basalt" => {
+                engines.insert("basalt");
             }
             "tensorrt" => {
                 engines.insert("tensorrt");
@@ -901,6 +909,7 @@ pub enum DetectedFileType {
     Ggml,
     Pickle,
     Onnx,
+    Basalt,
     Unknown,
     Error,
 }

@@ -6,7 +6,7 @@ members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", 
 default-members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-uniffi"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 authors = ["Jeremy"]
 license = "MIT"
@@ -110,7 +110,7 @@ governor = "0.10"
 uuid = { version = "1", features = ["v4"] }
 
 # Directory utilities
-dirs = "5"
+dirs = "7"
 cap-std = { version = "4.0.3", default-features = false }
 cap-primitives = { version = "4.0.3", default-features = false }
 
@@ -119,10 +119,10 @@ notify = "7"
 
 # Cross-language bindings
 uniffi = "0.28"
-rustler = "0.34"
+rustler = "0.39"
 
 # Platform-specific process management (used conditionally in crates)
-nix = { version = "0.31", features = ["signal", "process"] }
+nix = { version = "0.32", features = ["signal", "process"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Security",

@@ -119,8 +119,13 @@ impl ModelImporter {
             .then(|| validate_diffusers_directory_for_import(&source_path))
             .filter(|value| value.validation_state == crate::models::AssetValidationState::Valid);
         let diffusers = validation.is_some();
-        let model_type = if diffusers {
-            "diffusion".to_string()
+        // A diffusers package is filed under what its declared pipeline
+        // generates; its record states the same category.
+        let model_type = if let Some(class) = validation
+            .as_ref()
+            .and_then(|validation| validation.classification.as_ref())
+        {
+            class.model_type.as_str().to_string()
         } else if let Some(hint) = spec.model_type.as_deref() {
             self.library
                 .index()
@@ -210,7 +215,9 @@ impl ModelImporter {
                     },
                     classification_source: "diffusers-directory-import",
                     expected_files: Some(&expected_files),
-                    pipeline_tag: Some("text-to-image"),
+                    // A local package has no repository task tag; its own
+                    // pipeline declares the task.
+                    pipeline_tag: None,
                 };
                 let mut metadata =
                     build_diffusers_bundle_metadata(&metadata_spec, &staged_validation, &model_id);

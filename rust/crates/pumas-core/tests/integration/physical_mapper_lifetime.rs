@@ -64,7 +64,9 @@ fn gated_effect_survives_runtime(effect: Effect) {
     let apps = temp.path().join("apps");
     let external = temp.path().join("external");
     let target = if matches!(effect, Effect::ExternalMkdir) {
-        root.join("shared-resources/models/diffusion/lifetime/external")
+        // The empty fixture declares no pipeline, so its registration is
+        // filed under the category its record states: unknown.
+        root.join("shared-resources/models/unknown/lifetime/external")
     } else {
         apps.join("models/model.safetensors")
     };

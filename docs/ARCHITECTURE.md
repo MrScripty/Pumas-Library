@@ -106,10 +106,12 @@ metadata, index, and event history consistent. Recovery outcomes must remain
 distinguishable from normal success.
 
 A model's category (what it is used for, such as `llm`, `decision`, `video` or
-`embedding`) is metadata. It groups models for display and never decides where
-a model is stored or what its ID is; only a family change moves a model. Core
+`embedding`) is metadata. It groups models for display; re-detecting it never
+moves a model or changes its ID, only a family change does. Core
 owns detection and the person's explicit choice (`set_model_category`), which
-later re-detection keeps. See the
+later re-detection keeps. New models are filed under the category their record
+states; earlier disagreements are reported and, on request, repaired by the
+[library consistency check](contracts/library-consistency-v1.md). See the
 [core guide](../rust/crates/pumas-core/README.md#model-categories).
 
 The download store is schema 7. Older supported stores need the explicit,

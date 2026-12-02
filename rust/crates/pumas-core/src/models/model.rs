@@ -805,8 +805,10 @@ pub enum DownloadStatus {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModelDownloadProgress {
     pub download_id: String,
-    /// Exact root-relative catalog ID from the bound download destination.
-    /// Absent when this activity has no retained library association.
+    /// Exact root-relative catalog ID from the bound download destination; for
+    /// a completed download, the model it published, following the model when
+    /// the library relocates it. Absent when this activity has no retained
+    /// library association.
     #[serde(default)]
     pub library_model_id: Option<String>,
     #[serde(default)]

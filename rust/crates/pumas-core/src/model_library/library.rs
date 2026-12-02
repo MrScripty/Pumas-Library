@@ -9,6 +9,13 @@
 
 #[cfg(test)]
 mod category_tests;
+mod consistency;
+#[cfg(test)]
+mod consistency_tests;
+pub use consistency::{
+    ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome, DownloadWithoutModel,
+    LibraryConsistencyReport, MisfiledModel, LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+};
 mod migration;
 mod projection;
 mod publication_observation;
@@ -178,6 +185,10 @@ const SD_TURBO_BASE_MODEL_ID: &str = "stabilityai/sd-turbo";
 const SD_TURBO_DIFFUSERS_VERSION: &str = "0.32.0";
 
 type MetadataWriteNotifier = Arc<dyn Fn(PathBuf) + Send + Sync>;
+/// Told `(old_model_id, new_model_id)` after the library relocates a model, so
+/// owners of records that name it (completed downloads) follow it.
+pub type ModelRelocationNotifier =
+    Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 #[cfg(feature = "test-support")]
 type BlockingEffectObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 #[cfg(test)]
@@ -194,6 +205,42 @@ pub(crate) struct CustomRuntimeProjection {
     kind: CustomRuntimeKind,
     binding_id: String,
     metadata_changed: bool,
+}
+
+/// Where a reclassified model is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReclassifyPlacement {
+    /// The storage bucket (first ID segment) stays; only a family change
+    /// moves the model. Ordinary re-detection (reconcile, `reclassify_model`).
+    KeepBucket,
+    /// The storage bucket follows the recorded category, so placement and
+    /// record agree. The consistency repair, which a person runs explicitly.
+    FollowCategory,
+}
+
+/// What a reclassification would change, decided before anything changes.
+#[derive(Debug, Clone)]
+pub(crate) struct ReclassificationPlan {
+    pub(crate) model_id: String,
+    pub(crate) model_dir: PathBuf,
+    pub(crate) original_metadata: ModelMetadata,
+    pub(crate) metadata: ModelMetadata,
+    pub(crate) current_type: String,
+    pub(crate) new_type: String,
+    pub(crate) new_family: String,
+    pub(crate) action: ReclassificationAction,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ReclassificationAction {
+    /// Rewrite the model's metadata in place. `result` is the ID reported
+    /// when the identity fields changed without moving the directory.
+    WriteMetadata { result: Option<String> },
+    /// Move the model to a new identity.
+    Relocate {
+        new_model_id: String,
+        new_dir: PathBuf,
+    },
 }
 
 /// The core model library registry.
@@ -221,6 +268,8 @@ pub struct ModelLibrary {
     /// Optional callback used by primaries to suppress watcher feedback from
     /// Pumas-owned metadata projection writes.
     metadata_write_notifier: Arc<StdMutex<Option<MetadataWriteNotifier>>>,
+    /// Optional callback the composition owner installs to follow relocations.
+    relocation_notifier: Arc<StdMutex<Option<ModelRelocationNotifier>>>,
     /// Installed once by the composition owner. Standalone libraries remain
     /// read-only for destructive operations until trusted authority is supplied.
     mutation_authority: Arc<OnceLock<LibraryMutationAuthority>>,
@@ -282,6 +331,7 @@ impl ModelLibrary {
             write_lock: Arc::new(Mutex::new(())),
             package_facts_locks: Arc::new(Mutex::new(HashMap::new())),
             metadata_write_notifier: Arc::new(StdMutex::new(None)),
+            relocation_notifier: Arc::new(StdMutex::new(None)),
             mutation_authority: Arc::new(OnceLock::new()),
             import_guard: None,
             #[cfg(feature = "test-support")]
@@ -312,6 +362,26 @@ impl ModelLibrary {
     /// Get a reference to the link registry.
     pub fn link_registry(&self) -> &Arc<RwLock<LinkRegistry>> {
         &self.link_registry
+    }
+
+    /// Register the callback told about every model this library relocates.
+    pub fn set_model_relocation_notifier(&self, notifier: Option<ModelRelocationNotifier>) {
+        let mut slot = match self.relocation_notifier.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = notifier;
+    }
+
+    /// Tell the installed owner that `old_model_id` now lives at `new_model_id`.
+    pub(crate) async fn notify_model_relocated(&self, old_model_id: &str, new_model_id: &str) {
+        let notifier = match self.relocation_notifier.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        if let Some(notifier) = notifier {
+            notifier(old_model_id.to_string(), new_model_id.to_string()).await;
+        }
     }
 
     /// Register a callback for Pumas-owned metadata writes.
@@ -4543,15 +4613,42 @@ impl ModelLibrary {
 
     /// Reclassify a model: re-detect its category and family.
     ///
-    /// The category is metadata and never moves the model: it keeps its
+    /// The category is metadata and never moves the model here: it keeps its
     /// storage bucket (first ID segment). Only a family change relocates the
-    /// directory, to `<bucket>/<new family>/<basename>`.
+    /// directory, to `<bucket>/<new family>/<basename>`. The library
+    /// consistency repair places a model under its category through the same
+    /// path ([`ReclassifyPlacement::FollowCategory`]).
     ///
     /// # Returns
     ///
     /// The model's ID after reclassification (unchanged unless the family
     /// moved it) when its category or family changed, `None` if nothing changed.
     pub async fn reclassify_model(&self, model_id: &str) -> Result<Option<String>> {
+        self.reclassify_model_with_placement(model_id, ReclassifyPlacement::KeepBucket)
+            .await
+    }
+
+    /// Reclassify a model with an explicit placement rule.
+    pub(crate) async fn reclassify_model_with_placement(
+        &self,
+        model_id: &str,
+        placement: ReclassifyPlacement,
+    ) -> Result<Option<String>> {
+        // Boxed: both futures are large, and callers nest them deeply.
+        match Box::pin(self.plan_reclassification(model_id, placement)).await? {
+            Some(plan) => Box::pin(self.apply_reclassification(plan)).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Decide what reclassifying `model_id` would change, without changing
+    /// anything. `None` when nothing would change. The consistency check
+    /// reports these plans; [`Self::apply_reclassification`] carries them out.
+    pub(crate) async fn plan_reclassification(
+        &self,
+        model_id: &str,
+        placement: ReclassifyPlacement,
+    ) -> Result<Option<ReclassificationPlan>> {
         let model_dir = self.library_root.join(model_id);
 
         if !tokio::fs::try_exists(&model_dir).await? {
@@ -4586,6 +4683,11 @@ impl ModelLibrary {
         let current_type = metadata.model_type.clone().unwrap_or_default();
         let current_family = metadata.family.clone().unwrap_or_default();
         let model_id_parts: Vec<&str> = model_id.split('/').collect();
+        let current_bucket = model_id_parts
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .to_string();
         let current_path_family = model_id_parts
             .get(1)
             .copied()
@@ -4661,11 +4763,28 @@ impl ModelLibrary {
         metadata.subtype = new_subtype;
         let resolution_changed = apply_model_type_resolution(&mut metadata, &resolved);
 
-        // The category is compared with the recorded category, never with the
-        // storage bucket, so a model filed under another bucket stays settled.
+        // With the bucket kept, the category is compared with the recorded
+        // category, never with the storage bucket, so a model filed under
+        // another bucket stays settled. Following the category, a bucket
+        // that disagrees with it is a change of identity.
+        let misplaced = placement == ReclassifyPlacement::FollowCategory
+            && normalize_name(&current_bucket) != normalize_name(&new_type_str);
         let identity_changed = normalize_name(&new_type_str) != normalize_name(&current_type)
             || normalize_name(&new_family) != normalize_name(&current_path_family)
-            || metadata.subtype != current_subtype;
+            || metadata.subtype != current_subtype
+            || misplaced;
+        let plan = |metadata: ModelMetadata, action: ReclassificationAction| {
+            Some(ReclassificationPlan {
+                model_id: model_id.to_string(),
+                model_dir: model_dir.clone(),
+                original_metadata: original_metadata.clone(),
+                metadata,
+                current_type: current_type.clone(),
+                new_type: new_type_str.clone(),
+                new_family: new_family.clone(),
+                action,
+            })
+        };
         if !identity_changed
             && !resolution_changed
             && metadata.model_type_resolution_source == current_resolution_source
@@ -4682,15 +4801,10 @@ impl ModelLibrary {
 
         if !identity_changed {
             // Classification metadata changed, but canonical path did not.
-            return self
-                .write_reclassification_metadata_owned(
-                    model_id.to_string(),
-                    model_dir,
-                    original_metadata,
-                    metadata,
-                    None,
-                )
-                .await;
+            return Ok(plan(
+                metadata,
+                ReclassificationAction::WriteMetadata { result: None },
+            ));
         }
 
         // Reclassification changes the category, not the stored artifact identity.
@@ -4701,14 +4815,15 @@ impl ModelLibrary {
             .ok_or_else(|| PumasError::InvalidParams {
                 message: "Model directory must have a UTF-8 basename".into(),
             })?;
-        // The category is metadata: the model keeps its storage bucket (first
-        // ID segment), so only a family change can move it.
-        let storage_bucket = model_id
-            .split('/')
-            .next()
-            .filter(|bucket| !bucket.is_empty())
-            .map(normalize_name)
-            .unwrap_or_else(|| normalize_name(&new_type_str));
+        let storage_bucket = match placement {
+            // The category is metadata: the model keeps its storage bucket
+            // (first ID segment), so only a family change can move it.
+            ReclassifyPlacement::KeepBucket => Some(current_bucket.as_str())
+                .filter(|bucket| !bucket.is_empty())
+                .map(normalize_name)
+                .unwrap_or_else(|| normalize_name(&new_type_str)),
+            ReclassifyPlacement::FollowCategory => normalize_name(&new_type_str),
+        };
         let new_dir = self
             .library_root
             .join(&storage_bucket)
@@ -4727,16 +4842,54 @@ impl ModelLibrary {
             metadata.model_type = Some(normalize_name(&new_type_str));
             metadata.family = Some(normalize_name(&new_family));
             metadata.architecture_family = Some(normalize_name(&new_family));
-            return self
-                .write_reclassification_metadata_owned(
-                    model_id.to_string(),
-                    model_dir,
-                    original_metadata,
-                    metadata,
-                    Some(new_model_id),
-                )
-                .await;
+            return Ok(plan(
+                metadata,
+                ReclassificationAction::WriteMetadata {
+                    result: Some(new_model_id),
+                },
+            ));
         }
+        Ok(plan(
+            metadata,
+            ReclassificationAction::Relocate {
+                new_model_id,
+                new_dir,
+            },
+        ))
+    }
+
+    /// Carry out a reclassification plan through the owned mutation paths.
+    pub(crate) async fn apply_reclassification(
+        &self,
+        plan: ReclassificationPlan,
+    ) -> Result<Option<String>> {
+        let ReclassificationPlan {
+            model_id,
+            model_dir,
+            original_metadata,
+            metadata,
+            current_type,
+            new_type,
+            new_family,
+            action,
+        } = plan;
+        let (new_model_id, new_dir) = match action {
+            ReclassificationAction::WriteMetadata { result } => {
+                return self
+                    .write_reclassification_metadata_owned(
+                        model_id,
+                        model_dir,
+                        original_metadata,
+                        metadata,
+                        result,
+                    )
+                    .await;
+            }
+            ReclassificationAction::Relocate {
+                new_model_id,
+                new_dir,
+            } => (new_model_id, new_dir),
+        };
 
         let authority = self.mutation_authority()?;
         // This is only an early diagnostic. The owned operation revalidates
@@ -4752,20 +4905,19 @@ impl ModelLibrary {
         }
         let tasks = authority.tasks();
         let library = self.clone();
-        let old_model_id = model_id.to_string();
         tasks
             .run_owned("reclassify model relocation", move |context| async move {
                 owned_mutation_outcome(
                     library
                         .reclassify_model_relocation_owned(
-                            old_model_id,
+                            model_id,
                             model_dir,
                             new_model_id,
                             new_dir,
                             original_metadata,
                             metadata,
                             current_type,
-                            new_type_str,
+                            new_type,
                             new_family,
                             authority,
                             context,
@@ -4977,14 +5129,32 @@ impl ModelLibrary {
         if let Some(expected) = expected_publication {
             self.project_owned_import_move(&expected, &moved_destination, &moved_metadata)?;
         } else {
-            self.index.delete(&old_model_id)?;
-            self.index_model_dir(&new_dir).await?;
+            self.settle_relocated_index(&old_model_id, &new_model_id, &new_dir, &moved_metadata)
+                .await?;
+        }
+        // The move is published; parents it emptied are removed while the
+        // claims are still held. A failure leaves only an empty directory.
+        match context
+            .run_blocking("remove emptied model parents", move || {
+                source_destination.remove_empty_parents()
+            })
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(
+                "Reclassified {old_model_id}, but its emptied parent directories stay: {error}"
+            ),
+            Err(error) => tracing::warn!(
+                "Reclassified {old_model_id}, but its emptied parent directories stay: {error}"
+            ),
         }
         context
             .run_blocking("settle model reclassification claims", move || {
                 mutation.finish_success()
             })
             .await??;
+        self.notify_model_relocated(&old_model_id, &new_model_id)
+            .await;
 
         tracing::info!(
             "Reclassified model: {} ({}) -> {} ({})",
@@ -4994,6 +5164,31 @@ impl ModelLibrary {
             new_type
         );
         Ok(Some(new_model_id))
+    }
+
+    /// Move a relocated model's index identity. The rows that name it (metadata
+    /// overlays and history, dependency bindings and their history, link
+    /// exclusions) move with it in one transaction; then its projection is
+    /// refreshed from the moved metadata.
+    async fn settle_relocated_index(
+        &self,
+        old_model_id: &str,
+        new_model_id: &str,
+        new_dir: &Path,
+        metadata: &ModelMetadata,
+    ) -> Result<()> {
+        let old_indexed = self.index.get(old_model_id)?.is_some();
+        let new_indexed = self.index.get(new_model_id)?.is_some();
+        if old_indexed && !new_indexed {
+            let record = projection::metadata_to_record(new_model_id, new_dir, metadata);
+            self.index
+                .replace_model_id_preserving_references(old_model_id, &record)?;
+        } else if old_indexed {
+            // A stale row already holds the new identity; the moved directory
+            // is the truth for it.
+            self.index.delete(old_model_id)?;
+        }
+        self.index_model_dir(new_dir).await
     }
 
     /// Reclassify all models in the library: re-detect types and relocate directories.
@@ -6637,6 +6832,14 @@ fn untagged_category_task(metadata: &ModelMetadata) -> Option<&'static str> {
 fn strong_category_task(metadata: &ModelMetadata) -> Option<&'static str> {
     let category = ModelType::from_canonical(metadata.model_type.as_deref()?)?;
     let source = metadata.model_type_resolution_source.as_deref()?;
+    if source == crate::model_library::diffusers_pipeline::DIFFUSERS_PIPELINE_SOURCE {
+        // The package's own pipeline declares the task; a repository tag
+        // (LTX-2's `text-to-audio`) does not.
+        return crate::model_library::diffusers_pipeline::diffusers_category_task(
+            category,
+            metadata.pipeline_class.as_deref(),
+        );
+    }
     let strong = matches!(
         source,
         USER_CATEGORY_SOURCE
@@ -7814,6 +8017,29 @@ fn apply_unresolved_model_type_fallbacks(
         0.65,
         "model-type-fallback-file-signature",
     );
+    resolved
+}
+
+/// The fallback the record of a package takes when its rules resolve nothing:
+/// the primary file's format signature. A package that is placed before its
+/// record is written (a staged download) is placed by the same fallback, so its
+/// placement and its record state one category.
+pub(crate) fn apply_file_signature_fallback(
+    mut resolved: ModelTypeResolution,
+    file_type_info: Option<&ModelTypeInfo>,
+) -> ModelTypeResolution {
+    if resolved.model_type != ModelType::Unknown || resolved.source != "unresolved" {
+        return resolved;
+    }
+    if let Some(info) = file_type_info.filter(|info| info.model_type != ModelType::Unknown) {
+        apply_fallback_resolution(
+            &mut resolved,
+            info.model_type,
+            "model-type-file-signature",
+            0.65,
+            "model-type-fallback-file-signature",
+        );
+    }
     resolved
 }
 

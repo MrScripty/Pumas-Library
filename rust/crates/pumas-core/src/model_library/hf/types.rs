@@ -170,6 +170,11 @@ pub(crate) struct DownloadState {
     /// Exact former ordinary snapshot retained by owned recovery revocation.
     /// Needed to quarantine later cleanup without reconstructing lost metadata.
     pub(super) revoked_snapshot: Option<super::super::download_store::PersistedDownload>,
+    /// The library model a completed download published, taken from its bound
+    /// destination when completion releases that destination. It follows the
+    /// model when the library relocates it, so a completed download keeps
+    /// naming its model. Never serialized.
+    pub(super) published_model_id: Option<String>,
     /// Current filename being downloaded
     pub filename: String,
     /// All files in this download (for multi-file models)
@@ -345,6 +350,7 @@ impl DownloadState {
             admission: None,
             destination,
             revoked_snapshot: None,
+            published_model_id: None,
             filename: entry.filename.clone(),
             files,
             files_completed: 0,

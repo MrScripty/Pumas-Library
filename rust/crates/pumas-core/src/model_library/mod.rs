@@ -27,6 +27,7 @@ pub(crate) mod companion_files;
 pub mod declarations;
 mod dependencies;
 pub(crate) mod dependency_pins;
+pub(crate) mod diffusers_pipeline;
 mod directory_import;
 mod download_recovery;
 pub(crate) mod source_identification;
@@ -121,6 +122,10 @@ pub use importer::{
 };
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
+pub use library::{
+    ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome, DownloadWithoutModel,
+    LibraryConsistencyReport, MisfiledModel, LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+};
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,

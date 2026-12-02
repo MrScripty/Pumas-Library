@@ -638,11 +638,23 @@ impl PumasApi {
                         resolved_request.license_status = Some("license_unknown".to_string());
                     }
 
-                    let should_check_bundle = resolved_request.bundle_format.is_none()
-                        && (resolved_model_type
-                            .as_deref()
-                            .is_none_or(|model_type| model_type == "diffusion")
-                            || resolved_pipeline_tag.as_deref() == Some("text-to-image"));
+                    // A repository that publishes `model_index.json` is a
+                    // diffusers package: its pipeline classes are the file
+                    // facts that place it, ahead of its task tag.
+                    let publishes_pipeline =
+                        huggingface_evidence.as_ref().is_some_and(|evidence| {
+                            evidence
+                                .sibling_filenames
+                                .iter()
+                                .flatten()
+                                .any(|name| name == "model_index.json")
+                        });
+                    let should_check_bundle = publishes_pipeline
+                        || resolved_request.bundle_format.is_none()
+                            && (resolved_model_type
+                                .as_deref()
+                                .is_none_or(|model_type| model_type == "diffusion")
+                                || resolved_pipeline_tag.as_deref() == Some("text-to-image"));
                     if should_check_bundle {
                         let metadata_client = client.clone();
                         let metadata_repo = request.repo_id.clone();
@@ -670,10 +682,14 @@ impl PumasApi {
                                 resolved_request.bundle_format = Some(bundle.bundle_format);
                                 resolved_request.pipeline_class = Some(bundle.pipeline_class);
                                 if resolved_pipeline_tag.is_none() {
-                                    resolved_pipeline_tag = Some("text-to-image".to_string());
+                                    resolved_pipeline_tag = Some(bundle.pipeline.task.to_string());
                                 }
-                                if resolved_model_type.is_none() {
-                                    resolved_model_type = Some("diffusion".to_string());
+                                // What the pipeline generates places the
+                                // package, as it classifies the downloaded
+                                // files. A replay keeps its recorded category.
+                                if recorded_category.is_none() {
+                                    resolved_model_type =
+                                        Some(bundle.pipeline.model_type.as_str().to_string());
                                 }
                             }
                             Ok(None) => {}

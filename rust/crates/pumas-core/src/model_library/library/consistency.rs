@@ -1,0 +1,452 @@
+//! Library consistency: where each model is stored agrees with what its
+//! record says, and the library holds no leftovers of moves.
+//!
+//! The check is read-only. It plans every model's reclassification with the
+//! storage bucket following the category ([`ReclassifyPlacement::FollowCategory`])
+//! and reports each model whose placement or record that plan would change,
+//! plus empty directories and index rows without a model (or models without
+//! a row). The repair carries out exactly those plans through the
+//! reclassification path, which moves a model atomically, moves its index
+//! identity with every row that names it, tells the owners of other records
+//! that name it, and removes the directories the move empties. Empty
+//! directories are then removed. A dry run reports the plan and changes
+//! nothing.
+
+use super::*;
+use serde::{Deserialize, Serialize};
+
+/// Contract version of [`LibraryConsistencyReport`].
+pub const LIBRARY_CONSISTENCY_CONTRACT_VERSION: u32 = 1;
+
+/// What the consistency check found, and what a repair did or would do.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibraryConsistencyReport {
+    pub contract_version: u32,
+    /// `true` when nothing was changed: a check, or a dry-run repair.
+    pub dry_run: bool,
+    /// Model directories examined.
+    pub models_checked: usize,
+    /// Models whose storage location disagrees with their record, or whose
+    /// record disagrees with what their files now say.
+    pub misfiled_models: Vec<MisfiledModel>,
+    /// Library-relative directories whose whole tree holds no file. Storage
+    /// bucket directories (`llm/`, `video/`, ...) are layout and not listed.
+    pub empty_directories: Vec<String>,
+    /// Index rows whose model directory does not exist.
+    pub stale_index_rows: Vec<String>,
+    /// Model directories with metadata but no index row.
+    pub unindexed_models: Vec<String>,
+    /// Completed downloads that name no library model.
+    pub downloads_without_model: Vec<DownloadWithoutModel>,
+    /// Each repair action, planned (dry run), applied or refused with its reason.
+    pub repairs: Vec<ConsistencyRepair>,
+}
+
+/// One model whose placement and record disagree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MisfiledModel {
+    pub model_id: String,
+    /// The first ID segment: the category directory it is stored under.
+    pub storage_bucket: String,
+    /// The category its record states now.
+    pub recorded_category: String,
+    /// The category its files (or a person's choice) give it.
+    pub category: String,
+    /// The evidence for `category` (`model_type_resolution_source`).
+    pub category_source: Option<String>,
+    /// Where the repair places it; absent when only its record changes.
+    pub target_model_id: Option<String>,
+    /// Why this model is listed.
+    pub reason: String,
+    /// Why the repair cannot place it, when it cannot.
+    pub blocked_reason: Option<String>,
+}
+
+/// A completed download whose record names no library model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadWithoutModel {
+    pub download_id: String,
+    pub repo_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsistencyRepairAction {
+    /// Move a model to the identity its category and family give it.
+    Relocate,
+    /// Rewrite a model's record in place to what its files say.
+    UpdateRecord,
+    /// Remove a directory whose tree holds no file.
+    RemoveEmptyDirectory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsistencyRepairOutcome {
+    Planned,
+    Applied,
+    Refused,
+}
+
+/// One repair action and its outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConsistencyRepair {
+    pub action: ConsistencyRepairAction,
+    /// The model ID or library-relative directory acted on.
+    pub subject: String,
+    /// The model ID after a relocation.
+    pub target: Option<String>,
+    pub outcome: ConsistencyRepairOutcome,
+    /// Why it was refused.
+    pub reason: Option<String>,
+}
+
+impl ModelLibrary {
+    /// Report models whose placement and record disagree, empty
+    /// directories, and index rows without models. Changes nothing.
+    pub async fn check_consistency(&self) -> Result<LibraryConsistencyReport> {
+        let mut report = LibraryConsistencyReport {
+            contract_version: LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+            dry_run: true,
+            ..Default::default()
+        };
+        let model_dirs = collect_model_dirs_async(self.clone()).await?;
+        let mut on_disk = HashSet::new();
+        for model_dir in &model_dirs {
+            let Some(model_id) = self.get_model_id(model_dir) else {
+                continue;
+            };
+            report.models_checked += 1;
+            if model_dir.join(METADATA_FILENAME).is_file() && self.index.get(&model_id)?.is_none() {
+                report.unindexed_models.push(model_id.clone());
+            }
+            if let Some(finding) = self.placement_finding(&model_id).await {
+                report.misfiled_models.push(finding);
+            }
+            on_disk.insert(model_id);
+        }
+        for model_id in self.index.get_all_ids()? {
+            if !on_disk.contains(&model_id) && !self.library_root.join(&model_id).exists() {
+                report.stale_index_rows.push(model_id);
+            }
+        }
+        report.empty_directories = self.scan_empty_directories().await?;
+        report.unindexed_models.sort();
+        report.stale_index_rows.sort();
+        report
+            .misfiled_models
+            .sort_by(|left, right| left.model_id.cmp(&right.model_id));
+        Ok(report)
+    }
+
+    /// Repair what [`Self::check_consistency`] finds: place each misfiled
+    /// model through the reclassification path, then remove empty
+    /// directories. With `dry_run`, report the plan and change nothing.
+    /// Index rows without models are reported only; a model-index refresh
+    /// reconciles them.
+    pub async fn repair_consistency(&self, dry_run: bool) -> Result<LibraryConsistencyReport> {
+        let mut report = self.check_consistency().await?;
+        report.dry_run = dry_run;
+        for finding in report.misfiled_models.clone() {
+            let action = if finding.target_model_id.is_some() {
+                ConsistencyRepairAction::Relocate
+            } else {
+                ConsistencyRepairAction::UpdateRecord
+            };
+            let mut repair = ConsistencyRepair {
+                action,
+                subject: finding.model_id.clone(),
+                target: finding.target_model_id.clone(),
+                outcome: ConsistencyRepairOutcome::Planned,
+                reason: None,
+            };
+            if let Some(blocked) = finding.blocked_reason {
+                repair.outcome = ConsistencyRepairOutcome::Refused;
+                repair.reason = Some(blocked);
+            } else if !dry_run {
+                match self
+                    .reclassify_model_with_placement(
+                        &finding.model_id,
+                        ReclassifyPlacement::FollowCategory,
+                    )
+                    .await
+                {
+                    Ok(placed) => {
+                        repair.outcome = ConsistencyRepairOutcome::Applied;
+                        if action == ConsistencyRepairAction::Relocate {
+                            repair.target = placed.or(repair.target);
+                        }
+                    }
+                    Err(error) => {
+                        repair.outcome = ConsistencyRepairOutcome::Refused;
+                        repair.reason = Some(error.to_string());
+                    }
+                }
+            }
+            report.repairs.push(repair);
+        }
+        // Relocations remove what they empty; anything left is found again.
+        let empty_directories = if dry_run {
+            report.empty_directories.clone()
+        } else {
+            self.scan_empty_directories().await?
+        };
+        for directory in empty_directories {
+            let mut repair = ConsistencyRepair {
+                action: ConsistencyRepairAction::RemoveEmptyDirectory,
+                subject: directory.clone(),
+                target: None,
+                outcome: ConsistencyRepairOutcome::Planned,
+                reason: None,
+            };
+            if !dry_run {
+                match self.remove_empty_library_directory(&directory).await {
+                    Ok(()) => repair.outcome = ConsistencyRepairOutcome::Applied,
+                    Err(error) => {
+                        repair.outcome = ConsistencyRepairOutcome::Refused;
+                        repair.reason = Some(error.to_string());
+                    }
+                }
+            }
+            report.repairs.push(repair);
+        }
+        Ok(report)
+    }
+
+    /// The finding for one model, when its placement or record would change.
+    async fn placement_finding(&self, model_id: &str) -> Option<MisfiledModel> {
+        let storage_bucket = model_id.split('/').next().unwrap_or_default().to_string();
+        let plan = match self
+            .plan_reclassification(model_id, ReclassifyPlacement::FollowCategory)
+            .await
+        {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return None,
+            Err(error) => {
+                // It cannot be reclassified now (an unfinished import, an
+                // unreadable record). Report a recorded disagreement anyway.
+                let recorded = self
+                    .index
+                    .get(model_id)
+                    .ok()
+                    .flatten()
+                    .map(|record| record.model_type)?;
+                if normalize_name(&recorded) == normalize_name(&storage_bucket) {
+                    return None;
+                }
+                return Some(MisfiledModel {
+                    model_id: model_id.to_string(),
+                    reason: format!(
+                        "stored under {storage_bucket}/ but its record states {recorded}"
+                    ),
+                    storage_bucket,
+                    category: recorded.clone(),
+                    recorded_category: recorded,
+                    category_source: None,
+                    target_model_id: None,
+                    blocked_reason: Some(error.to_string()),
+                });
+            }
+        };
+        let category = normalize_name(&plan.new_type);
+        let recorded = normalize_name(&plan.current_type);
+        let target = match &plan.action {
+            ReclassificationAction::Relocate { new_model_id, .. } => Some(new_model_id.clone()),
+            ReclassificationAction::WriteMetadata { .. } => None,
+        };
+        let misplaced = normalize_name(&storage_bucket) != category;
+        let restated = recorded != category;
+        if !misplaced && !restated && target.is_none() {
+            // Only review fields would change; placement and record agree.
+            return None;
+        }
+        let source = plan.metadata.model_type_resolution_source.clone();
+        let evidence = source
+            .as_deref()
+            .map(|source| format!(" ({source})"))
+            .unwrap_or_default();
+        let reason = match (misplaced, restated) {
+            (true, true) => format!(
+                "stored under {storage_bucket}/ and recorded as {recorded}, but its files say \
+                 {category}{evidence}"
+            ),
+            (true, false) => {
+                format!("recorded as {category}{evidence} but stored under {storage_bucket}/")
+            }
+            (false, true) => {
+                format!("recorded as {recorded}, but its files say {category}{evidence}")
+            }
+            (false, false) => format!(
+                "its family directory does not match its recorded family {}",
+                plan.new_family
+            ),
+        };
+        let blocked_reason = match &plan.action {
+            ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some(format!(
+                "{} already exists; the two models need a person to decide which to keep",
+                target.as_deref().unwrap_or_default()
+            )),
+            _ => None,
+        };
+        Some(MisfiledModel {
+            model_id: model_id.to_string(),
+            storage_bucket,
+            recorded_category: recorded,
+            category,
+            category_source: source,
+            target_model_id: target,
+            reason,
+            blocked_reason,
+        })
+    }
+
+    async fn scan_empty_directories(&self) -> Result<Vec<String>> {
+        let root = self.library_root.clone();
+        tokio::task::spawn_blocking(move || empty_directories(&root))
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("Failed to join empty-directory scan: {error}"))
+            })
+    }
+
+    /// Remove one empty library directory tree (and parents it empties)
+    /// through held directory authority, while no download holds the root.
+    async fn remove_empty_library_directory(&self, relative: &str) -> Result<()> {
+        let authority = self.mutation_authority()?;
+        let path = self.library_root.join(relative);
+        let tasks = authority.tasks();
+        tasks
+            .run_owned(
+                "remove empty library directory",
+                move |context| async move {
+                    owned_mutation_outcome(
+                        context
+                            .run_blocking("remove empty library directory", move || {
+                                let _grant = authority.root().try_acquire_execution_grant()?;
+                                let directory = authority.root().resolve(&path)?;
+                                directory.remove_empty_directory_tree()?;
+                                directory.remove_empty_parents()?;
+                                Ok::<_, PumasError>(())
+                            })
+                            .await
+                            .and_then(|result| result),
+                    )
+                },
+            )
+            .await?
+    }
+}
+
+/// Library-relative directories whose whole tree holds no file, topmost
+/// first. Hidden entries are Pumas-private (download markers, staging) and
+/// count as content; hidden top-level directories are not scanned. Storage
+/// bucket directories are layout: they are never listed, their empty
+/// children are. Blocking.
+fn empty_directories(root: &Path) -> Vec<String> {
+    /// `Some(empty children)` when `dir`'s tree holds no file. Otherwise
+    /// `None`, after recording `dir`'s empty children as topmost findings.
+    fn visit(dir: &Path, root: &Path, found: &mut Vec<String>) -> Option<Vec<PathBuf>> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return None;
+        };
+        let mut empty = true;
+        let mut empty_children = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                empty = false;
+                continue;
+            };
+            let path = entry.path();
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if hidden || !is_dir {
+                empty = false;
+            } else if visit(&path, root, found).is_some() {
+                empty_children.push(path);
+            } else {
+                empty = false;
+            }
+        }
+        if empty {
+            return Some(empty_children);
+        }
+        found.extend(
+            empty_children
+                .iter()
+                .filter_map(|path| relative(path, root)),
+        );
+        None
+    }
+    fn relative(path: &Path, root: &Path) -> Option<String> {
+        let relative = path.strip_prefix(root).ok()?;
+        Some(
+            relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let Some(empty_children) = visit(&path, root, &mut found) else {
+            continue;
+        };
+        if ModelType::from_canonical(&name).is_some() {
+            found.extend(
+                empty_children
+                    .iter()
+                    .filter_map(|path| relative(path, root)),
+            );
+        } else {
+            found.extend(relative(&path, root));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::empty_directories;
+    use tempfile::TempDir;
+
+    #[test]
+    fn empty_directory_scan_lists_topmost_empty_trees_only() {
+        let root = TempDir::new().unwrap();
+        let path = |relative: &str| root.path().join(relative);
+        for directory in [
+            "video/ltx/model",
+            "diffusion/trellis",
+            "vlm/qwen35/empty-model/nested",
+            "audio",
+            "stray/empty",
+            ".downloads/abc",
+            "llm/partial",
+        ] {
+            std::fs::create_dir_all(path(directory)).unwrap();
+        }
+        std::fs::write(path("video/ltx/model/model_index.json"), b"{}").unwrap();
+        std::fs::write(path("vlm/qwen35/keep.txt"), b"x").unwrap();
+        // A download marker is content: a partial download is not empty.
+        std::fs::write(path("llm/partial/.pumas_download"), b"{}").unwrap();
+
+        assert_eq!(
+            empty_directories(root.path()),
+            vec![
+                "diffusion/trellis".to_string(),
+                "stray".to_string(),
+                "vlm/qwen35/empty-model".to_string(),
+            ]
+        );
+    }
+}

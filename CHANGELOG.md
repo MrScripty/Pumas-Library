@@ -143,6 +143,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   else. Before, a missing image package left out all image support. The
   runtime probe reports each of these packages separately (`sdnq_backend`,
   `video_io`).
+- Library consistency check: the JSON-RPC methods `check_library_consistency`
+  and `repair_library_consistency` (`{"dry_run": true|false}`, required)
+  report models stored under a category their record or files do not state,
+  empty directories, index rows without a model and completed downloads that
+  name no model. The repair moves each misfiled model through the
+  reclassification path and removes empty directories; a dry run only
+  reports the plan. See the
+  [library consistency contract](docs/contracts/library-consistency-v1.md).
 
 ### Changed
 
@@ -189,6 +197,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A diffusers package is classified from its own `model_index.json`: what
+  its pipeline and component classes generate (video, images or audio)
+  outranks its repository's task tag. LTX-2.3 packages tagged `text-to-audio`
+  were filed under `audio/` and served as speech; Wan packages imported from a
+  folder were recorded as text-to-image. Downloads read the repository's
+  `model_index.json` before choosing where to put the files, and imports file
+  the package under the category its record states. Image-conditioned
+  pipelines record `image-to-video` or `image-to-image`.
+- A model placed from a staged download (an S3 prefix, for example) is filed
+  under the category its record states: without a hint, a GGUF went to
+  `unknown/` while its record said `llm`.
+- Moving a model to a new family no longer leaves its old family directory
+  behind empty, keeps the index rows that name it (metadata overlays and
+  history, dependency bindings, link exclusions) instead of dropping them, and
+  updates the runtime routes and completed downloads that name it. A
+  completed download now names the model it published (`libraryModelId`)
+  instead of `null`.
 - On Windows, importing a model folder with subfolders (a Diffusers package,
   for example) as a download of its source failed with "Access is denied".
   The staged copy still held its subfolders open when it was moved into the

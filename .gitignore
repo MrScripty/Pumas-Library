@@ -81,6 +81,8 @@ llama-cpp-versions/
 ollama-versions/
 onnx-runtime-versions/
 torch-versions/
+basalt-versions/
+.active-version-basalt
 
 
 #misc

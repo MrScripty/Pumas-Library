@@ -367,6 +367,29 @@ impl PumasApi {
         .await
     }
 
+    /// Stop a dedicated-model profile only while its owned process is the one
+    /// launched for `model_id`. The process owner compares the launch model
+    /// file with the model's primary file and requests the stop under one
+    /// lock, so a successor launched for another model is left running.
+    /// Returns `false` when no owned process serves the model.
+    pub async fn stop_runtime_profile_serving_model(
+        &self,
+        profile_id: RuntimeProfileId,
+        model_id: &str,
+    ) -> Result<bool> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let Some(model_file) = primary.model_library.get_primary_model_file(model_id) else {
+            return Ok(false);
+        };
+        super::state_runtime_profiles::stop_runtime_profile_if_model(
+            primary,
+            profile_id,
+            &model_file,
+        )
+        .await
+    }
+
     pub async fn stop_all_managed_runtime_profiles(&self) -> Result<ManagedRuntimeShutdownSummary> {
         self.try_primary()?;
         super::state_runtime_profiles::stop_all_managed_runtime_profiles(self.primary()).await

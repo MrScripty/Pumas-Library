@@ -6,7 +6,7 @@ use super::serving_ollama::{serve_ollama_model, unserve_ollama_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelServeError, ModelServeErrorCode, ServeModelRequest, ServeModelResponse,
+    ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
     ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelRequest,
     UnserveModelResponse,
 };
@@ -112,6 +112,9 @@ pub(super) async fn serve_validated(
         }
         Some(ProviderServingAdapterKind::TorchRuntime) => {
             super::serving_torch::serve_torch_model(state, request, operation).await
+        }
+        Some(ProviderServingAdapterKind::BasaltRuntime) => {
+            super::serving_basalt::serve_basalt_model(state, request, operation).await
         }
         Some(ProviderServingAdapterKind::OnnxRuntime) => {
             serve_onnx_model(state, request, operation).await
@@ -245,10 +248,12 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             )
             .await
         }
-        Some(ProviderUnloadBehavior::SessionManager) => {
-            unserve_onnx_model(state, command.request, profile_id, model_alias).await
-        }
-        Some(ProviderUnloadBehavior::DedicatedProcess) => {
+        // Basalt and trellis.cpp both run one dedicated process per model;
+        // trellis.cpp owns its restart bookkeeping, so it unloads through its
+        // own adapter.
+        Some(ProviderUnloadBehavior::DedicatedProcess)
+            if served_status.provider == RuntimeProviderId::TrellisCpp =>
+        {
             super::serving_trellis::unserve_trellis_model(
                 state,
                 command.request,
@@ -256,6 +261,26 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
                 model_alias,
             )
             .await
+        }
+        Some(ProviderUnloadBehavior::DedicatedProcess) => {
+            // Stop only the process launched for this model; a successor
+            // started for another model after the lookup keeps running.
+            let stopped = state
+                .api
+                .stop_runtime_profile_serving_model(profile_id, &served_status.model_id)
+                .await;
+            Ok(serde_json::to_value(UnserveModelResponse {
+                success: true,
+                error: stopped
+                    .as_ref()
+                    .err()
+                    .map(|_| "The owned runtime profile could not be stopped".into()),
+                unloaded: stopped.unwrap_or(false),
+                snapshot: Some(current_serving_snapshot(state).await?),
+            })?)
+        }
+        Some(ProviderUnloadBehavior::SessionManager) => {
+            unserve_onnx_model(state, command.request, profile_id, model_alias).await
         }
         None => Ok(serde_json::to_value(UnserveModelResponse {
             success: true,

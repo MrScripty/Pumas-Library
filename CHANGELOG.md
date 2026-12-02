@@ -165,6 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   with when and why, and a manual retry. `get_source_lookup_status` adds
   `records`, the answer every library record holds, whichever session or
   request recorded it.
+- An unavailable capability descriptor now says why in words: availability
+  adds `detail` next to its `reason` code, and the desktop's Try panel shows
+  it. The running card names the preset serving a model and its runtime
+  version instead of the preset's internal ID, and the Torch install flow
+  uses the desktop's calm design.
 - Generated files in the desktop: the videos and meshes the artifact store
   keeps, its size and age limits (or why one is not in force) and recent
   evictions, with play, save and delete. New JSON-RPC methods

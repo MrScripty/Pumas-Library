@@ -151,6 +151,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Windows, importing a model folder with subfolders (a Diffusers package,
+  for example) as a download of its source failed with "Access is denied".
+  The staged copy still held its subfolders open when it was moved into the
+  library, which Windows refuses. Those handles are now closed first, and an
+  I/O failure while staging names the operation and the path.
 - Importing a model folder by copying it keeps every file name and subfolder
   exactly. Before, only Diffusers folders did; other folders had names
   rewritten and subfolders flattened, so a sharded Transformers package's

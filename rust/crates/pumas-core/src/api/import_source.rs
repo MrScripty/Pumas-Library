@@ -966,10 +966,25 @@ pub(super) async fn reidentify_record(
     updated.lookup_attempts = Some(metadata.lookup_attempts.unwrap_or(0) + 1);
     updated.last_lookup_attempt = Some(now.clone());
 
+    // A negative or weak answer reached while part of the search failed is
+    // not an answer: it is deferred like an unreachable Hub.
+    let incomplete_negative = item.identification.incomplete
+        && matches!(
+            item.identification.status,
+            SourceIdentificationStatus::Unidentified
+                | SourceIdentificationStatus::NeedsConfirmation
+        );
     match (
         &item.identification.status,
         item.identification.source.clone(),
     ) {
+        (_, None) if incomplete_negative => {
+            item.reasons.push(
+                "Part of the search failed; the answer may change, so nothing is recorded and the lookup is retried later"
+                    .into(),
+            );
+            return Ok(Some(item));
+        }
         (SourceIdentificationStatus::Unavailable, _) => {
             item.reasons.push(
                 "The source could not be searched now; nothing is recorded and the lookup is retried later"
@@ -1068,11 +1083,29 @@ pub(super) async fn reidentify_record(
         updated.updated_date = Some(now);
         let applied =
             item.lookup.as_ref().map(|lookup| lookup.state) == Some(SourceLookupState::Applied);
+        // The record may have been answered (a user confirmation, another
+        // lookup) while this one searched. The background lookup writes only
+        // if the record is still unanswered; a user's request always writes.
+        let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let write = written.clone();
+        let automatic = options.automatic;
+        let selection = options.selection;
         library
             .update_metadata(&model_dir, move |current| {
-                copy_identified_fields(&updated, current)
+                if automatic && !is_selected(current, selection) {
+                    return;
+                }
+                copy_identified_fields(&updated, current);
+                write.store(true, std::sync::atomic::Ordering::SeqCst);
             })
             .await?;
+        if !written.load(std::sync::atomic::Ordering::SeqCst) {
+            item.lookup = None;
+            item.reasons.push(
+                "The record was answered meanwhile; this lookup's result was discarded".into(),
+            );
+            return Ok(Some(item));
+        }
         library.index_model_dir(&model_dir).await?;
         item.applied = applied;
     }

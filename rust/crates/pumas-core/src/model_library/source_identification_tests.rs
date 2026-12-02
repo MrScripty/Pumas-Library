@@ -10,6 +10,8 @@ struct FakeIndex {
     repos: HashMap<String, RepoFileTree>,
     search_results: Vec<String>,
     offline: bool,
+    /// Repositories whose reads fail transiently.
+    flaky: Vec<String>,
     queries: StdMutex<Vec<String>>,
 }
 
@@ -60,6 +62,12 @@ impl SourceIndex for FakeIndex {
         if self.offline {
             return Err(PumasError::Network {
                 message: "offline".into(),
+                cause: None,
+            });
+        }
+        if self.flaky.iter().any(|flaky| flaky == repo_id) {
+            return Err(PumasError::Network {
+                message: "rate limited".into(),
                 cause: None,
             });
         }
@@ -359,6 +367,26 @@ async fn a_claim_whose_bytes_differ_is_not_confirmed() {
     assert_eq!(result.status, SourceIdentificationStatus::NeedsConfirmation);
     assert!(result.source.is_none());
     assert_eq!(result.candidates[0].match_kind, SourceMatchKind::NameOnly);
+}
+
+/// A negative answer reached while a candidate could not be read is marked
+/// incomplete, so it is never recorded as final.
+#[tokio::test]
+async fn a_failed_candidate_check_makes_a_negative_answer_incomplete() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut index = FakeIndex::default()
+        .with_repo("acme/other", vec![("other.gguf", b"other")])
+        .searching(&["acme/other", "acme/flaky"]);
+    index.flaky = vec!["acme/flaky".into()];
+    let result = identify(&index, vec![local(temp.path(), "model.gguf", b"local")]).await;
+    assert_eq!(result.status, SourceIdentificationStatus::Unidentified);
+    assert!(result.incomplete);
+
+    let complete = FakeIndex::default()
+        .with_repo("acme/other", vec![("other.gguf", b"other")])
+        .searching(&["acme/other"]);
+    let result = identify(&complete, vec![local(temp.path(), "model.gguf", b"local")]).await;
+    assert!(!result.incomplete);
 }
 
 #[tokio::test]

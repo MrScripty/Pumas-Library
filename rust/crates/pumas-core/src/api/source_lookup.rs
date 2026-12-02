@@ -174,6 +174,29 @@ impl SourceLookupService {
     fn settle(&self, model_id: &str) {
         self.lock().deferred.remove(model_id);
     }
+
+    /// Forget retries of records that are no longer eligible (deleted, or
+    /// answered by a user), so an expired retry cannot keep the loop busy.
+    fn retain_deferred(&self, eligible: &std::collections::BTreeSet<String>) {
+        let mut state = self.lock();
+        let stale = state
+            .deferred
+            .keys()
+            .filter(|model_id| !eligible.contains(*model_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for model_id in stale {
+            state.deferred.remove(&model_id);
+            if state.models.get(&model_id).is_some_and(|model| {
+                matches!(
+                    model.state,
+                    BackgroundLookupState::Deferred | BackgroundLookupState::Failed
+                )
+            }) {
+                state.models.remove(&model_id);
+            }
+        }
+    }
 }
 
 /// Whether a failure is transient: offline, rate-limited, a busy library.
@@ -268,6 +291,7 @@ pub(crate) async fn run_pass(
             return;
         }
     };
+    service.retain_deferred(&records.iter().cloned().collect());
     let now = Instant::now();
     let due = records
         .into_iter()

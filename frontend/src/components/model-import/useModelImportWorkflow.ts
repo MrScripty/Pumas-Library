@@ -304,9 +304,14 @@ export function useModelImportWorkflow({
     (entry) => entry.securityTier === 'pickle' && entry.securityAcknowledged
   ).length;
   const invalidFileCount = fileEntries.filter((entry) => entry.validFileType === false).length;
-  const fetchConsentCount = fileEntries.filter(
-    (entry) => entry.importPlan?.ingest === 'download' && entry.importPlan.requires_fetch_consent
-  ).length;
+  // Models (not entries) that need consent: files, shard sets (once) and
+  // directories alike.
+  const fetchConsentCount = new Set(
+    entries
+      .filter((entry) => entry.importPlan?.ingest === 'download'
+        && entry.importPlan.requires_fetch_consent)
+      .map((entry) => entry.shardedSetKey ?? entry.path)
+  ).size;
   const verifiedCount = fileEntries.filter(
     (entry) => entry.hfMetadata?.match_method === 'hash'
       && entry.hfMetadata.match_confidence === 1.0

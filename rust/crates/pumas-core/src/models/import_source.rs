@@ -141,6 +141,10 @@ pub struct SourceIdentification {
     pub embedded_metadata: BTreeMap<String, String>,
     #[serde(default)]
     pub reasons: Vec<String>,
+    /// A search or a candidate check failed for a transient reason, so a
+    /// negative or weak answer may change once the Hub is reachable again.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// State of one file of the planned package relative to the local files.

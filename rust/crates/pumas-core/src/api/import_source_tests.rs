@@ -1056,6 +1056,24 @@ async fn background_lookup_defers_when_the_hub_is_unreachable() {
         .unwrap()
         .lookup_attempts;
     assert_eq!(attempts, metadata.lookup_attempts);
+
+    // Once a user answers the record, its pending retry is forgotten.
+    library
+        .update_metadata(&dir, |metadata| {
+            metadata.source_lookup = Some(crate::models::SourceLookupRecord {
+                state: crate::models::SourceLookupState::NeedsConfirmation,
+                at: chrono::Utc::now().to_rfc3339(),
+                reason: "answered by the user".into(),
+                candidates: Vec::new(),
+                automatic: false,
+            });
+        })
+        .await
+        .unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+    run_pass(&service, &library, &client, &lookup_timing()).await;
+    assert_eq!(service.status().counts.deferred, 0);
+    assert!(service.status().models.is_empty());
     api.shutdown_downloads().await.unwrap();
 }
 
@@ -1276,6 +1294,7 @@ async fn a_local_companion_is_used_only_when_its_bytes_match() {
         }],
         embedded_metadata: Default::default(),
         reasons: Vec::new(),
+        incomplete: false,
     };
     let lfs = |sha256: &str| crate::model_library::SelectedDownloadFile {
         filename: "README.md".into(),

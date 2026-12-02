@@ -606,10 +606,41 @@ fn published_regular_file<'a>(
 pub(crate) async fn local_git_digests(path: &Path) -> Result<(String, String)> {
     let owned = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let file =
+        use sha2::Digest as _;
+        use std::io::Read as _;
+        // One read feeds both digests, so they always describe the same bytes.
+        let mut file =
             std::fs::File::open(&owned).map_err(|error| PumasError::io_with_path(error, &owned))?;
-        let git_oid = crate::model_library::companion_files::git_blob_oid(file)?;
-        Ok((git_oid, super::compute_sha256(&owned)?))
+        let length = file
+            .metadata()
+            .map_err(|error| PumasError::io_with_path(error, &owned))?
+            .len();
+        let mut git = <sha1::Sha1 as sha1::Digest>::new();
+        sha1::Digest::update(&mut git, format!("blob {length}\0").as_bytes());
+        let mut sha256 = sha2::Sha256::new();
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let mut total = 0_u64;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| PumasError::io_with_path(error, &owned))?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            sha1::Digest::update(&mut git, &buffer[..read]);
+            sha256.update(&buffer[..read]);
+        }
+        if total != length {
+            return Err(PumasError::Validation {
+                field: "import.local_file".into(),
+                message: format!("{} changed while it was read", owned.display()),
+            });
+        }
+        Ok((
+            hex::encode(sha1::Digest::finalize(git)),
+            hex::encode(sha256.finalize()),
+        ))
     })
     .await
     .map_err(|error| PumasError::Other(format!("Local digest task failed: {error}")))?
@@ -646,6 +677,7 @@ pub(crate) async fn identify_source(
         local_files: Vec::new(),
         embedded_metadata: BTreeMap::new(),
         reasons: Vec::new(),
+        incomplete: false,
     };
     if !files.iter().any(|file| file.weight) {
         identification
@@ -832,6 +864,7 @@ pub(crate) async fn identify_source(
             .push("No candidate repository publishes these files".into());
         SourceIdentificationStatus::Unidentified
     };
+    identification.incomplete = search_failures > 0 || unavailable_checks > 0;
     identification.local_files = files;
     Ok(identification)
 }

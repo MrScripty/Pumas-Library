@@ -1,8 +1,8 @@
 # ADR 0006: Ranking heads are derived from the model's scoring contract
 
-Status: Accepted (2026-11-09) and implemented. Amended 2026-12-01 to scale
-a one-token head (see the head layout below); the owner has not yet
-confirmed that amendment. Acceptance evidence for A1 and A2, with the oracle
+Status: Accepted (2026-11-09) and implemented. On 2026-12-01 the owner
+accepted float32 saturation of one-token heads (see the head layout below)
+instead of rescaling them. Acceptance evidence for A1 and A2, with the oracle
 scripts and the references, is in the retired rerank and embedding runtimes
 plan (`git log -- docs/plans/rerank-embed-runtimes`, PR #184).
 
@@ -62,23 +62,28 @@ These models publish their scoring as a sentence-transformers
   conversion backend.**
   - For architectures whose rank pooling applies softmax over the head
     (`qwen3`, `qwen3vl` in b12099), the head is two rows:
-    - the true token's row, multiplied by ¼ when the contract has no false
-      token;
+    - the true token's row;
     - the false token's row, or zeros when the contract has no false token.
-  - The served score is then `σ(ℓ_true − ℓ_false)`, or `σ(ℓ_true / 4)` for a
-    one-token contract. Both order documents exactly as the reference score
-    does.
-  - The scale exists because llama.cpp computes the softmax in float32, which
-    rounds `σ(x)` to its largest value below 1 once `x` exceeds about 16. A
-    raw true-token logit passes that for relevant documents (zerank-2 reaches
-    16 on ordinary queries, and Qwen3-Reranker's `yes` logit reaches 21), so
-    those documents tied. A power-of-two scale is exact in F32 and keeps
-    scores distinct up to a logit of about 64. Two-token contracts are not
-    scaled: their log-odds stayed within ±12 on every model measured.
-  - The derived GGUF records the factor as
-    `pumas.ranking_head.true_logit_scale` (0.25 or 1.0). A one-token head
-    derived before the amendment has no such key and is unscaled; deriving
-    it again replaces the tied scores.
+  - The served score is then `σ(ℓ_true − ℓ_false)`, or `σ(ℓ_true)` for a
+    one-token contract. Both order documents as the reference score does,
+    except for ties at saturation (below).
+  - **Saturation is accepted.** llama.cpp computes rank pooling's softmax in
+    float32, which rounds `σ(x)` to 0.99999988 (1 − 2⁻²³) once `x` passes
+    about 16. Documents scored above that tie, and ties keep document order.
+    zerank-2's raw true-token logit reaches that on ordinary queries: three
+    relevant passages tied in the acceptance run. The owner decided
+    (2026-12-01) that this is acceptable. Scores that close to 1 cannot be
+    meaningfully told apart, and rescaling the head (a ¼ factor was tried)
+    would serve a distorted probability, which is worse. Two-token log-odds
+    stayed within ±12 on every model measured, so they do not reach it.
+  - This is llama.cpp's intended behaviour, not a bug to work around.
+    llama.cpp master (v1.1.0, 2026-11-26) still hard-codes the softmax for
+    `qwen3`/`qwen3vl` in rank pooling (`src/llama-graph.cpp`, "softmax for
+    qwen3 reranker"). Logit-margin scoring for zerank-2 was proposed upstream
+    (issue ggml-org/llama.cpp#25447, PR ggml-org/llama.cpp#25448). The PR was
+    closed unmerged; the maintainer said that scoring from logits belongs
+    downstream. Consumers that need to separate the top documents can rerank
+    them on Torch, which returns the raw logit.
   - Other architectures are refused with `unsupported` and the reason, until
     llama.cpp supports them. `qwen35` in particular applies `cls_out` in-graph
     as a projection.

@@ -161,11 +161,10 @@ order documents the same way on every runtime but compare in value only
 within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
-`σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true / 4)` for a one-token contract, so that
-relevant documents do not saturate float32 and tie; a head without the
-`pumas.ranking_head.true_logit_scale` key was derived earlier and serves
-`σ(ℓ_true)`), which orders documents as the model's reference
-scorer does. `audio_transcription` is offered for
+`σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
+documents as the model's reference scorer does. llama.cpp computes that in
+float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
 `audio_classification` is reserved and unavailable. Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.

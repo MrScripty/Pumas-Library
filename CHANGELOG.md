@@ -21,14 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A ranking head derived for a one-token reranker such as zerank-2 no longer
-  ties its most relevant documents. It served `σ(ℓ_true)`, which llama.cpp's
-  float32 softmax rounds to 0.99999988 once the logit passes about 16, so
-  zerank-2 gave three relevant passages the same score. The head now serves
-  `σ(ℓ_true / 4)`, which stays distinct up to a logit of about 64 and orders
-  documents the same way. Heads derived earlier keep the old scale; run
-  `gguf_to_ranking_gguf` on the source GGUF again to replace one. Two-token
-  heads (Qwen3-Reranker, Prism) are unchanged.
 - When a Torch runtime cannot serve a text embedder or reranker because
   Transformers does not import, the reason now says to install that Torch
   version again or select another one. It used to ask for "an adapter that

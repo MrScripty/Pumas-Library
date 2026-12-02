@@ -165,24 +165,16 @@ class RankingHeadTests(unittest.TestCase):
             },
         )
 
-    def test_one_token_contract_uses_a_scaled_true_row_and_a_zero_false_row(self):
+    def test_one_token_contract_uses_a_zero_false_row(self):
         write_gguf(self.source)
         write_contract(self.contract, true_id=CAP_YES, false_id=None)
         derived, source = self.derive()
         head = np.asarray(next(t for t in derived.tensors if t.name == ranking.CLS_OUT).data)
-        # A power-of-two scale is exact, so the row equals the source row / 4.
-        np.testing.assert_array_equal(head[0], self.output_rows(source, [CAP_YES])[0] / 4)
+        np.testing.assert_array_equal(head[0], self.output_rows(source, [CAP_YES])[0])
         np.testing.assert_array_equal(head[1], np.zeros(WIDTH, np.float32))
         self.assertEqual(
             derived.get_field("qwen3.classifier.output_labels").contents(), ["Yes", ""]
         )
-        self.assertEqual(derived.get_field(ranking.SCALE_KEY).contents(), 0.25)
-
-    def test_two_token_contract_records_an_unscaled_head(self):
-        write_gguf(self.source)
-        write_contract(self.contract)
-        derived, _ = self.derive()
-        self.assertEqual(derived.get_field(ranking.SCALE_KEY).contents(), 1.0)
 
     def test_tied_embeddings_read_token_embd_rows(self):
         write_gguf(self.source, tied=True)

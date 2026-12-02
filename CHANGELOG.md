@@ -143,6 +143,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   else. Before, a missing image package left out all image support. The
   runtime probe reports each of these packages separately (`sdnq_backend`,
   `video_io`).
+- Try a running model in the desktop: the run panel of a served model offers
+  what its capability descriptors declare, with their inputs and options.
+  Speech to text takes an audio file in any format the host's FFmpeg reads
+  and shows the transcript; text to speech offers the model's own voices and
+  output formats and plays the result; video plays the generated clip; 3D
+  takes an image with the mesh options the runtime declares and saves the
+  GLB; rerank and embed show their results. Every refusal shows its reason.
+  Capability descriptors add `option_choices` (named-value options such as
+  trellis.cpp's `background_removal`, `uv_unwrap` and `texture_format`) and
+  a `default` on option bounds (a video pipeline's own size, frames and rate).
+- The Torch install panel shows the automatic build plan before installing:
+  the builds it will try in order, and when it can only use the CPU build,
+  why, with the NVIDIA driver state and download link.
+- Saved S3 sources in the desktop: add, edit, remove and import from them,
+  with the optional model type and task hints. The panel shows whether the OS
+  keychain is available and whether it holds a source's keys, never the keys.
+  Refusals, including a failed import from a saved source, show their reason.
+- Source lookup in the desktop: each imported model's lookup answer, the
+  candidates of an ambiguous match to confirm, models with no source found
+  with when and why, and a manual retry. `get_source_lookup_status` adds
+  `records`, the answer every library record holds, whichever session or
+  request recorded it.
+- Generated files in the desktop: the videos and meshes the artifact store
+  keeps, its size and age limits (or why one is not in force) and recent
+  evictions, with play, save and delete. New JSON-RPC methods
+  `list_generated_artifacts` and `delete_generated_artifact`.
 
 ### Changed
 
@@ -189,6 +215,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Confirming a candidate source with `reidentify_imported_models` (a written,
+  non-dry run) no longer overflows the RPC thread's stack and stops the
+  backend in debug builds.
 - On Windows, importing a model folder with subfolders (a Diffusers package,
   for example) as a download of its source failed with "Access is denied".
   The staged copy still held its subfolders open when it was moved into the

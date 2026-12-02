@@ -129,6 +129,11 @@ services. TypeScript interfaces are consumer projections, not runtime proof.
 New or changed operations must update the receiver decoder, producer, consumer,
 and negative contract evidence together.
 
+Generated artifacts reach the renderer through one read-only scheme,
+`pumas-artifact://<id>` (`electron/src/generated-artifacts.ts`): main streams
+the backend's `GET /v1/artifacts/{id}` for a well-formed id and nothing else,
+and the renderer's CSP admits it only as media.
+
 The RPC server accepts loopback binding only. There is no supported
 `--allow-lan` mode; standalone deployment does not broaden exposure.
 

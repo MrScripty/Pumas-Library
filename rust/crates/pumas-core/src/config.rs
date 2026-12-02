@@ -203,6 +203,9 @@ pub enum AppId {
     /// trellis.cpp (`trellis-server`), the managed native runtime that serves
     /// image-to-3D generation (ADR 0010).
     TrellisCpp,
+    /// stable-diffusion.cpp (`sd-server`), the managed native runtime that
+    /// serves multi-component image and video models (ADR 0011).
+    SdCpp,
 }
 
 impl AppId {
@@ -215,6 +218,7 @@ impl AppId {
             AppId::OnnxRuntime => "onnx-runtime",
             AppId::Basalt => "basalt",
             AppId::TrellisCpp => "trellis-cpp",
+            AppId::SdCpp => "sd-cpp",
         }
     }
 
@@ -231,7 +235,11 @@ impl AppId {
     pub fn uses_native_archive_installer(&self) -> bool {
         matches!(
             self,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp
+            AppId::LlamaCpp
+                | AppId::OnnxRuntime
+                | AppId::Basalt
+                | AppId::TrellisCpp
+                | AppId::SdCpp
         )
     }
 
@@ -244,6 +252,7 @@ impl AppId {
             AppId::OnnxRuntime => "microsoft/onnxruntime",
             AppId::Basalt => "jesdga95/basalt",
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
+            AppId::SdCpp => "leejet/stable-diffusion.cpp",
         }
     }
 
@@ -256,6 +265,7 @@ impl AppId {
             AppId::OnnxRuntime => "onnx-runtime-versions",
             AppId::Basalt => "basalt-versions",
             AppId::TrellisCpp => "trellis-cpp-versions",
+            AppId::SdCpp => "sd-cpp-versions",
         }
     }
 
@@ -266,7 +276,7 @@ impl AppId {
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
-            AppId::OnnxRuntime | AppId::TrellisCpp => 0,
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => 0,
             AppId::Basalt => 18091,
         }
     }
@@ -277,7 +287,7 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime | AppId::TrellisCpp => "",
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => "",
             AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
@@ -292,6 +302,7 @@ impl AppId {
             "onnx-runtime" | "onnxruntime" | "onnx_runtime" => Some(AppId::OnnxRuntime),
             "basalt" => Some(AppId::Basalt),
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
+            "sd-cpp" | "sdcpp" | "sd.cpp" | "sd_cpp" | "stable-diffusion.cpp" => Some(AppId::SdCpp),
             _ => None,
         }
     }
@@ -315,6 +326,7 @@ mod tests {
             AppId::Torch,
             AppId::OnnxRuntime,
             AppId::TrellisCpp,
+            AppId::SdCpp,
         ] {
             let s = app_id.as_str();
             let parsed = AppId::from_str(s).expect("Should parse");
@@ -348,6 +360,16 @@ mod tests {
             "trellis-cpp-versions"
         );
         assert_eq!(AppId::from_str("trellis.cpp"), Some(AppId::TrellisCpp));
+    }
+
+    #[test]
+    fn sd_cpp_is_a_downloaded_native_runtime() {
+        assert!(AppId::SdCpp.has_version_manager());
+        assert!(AppId::SdCpp.uses_native_archive_installer());
+        assert_eq!(AppId::SdCpp.github_repo(), "leejet/stable-diffusion.cpp");
+        assert_eq!(AppId::SdCpp.versions_dir_name(), "sd-cpp-versions");
+        assert_eq!(AppId::from_str("stable-diffusion.cpp"), Some(AppId::SdCpp));
+        assert_eq!(AppId::SdCpp.default_port(), 0);
     }
 
     #[test]

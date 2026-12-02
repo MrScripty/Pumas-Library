@@ -58,6 +58,7 @@ pub mod registry;
 pub mod runtime_profiles;
 pub mod serving;
 pub mod system;
+pub mod sd_cpp_distribution;
 pub mod trellis_cpp_distribution;
 
 mod api;

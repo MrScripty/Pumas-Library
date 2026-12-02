@@ -37,6 +37,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `get_source_lookup_status` shows the progress, and
   `reidentify_imported_models` can retry a model or confirm one of several
   identical repositories (`claims`).
+- `get_runtime_providers` reports each engine's artifact formats, serving
+  tasks, which modes start on the first request, and which serve-request
+  fields each mode accepts per load. New `get_model_run_options` answers,
+  for one library model, which engines can run it (with the refusal reason
+  for the rest) and how much GPU and system memory each placement would add
+  against the memory free now. The estimate covers the weights only and
+  says so.
+- Typed model operations accept video parts in chat messages
+  (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
+  whose runtime declares video input. Pumas checks the clip's container
+  signature and leaves decoding and frame sampling to the runtime. A video
+  part sent to a model without video input is refused, naming what the model
+  accepts. llama.cpp serves video for GGUF vision models such as Qwen3-VL,
+  using the host's FFmpeg; when `ffmpeg` or `ffprobe` is missing, video is
+  reported unavailable with that reason. Discovery also lists the new `video_generation` and
+  `mesh_generation` capabilities, the `mesh` modality and the `prompt` input;
+  until their runtime adapters land they are reported unavailable with
+  `unsupported_adapter` ([ADR 0010](docs/adr/0010-video-and-3d-modalities.md)).
+- Video generation through Torch for diffusers video pipeline packages, for
+  example LTX-2.3 in SDNQ int4 on a 24 GB GPU: `video_generation` takes a
+  prompt, and a conditioning image when the installed diffusers has an
+  image-to-video pipeline for the package. It reports the pipeline's size and
+  frame rules as bounds, accepts optional `steps` and `guidance`, can stream
+  per-step progress, and returns the clip as a generated artifact. Packages
+  that declare their quantization (SDNQ, bitsandbytes, torchao and others)
+  load quantized; Torch installs now include `sdnq` and PyAV (`av`). The clip
+  is encoded with the host's FFmpeg. Generated artifacts are listed,
+  downloaded and deleted through `/v1/artifacts`, and are evicted by age and
+  total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
+  `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
+  volume and 30 days), with each eviction reported.
+
+### Changed
+
+- New calm desktop GUI. The window has a title bar with search and the
+  Pumas API address, a rail of places and engines (the ring shows whether
+  an engine is installed, stopped or running, and its memory share), one
+  main view, and a memory band with a segment per loaded model in its
+  engine's colour. Running a model is one guided panel: choose the engine
+  (engines that cannot open the model say why), where it runs with a memory
+  fit check, and the context length; more settings fold away. Each engine
+  has its own page with what it has loaded, which library models it opens,
+  presets and versions. Light and dark themes follow the system until you
+  pick one. Hold-to-delete also works by holding Space or Enter.
 
 ### Fixed
 
@@ -49,6 +93,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   import wizard no longer turns embedded GGUF metadata into a match itself,
   and never forwards a match that needs confirmation.
 - Finished downloads no longer stay marked `pending_online_lookup`.
+- When a Torch runtime cannot serve a text embedder or reranker because
+  Transformers does not import, the reason now says to install that Torch
+  version again or select another one. It used to ask for "an adapter that
+  includes Transformers", but Torch installs no longer have adapters. A
+  runtime refused for another reason, such as a protocol mismatch, now
+  reports that reason instead.
+- A Torch embedder or reranker whose weights need a quantization package the
+  install lacks, such as the NVFP4 `compressed-tensors` packages, is now
+  refused with the method and format it declares. It used to fail with
+  "Torch runtime failed to load model; inspect its log".
+- An ONNX embedder whose output holds NaN or infinity now fails with that
+  reason, naming the input and suggesting the CPU or another precision. Such
+  output comes, for example, from harrier-oss-v1-270m's fp16 graph on CUDA.
+  It used to surface as "The ONNX provider could not complete the request".
 
 ## [0.8.2] - 2026-12-01
 
@@ -61,6 +119,16 @@ written; they are listed here for the first time.
 
 ### Added
 
+- Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
+  or too old is refused before anything downloads, with the reason (the CUDA
+  version the build needs and what the driver supports) and NVIDIA's driver
+  download page. The driver belongs to the operating system: Pumas names it
+  and links it, and never installs it. The refusal is a new `host_driver`
+  reason with a `hostDriver` object on the `preview_torch_runtime` result.
+  On macOS a CUDA build is refused with its reason instead of a generic
+  "invalid selection" error.
+- The Torch runtime probe reports Metal (MPS) on Apple silicon as its own
+  `mps_tensor` capability, with a reason when it is unavailable.
 - Pumas reads an optional `PUMAS_GITHUB_TOKEN` and sends it only to the
   GitHub API (`api.github.com`) when listing or resolving runtime releases,
   which lifts the anonymous rate limit. Pumas never stores the token, never
@@ -82,6 +150,33 @@ written; they are listed here for the first time.
 
 ### Fixed
 
+- On Windows the Torch sidecar refused every library model ("model_path must
+  be inside an approved model root"): Pumas gave it the library root in its
+  canonical `\\?\C:\…` form, which never contains the ordinary `C:\…` model
+  path. The roots now reach the sidecar in their ordinary form.
+- Linux CUDA installs of Torch 2.14.0 `cu130` failed with "Untrusted or
+  non-binary artifact for torchvision": pip preferred PyPI's newer
+  torchvision over the official index's build for that CUDA version. The
+  resolver now passes over such versions until torchvision comes from the
+  official index, and leaves image support out with its reason if the index
+  has none.
+- Downloading a sentence-transformers model (for example all-MiniLM-L6-v2
+  with its module files) no longer ends in "Required pinned package-facts
+  output is stale or unsupported" while the model is actually complete. Pumas
+  recorded the model's declarations while the download was still settling;
+  it now waits for the download to finish first.
+- A managed Torch profile set to the GPU loads models on Metal (MPS) on
+  macOS instead of asking the sidecar for CUDA, which Apple silicon lacks.
+- The Torch launch configuration names the venv's Python at its native place
+  (`venv\Scripts\python.exe` on Windows) instead of `venv/bin/python`, so the
+  persistent sidecar owner no longer has to correct it per platform.
+- A Torch runtime whose Torch no longer imports as its installed version (a
+  damaged install) now says so when it refuses to start or serve, and names
+  the repair: remove the version and install it again. A damaged Torch
+  version can now be removed even while it is the selected one (a healthy
+  selected version still cannot). Afterwards your default version is
+  selected if one is installed, otherwise none is, and a reinstall of the
+  removed version must be selected again.
 - ONNX Runtime can be installed again. Since 2026-11-17 the
   `microsoft/onnxruntime` GitHub repository answers 404, so the ONNX Runtime
   panel failed with "GitHub API returned 404" and ONNX profiles could not

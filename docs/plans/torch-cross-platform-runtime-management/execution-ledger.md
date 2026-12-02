@@ -1,5 +1,130 @@
 # Execution Ledger: Cross-Platform Torch Runtime Management
 
+## 2026-12-01 — Reconciliation with main, host-driver refusal, serving/restart/repair acceptance
+
+### Reconciliation: what landed on main since the 2026-11-04 review
+
+The 2026-11-04 review said no slice had moved. Main at `b5f31c5c` already
+carried these Torch changes:
+
+| Change | Where |
+| --- | --- |
+| Verified combinations replace the fixed preset; per-install hash lock | #87 (`effc6705`) |
+| Windows drained-descendant wait | #116 |
+| Windows interpreter compared by file identity | #123, #124 |
+| Runtime wheels through resumable shared acquisition | #143 |
+| Sidecar shipped with Pumas (no per-runtime copy) | #144 |
+| Every install carries all general modalities; Nunchaku the only extra | #146 |
+| Third-party telemetry disabled in runtime processes | #147 |
+| A failed Torch install no longer locks the library; stalls, not long stages, fail a stage | `4b1a2365`, `a995bd31` (direct to main) |
+| Windows pip/uv temp path, native RECORD separators, wheel identity by digest | #156, #157 (`9e36059c`, `b89af24c`, `b4034064`, `1e457d2e`, `0f40fb78`, `5483518f`) |
+| Acceptance accepts the all-modality resolution | #155 (`56a3fee9`) |
+
+The v0.8.0 tag build [43533436826](https://github.com/MrScripty/Pumas-Library/actions/runs/43533436826)
+(source `51753060`) passed `torch-native-e2e` on Linux, Windows and macOS.
+Each OS provisioned managed CPython 3.14.7, installed 75 hashed artifacts
+with text, image and audio, kept its interpreter identity across a restart,
+and passed the probe, the protocol-3 trial and a graceful shutdown. The
+missing-license blocker cited on 2026-11-04 was already resolved by the
+supplemental texts. X1–X6 are satisfied by that run; X7 (packaged Windows/macOS
+desktop) remains deferred.
+
+The plan was compacted. The superseded narration (the 2026-11-04 review, the
+2026-11-05 preset-removal amendment, the 2026-09-26 direct-install policy and
+the M1/M1b state paragraphs) is in Git at `b5f31c5c`
+(`docs/plans/torch-cross-platform-runtime-management/plan.md`). The decisions
+still in force are restated in the current plan.
+
+### Objective added on 2026-12-01
+
+On each OS a Torch runtime must install from scratch, survive restart and
+repair, and serve a small model through the sidecar. A host driver problem
+must be reported with a reason and a download link, never an install attempt.
+This adds claims X9 and X10 and milestone M3. The plan-hygiene review
+(PR #179) transferred DRBT-I7/I8, DRBT-A5, the Torch part of SF-10 and SF-16
+here.
+
+### Implementation (branch `feat/torch-cross-platform-acceptance`, PR #189)
+
+- `3ccf3a83`: host-driver refusal (`host_driver` reason plus a `hostDriver`
+  object); the shared `platform::nvidia_driver` probe; macOS CUDA refusal with
+  its reason; regenerated desktop contract.
+- `11a7d150`: native venv Python in the launch config; macOS GPU mode loads on
+  MPS; the identity refusal names its repair.
+- `8e660aa9`, `b73556dd`: the three-session acceptance (driver answer,
+  install, serve; restart and serve; damage, refuse, remove, reinstall,
+  serve), with `--native-tests`; the `mps_tensor` probe capability.
+- `d9c3b88f`: a damaged *selected* Torch version can be removed (its marker
+  goes too); before this, the repair was unreachable with one installed
+  version (XP-12). `tests_native` skips the Nunchaku boundary when the extra
+  is absent.
+- `0ed82361`: the first local CUDA run failed because pip took torchvision
+  0.29.2 from PyPI, which is newer than the official cu130 index's
+  0.29.1+cu130, and the lock rightly refused it. The resolver now resolves
+  again without such versions until torchvision comes from the official index
+  (at most eight times). If the official index has no torchvision for the
+  build, image support is left out with its reason.
+- `b2920d61`: the declarations reactor waited for nothing. It wrote
+  `sentence_transformers` between a download's publication and its receipt
+  settlement, so sentence-transformers downloads ended in `error` (XP-8; seen
+  locally and on hosted Windows). It now waits while an unfinished download
+  targets the model. A real all-MiniLM-L6-v2 download with its module files
+  then completes, and the declarations are recorded afterwards.
+- `dc9948a2`: the acceptance serves the embedder with its module files and
+  recorded declarations.
+- `39e75631`: review follow-up (Greptile on #189). The serve refusal must
+  carry the repair advice, and a test pins that removing a damaged selected
+  version falls back to the user's default.
+- `e82edba4`: the hosted Windows run on `39e75631` failed to serve. The
+  sidecar received its model roots in the canonical `\\?\C:\...` form and
+  refused the ordinary model path (XP-17). Roots now go through
+  `platform::child_process_path`.
+- `4a23f496`: the strict inference and S3 producers expect `nvidia-driver` among
+  the compiled core features (the review inference job refused the build
+  without it).
+
+### Verification
+
+- Focused: app-manager driver-gate and removal tests; RPC contract tests for
+  `host_driver` and its projection; pumas-library driver/declarations/launcher
+  /process-owner tests; 85 resolver tests (3 new), probe tests, 70 acceptance
+  fixtures; frontend preview tests (20), Electron preload contract tests (54)
+  and desktop-contract conformance (46); Clippy on the three crates; Ruff;
+  release attribution checks.
+- Hosted dispatch run [46609490292](https://github.com/MrScripty/Pumas-Library/actions/runs/46609490292)
+  on `d9c3b88f`: Linux `torch-native-e2e` passed all three sessions. The
+  `cu130` selection was refused with `state: missing` and the download page,
+  and no install started; 75 artifacts installed; the embeddings gave cosine
+  0.655 for the paraphrase and −0.071 for the unrelated sentence; restart
+  served the same; repair truncated `torch/version.py`, the trial was refused
+  with the repair named, and remove + reinstall (168 s) served again. Windows
+  failed in the download because of XP-8, which `b2920d61` fixes.
+- Hosted dispatch run [46616859434](https://github.com/MrScripty/Pumas-Library/actions/runs/46616859434)
+  on `39e75631`: Linux and macOS `torch-native-e2e` passed all three sessions,
+  with the embedder downloaded with its module files and declarations.
+  macOS refused CUDA with its MPS reason, and its probe's `mps_tensor`
+  passed. Windows failed on XP-17.
+- Hosted dispatch run [46625802551](https://github.com/MrScripty/Pumas-Library/actions/runs/46625802551)
+  on `e82edba4`: Windows `torch-native-e2e` passed all three sessions:
+  `host_driver` refusal with no install attempt, 76 artifacts, serve,
+  restart, and repair (reinstall 225 s).
+- Local Linux CUDA run (RTX 5090 Laptop, driver 595.84, `gpu.sh`; backend at
+  the content of `0ed82361`): `cu130` admitted, 94 artifacts including
+  torchvision 0.29.1+cu130 from the official index, `cuda_tensor` passed,
+  and the embedder served on CUDA in all three sessions (reinstall 1323 s).
+  `torch-server/tests_native` ran in the CUDA runtime: 7 tests OK, 1 skipped
+  (Nunchaku, an extra not installed). This closes SF-16. Report:
+  [v2.14.0-linux-cu130-serve-restart-repair-acceptance](reports/v2.14.0-linux-cu130-serve-restart-repair-acceptance/README.md).
+- Summary report for the hosted runs:
+  [v2.14.0-hosted-serve-restart-repair-acceptance](reports/v2.14.0-hosted-serve-restart-repair-acceptance/README.md).
+
+### Lifecycle
+
+Every required claim is satisfied. X7 (packaged desktop on Windows/macOS) is
+deferred with an owner and trigger. The plan is `Accepted` with PR #189, and
+its next slice is none. Model downloads in these checks went into
+disposable launcher roots, not the shared library.
+
 ## 2026-09-26 — Repair pip rate collection across versions and keep it visible
 
 - The latest `install-v2.14.0-1790467476710.log` failed to resolve the

@@ -1,4 +1,5 @@
-//! Non-replacing moves for application-owned directory entries.
+//! Non-replacing moves for application-owned directory entries, and the
+//! capacity of the volume that holds a path.
 //!
 //! The caller owns path selection and move lifecycle. This boundary prevents
 //! replacement of an occupied destination; it does not grant containment,
@@ -61,10 +62,37 @@ pub fn rename_directory_noreplace(_source: &Path, _target: &Path) -> io::Result<
     ))
 }
 
+/// Total capacity in bytes of the filesystem volume that holds `path`.
+///
+/// A path that does not exist yet is measured on its nearest existing
+/// ancestor: the volume a directory created at `path` would be on now. Any
+/// other failure is returned; the capacity is never estimated.
+pub fn volume_total_bytes(path: &Path) -> io::Result<u64> {
+    let mut candidate = path;
+    loop {
+        match fs2::total_space(candidate) {
+            Ok(total) => return Ok(total),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                candidate = candidate.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn volume_capacity_of_a_missing_path_is_its_nearest_existing_ancestors() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = volume_total_bytes(root.path()).unwrap();
+        assert!(existing > 0);
+        let missing = root.path().join("not yet").join("created");
+        assert_eq!(volume_total_bytes(&missing).unwrap(), existing);
+    }
 
     #[test]
     fn moves_to_absent_target_without_changing_payload() {

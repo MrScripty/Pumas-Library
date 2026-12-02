@@ -53,8 +53,8 @@ These rules apply to every route in this contract.
 | `request_id` | yes | Caller correlation ID, 1–128 of `A-Za-z0-9-_.:`. Echoed in every response. |
 | `model` | yes | Served model alias. |
 | `profile` | no | Exact serving profile; needed only when the alias is served by more than one profile. |
-| `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, or the reserved `audio`. |
-| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, or the reserved `labels`, `pcm_s16le`, `pcm_f32le`. |
+| `input` | yes | Tagged by `kind`: `text`, `text_batch`, `messages`, `image_messages`, `image`, `content_batch`, `decision`, `rerank`, `prompt`, or the reserved `audio`. |
+| `output` | yes | `text`, `embeddings_float32`, `png_base64`, `decisions`, `relevance_scores`, `video_artifact`, `mesh_artifact`, or the reserved `labels`, `pcm_s16le`, `pcm_f32le`. |
 | `capability` | no | Selects one capability explicitly. |
 | `semantic_task` | no | Narrows resolution to one semantic task. |
 | `options` | no | Tagged options; defaults apply per capability. `image_generation` requires width and height. |
@@ -162,7 +162,9 @@ within one runtime. A causal-LM reranker GGUF without a ranking head can
 be given a head by the `gguf_to_ranking_gguf` conversion
 ([ADR 0006](../adr/0006-derived-ranking-heads.md)); its scores are
 `σ(ℓ_true − ℓ_false)` (or `σ(ℓ_true)` for a one-token contract), which orders
-documents as the model's reference scorer does. `audio_transcription` is offered for
+documents as the model's reference scorer does. llama.cpp computes that in
+float32, so scores above a logit of about 16 saturate at 0.99999988 and tie,
+keeping document order; ADR 0006 records why this is accepted. `audio_transcription` is offered for
 audio models served by Torch (Cohere ASR); see [Audio transcription](#audio-transcription).
 `audio_classification` is reserved and unavailable. Build/protocol identity is reported by
 `pumas-rpc --build-info`; these endpoints define no competing identity type.
@@ -200,6 +202,8 @@ Capability inputs and outputs:
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
+| `video_generation` | `text`, or `prompt` with text and image parts where declared | `video_artifact` | `video_generation` |
+| `mesh_generation` | `image` | `mesh_artifact` | `mesh_generation` (optional) |
 
 Limits come from the serving runtime, not from Pumas. Each descriptor's
 `option_bounds` reports them: `max_tokens` is bounded by the served context
@@ -211,7 +215,9 @@ truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
 [ADR 0007](../adr/0007-model-declarations.md)); a model with none recorded is
-mean-pooled and L2-normalized. A served ONNX model computes either embeddings
+mean-pooled and L2-normalized. Embeddings holding NaN or infinity, such as an fp16 graph whose
+activations overflow on one device, are refused with that reason instead of
+being returned. A served ONNX model computes either embeddings
 or rerank scores, chosen from its record when it is served, and the other
 capability is unavailable. ONNX rerank scores are the cross-encoder's raw
 logits; its descriptor reports the document (`input_count`), character and
@@ -291,8 +297,8 @@ drain deadline; disposing the body closes the retained transport.
 ## Modalities
 
 A modality is a primitive kind of content or result: `text`, `image`,
-`audio` and `video` for content, `json` for structured results (decisions,
-rankings) and `vector` for embeddings. Each served model's `modalities` is
+`audio`, `video` and `mesh` (a glTF 2.0 binary 3D asset) for content, `json`
+for structured results (decisions, rankings) and `vector` for embeddings. Each served model's `modalities` is
 `{"input":[...],"output":[...]}` as its runtime declares it; for llama.cpp
 that is `/v1/models` `architecture` (from the GGUF and its projector), with
 embedders reported as producing `vector` and rerankers and decision models
@@ -322,8 +328,94 @@ header for the runtime. Audio parts are accepted in user messages only.
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
 messages without that request still resolve to `image_to_text`, as in
-earlier releases. Speech output, video input and `vector` input are not
-available in this release; a model may still declare them.
+earlier releases. Speech output and `vector` input are not available in
+this release; a model may still declare them.
+
+A video part is `{"kind":"video","encoding":"mp4"|"webm","data_base64":"..."}`:
+an encoded clip in canonical padded base64 whose bytes start with the named
+container's signature (an ISO-BMFF `ftyp` box, or the WebM EBML header).
+Pumas never decodes or samples a clip; the serving runtime does, with its own
+sampling. Video parts are accepted in user messages only, and messages that
+contain one resolve to `chat_generation`. Descriptors that accept video
+advertise `total_video_bytes`, the decoded video a request can carry within the
+request bound. Clip length is bounded by the model's context, which the
+runtime enforces with its reason. A served model's `modalities` may add
+`unavailable`: a list of declared modalities that cannot be used now, each
+with a `reason`. llama.cpp (b9562 and later) serves video for GGUF vision
+models whose projector declares it, as its `input_video` part; it decodes clips
+by running the host's `ffmpeg` and `ffprobe`. When either is missing from the
+`PATH` Pumas gives its runtimes, `video` is listed unavailable with that reason,
+chat does not advertise it, and a video part is refused with
+`capability_unavailable` naming the missing tool. FFmpeg is a host tool; Pumas
+does not install it.
+
+`prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
+text and media parts, for example text and a conditioning image.
+`video_generation` and `mesh_generation` return their output as an artifact
+in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
+"width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
+"vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
+"sha256"}`. `video_generation` options are `{"kind":"video_generation",
+"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
+`{"kind":"mesh_generation","seed"?}`. An option bound may carry
+`multiple_of` when the adapter accepts only multiples of a step, and
+`offset` when accepted values are `offset + k * multiple_of`. See
+[ADR 0010](../adr/0010-video-and-3d-modalities.md).
+
+`video_generation` is served by Torch for diffusers video pipeline packages
+(`model_index.json` naming a diffusers pipeline that takes `num_frames`, with
+only diffusers and transformers components; no repository code runs). Its
+descriptor reports the loaded pipeline's declarations: `width` and `height`
+in its dimension multiple, `frames` as `1 + k * frame_multiple`, `fps`, `seed`,
+`steps`, `guidance` and the 4,000-character prompt bound. A model with no
+declared frame rate needs `options.fps`. `steps` (at least 1) and `guidance`
+(finite, at least 0) are optional sampling settings the package does not
+declare; omitted, the pipeline's own call defaults apply, and their bounds
+state only that domain (maximum 4,294,967,295), not a model limit. A pipeline
+whose call takes no `num_inference_steps` or `guidance_scale` refuses the
+corresponding option with `invalid_request`. A component that declares a
+quantization method loads through that method's backend, which the Torch
+install provides (`sdnq` is part of the image package set); a package whose
+method or backend is unavailable is refused at load with the method named.
+`input_modalities` includes `image` only when the pipeline takes a
+conditioning image, either itself or through the one installed diffusers
+pipeline class with the same components whose call takes `image` and
+`num_frames` (for LTX-2, its image-to-video class); with no such class, or
+several, the model is text-only. The sidecar encodes the clip with the
+host's `ffmpeg` (H.264 MP4 when available, VP9 WebM otherwise; the artifact's
+`media_type` says which); without it the request is refused with
+`capability_unavailable` and the reason. `stream: true` sends `started`,
+`progress` (`phase`, `step`, `total_steps`) per denoising step, then
+`completed` with `result`, or `failed`. A disconnect cancels at the next step
+and nothing is published. `mesh_generation` has no adapter yet and is
+reported unavailable with `unsupported_adapter`.
+
+Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
+lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,
+`created_unix`, `facts`, and `total_bytes`), `GET /v1/artifacts/{id}` returns
+the bytes with their media type and an `x-pumas-artifact-sha256` header, and
+`DELETE /v1/artifacts/{id}` removes one (204; 404 `artifact_not_found`,
+including for an artifact already evicted).
+
+Pumas evicts artifacts by age and size after each publish and once at
+startup: first every artifact older than the age limit, then the oldest until
+`total_bytes` is within the size limit. The limits are the settings
+`PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS` and
+`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES` (environment variables, positive whole
+numbers). Unset, the age limit is 30 days and the size limit is one tenth of
+the total capacity of the volume holding the store. A set value that is not a
+positive whole number is refused, not replaced: that limit does not run, and
+the listing and the startup log give the reason. If the volume's capacity
+cannot be read, the default size limit does not run either. Eviction never
+removes an artifact while a `GET /v1/artifacts/{id}` response is streaming it,
+nor the artifact whose publication triggered the pass; such an artifact is
+reconsidered on the next pass. Unpublished staging output is never evicted.
+The listing adds `retention`: `{max_bytes, max_bytes_source,
+max_age_seconds, max_age_source}`, where a source is `setting` or `default`
+and a limit that is not in force has null value and source plus
+`max_bytes_unavailable_reason` or `max_age_unavailable_reason`; and
+`recent_evictions`, newest first (at most the last 100): `{id, media_type,
+bytes, created_unix, evicted_unix, reason}` with `reason` `age` or `size`.
 
 ## Audio transcription
 

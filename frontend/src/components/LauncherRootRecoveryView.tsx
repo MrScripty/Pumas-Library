@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { X } from 'lucide-react';
-import { HeaderWindowControls } from './HeaderControls';
+import { Minus, X } from 'lucide-react';
 import { IconButton } from './ui';
 
 interface RecoveryAction {
@@ -37,17 +36,16 @@ export function LauncherRootRecoveryView({
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-[hsl(var(--surface-lowest))] text-[hsl(var(--text-primary))]">
       <header className="app-region-drag flex h-10 flex-shrink-0 items-center justify-end px-2">
-        {onMinimize ? (
-          <HeaderWindowControls onClose={onClose} onMinimize={onMinimize} />
-        ) : (
-          <IconButton
-            icon={<X className="group-hover:text-[hsl(var(--accent-error))] transition-colors" />}
-            tooltip="Close"
-            onClick={onClose}
-            size="sm"
-            className="app-region-no-drag"
-          />
+        {onMinimize && (
+          <IconButton icon={<Minus />} tooltip="Minimize" onClick={onMinimize} size="sm" className="app-region-no-drag" />
         )}
+        <IconButton
+          icon={<X className="group-hover:text-[hsl(var(--accent-error))] transition-colors" />}
+          tooltip="Close"
+          onClick={onClose}
+          size="sm"
+          className="app-region-no-drag"
+        />
       </header>
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto p-6">
         <section

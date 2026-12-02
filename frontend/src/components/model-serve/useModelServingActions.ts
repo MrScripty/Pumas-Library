@@ -344,6 +344,8 @@ export function useModelServingActions(
     )),
     isSubmitting: actionPhase === 'starting' || actionPhase === 'stopping',
     message: message?.text ?? null,
+    /** Whether `message` is the loaded-model status or an action's result. */
+    messageSource: message?.source ?? null,
     serveError,
     servedStatus,
     serveModel,

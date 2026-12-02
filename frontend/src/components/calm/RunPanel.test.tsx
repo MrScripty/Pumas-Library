@@ -8,7 +8,7 @@ const { getRunOptions, serveModel, profileState, actionState } = vi.hoisted(() =
   getRunOptions: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
-  actionState: { phase: 'idle', message: null as string | null, servedStatus: null as Record<string, unknown> | null },
+  actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
 vi.mock('../../api/adapter', () => ({
@@ -44,6 +44,7 @@ vi.mock('../model-serve/useModelServingActions', () => ({
     isUnavailable: false,
     isSubmitting: false,
     message: actionState.message,
+    messageSource: actionState.messageSource,
     serveError: null,
     servedStatus: actionState.servedStatus,
     serveModel,
@@ -127,6 +128,7 @@ describe('RunPanel', () => {
     serveModel.mockReset().mockResolvedValue(undefined);
     actionState.phase = 'idle';
     actionState.message = null;
+    actionState.messageSource = null;
     actionState.servedStatus = null;
     profileState.statuses = [];
   });
@@ -135,11 +137,21 @@ describe('RunPanel', () => {
     profileState.profiles = [{ ...preset('runtime-1796236216807', 'gpu'), name: 'Fast GPU' }];
     profileState.statuses = [{ profile_id: 'runtime-1796236216807', state: 'running', runtime_version: 'b4120' }];
     actionState.message = 'Loaded on runtime-1796236216807';
+    actionState.messageSource = 'loaded';
     actionState.servedStatus = { model_id: 'llm/qwen', provider: 'llama_cpp', profile_id: 'runtime-1796236216807', load_state: 'loaded', device_mode: 'gpu', keep_loaded: true };
     mount();
     expect(await screen.findByText('Running on llama.cpp')).toBeInTheDocument();
     expect(screen.getByText('Preset Fast GPU, llama.cpp b4120')).toBeInTheDocument();
     expect(screen.queryByText(/Loaded on runtime-/)).not.toBeInTheDocument();
+  });
+
+  it('still shows a failed stop while the model is reported running', async () => {
+    profileState.profiles = [{ ...preset('gpu-preset', 'gpu'), name: 'Fast GPU' }];
+    actionState.message = 'Unload request failed: the runtime did not answer';
+    actionState.messageSource = 'action';
+    actionState.servedStatus = { model_id: 'llm/qwen', provider: 'llama_cpp', profile_id: 'gpu-preset', load_state: 'loaded', device_mode: 'gpu', keep_loaded: true };
+    mount();
+    expect(await screen.findByText('Unload request failed: the runtime did not answer')).toBeInTheDocument();
   });
 
   it('blocks another run while the last request is unconfirmed', async () => {

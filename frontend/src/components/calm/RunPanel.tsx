@@ -413,8 +413,9 @@ export function RunPanel({
           {errorText}
         </p>
       )}
-      {/* While running, the card above already names the preset serving it. */}
-      {actions.message && !errorText && phase !== 'running' && (
+      {/* While running, the card above already names the preset serving it;
+          an action's result, such as a failed stop, is still shown. */}
+      {actions.message && !errorText && !(phase === 'running' && actions.messageSource === 'loaded') && (
         <p className="message" role="status">
           {actions.message}
         </p>

@@ -129,7 +129,9 @@ optional `license`, `modalities`, and `capabilities`. Each capability
 has `capability`, `semantic_task`, `input_formats`, `output_formats`,
 `input_modalities`, `output_modalities`, `streaming`, `availability`, and
 `option_bounds`. Availability is tagged as
-`{"state":"available"}` or `{"state":"unavailable","reason":"..."}`.
+`{"state":"available"}` or `{"state":"unavailable","reason":"...","detail":"..."}`,
+where `reason` is the code callers branch on and `detail` (added later, so
+absent from older servers) says it in words for people.
 An option bound may add `default`, the value the runtime uses when the
 option is omitted, when the adapter declares one (a loaded video pipeline's
 own width, height, frames and frame rate). A descriptor may add

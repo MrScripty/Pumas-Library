@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ExternalLink, Loader2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CircleCheck, ExternalLink, Loader2, TriangleAlert } from 'lucide-react';
 import type { TorchRuntimeAutomaticBuilds, TorchRuntimeHostDriverState } from '@pumas/desktop-contract';
 import { api } from '../api/adapter';
 import type { TorchRuntimeOptions, TorchRuntimePreviewOutcome, TorchRuntimePreviewRejectReason, TorchVerifiedRuntime } from '../types/torch-install';
@@ -22,12 +22,8 @@ function driverStateLabel(state: TorchRuntimeHostDriverState): string {
 
 function DriverDownload({ url }: { url: string }) {
   return (
-    <button
-      type="button"
-      onClick={() => void api.open_url(url)}
-      className="mt-2 inline-flex items-center gap-1 rounded border px-3 py-1.5 text-sm"
-    >
-      <ExternalLink aria-hidden="true" size={14} />
+    <button type="button" className="btn" onClick={() => void api.open_url(url)}>
+      <ExternalLink className="i sm" aria-hidden="true" />
       NVIDIA driver download
     </button>
   );
@@ -39,22 +35,35 @@ function DriverDownload({ url }: { url: string }) {
  */
 function AutomaticPlanView({ automatic }: { automatic: TorchRuntimeAutomaticBuilds }) {
   return (
-    <div role="group" aria-label="Automatic build plan" className="space-y-2 rounded border p-3 text-sm">
-      <p className="font-medium">Automatic build plan</p>
-      <p className="text-xs text-[hsl(var(--text-secondary))]">The install tries these builds in order and keeps the first that installs:</p>
-      <ol className="list-decimal space-y-1 pl-5" aria-label="Builds to try">
-        {automatic.candidates.map((candidate) => <li key={candidate} className="font-mono">{candidate}</li>)}
+    <section className="panel torch-plan" role="group" aria-label="Automatic build plan">
+      <div className="sec-h">
+        <h2>Automatic build plan</h2>
+        <p>Tried in order; the first build that installs is kept.</p>
+      </div>
+      <ol className="plan-builds" aria-label="Builds to try">
+        {automatic.candidates.map((candidate, index) => (
+          <li key={candidate}>
+            <span className="num" aria-hidden="true">{index + 1}</span>
+            <span className="mono">{candidate}</span>
+          </li>
+        ))}
       </ol>
       {automatic.cpuOnlyReason ? (
-        <div role="note" className="rounded border border-[hsl(var(--accent-warning))] p-2">
-          {automatic.driverState && <p className="font-medium">{driverStateLabel(automatic.driverState)}</p>}
-          <p>{automatic.cpuOnlyReason}</p>
-          {automatic.downloadUrl && <DriverDownload url={automatic.downloadUrl} />}
+        <div className="message warn" role="note">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <div className="plan-why">
+            {automatic.driverState && <b>{driverStateLabel(automatic.driverState)}.</b>}
+            <span>{automatic.cpuOnlyReason}</span>
+            {automatic.downloadUrl && <DriverDownload url={automatic.downloadUrl} />}
+          </div>
         </div>
       ) : automatic.driverCuda ? (
-        <p className="text-xs text-[hsl(var(--text-secondary))]">The installed NVIDIA driver supports CUDA {automatic.driverCuda}.</p>
+        <p className="verdict ok">
+          <CircleCheck className="i sm" aria-hidden="true" />
+          The installed NVIDIA driver supports CUDA {automatic.driverCuda}.
+        </p>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -226,88 +235,102 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
   };
 
   return (
-    <section className="flex flex-1 min-h-0 max-h-[calc(80vh-5rem)] flex-col overflow-hidden text-[hsl(var(--text-primary))]" aria-label={`Torch installation preview for ${tag}`}>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
-        <button type="button" onClick={onBack} className="flex items-center gap-2 rounded text-sm text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))]">
-          <ArrowLeft size={16} /> All versions
+    <section className="torch-install" aria-label={`Torch installation preview for ${tag}`}>
+      <div className="torch-install-body">
+        <button type="button" className="btn quiet torch-back" onClick={onBack}>
+          <ArrowLeft className="i sm" aria-hidden="true" /> All versions
         </button>
-        <div className="space-y-2">
-          <h3 className="text-lg font-semibold">Install Torch {tag}</h3>
-          <p className="text-sm text-[hsl(var(--text-secondary))]">
-            Pumas can choose the build and a private Python version for this computer.{' '}
+        <div className="torch-install-head">
+          <h3>Install Torch {tag}</h3>
+          <p className="note">
+            Pumas chooses the build and a private Python version for this computer.{' '}
             {runtimeOptions && runtimeOptions.modalities.length > 0 && <>Every install includes {runtimeOptions.modalities.join(', ')} support at their current releases.</>}
           </p>
-          <p className="text-sm text-[hsl(var(--text-secondary))]">
-            Package and Python resolution, wheel downloads, and installation happen within the install task after you confirm below. Installation does not select or start this version.
-          </p>
-          <p className="text-xs text-[hsl(var(--text-secondary))]">
-            This flow uses official binary wheels only. Device use, image generation, and socket startup need later runtime checks.
+          <p className="note">
+            Package and Python resolution, wheel downloads, and installation happen within the install task after you confirm below. Installation does not select or start this version. This flow uses official binary wheels only; device use and startup are checked when the version first runs.
           </p>
         </div>
         {runtimeOptions && offeredExtras.length > 0 && (
-          <fieldset className="space-y-2" disabled={starting}>
-            <legend className="text-sm font-medium">Optional extras</legend>
-            {offeredExtras.map((extra) => (
-              <label key={extra} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" name="torch-extra" value={extra} checked={extraChoices.includes(extra)} onChange={(event) => toggleExtra(extra, event.target.checked)} />
-                {displayName(extra)}
-              </label>
-            ))}
-            {extraRequirements.map((requirement) => <p key={requirement.adapter} className="text-xs text-[hsl(var(--text-secondary))]">
+          <fieldset className="torch-options" disabled={starting}>
+            <legend className="torch-legend">Optional extras</legend>
+            <div className="filters">
+              {offeredExtras.map((extra) => (
+                <label key={extra} className="chip" data-checked={extraChoices.includes(extra)}>
+                  <input type="checkbox" name="torch-extra" value={extra} checked={extraChoices.includes(extra)} onChange={(event) => toggleExtra(extra, event.target.checked)} />
+                  {displayName(extra)}
+                </label>
+              ))}
+            </div>
+            {extraRequirements.map((requirement) => <p key={requirement.adapter} className="note">
               {displayName(requirement.adapter)} installs only with the {requirement.build} build and Python {requirement.python.replace(/^python/, '')}, which its wheel was built for.
             </p>)}
           </fieldset>
         )}
-        {loadingOptions && <p role="status" className="flex items-center gap-2 text-sm text-[hsl(var(--text-secondary))]"><Loader2 aria-hidden="true" size={16} className="animate-spin" />Loading Torch choices…</p>}
+        {loadingOptions && <p role="status" className="note torch-status"><Loader2 aria-hidden="true" className="i sm animate-spin" />Loading Torch choices…</p>}
         {runtimeOptions && <>
-          {verifiedChoices.length > 0 && <div role="group" aria-label="Verified combinations" className="space-y-2 rounded border p-3 text-sm">
-            <p className="font-medium">Verified combinations</p>
-            {verifiedChoices.map((record) => (
-              <button key={`${record.build}-${record.python}-${extrasLabel(record.extras)}`} type="button" disabled={starting} aria-pressed={selectedVerified === record} onClick={() => { setBuildChoice(record.build); setPythonChoice(record.python); setExtraChoices([...record.extras]); setError(null); }} className="mr-2 rounded border px-3 py-2">
-                {record.build} · {record.python} · {extrasLabel(record.extras)}
-              </button>
-            ))}
-            {selectedVerified && <p className="text-xs text-[hsl(var(--text-secondary))]">
+          {verifiedChoices.length > 0 && <div role="group" aria-label="Verified combinations" className="panel torch-verified">
+            <div className="sec-h">
+              <h2>Verified combinations</h2>
+              <p>Builds tested as working with this release.</p>
+            </div>
+            <div className="filters">
+              {verifiedChoices.map((record) => (
+                <button key={`${record.build}-${record.python}-${extrasLabel(record.extras)}`} type="button" className="chip" disabled={starting} aria-pressed={selectedVerified === record} onClick={() => { setBuildChoice(record.build); setPythonChoice(record.python); setExtraChoices([...record.extras]); setError(null); }}>
+                  {record.build} · {record.python} · {extrasLabel(record.extras)}
+                </button>
+              ))}
+            </div>
+            {selectedVerified && <p className="note">
               Tested as working on {selectedVerified.verifiedOn} with {selectedVerified.packages.map((item) => `${item.name} ${item.version}`).join(', ')}. {selectedVerified.scope} {useVerifiedVersions
                 ? 'Installing uses exactly these package versions, so the installed runtime matches the record.'
                 : 'Installing resolves current package versions, which may be newer; the installed runtime is marked verified only if they match.'}
             </p>}
-            {selectedVerified && <label className="flex items-center gap-2 text-xs">
+            {selectedVerified && <label className="torch-check">
               <input type="checkbox" disabled={starting} checked={useVerifiedVersions} onChange={(event) => { setUseVerifiedVersions(event.target.checked); setError(null); }} />
               Install the verified package versions
             </label>}
           </div>}
-          <details className="rounded border p-3 text-sm">
-            <summary className="cursor-pointer">Advanced setup</summary>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <label>Build
-                <select aria-label="Torch build" disabled={starting} value={buildChoice} onChange={(event) => { setBuildChoice(event.target.value); setError(null); }} className="mt-1 block w-full rounded border bg-[hsl(var(--surface-control))] p-2">
-                  <option value="auto">Select automatically</option>
-                  {runtimeOptions.builds.filter((build) => build !== 'auto').map((build) => <option key={build} value={build}>{build}</option>)}
-                </select>
-              </label>
-              {pythonChoice !== 'auto' && <p>Python {pythonChoice.replace(/^python/, '')}{' '}
-                <button type="button" disabled={starting} onClick={() => { setPythonChoice('auto'); setError(null); }} className="rounded border px-2 py-1 text-xs">Select automatically</button>
-              </p>}
-            </div>
-            <p className="mt-2 text-xs">These are platform-supported choices. Release and package compatibility are checked during installation; a modality whose packages cannot install here is left out and reported with its reason.</p>
+          <details className="adv">
+            <summary>
+              <span className="chev">
+                <ChevronRight className="i sm" aria-hidden="true" />
+              </span>
+              Advanced setup
+            </summary>
+            <label className="field">
+              <span>
+                Build<small>Platform-supported builds of this release</small>
+              </span>
+              <select aria-label="Torch build" className="input" disabled={starting} value={buildChoice} onChange={(event) => { setBuildChoice(event.target.value); setError(null); }}>
+                <option value="auto">Select automatically</option>
+                {runtimeOptions.builds.filter((build) => build !== 'auto').map((build) => <option key={build} value={build}>{build}</option>)}
+              </select>
+            </label>
+            {pythonChoice !== 'auto' && <div className="field">
+              <span>Python {pythonChoice.replace(/^python/, '')}</span>
+              <button type="button" className="btn quiet" disabled={starting} onClick={() => { setPythonChoice('auto'); setError(null); }}>Select automatically</button>
+            </div>}
+            <p className="note" style={{ margin: '10px 0 0' }}>Release and package compatibility are checked during installation; a modality whose packages cannot install here is left out and reported with its reason.</p>
           </details>
         </>}
-        {starting && <p role="status" className="flex items-center gap-2 text-sm text-[hsl(var(--text-primary))]"><Loader2 aria-hidden="true" size={16} className="animate-spin" />Starting installation…</p>}
+        {starting && <p role="status" className="note torch-status"><Loader2 aria-hidden="true" className="i sm animate-spin" />Starting installation…</p>}
         {plan && <AutomaticPlanView automatic={plan.automatic} />}
-        {error && <div role="alert" className="text-sm text-[hsl(var(--accent-error))]">
-          <p>{error}</p>
-          {driverDownloadUrl && <DriverDownload url={driverDownloadUrl} />}
+        {error && <div role="alert" className="message error">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <div className="plan-why">
+            <span>{error}</span>
+            {driverDownloadUrl && <DriverDownload url={driverDownloadUrl} />}
+          </div>
         </div>}
-        {error && !runtimeOptions && !loadingOptions && <button type="button" onClick={() => setAttempt((value) => value + 1)} className="rounded border px-3 py-2 text-sm">Retry Torch choices</button>}
+        {error && !runtimeOptions && !loadingOptions && <button type="button" className="btn" onClick={() => setAttempt((value) => value + 1)}>Retry Torch choices</button>}
       </div>
-      <div className="shrink-0 border-t border-[hsl(var(--border-default))] bg-[hsl(var(--surface-low))] px-4 py-3">
-        <button type="button" aria-describedby="torch-install-hint" disabled={!runtimeOptions || starting} onClick={() => (plan ? confirmPlan() : void startInstallation())} className="rounded border border-[hsl(var(--accent-success))] bg-[hsl(var(--accent-success))] px-4 py-2 text-sm font-semibold text-[hsl(var(--surface-lowest))] transition-colors hover:bg-[hsl(var(--accent-success)/0.85)] active:bg-[hsl(var(--accent-success)/0.7)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))] disabled:cursor-not-allowed disabled:opacity-50">
+      <div className="dr-foot torch-install-foot">
+        <button type="button" className="btn big primary" aria-describedby="torch-install-hint" disabled={!runtimeOptions || starting} onClick={() => (plan ? confirmPlan() : void startInstallation())}>
           {starting ? 'Starting installation…' : plan ? 'Install with this plan' : 'Install Torch'}
         </button>
-        <p id="torch-install-hint" className="mt-2 text-xs text-[hsl(var(--text-secondary))]">
+        <span id="torch-install-hint" className="note">
           {loadingOptions ? 'Loading local Torch choices.' : starting ? 'Starting the install task.' : plan ? 'Review the builds above, then confirm to start installation.' : 'Confirm to start package resolution and installation.'}
-        </p>
+        </span>
       </div>
     </section>
   );

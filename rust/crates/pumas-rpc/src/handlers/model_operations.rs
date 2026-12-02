@@ -1,4 +1,5 @@
 //! Additive selected-model capabilities and closed typed operations.
+pub(super) mod audio;
 mod decision;
 mod generation;
 mod mesh;
@@ -6,6 +7,9 @@ mod modality;
 mod parts;
 mod projection;
 mod runtime_modalities;
+mod speech;
+#[cfg(test)]
+mod speech_tests;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -229,6 +233,80 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
     })
     .into_response()
 }
+/// The typed model operations offered over JSON-RPC, for the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RpcOperation {
+    /// `run_model_operation`: `{"request": <POST /v1/model-operations body>}`.
+    Run,
+    /// `get_served_models`: no params; the `GET /v1/served-models` body.
+    ServedModels,
+    /// `get_model_capabilities`: `{"model", "profile"?}`; the
+    /// `GET /v1/capabilities` body.
+    Capabilities,
+}
+
+pub(super) fn rpc_operation(method: &str) -> Option<RpcOperation> {
+    match method {
+        "run_model_operation" => Some(RpcOperation::Run),
+        "get_served_models" => Some(RpcOperation::ServedModels),
+        "get_model_capabilities" => Some(RpcOperation::Capabilities),
+        _ => None,
+    }
+}
+
+/// Run a typed model operation for a JSON-RPC caller. The RPC result is the
+/// HTTP route's own JSON body: a success envelope, or the error envelope with
+/// its `code`, `outcome` and reason. A JSON-RPC caller has no disconnect
+/// signal; shutdown and session stops still end an admitted operation.
+pub(super) async fn rpc(
+    state: Arc<AppState>,
+    operation: RpcOperation,
+    params: &serde_json::Value,
+) -> serde_json::Value {
+    let response = match operation {
+        RpcOperation::Run => match params.get("request") {
+            // A JSON-RPC reply is one JSON value; streamed events need SSE.
+            Some(request) if request.get("stream") == Some(&serde_json::Value::Bool(true)) => {
+                reject(
+                    readable_request_id(request),
+                    Rejection::invalid(
+                        "stream is not available over JSON-RPC; send stream: false, or stream through POST /v1/model-operations",
+                    ),
+                )
+            }
+            Some(request) => {
+                let bytes = serde_json::to_vec(request).expect("JSON value is serializable");
+                handle_model_operations(State(state), None, Ok(Bytes::from(bytes))).await
+            }
+            None => reject(
+                None,
+                Rejection::invalid("params.request must be a model operation request"),
+            ),
+        },
+        RpcOperation::ServedModels => handle_served_models(State(state)).await,
+        RpcOperation::Capabilities => {
+            match serde_json::from_value::<CapabilityQuery>(params.clone()) {
+                Ok(query) => handle_capabilities(State(state), Ok(Query(query))).await,
+                Err(error) => reject(
+                    None,
+                    Rejection::invalid(format!(
+                        "params must be {{\"model\", \"profile\"?}}: {error}"
+                    )),
+                ),
+            }
+        }
+    };
+    // Bounded by the operation's own response bound plus envelope.
+    match to_bytes(response.into_body(), 2 * MAX_BYTES).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            serde_json::json!({"contract_version": CONTRACT_VERSION, "request_id": null,
+                "error": OperationError::new(ErrorCode::InvalidProviderResult.into(), true)})
+        }),
+        Err(_) => serde_json::json!({"contract_version": CONTRACT_VERSION, "request_id": null,
+            "error": OperationError::new(ErrorCode::ResponseLimit.into(), true)}),
+    }
+}
+
 fn served_alias(model: &ServedModelStatus) -> &str {
     model.model_alias.as_deref().unwrap_or(&model.model_id)
 }
@@ -426,8 +504,16 @@ pub async fn handle_model_operations(
             body.remove("max_tokens");
         }
     }
-    if request.capability == Capability::AudioTranscription {
-        return dispatch_audio(state, disconnect, &request, &served, body).await;
+    if matches!(
+        request.capability,
+        Capability::AudioTranscription | Capability::SpeechGeneration
+    ) {
+        let voices = declarations
+            .iter()
+            .find(|descriptor| descriptor.capability == request.capability)
+            .map(|descriptor| descriptor.voices.clone())
+            .unwrap_or_default();
+        return speech::dispatch(state, disconnect, &request, &served, body, &voices).await;
     }
     let admitted = AtomicBool::new(false);
     let cancellation = Mutex::new(None);
@@ -614,110 +700,6 @@ async fn operation_descriptors(
     }
 }
 
-async fn dispatch_audio(
-    state: Arc<AppState>,
-    disconnect: Option<Extension<RequestDisconnect>>,
-    request: &OperationRequest,
-    served: &ServedModelStatus,
-    body: serde_json::Value,
-) -> Response {
-    use pumas_app_manager::torch_client::TorchOperationError;
-    let id = Some(request.request_id.clone());
-    let unavailable = |message: &str| {
-        error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            id.clone(),
-            Rejection::new(ErrorCode::CapabilityUnavailable, message),
-            false,
-        )
-    };
-    let Some(endpoint) = served.endpoint_url.as_ref() else {
-        return unavailable("the served audio model has no Torch endpoint");
-    };
-    // Recheck process identity, capability and the ready slot right before
-    // admission; the same URL may belong to a replacement process.
-    let client = match openai_gateway::check_live_torch_runtime(
-        &state,
-        served,
-        endpoint,
-        openai_gateway::TorchWork::Audio,
-    )
-    .await
-    {
-        Ok(client) => client,
-        Err(openai_gateway::TorchLiveCheckError::Handshake(failure)) => {
-            return unavailable(&format!("the Torch runtime cannot transcribe audio: {failure}; reinstall or repair the runtime"));
-        }
-        Err(_) => return unavailable("the audio model is not loaded in its Torch runtime"),
-    };
-    let language = body["language"].as_str().unwrap_or("en").to_owned();
-    let admitted = AtomicBool::new(true);
-    let result = tokio::select! {
-        biased;
-        () = state.shutdown_request.clone().requested() => {
-            return error(StatusCode::BAD_GATEWAY, id, ErrorCode::TransportLost, admitted.load(Ordering::Acquire));
-        }
-        () = async { match disconnect { Some(Extension(signal)) => signal.disconnected().await, None => std::future::pending().await } } => {
-            return error(StatusCode::BAD_GATEWAY, id, ErrorCode::TransportLost, admitted.load(Ordering::Acquire));
-        }
-        result = client.transcribe_audio(&served.model_id, &body["audio"], &language) => result,
-    };
-    match result {
-        Ok(result) => Json(OperationResponse {
-            contract_version: CONTRACT_VERSION,
-            request_id: request.request_id.clone(),
-            result: OperationResult::Text {
-                text: result.text,
-                finish_reason: if result.length_limited {
-                    FinishReason::Length
-                } else {
-                    FinishReason::Stop
-                },
-            },
-        })
-        .into_response(),
-        Err(TorchOperationError::InvalidRequest(reason)) => error(
-            StatusCode::BAD_REQUEST,
-            id,
-            Rejection::new(ErrorCode::InvalidRequest, reason),
-            false,
-        ),
-        Err(TorchOperationError::ModelUnavailable) => {
-            unavailable("the audio model is not loaded in its Torch runtime")
-        }
-        Err(TorchOperationError::UnsupportedModel) => {
-            unavailable("the served Torch model does not transcribe audio")
-        }
-        Err(TorchOperationError::Unavailable(reason)) => unavailable(&reason),
-        Err(TorchOperationError::RuntimeBusy) => {
-            unavailable("the Torch runtime is busy with another operation on this device; retry")
-        }
-        Err(TorchOperationError::Transport | TorchOperationError::Cancelled) => {
-            error(StatusCode::BAD_GATEWAY, id, ErrorCode::TransportLost, true)
-        }
-        Err(TorchOperationError::InvalidBackendResult) => error(
-            StatusCode::BAD_GATEWAY,
-            id,
-            ErrorCode::InvalidProviderResult,
-            true,
-        ),
-        Err(failure @ (TorchOperationError::OutOfMemory | TorchOperationError::BackendFailure)) => {
-            error(
-                StatusCode::BAD_GATEWAY,
-                id,
-                Rejection::new(
-                    ErrorCode::ProviderFailure,
-                    format!(
-                        "the Torch runtime failed to transcribe ({}); inspect its runtime log",
-                        failure.code()
-                    ),
-                ),
-                true,
-            )
-        }
-    }
-}
-
 /// Modalities a capability's protocol can carry and those it produces. A
 /// descriptor accepts the intersection with what the served model declares.
 fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static [Modality]) {
@@ -735,6 +717,7 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
         Capability::Rerank => (&[Text], &[Json]),
         Capability::VideoGeneration => (&[Text, Image], &[Video]),
         Capability::MeshGeneration => (&[Image, Text], &[Mesh]),
+        Capability::SpeechGeneration => (&[Text], &[Audio]),
     }
 }
 
@@ -775,6 +758,16 @@ async fn describe(
         .await
         .unwrap_or(false)
     };
+    // The work a ready Torch slot does for this model; an audio model's slot
+    // was loaded to transcribe or to speak, as its record declared.
+    let torch_work = match served.provider {
+        RuntimeProviderId::Torch => openai_gateway::observe_torch_work(state, served, model_type)
+            .await
+            .map(|(work, _)| work),
+        _ => None,
+    };
+    let speech_task = matches!(task, Some("text-to-speech" | "text-to-audio"));
+    let recognition_task = task == Some("automatic-speech-recognition");
     let hints = runtime_modalities::Hints {
         model_type,
         projector,
@@ -782,6 +775,8 @@ async fn describe(
             == Some(true)
             || matches!(task, Some("audio-text-to-text" | "any-to-any")),
         decision: decision::candidate_task(task) || model_type == Some("decision"),
+        speech_output: torch_work == Some(openai_gateway::TorchWork::Speech)
+            || (torch_work.is_none() && speech_task),
     };
     let onnx_session =
         match served.provider {
@@ -803,17 +798,7 @@ async fn describe(
     let runtime_ready = match served.provider {
         RuntimeProviderId::OnnxRuntime => onnx_session.is_some(),
         RuntimeProviderId::TrellisCpp => mesh::runtime_ready(state, served).await,
-        RuntimeProviderId::Torch => match served.endpoint_url.as_ref() {
-            Some(endpoint) => openai_gateway::check_live_torch_runtime(
-                state,
-                served,
-                endpoint,
-                openai_gateway::torch_work_for(model_type),
-            )
-            .await
-            .is_ok(),
-            None => false,
-        },
+        RuntimeProviderId::Torch => torch_work.is_some(),
         _ => openai_gateway::generation_session_stop(state, served)
             .await
             .is_ok(),
@@ -894,6 +879,7 @@ async fn describe(
         Capability::Rerank,
         Capability::VideoGeneration,
         Capability::MeshGeneration,
+        Capability::SpeechGeneration,
     ]
     .into_iter()
     .map(|capability| {
@@ -947,13 +933,25 @@ async fn describe(
                     vec![InputFormat::PcmS16le, InputFormat::PcmF32le],
                     vec![OutputFormat::Text],
                     None,
-                    // The qualified transcription adapter generates up to its
-                    // fixed native bound; projection refuses any other value.
-                    vec![bound(
-                        OptionName::MaxOutputTokens,
-                        f64::from(AUDIO_MAX_OUTPUT_TOKENS),
-                        f64::from(AUDIO_MAX_OUTPUT_TOKENS),
-                    )],
+                    // The Torch transcription adapter generates up to its
+                    // fixed bound; projection refuses any other value.
+                    // llama.cpp's transcription route takes no such option.
+                    if served.provider == RuntimeProviderId::Torch {
+                        vec![bound(
+                            OptionName::MaxOutputTokens,
+                            f64::from(AUDIO_MAX_OUTPUT_TOKENS),
+                            f64::from(AUDIO_MAX_OUTPUT_TOKENS),
+                        )]
+                    } else {
+                        vec![]
+                    },
+                ),
+                Capability::SpeechGeneration => (
+                    SemanticTask::TextToSpeech,
+                    vec![InputFormat::Text],
+                    vec![OutputFormat::PcmS16le, OutputFormat::PcmF32le],
+                    None,
+                    vec![],
                 ),
                 Capability::AudioClassification => (
                     SemanticTask::AudioClassification,
@@ -1088,17 +1086,21 @@ async fn describe(
             }
         } else if capability == Capability::AudioClassification {
             Some(AvailabilityReason::UnsupportedAdapter)
-        } else if capability == Capability::AudioTranscription {
-            // Torch transcribes the audio models it serves (Cohere ASR).
-            if served.provider != RuntimeProviderId::Torch {
-                Some(AvailabilityReason::UnsupportedAdapter)
-            } else if model_type != Some("audio") {
-                Some(AvailabilityReason::ModelTaskMismatch)
-            } else if !runtime_ready {
-                Some(AvailabilityReason::RuntimeUnavailable)
-            } else {
-                None
-            }
+        } else if matches!(
+            capability,
+            Capability::AudioTranscription | Capability::SpeechGeneration
+        ) {
+            speech_reason(SpeechFacts {
+                speaks: capability == Capability::SpeechGeneration,
+                provider: served.provider,
+                audio_model: model_type == Some("audio"),
+                task,
+                recognition_task,
+                speech_task,
+                torch_work,
+                runtime_ready,
+                observation: &observation,
+            })
         } else if !adapter || (capability == Capability::ImageToText && !image_adapter) {
             Some(AvailabilityReason::UnsupportedAdapter)
         } else if semantics == Some(false) {
@@ -1153,11 +1155,99 @@ async fn describe(
                 Availability::Unavailable { reason }
             }),
             option_bounds,
+            voices: if capability == Capability::SpeechGeneration {
+                observation.voices.clone()
+            } else {
+                Vec::new()
+            },
         }
     })
     .collect();
     (observation.declared, capabilities)
 }
+/// What decides whether a served model can transcribe or speak now.
+struct SpeechFacts<'a> {
+    /// `speech_generation` (else `audio_transcription`).
+    speaks: bool,
+    provider: RuntimeProviderId,
+    /// The library records the model as an audio model.
+    audio_model: bool,
+    task: Option<&'a str>,
+    recognition_task: bool,
+    speech_task: bool,
+    torch_work: Option<openai_gateway::TorchWork>,
+    runtime_ready: bool,
+    observation: &'a runtime_modalities::Observation,
+}
+
+/// Availability of speech input (`audio_transcription`) or speech output
+/// (`speech_generation`). Torch reports the task its slot was loaded for;
+/// llama.cpp reports what the model takes and produces, and whether the
+/// loaded session takes audio or lists voices. A recorded task that rules
+/// the operation out is a mismatch even while the runtime is down.
+fn speech_reason(facts: SpeechFacts<'_>) -> Option<AvailabilityReason> {
+    use openai_gateway::TorchWork;
+    let task_known = facts
+        .task
+        .is_some_and(|task| !matches!(task, "unknown" | ""));
+    match facts.provider {
+        RuntimeProviderId::Torch => {
+            let (wanted, other_task) = if facts.speaks {
+                (TorchWork::Speech, facts.recognition_task)
+            } else {
+                (TorchWork::Transcription, facts.speech_task)
+            };
+            if !facts.audio_model {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else if facts.torch_work == Some(wanted) {
+                None
+            } else if facts.torch_work.is_some() || other_task {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else {
+                Some(AvailabilityReason::RuntimeUnavailable)
+            }
+        }
+        RuntimeProviderId::LlamaCpp => {
+            let observation = facts.observation;
+            // Tasks whose models may take or produce speech; any other
+            // recorded task rules the operation out.
+            let task_allows = !task_known
+                || if facts.speaks {
+                    matches!(
+                        facts.task,
+                        Some("text-to-speech" | "text-to-audio" | "any-to-any")
+                    )
+                } else {
+                    facts.recognition_task
+                        || matches!(facts.task, Some("audio-text-to-text" | "any-to-any"))
+                };
+            let declared = if facts.speaks {
+                observation.declared.output.contains(&Modality::Audio)
+            } else {
+                observation.declares_input(Modality::Audio)
+                    && observation.declared.output.contains(&Modality::Text)
+            };
+            let live = if facts.speaks {
+                observation.speech_live
+            } else {
+                observation.live(Modality::Audio)
+            };
+            if observation.decisions || facts.task.is_some() && !task_allows {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else if !facts.runtime_ready || !observation.observed {
+                Some(AvailabilityReason::RuntimeUnavailable)
+            } else if !declared {
+                Some(AvailabilityReason::ModelTaskMismatch)
+            } else if !live {
+                Some(AvailabilityReason::RuntimeUnavailable)
+            } else {
+                None
+            }
+        }
+        _ => Some(AvailabilityReason::UnsupportedAdapter),
+    }
+}
+
 /// Audio bounds join a descriptor's bounds when the model declares audio.
 /// Text bounds, plus the decode, message and part bounds `provider_messages`
 /// enforces when the model accepts image or audio parts. Images are optional.

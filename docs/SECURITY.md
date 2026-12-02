@@ -47,8 +47,9 @@ maintainer explicitly announces otherwise.
   launch also confines model loads to the library root and the directories of
   known external-reference models (`PUMAS_TORCH_MODEL_ROOTS`), and passes the
   backend's pid so the sidecar exits when the backend is gone. See the
-  [Torch provider protocol](contracts/torch-provider-protocol.md). Audio models
-  (Cohere ASR) load with the same trust as the other Torch models: from local
+  [Torch provider protocol](contracts/torch-provider-protocol.md). Speech
+  models (recognition and synthesis) load with the same trust as the other
+  Torch models: from local
   files inside those roots, with Transformers' native implementation and no
   repository code (`trust_remote_code=False`). There is no separate audio
   sandbox.

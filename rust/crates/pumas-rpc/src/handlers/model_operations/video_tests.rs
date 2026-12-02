@@ -35,6 +35,7 @@ fn descriptor(capability: Capability, input_modalities: &[Modality]) -> Capabili
         streaming: false,
         availability: Availability::Available,
         option_bounds: vec![],
+        voices: vec![],
     }
 }
 

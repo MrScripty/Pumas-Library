@@ -30,7 +30,7 @@ Current protocol: `3`.
 `GET /health` returns:
 
 ```json
-{"status": "ok", "protocol": 3, "capabilities": ["image_generation", "audio_transcription", "video_generation"]}
+{"status": "ok", "protocol": 3, "capabilities": ["image_generation", "audio_transcription", "speech_generation", "video_generation"]}
 ```
 
 - `status`: `"ok"` when the process is alive.
@@ -71,10 +71,10 @@ is refused with `output_unavailable` while it is unset).
   work. The gateway publishes the public `image_generation` model capability
   only when a Torch slot for that model is ready; the provider advertisement
   alone never makes a model selectable.
-- `audio_transcription` advertises the private transcription endpoint below.
-  The gateway offers the public `audio_transcription` capability only for a
-  ready `cohere-asr` slot. Runtimes installed before this capability existed
-  lack the endpoint; reinstall or repair them.
+- `audio_transcription` and `speech_generation` advertise the private speech
+  endpoints below. The gateway offers the public `audio_transcription`
+  capability only for a ready `speech-recognition` slot and
+  `speech_generation` only for a ready `speech-synthesis` slot.
 - `video_generation` advertises the private video endpoint below. The sidecar
   reports it when the `diffusers` package is installed in its runtime. Encoding
   also needs the host `ffmpeg`, which is checked per request
@@ -130,6 +130,18 @@ gateway relays into public metadata unchanged. These six canonical fields are
 required. Unknown additive private result fields are accepted within the
 12 MiB whole-response bound, but the gateway never projects them publicly.
 
+## Speech slots
+
+`/api/load` with `model_type` `speech-recognition` or `speech-synthesis` loads
+a speech package for that task; `speech` lets the sidecar take the one task
+the package's architecture implements. The package's `config.json`
+`model_type` must be in the installed Transformers' speech-to-text or CTC
+mapping (recognition) or its text-to-waveform mapping (synthesis); otherwise,
+or when the runtime lacks a package the architecture needs, the load is
+refused (`model_rejected`) with the reason. The slot's `model_type` reports
+the task it was loaded for. Weights must be safetensors; models load from
+local files only with `trust_remote_code=False`.
+
 ## Private transcription endpoint
 
 `POST /api/audio/transcriptions` accepts:
@@ -151,12 +163,26 @@ required. Unknown additive private result fields are accepted within the
 `audio` is the model-operations audio input without `kind`: PCM16LE or
 finite float32 PCM in [-1, 1], 8–192 kHz, one or two channels and at most 30
 seconds. The sidecar downmixes and resamples it to 16 kHz mono. `language` is
-one of `en de fr it es pt el nl pl vi zh ar ja ko` and defaults to `en`.
-Unknown fields are rejected. The slot must hold a `cohere-asr` model.
+one of `en de fr it es pt el nl pl vi zh ar ja ko` and defaults to `en`; it
+reaches the model's processor or `generate` when either declares a
+`language` parameter. Unknown fields are rejected. The slot must be a
+`speech-recognition` slot.
 
 A successful result is `{"text": "...", "finish_reason": "stop" | "length"}`.
-`length` means generation reached the adapter's 512-token bound. Refusals use
-the codes below; `invalid_request` carries a reason naming the field.
+`length` means generation reached the adapter's bound: 512 tokens, or fewer
+when the model's decoder declares fewer positions (less 32 for its prompt).
+CTC models decode in one pass and report `stop`. Refusals use the codes
+below; `invalid_request` carries a reason naming the field.
+
+## Private speech endpoint
+
+`POST /api/audio/speech` accepts `{"model_id": "...", "text": "...",
+"voice": null}`. The slot must be a `speech-synthesis` slot. Transformers'
+text-to-audio models declare no named voices, so a `voice` is refused with
+`invalid_request`. The result is the audio primitive as float PCM at the
+model's own rate: `{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
+"sample_count", "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB
+of samples so the typed response fits its 32 MiB bound.
 
 ## Private video generation endpoint
 
@@ -397,10 +423,10 @@ never forwarded:
 
 ## Runtime recipe relationship
 
-The sidecar's `/health` reports protocol `3` and the `image_generation` and
-`audio_transcription` capabilities. `TorchClient` in `pumas-app-manager` admits
-only that protocol and requires the matching capability before it routes image
-or transcription requests. No runtime recipe
+The sidecar's `/health` reports protocol `3` and the `image_generation`,
+`audio_transcription` and `speech_generation` capabilities. `TorchClient` in
+`pumas-app-manager` admits only that protocol and requires the matching
+capability before it routes image or speech requests. No runtime recipe
 pins a dependency set by default: each install resolves current package
 versions and records them, and `torch-server/runtime/verified-runtimes.json`
 records verified combinations as evidence. An installed runtime is *verified*

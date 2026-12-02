@@ -141,9 +141,10 @@ impl Output {
             Self::Labels => OutputFormat::Labels,
             Self::Decisions => OutputFormat::Decisions,
             Self::RelevanceScores => OutputFormat::RelevanceScores,
+            Self::PcmS16le => OutputFormat::PcmS16le,
+            Self::PcmF32le => OutputFormat::PcmF32le,
             Self::VideoArtifact => OutputFormat::VideoArtifact,
             Self::MeshArtifact => OutputFormat::MeshArtifact,
-            Self::PcmS16le | Self::PcmF32le => return None,
         })
     }
     fn name(self) -> &'static str {
@@ -792,6 +793,7 @@ impl ModalityRequest {
                 }
                 Capability::Decision => OperationOptions::Decision {},
                 Capability::Rerank => OperationOptions::Rerank { top_n: None },
+                Capability::SpeechGeneration => OperationOptions::Speech { voice: None },
                 Capability::ImageGeneration => {
                     return Err(Rejection::invalid(
                         "image_generation requires options {\"kind\":\"image_generation\",\"width\":...,\"height\":...}",
@@ -1258,6 +1260,7 @@ mod image_to_text_resolver_tests {
                 }
             },
             option_bounds: vec![],
+            voices: vec![],
         }
     }
 

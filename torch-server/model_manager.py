@@ -20,7 +20,9 @@ EXPECTED_UNLOAD_ERRORS = (OSError, RuntimeError, AttributeError)
 # Loader-detected types that are not causal text generators.
 NON_TEXT_MODEL_TYPES = frozenset(
     {
-        "cohere-asr",
+        "speech-recognition",
+        "speech-synthesis",
+        "speech",
         "nunchaku-z-image-turbo",
         "flux2-klein-9b-kv-fp8",
         DIFFUSERS_VIDEO,
@@ -374,19 +376,23 @@ class ModelManager:
             yield slot._loaded.model
 
     @asynccontextmanager
-    async def audio_lease(self, model_name: str):
-        """Hold the slot's device lease for one transcription.
+    async def audio_lease(self, model_name: str, task: str):
+        """Hold the slot's device lease for one transcription or synthesis.
 
+        ``task`` is the speech task the caller needs (``speech-recognition``
+        or ``speech-synthesis``); a slot loaded for the other is refused.
         Queued work is refused rather than waited for, matching image_lease.
-        The caller keeps the lease until its transcription worker has stopped.
+        The caller keeps the lease until its worker has stopped.
         """
-        from loaders.cohere_asr_loader import COHERE_ASR
-
         slot = next((s for s in self.slots.values() if s.model_name == model_name), None)
         if slot is None or slot.state != SlotState.READY or slot._loaded is None:
             raise KeyError(model_name)
-        if slot.model_type != COHERE_ASR:
-            raise ValueError("Selected model does not support audio transcription")
+        if slot.model_type != task:
+            raise ValueError(
+                "Selected model does not support audio transcription"
+                if task == "speech-recognition"
+                else "Selected model does not generate speech"
+            )
         lock = self._get_device_lock(slot.device)
         if lock.locked():
             raise SlotConflict("runtime_busy", "Audio runtime is busy")

@@ -3,9 +3,9 @@
 use crate::catalog_projection::CatalogProjection;
 #[cfg(feature = "inference-plugins")]
 use crate::handlers::{
-    handle_capabilities, handle_model_operations, handle_openai_models, handle_openai_proxy,
-    handle_runtime_profile_update_events, handle_served_models,
-    handle_serving_status_update_events,
+    handle_audio_speech, handle_audio_transcriptions, handle_capabilities, handle_model_operations,
+    handle_openai_models, handle_openai_proxy, handle_runtime_profile_update_events,
+    handle_served_models, handle_serving_status_update_events,
 };
 use crate::handlers::{
     handle_health, handle_model_download_update_events, handle_model_library_update_events,
@@ -494,6 +494,11 @@ pub(crate) async fn start_server_with_startup(
         .route("/v1/embeddings", post(handle_openai_proxy))
         .route("/v1/rerank", post(handle_openai_proxy))
         .route("/v1/images/generations", post(handle_openai_proxy))
+        .route(
+            "/v1/audio/transcriptions",
+            post(handle_audio_transcriptions),
+        )
+        .route("/v1/audio/speech", post(handle_audio_speech))
         .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))
         .route(
             "/v1/artifacts/{id}",

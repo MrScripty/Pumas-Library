@@ -50,7 +50,7 @@ const OPENAI_GATEWAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// `docs/contracts/generation-lifetime.md`). Non-generation routes
 /// (models, embeddings, health, startup, loading, installation, shutdown)
 /// keep their independently bounded policies and must not use this client.
-fn generation_http_client() -> &'static ProviderHttp {
+pub(super) fn generation_http_client() -> &'static ProviderHttp {
     static GENERATION_HTTP_CLIENT: OnceLock<ProviderHttp> = OnceLock::new();
     GENERATION_HTTP_CLIENT.get_or_init(|| {
         ProviderHttp::build(|builder| {
@@ -103,7 +103,10 @@ fn torch_process_is_stable(
 pub(super) enum TorchWork {
     Image,
     Video,
-    Audio,
+    /// Speech recognition (`audio_transcription`).
+    Transcription,
+    /// Speech synthesis (`speech_generation`).
+    Speech,
     TextEmbedding,
     TextRerank,
 }
@@ -114,7 +117,8 @@ impl TorchWork {
         match self {
             Self::Image => torch::TORCH_IMAGE_GENERATION_CAPABILITY,
             Self::Video => torch::TORCH_VIDEO_GENERATION_CAPABILITY,
-            Self::Audio => torch::TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
+            Self::Transcription => torch::TORCH_AUDIO_TRANSCRIPTION_CAPABILITY,
+            Self::Speech => torch::TORCH_SPEECH_GENERATION_CAPABILITY,
             Self::TextEmbedding => torch::TORCH_TEXT_EMBEDDING_CAPABILITY,
             Self::TextRerank => torch::TORCH_RERANK_CAPABILITY,
         }
@@ -128,7 +132,8 @@ impl TorchWork {
                 Some("nunchaku-z-image-turbo" | "flux2-klein-9b-kv-fp8")
             ),
             Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
-            Self::Audio => slot_type == Some("cohere-asr"),
+            Self::Transcription => slot_type == Some(torch::TORCH_SPEECH_RECOGNITION_MODEL_TYPE),
+            Self::Speech => slot_type == Some(torch::TORCH_SPEECH_SYNTHESIS_MODEL_TYPE),
             Self::TextEmbedding => slot_type == Some(torch::TORCH_TEXT_EMBEDDING_MODEL_TYPE),
             Self::TextRerank => slot_type == Some(torch::TORCH_TEXT_RERANK_MODEL_TYPE),
         }
@@ -139,7 +144,8 @@ impl TorchWork {
         match self {
             Self::Image => "image_generation",
             Self::Video => "video_generation",
-            Self::Audio => "audio_transcription",
+            Self::Transcription => "audio_transcription",
+            Self::Speech => "speech_generation",
             Self::TextEmbedding => "text_embedding",
             Self::TextRerank => "rerank",
         }
@@ -219,15 +225,32 @@ pub(super) async fn check_live_torch_image_runtime(
     check_live_torch_runtime(state, model, endpoint, TorchWork::Image).await
 }
 
-/// The Torch work a served library model is for.
-pub(super) fn torch_work_for(model_type: Option<&str>) -> TorchWork {
+/// The Torch work a served library model may be doing. An audio model
+/// transcribes or speaks; which one is the task its slot was loaded for.
+pub(super) fn torch_works_for(model_type: Option<&str>) -> &'static [TorchWork] {
     match model_type {
-        Some("audio") => TorchWork::Audio,
-        Some("video") => TorchWork::Video,
-        Some("embedding") => TorchWork::TextEmbedding,
-        Some("reranker") => TorchWork::TextRerank,
-        _ => TorchWork::Image,
+        Some("audio") => &[TorchWork::Transcription, TorchWork::Speech],
+        Some("video") => &[TorchWork::Video],
+        Some("embedding") => &[TorchWork::TextEmbedding],
+        Some("reranker") => &[TorchWork::TextRerank],
+        _ => &[TorchWork::Image],
     }
+}
+
+/// The work a ready Torch slot is doing for a served model, with a client of
+/// its live runtime; `None` when no candidate work is ready.
+pub(super) async fn observe_torch_work(
+    state: &AppState,
+    model: &ServedModelStatus,
+    model_type: Option<&str>,
+) -> Option<(TorchWork, TorchClient)> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    for work in torch_works_for(model_type) {
+        if let Ok(client) = check_live_torch_runtime(state, model, endpoint, *work).await {
+            return Some((*work, client));
+        }
+    }
+    None
 }
 
 /// OpenAI-compatible served-model listing backed by Pumas serving status.
@@ -242,27 +265,20 @@ pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl In
                 .iter()
                 .filter(|model| model.provider == RuntimeProviderId::Torch)
             {
-                let work = torch_work_for(
-                    state
-                        .api
-                        .model_library()
-                        .get_model(&model.model_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        .map(|record| record.model_type.as_str()),
-                );
-                let ready = match model.endpoint_url.as_ref() {
-                    Some(endpoint) => check_live_torch_runtime(&state, model, endpoint, work)
-                        .await
-                        .is_ok(),
-                    None => false,
-                };
-                if !ready {
-                    unavailable.push((model.model_id.clone(), model.profile_id.clone()));
+                let record = state
+                    .api
+                    .model_library()
+                    .get_model(&model.model_id)
+                    .await
+                    .ok()
+                    .flatten();
+                let model_type = record.as_ref().map(|record| record.model_type.as_str());
+                match observe_torch_work(&state, model, model_type).await {
+                    Some((work, _)) => {
+                        works.insert(model.model_id.clone(), work);
+                    }
+                    None => unavailable.push((model.model_id.clone(), model.profile_id.clone())),
                 }
-                works.insert(model.model_id.clone(), work);
             }
             response.snapshot.served_models.retain(|model| {
                 !unavailable.contains(&(model.model_id.clone(), model.profile_id.clone()))
@@ -717,7 +733,7 @@ fn provider_send_failure(error: &reqwest::Error) -> String {
     }
 }
 
-fn same_selection(actual: &ServedModelStatus, expected: &ServedModelStatus) -> bool {
+pub(super) fn same_selection(actual: &ServedModelStatus, expected: &ServedModelStatus) -> bool {
     actual.model_id == expected.model_id
         && actual.profile_id == expected.profile_id
         && actual.provider == expected.provider

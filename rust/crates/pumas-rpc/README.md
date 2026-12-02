@@ -389,7 +389,8 @@ optional; send them to bind requests to one owner generation.
 | `image` / `image_messages` / image-bearing `messages` → `text` | `image_to_text` (dedicated llama.cpp with projector) |
 | `decision` → `decisions` | `decision` (llama.cpp native decision models such as Kev, OpenJev and Laya) |
 | `rerank` → `relevance_scores` | `rerank` (llama.cpp rerankers such as Qwen3-Reranker) |
-| `audio` → `text` | `audio_transcription` (Torch audio models such as Cohere ASR) |
+| `audio` → `text` | `audio_transcription` (llama.cpp audio models such as LFM3-Audio; Torch speech-recognition models such as Whisper and Cohere ASR) |
+| `text` → `pcm_s16le` / `pcm_f32le` | `speech_generation` (llama.cpp models that list voices, such as LFM3-Audio; Torch text-to-waveform models such as MMS-TTS) |
 
 Every error has `code`, `outcome` (`not_admitted` or `unknown`) and a
 human-readable `message`, and echoes the caller's `request_id` when the body

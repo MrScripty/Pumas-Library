@@ -363,6 +363,12 @@ fn onnx_runtime_error_response(error: OnnxRuntimeError) -> Response {
             ModelServeErrorCode::ModelNotFound,
             "The requested model is not loaded.".to_string(),
         ),
+        // A Pumas-authored reason why the model's output cannot be returned.
+        OnnxRuntimeErrorCode::Backend if error.is_invalid_output() => (
+            StatusCode::BAD_GATEWAY,
+            ModelServeErrorCode::ProviderLoadFailed,
+            error.message,
+        ),
         OnnxRuntimeErrorCode::Backend => (
             StatusCode::BAD_GATEWAY,
             ModelServeErrorCode::ProviderLoadFailed,
@@ -398,6 +404,33 @@ mod tests {
             loaded_at: None,
             last_error: None,
         }
+    }
+
+    async fn error_body(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn invalid_output_keeps_its_reason_but_other_backend_text_does_not() {
+        let (status, body) = error_body(onnx_runtime_error_response(
+            OnnxRuntimeError::invalid_output("the model produced a non-finite embedding"),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.to_string().contains("non-finite embedding"), "{body}");
+
+        // Raw backend text can carry paths; it stays out of the response.
+        let (status, body) = error_body(onnx_runtime_error_response(OnnxRuntimeError::backend(
+            "ORT failed at /home/someone/model.onnx",
+        )))
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!body.to_string().contains("/home/someone"), "{body}");
+        assert!(body.to_string().contains("could not complete the request"));
     }
 
     #[test]

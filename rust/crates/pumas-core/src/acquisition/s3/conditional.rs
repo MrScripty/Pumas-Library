@@ -77,6 +77,8 @@ impl S3Reader {
             etag,
             size,
             timeout: self.timeout,
+            parallelism: self.parallelism,
+            send_version: false,
             manifest,
         })
     }

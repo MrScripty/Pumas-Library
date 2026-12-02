@@ -22,8 +22,11 @@ import type {
   ImportPathClassification,
   ImportBatchResponse,
   ModelImportResult,
+  ModelImportPlan,
   ModelImportSpec,
   NetworkStatusResponse,
+  SourceImportRequest,
+  StartSourceImportResponse,
 } from '../types/api';
 
 class ImportAPI {
@@ -102,6 +105,24 @@ class ImportAPI {
   async classifyImportPaths(paths: string[]): Promise<ImportPathClassification[]> {
     const api = this.getAPI();
     return await api.classify_model_import_paths(paths);
+  }
+
+  /**
+   * Identify where a local path came from and plan its import as the
+   * download of that source. The backend owns all matching.
+   */
+  async planModelImport(path: string): Promise<ModelImportPlan | null> {
+    const api = this.getAPI();
+    const response = await api.plan_model_import([{ path }]);
+    return response.plans[0] ?? null;
+  }
+
+  /**
+   * Import a local path through the download of its confirmed source.
+   */
+  async startSourceImport(request: SourceImportRequest): Promise<StartSourceImportResponse> {
+    const api = this.getAPI();
+    return await api.start_source_import(request);
   }
 
   /**

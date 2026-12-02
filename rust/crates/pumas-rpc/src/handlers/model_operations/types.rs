@@ -355,10 +355,59 @@ pub enum OperationOptions {
         #[serde(default)]
         guidance: Option<f64>,
     },
+    /// Every field is optional. Accepted values are the serving runtime's
+    /// declarations, reported in the descriptor's `option_bounds`.
     MeshGeneration {
+        /// Omitted, Pumas picks a random seed and reports it in the result.
         #[serde(default)]
         seed: Option<u32>,
+        /// Geometry resolution (trellis.cpp: 512, 1024 or 1536); the
+        /// runtime's own default when omitted.
+        #[serde(default)]
+        resolution: Option<u32>,
+        /// How the subject is cut from the image's background.
+        #[serde(default)]
+        background_removal: Option<MeshBackgroundRemoval>,
+        /// How the textured surface is unwrapped into its texture atlas.
+        #[serde(default)]
+        uv_unwrap: Option<MeshUvUnwrap>,
+        /// Encoding of the textures inside the GLB.
+        #[serde(default)]
+        texture_format: Option<MeshTextureFormat>,
     },
+}
+/// Background removal before image-to-3D generation.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshBackgroundRemoval {
+    /// Keep an image's own alpha; otherwise remove the background with the
+    /// model's matting network.
+    Auto,
+    /// Always use the model's matting network (BiRefNet).
+    Matting,
+    /// Key out a plain light background by threshold.
+    Threshold,
+}
+/// UV unwrapping of a generated mesh.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshUvUnwrap {
+    /// Charted atlas (xatlas): tight packing, slower.
+    Atlas,
+    /// Six-way box projection: faster, looser packing.
+    Box,
+}
+/// Texture image encoding inside a generated GLB.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshTextureFormat {
+    /// WebP textures through the `EXT_texture_webp` glTF extension.
+    Webp,
+    /// PNG textures, readable by every glTF 2.0 viewer.
+    Png,
 }
 /// Languages the Cohere ASR transcription adapter accepts.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -424,6 +473,14 @@ pub enum OperationResult {
         height: u32,
         frames: u32,
         fps: u32,
+        seed: u32,
+    },
+    /// A generated glTF 2.0 binary mesh, stored as an artifact. `vertices`
+    /// and `faces` are counted from the GLB's own accessors.
+    Mesh {
+        artifact: ArtifactRef,
+        vertices: u64,
+        faces: u64,
         seed: u32,
     },
 }
@@ -659,9 +716,29 @@ pub struct CapabilitiesResponse {
     /// Context window configured for this serving, when the runtime reports it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
+    /// The license the library records for the served model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<ModelLicense>,
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
+}
+/// The license terms the library records for a model's files. Pumas downloads
+/// weights for a caller and does not redistribute them; the terms are the
+/// publisher's, and a caller decides whether its use complies.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelLicense {
+    /// The license the publisher declares, as recorded (for example `mit`,
+    /// or `other` when the terms are in the model card).
+    pub declared: String,
+    /// The stored license file, relative to the model's directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_file: Option<String>,
+    /// The stored model card, relative to the model's directory; it states
+    /// the terms when `declared` is `other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_card_file: Option<String>,
 }
 /// `GET /v1/served-models`: every served (model, profile) pair exactly once.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -691,6 +768,9 @@ pub struct ServedModelEntry {
     pub context_tokens: Option<u32>,
     /// True when the alias is also served by another profile; callers must send `profile`.
     pub profile_required: bool,
+    /// The license the library records for the served model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<ModelLicense>,
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
@@ -852,6 +932,8 @@ pub enum OptionName {
     Steps,
     /// Guidance scale of a generated clip.
     Guidance,
+    /// Geometry resolution of a generated mesh.
+    Resolution,
 }
 
 #[cfg(test)]

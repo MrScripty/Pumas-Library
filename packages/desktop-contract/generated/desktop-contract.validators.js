@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 ecececdbe5fe8feb65734d37eb54660fce08c9912630f0911cb237eb4be97386. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 5b45f4a865f69c6a4ca06798b2719ffb7b5cf60a5a6a1629bb8e7f8bc3618d25. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -17695,7 +17695,7 @@ function validate130(data, { instancePath = "", parentData, parentDataProperty, 
   validate130.errors = vErrors;
   return errors === 0;
 }
-var schema159 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
+var schema159 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
 var schema156 = { "additionalProperties": false, "properties": { "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "fit": { "$ref": "#/definitions/PlacementFit" }, "ram_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "vram_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["device_mode", "vram_bytes", "ram_bytes", "fit"], "type": "object" };
 var schema157 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
 var schema158 = { "oneOf": [{ "enum": ["fits"], "type": "string" }, { "const": "exceeds_gpu_memory", "description": "The GPU share exceeds the free GPU memory.", "type": "string" }, { "const": "exceeds_system_memory", "description": "The system share exceeds the free system memory.", "type": "string" }, { "const": "no_gpu", "description": "The placement needs a GPU and the sample reported none.", "type": "string" }, { "const": "unknown", "description": "The estimate or the memory sample is unavailable.", "type": "string" }] };
@@ -18055,7 +18055,7 @@ function validate135(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                       errors++;
                     }
-                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime")) {
+                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime" || data4 === "trellis_cpp")) {
                       const err1 = { instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema159.enum }, message: "must be equal to one of the allowed values" };
                       if (vErrors === null) {
                         vErrors = [err1];
@@ -18189,7 +18189,7 @@ function validate132(data, { instancePath = "", parentData, parentDataProperty, 
                 validate132.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
-              if (!(data2 === "torch" || data2 === "ollama" || data2 === "llama_cpp" || data2 === "onnx_runtime")) {
+              if (!(data2 === "torch" || data2 === "ollama" || data2 === "llama_cpp" || data2 === "onnx_runtime" || data2 === "trellis_cpp")) {
                 validate132.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema159.enum }, message: "must be equal to one of the allowed values" }];
                 return false;
               }
@@ -21464,12 +21464,12 @@ function validate154(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateRuntimeProfilesSnapshotResponse = validate155;
-var schema186 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelRuntimeRoute": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "model_id": { "type": "string" }, "profile_id": { "type": ["string", "null"] }, "provider": { "$ref": "#/definitions/RuntimeProviderId" } }, "required": ["provider", "model_id", "auto_load"], "type": "object" }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeDeviceSettings": { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" }, "RuntimeLifecycleState": { "enum": ["unknown", "stopped", "starting", "running", "stopping", "failed", "external"], "type": "string" }, "RuntimeManagementMode": { "enum": ["managed", "external"], "type": "string" }, "RuntimeProfileConfig": { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" }, "RuntimeProfileStatus": { "additionalProperties": false, "properties": { "endpoint_url": { "type": ["string", "null"] }, "last_error": { "type": ["string", "null"] }, "log_path": { "type": ["string", "null"] }, "pid": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "runtime_version": { "description": "Installed runtime version the running instance was launched from.", "type": ["string", "null"] }, "state": { "$ref": "#/definitions/RuntimeLifecycleState" } }, "required": ["profile_id", "state"], "type": "object" }, "RuntimeProfilesSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" }, "RuntimeProviderMode": { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve"], "type": "string" }, "RuntimeSchedulerSettings": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/RuntimeProfilesSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "RuntimeProfilesSnapshotResponse", "type": "object" };
+var schema186 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelRuntimeRoute": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "model_id": { "type": "string" }, "profile_id": { "type": ["string", "null"] }, "provider": { "$ref": "#/definitions/RuntimeProviderId" } }, "required": ["provider", "model_id", "auto_load"], "type": "object" }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeDeviceSettings": { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" }, "RuntimeLifecycleState": { "enum": ["unknown", "stopped", "starting", "running", "stopping", "failed", "external"], "type": "string" }, "RuntimeManagementMode": { "enum": ["managed", "external"], "type": "string" }, "RuntimeProfileConfig": { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" }, "RuntimeProfileStatus": { "additionalProperties": false, "properties": { "endpoint_url": { "type": ["string", "null"] }, "last_error": { "type": ["string", "null"] }, "log_path": { "type": ["string", "null"] }, "pid": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "runtime_version": { "description": "Installed runtime version the running instance was launched from.", "type": ["string", "null"] }, "state": { "$ref": "#/definitions/RuntimeLifecycleState" } }, "required": ["profile_id", "state"], "type": "object" }, "RuntimeProfilesSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" }, "RuntimeProviderMode": { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "trellis_serve"], "type": "string" }, "RuntimeSchedulerSettings": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/RuntimeProfilesSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "RuntimeProfilesSnapshotResponse", "type": "object" };
 var schema187 = { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" };
 var schema188 = { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" };
 var schema191 = { "enum": ["managed", "external"], "type": "string" };
-var schema192 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
-var schema193 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve"], "type": "string" };
+var schema192 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
+var schema193 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "trellis_serve"], "type": "string" };
 var schema194 = { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" };
 var schema189 = { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" };
 var schema190 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
@@ -21722,7 +21722,7 @@ function validate157(data, { instancePath = "", parentData, parentDataProperty, 
                             validate157.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
-                          if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime")) {
+                          if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime" || data7 === "trellis_cpp")) {
                             validate157.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema192.enum }, message: "must be equal to one of the allowed values" }];
                             return false;
                           }
@@ -21738,7 +21738,7 @@ function validate157(data, { instancePath = "", parentData, parentDataProperty, 
                               validate157.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            if (!(data8 === "torch_serve" || data8 === "ollama_serve" || data8 === "llama_cpp_router" || data8 === "llama_cpp_dedicated" || data8 === "onnx_serve")) {
+                            if (!(data8 === "torch_serve" || data8 === "ollama_serve" || data8 === "llama_cpp_router" || data8 === "llama_cpp_dedicated" || data8 === "onnx_serve" || data8 === "trellis_serve")) {
                               validate157.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/enum", keyword: "enum", params: { allowedValues: schema193.enum }, message: "must be equal to one of the allowed values" }];
                               return false;
                             }
@@ -21933,7 +21933,7 @@ function validate161(data, { instancePath = "", parentData, parentDataProperty, 
                     validate161.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
-                  if (!(data3 === "torch" || data3 === "ollama" || data3 === "llama_cpp" || data3 === "onnx_runtime")) {
+                  if (!(data3 === "torch" || data3 === "ollama" || data3 === "llama_cpp" || data3 === "onnx_runtime" || data3 === "trellis_cpp")) {
                     validate161.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema192.enum }, message: "must be equal to one of the allowed values" }];
                     return false;
                   }
@@ -22322,7 +22322,7 @@ function validate155(data, { instancePath = "", parentData, parentDataProperty, 
 var validateRuntimeProfileUpdateFeed = validate166;
 var schema200 = { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "event_kind": { "$ref": "#/definitions/RuntimeProfileEventKind" }, "model_id": { "type": ["string", "null"] }, "producer_revision": { "type": ["string", "null"] }, "profile_id": { "type": ["string", "null"] }, "provider": { "anyOf": [{ "$ref": "#/definitions/RuntimeProviderId" }, { "type": "null" }] } }, "required": ["cursor", "event_kind"], "type": "object" };
 var schema201 = { "enum": ["profile_created", "profile_updated", "profile_deleted", "route_updated", "route_deleted", "status_changed", "snapshot_required"], "type": "string" };
-var schema202 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
+var schema202 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
 function validate167(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -22420,7 +22420,7 @@ function validate167(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                         errors++;
                       }
-                      if (!(data5 === "torch" || data5 === "ollama" || data5 === "llama_cpp" || data5 === "onnx_runtime")) {
+                      if (!(data5 === "torch" || data5 === "ollama" || data5 === "llama_cpp" || data5 === "onnx_runtime" || data5 === "trellis_cpp")) {
                         const err1 = { instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema202.enum }, message: "must be equal to one of the allowed values" };
                         if (vErrors === null) {
                           vErrors = [err1];
@@ -22580,9 +22580,9 @@ var validateRuntimeProvidersOutcome = validate169;
 var schema204 = { "additionalProperties": false, "description": "One registered runtime provider, as the desktop may present it.", "properties": { "app_id": { "description": "Version-manager app id whose installed versions a managed profile of\nthis provider launches.", "type": "string" }, "artifact_formats": { "description": "Primary artifact formats this provider executes.", "items": { "$ref": "#/definitions/ExecutableArtifactFormat" }, "type": "array" }, "device_modes": { "description": "Device modes a profile of this provider may request.", "items": { "$ref": "#/definitions/RuntimeDeviceMode" }, "type": "array" }, "launch_on_serve_modes": { "description": "Provider modes whose managed profiles start themselves on the first\nserve request.", "items": { "$ref": "#/definitions/RuntimeProviderMode" }, "type": "array" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_modes": { "items": { "$ref": "#/definitions/RuntimeProviderMode" }, "type": "array" }, "request_controls": { "description": "For each provider mode, the serve-request fields that may differ from\nthe selected profile. Every other placement field must be left unset.", "items": { "$ref": "#/definitions/ProviderModeRequestControls" }, "type": "array" }, "serving_tasks": { "description": "Tasks this provider serves.", "items": { "$ref": "#/definitions/ServingTask" }, "type": "array" }, "supports_external_profiles": { "type": "boolean" }, "supports_managed_profiles": { "type": "boolean" }, "version_managed": { "description": "Whether this server holds a version manager for `app_id`. False when\nthe build has none or it failed to initialize.", "type": "boolean" } }, "required": ["provider", "app_id", "version_managed", "provider_modes", "device_modes", "supports_managed_profiles", "supports_external_profiles", "artifact_formats", "serving_tasks", "launch_on_serve_modes", "request_controls"], "type": "object" };
 var schema205 = { "enum": ["safetensors", "gguf", "onnx"], "type": "string" };
 var schema206 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
-var schema207 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve"], "type": "string" };
-var schema208 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
-var schema213 = { "oneOf": [{ "enum": ["image_generation", "image_to_text", "chat", "completion", "embedding", "reranking"], "type": "string" }, { "const": "decision", "description": "Native decision models (llama.cpp `/v1/systemone`).", "type": "string" }] };
+var schema207 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "trellis_serve"], "type": "string" };
+var schema208 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
+var schema213 = { "oneOf": [{ "enum": ["image_generation", "image_to_text", "chat", "completion", "embedding", "reranking"], "type": "string" }, { "const": "decision", "description": "Native decision models (llama.cpp `/v1/systemone`).", "type": "string" }, { "const": "mesh_generation", "description": "Image-to-3D generation into the artifact store (ADR 0010).", "type": "string" }] };
 var schema211 = { "description": "A field of a serve request that may differ from the selected runtime\nprofile. Fields not listed for a mode must be left unset (or Auto for the\ndevice mode); serving validation refuses them with `unsupported_placement`.", "enum": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size"], "type": "string" };
 function validate171(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -22643,7 +22643,7 @@ function validate171(data, { instancePath = "", parentData, parentDataProperty, 
                 validate171.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
               }
-              if (!(data2 === "torch_serve" || data2 === "ollama_serve" || data2 === "llama_cpp_router" || data2 === "llama_cpp_dedicated" || data2 === "onnx_serve")) {
+              if (!(data2 === "torch_serve" || data2 === "ollama_serve" || data2 === "llama_cpp_router" || data2 === "llama_cpp_dedicated" || data2 === "onnx_serve" || data2 === "trellis_serve")) {
                 validate171.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/enum", keyword: "enum", params: { allowedValues: schema207.enum }, message: "must be equal to one of the allowed values" }];
                 return false;
               }
@@ -22772,7 +22772,7 @@ function validate170(data, { instancePath = "", parentData, parentDataProperty, 
                           validate170.errors = [{ instancePath: instancePath + "/launch_on_serve_modes/" + i2, schemaPath: "#/definitions/RuntimeProviderMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
-                        if (!(data6 === "torch_serve" || data6 === "ollama_serve" || data6 === "llama_cpp_router" || data6 === "llama_cpp_dedicated" || data6 === "onnx_serve")) {
+                        if (!(data6 === "torch_serve" || data6 === "ollama_serve" || data6 === "llama_cpp_router" || data6 === "llama_cpp_dedicated" || data6 === "onnx_serve" || data6 === "trellis_serve")) {
                           validate170.errors = [{ instancePath: instancePath + "/launch_on_serve_modes/" + i2, schemaPath: "#/definitions/RuntimeProviderMode/enum", keyword: "enum", params: { allowedValues: schema207.enum }, message: "must be equal to one of the allowed values" }];
                           return false;
                         }
@@ -22798,7 +22798,7 @@ function validate170(data, { instancePath = "", parentData, parentDataProperty, 
                       validate170.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                       return false;
                     }
-                    if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime")) {
+                    if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime" || data7 === "trellis_cpp")) {
                       validate170.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema208.enum }, message: "must be equal to one of the allowed values" }];
                       return false;
                     }
@@ -22821,7 +22821,7 @@ function validate170(data, { instancePath = "", parentData, parentDataProperty, 
                               validate170.errors = [{ instancePath: instancePath + "/provider_modes/" + i3, schemaPath: "#/definitions/RuntimeProviderMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            if (!(data9 === "torch_serve" || data9 === "ollama_serve" || data9 === "llama_cpp_router" || data9 === "llama_cpp_dedicated" || data9 === "onnx_serve")) {
+                            if (!(data9 === "torch_serve" || data9 === "ollama_serve" || data9 === "llama_cpp_router" || data9 === "llama_cpp_dedicated" || data9 === "onnx_serve" || data9 === "trellis_serve")) {
                               validate170.errors = [{ instancePath: instancePath + "/provider_modes/" + i3, schemaPath: "#/definitions/RuntimeProviderMode/enum", keyword: "enum", params: { allowedValues: schema207.enum }, message: "must be equal to one of the allowed values" }];
                               return false;
                             }
@@ -22933,13 +22933,42 @@ function validate170(data, { instancePath = "", parentData, parentDataProperty, 
                                     valid13 = true;
                                     passing0 = 1;
                                   }
+                                  const _errs39 = errors;
+                                  if (typeof data13 !== "string") {
+                                    const err4 = { instancePath: instancePath + "/serving_tasks/" + i5, schemaPath: "#/definitions/ServingTask/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                    if (vErrors === null) {
+                                      vErrors = [err4];
+                                    } else {
+                                      vErrors.push(err4);
+                                    }
+                                    errors++;
+                                  }
+                                  if ("mesh_generation" !== data13) {
+                                    const err5 = { instancePath: instancePath + "/serving_tasks/" + i5, schemaPath: "#/definitions/ServingTask/oneOf/2/const", keyword: "const", params: { allowedValue: "mesh_generation" }, message: "must be equal to constant" };
+                                    if (vErrors === null) {
+                                      vErrors = [err5];
+                                    } else {
+                                      vErrors.push(err5);
+                                    }
+                                    errors++;
+                                  }
+                                  var _valid0 = _errs39 === errors;
+                                  if (_valid0 && valid13) {
+                                    valid13 = false;
+                                    passing0 = [passing0, 2];
+                                  } else {
+                                    if (_valid0) {
+                                      valid13 = true;
+                                      passing0 = 2;
+                                    }
+                                  }
                                 }
                                 if (!valid13) {
-                                  const err4 = { instancePath: instancePath + "/serving_tasks/" + i5, schemaPath: "#/definitions/ServingTask/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+                                  const err6 = { instancePath: instancePath + "/serving_tasks/" + i5, schemaPath: "#/definitions/ServingTask/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
                                   if (vErrors === null) {
-                                    vErrors = [err4];
+                                    vErrors = [err6];
                                   } else {
-                                    vErrors.push(err4);
+                                    vErrors.push(err6);
                                   }
                                   errors++;
                                   validate170.errors = vErrors;
@@ -22970,34 +22999,34 @@ function validate170(data, { instancePath = "", parentData, parentDataProperty, 
                         }
                         if (valid0) {
                           if (data.supports_external_profiles !== void 0) {
-                            const _errs39 = errors;
+                            const _errs41 = errors;
                             if (typeof data.supports_external_profiles !== "boolean") {
                               validate170.errors = [{ instancePath: instancePath + "/supports_external_profiles", schemaPath: "#/properties/supports_external_profiles/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                               return false;
                             }
-                            var valid0 = _errs39 === errors;
+                            var valid0 = _errs41 === errors;
                           } else {
                             var valid0 = true;
                           }
                           if (valid0) {
                             if (data.supports_managed_profiles !== void 0) {
-                              const _errs41 = errors;
+                              const _errs43 = errors;
                               if (typeof data.supports_managed_profiles !== "boolean") {
                                 validate170.errors = [{ instancePath: instancePath + "/supports_managed_profiles", schemaPath: "#/properties/supports_managed_profiles/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                 return false;
                               }
-                              var valid0 = _errs41 === errors;
+                              var valid0 = _errs43 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
                               if (data.version_managed !== void 0) {
-                                const _errs43 = errors;
+                                const _errs45 = errors;
                                 if (typeof data.version_managed !== "boolean") {
                                   validate170.errors = [{ instancePath: instancePath + "/version_managed", schemaPath: "#/properties/version_managed/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                   return false;
                                 }
-                                var valid0 = _errs43 === errors;
+                                var valid0 = _errs45 === errors;
                               } else {
                                 var valid0 = true;
                               }
@@ -35996,7 +36025,7 @@ function validate234(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateServingStatusResponse = validate235;
-var schema288 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelServeError": { "additionalProperties": false, "properties": { "code": { "$ref": "#/definitions/ModelServeErrorCode" }, "message": { "type": "string" }, "model_id": { "type": ["string", "null"] }, "profile_id": { "type": ["string", "null"] }, "provider": { "anyOf": [{ "$ref": "#/definitions/RuntimeProviderId" }, { "type": "null" }] }, "severity": { "$ref": "#/definitions/ModelServeErrorSeverity" } }, "required": ["code", "severity", "message"], "type": "object" }, "ModelServeErrorCode": { "enum": ["invalid_request", "model_not_found", "model_not_executable", "profile_not_found", "profile_stopped", "unsupported_provider", "unsupported_placement", "device_unavailable", "insufficient_memory", "provider_load_failed", "missing_runtime", "invalid_format", "endpoint_unavailable", "duplicate_model_alias", "ambiguous_model_routing", "unknown"], "type": "string" }, "ModelServeErrorSeverity": { "enum": ["non_critical", "critical"], "type": "string" }, "RouterCatalogState": { "enum": ["current", "pending", "uncertain"], "type": "string" }, "RouterObservationState": { "enum": ["connecting", "current", "unavailable"], "type": "string" }, "RouterProfileSyncStatus": { "oneOf": [{ "additionalProperties": false, "properties": { "catalog_state": { "enum": ["current", "pending"], "type": "string" }, "generation": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "last_error": { "type": ["string", "null"] }, "observation_state": { "$ref": "#/definitions/RouterObservationState" }, "pending_model_ids": { "items": { "type": "string" }, "type": "array" }, "profile_id": { "type": "string" } }, "required": ["profile_id", "generation", "observation_state", "catalog_state", "pending_model_ids", "last_error"], "type": "object" }, { "additionalProperties": false, "properties": { "catalog_state": { "enum": ["uncertain"], "type": "string" }, "generation": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "last_error": { "type": ["string", "null"] }, "observation_state": { "enum": ["unavailable"], "type": "string" }, "pending_model_ids": { "items": { "type": "string" }, "type": "array" }, "profile_id": { "type": "string" } }, "required": ["profile_id", "generation", "observation_state", "catalog_state", "pending_model_ids", "last_error"], "type": "object" }] }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" }, "ServedModelLoadState": { "enum": ["requested", "loading", "loaded", "unloading", "unloaded", "failed"], "type": "string" }, "ServedModelStatus": { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "endpoint_url": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "last_error": { "anyOf": [{ "$ref": "#/definitions/ModelServeError" }, { "type": "null" }] }, "load_state": { "$ref": "#/definitions/ServedModelLoadState" }, "loaded_at": { "type": ["string", "null"] }, "memory_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "model_alias": { "type": ["string", "null"] }, "model_id": { "type": "string" }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["model_id", "provider", "profile_id", "load_state", "device_mode", "keep_loaded"], "type": "object" }, "ServingEndpointMode": { "enum": ["not_configured", "provider_endpoint", "pumas_gateway"], "type": "string" }, "ServingEndpointStatus": { "additionalProperties": false, "properties": { "endpoint_mode": { "$ref": "#/definitions/ServingEndpointMode" }, "endpoint_url": { "type": ["string", "null"] }, "message": { "type": ["string", "null"] }, "model_count": { "default": 0, "maximum": 4294967295, "minimum": 0, "type": "integer" } }, "required": ["endpoint_mode", "model_count"], "type": "object" }, "ServingStatusSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "endpoint": { "$ref": "#/definitions/ServingEndpointStatus" }, "last_errors": { "items": { "$ref": "#/definitions/ModelServeError" }, "type": "array" }, "router_profiles": { "default": [], "items": { "$ref": "#/definitions/RouterProfileSyncStatus" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "served_models": { "items": { "$ref": "#/definitions/ServedModelStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "endpoint", "served_models", "router_profiles", "last_errors"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/ServingStatusSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "ServingStatusResponse", "type": "object" };
+var schema288 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelServeError": { "additionalProperties": false, "properties": { "code": { "$ref": "#/definitions/ModelServeErrorCode" }, "message": { "type": "string" }, "model_id": { "type": ["string", "null"] }, "profile_id": { "type": ["string", "null"] }, "provider": { "anyOf": [{ "$ref": "#/definitions/RuntimeProviderId" }, { "type": "null" }] }, "severity": { "$ref": "#/definitions/ModelServeErrorSeverity" } }, "required": ["code", "severity", "message"], "type": "object" }, "ModelServeErrorCode": { "enum": ["invalid_request", "model_not_found", "model_not_executable", "profile_not_found", "profile_stopped", "unsupported_provider", "unsupported_placement", "device_unavailable", "insufficient_memory", "provider_load_failed", "missing_runtime", "invalid_format", "endpoint_unavailable", "duplicate_model_alias", "ambiguous_model_routing", "unknown"], "type": "string" }, "ModelServeErrorSeverity": { "enum": ["non_critical", "critical"], "type": "string" }, "RouterCatalogState": { "enum": ["current", "pending", "uncertain"], "type": "string" }, "RouterObservationState": { "enum": ["connecting", "current", "unavailable"], "type": "string" }, "RouterProfileSyncStatus": { "oneOf": [{ "additionalProperties": false, "properties": { "catalog_state": { "enum": ["current", "pending"], "type": "string" }, "generation": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "last_error": { "type": ["string", "null"] }, "observation_state": { "$ref": "#/definitions/RouterObservationState" }, "pending_model_ids": { "items": { "type": "string" }, "type": "array" }, "profile_id": { "type": "string" } }, "required": ["profile_id", "generation", "observation_state", "catalog_state", "pending_model_ids", "last_error"], "type": "object" }, { "additionalProperties": false, "properties": { "catalog_state": { "enum": ["uncertain"], "type": "string" }, "generation": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "last_error": { "type": ["string", "null"] }, "observation_state": { "enum": ["unavailable"], "type": "string" }, "pending_model_ids": { "items": { "type": "string" }, "type": "array" }, "profile_id": { "type": "string" } }, "required": ["profile_id", "generation", "observation_state", "catalog_state", "pending_model_ids", "last_error"], "type": "object" }] }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" }, "ServedModelLoadState": { "enum": ["requested", "loading", "loaded", "unloading", "unloaded", "failed"], "type": "string" }, "ServedModelStatus": { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "endpoint_url": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "last_error": { "anyOf": [{ "$ref": "#/definitions/ModelServeError" }, { "type": "null" }] }, "load_state": { "$ref": "#/definitions/ServedModelLoadState" }, "loaded_at": { "type": ["string", "null"] }, "memory_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "model_alias": { "type": ["string", "null"] }, "model_id": { "type": "string" }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["model_id", "provider", "profile_id", "load_state", "device_mode", "keep_loaded"], "type": "object" }, "ServingEndpointMode": { "enum": ["not_configured", "provider_endpoint", "pumas_gateway"], "type": "string" }, "ServingEndpointStatus": { "additionalProperties": false, "properties": { "endpoint_mode": { "$ref": "#/definitions/ServingEndpointMode" }, "endpoint_url": { "type": ["string", "null"] }, "message": { "type": ["string", "null"] }, "model_count": { "default": 0, "maximum": 4294967295, "minimum": 0, "type": "integer" } }, "required": ["endpoint_mode", "model_count"], "type": "object" }, "ServingStatusSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "endpoint": { "$ref": "#/definitions/ServingEndpointStatus" }, "last_errors": { "items": { "$ref": "#/definitions/ModelServeError" }, "type": "array" }, "router_profiles": { "default": [], "items": { "$ref": "#/definitions/RouterProfileSyncStatus" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "served_models": { "items": { "$ref": "#/definitions/ServedModelStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "endpoint", "served_models", "router_profiles", "last_errors"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/ServingStatusSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "ServingStatusResponse", "type": "object" };
 var schema290 = { "additionalProperties": false, "properties": { "endpoint_mode": { "$ref": "#/definitions/ServingEndpointMode" }, "endpoint_url": { "type": ["string", "null"] }, "message": { "type": ["string", "null"] }, "model_count": { "default": 0, "maximum": 4294967295, "minimum": 0, "type": "integer" } }, "required": ["endpoint_mode", "model_count"], "type": "object" };
 var schema291 = { "enum": ["not_configured", "provider_endpoint", "pumas_gateway"], "type": "string" };
 function validate237(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -36097,7 +36126,7 @@ function validate237(data, { instancePath = "", parentData, parentDataProperty, 
 }
 var schema292 = { "additionalProperties": false, "properties": { "code": { "$ref": "#/definitions/ModelServeErrorCode" }, "message": { "type": "string" }, "model_id": { "type": ["string", "null"] }, "profile_id": { "type": ["string", "null"] }, "provider": { "anyOf": [{ "$ref": "#/definitions/RuntimeProviderId" }, { "type": "null" }] }, "severity": { "$ref": "#/definitions/ModelServeErrorSeverity" } }, "required": ["code", "severity", "message"], "type": "object" };
 var schema293 = { "enum": ["invalid_request", "model_not_found", "model_not_executable", "profile_not_found", "profile_stopped", "unsupported_provider", "unsupported_placement", "device_unavailable", "insufficient_memory", "provider_load_failed", "missing_runtime", "invalid_format", "endpoint_unavailable", "duplicate_model_alias", "ambiguous_model_routing", "unknown"], "type": "string" };
-var schema294 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
+var schema294 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
 var schema295 = { "enum": ["non_critical", "critical"], "type": "string" };
 function validate239(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -36184,7 +36213,7 @@ function validate239(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                       errors++;
                     }
-                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime")) {
+                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime" || data4 === "trellis_cpp")) {
                       const err1 = { instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema294.enum }, message: "must be equal to one of the allowed values" };
                       if (vErrors === null) {
                         vErrors = [err1];
@@ -36990,7 +37019,7 @@ function validate243(data, { instancePath = "", parentData, parentDataProperty, 
                                         validate243.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                         return false;
                                       }
-                                      if (!(data13 === "torch" || data13 === "ollama" || data13 === "llama_cpp" || data13 === "onnx_runtime")) {
+                                      if (!(data13 === "torch" || data13 === "ollama" || data13 === "llama_cpp" || data13 === "onnx_runtime" || data13 === "trellis_cpp")) {
                                         validate243.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema294.enum }, message: "must be equal to one of the allowed values" }];
                                         return false;
                                       }
@@ -37295,7 +37324,7 @@ function validate235(data, { instancePath = "", parentData, parentDataProperty, 
 var validateServingStatusUpdateFeed = validate247;
 var schema303 = { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "event_kind": { "$ref": "#/definitions/ServingStatusEventKind" }, "model_id": { "type": ["string", "null"] }, "profile_id": { "type": ["string", "null"] }, "provider": { "anyOf": [{ "$ref": "#/definitions/RuntimeProviderId" }, { "type": "null" }] } }, "required": ["cursor", "event_kind"], "type": "object" };
 var schema304 = { "enum": ["model_loaded", "model_unloaded", "load_failed", "snapshot_required"], "type": "string" };
-var schema305 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime"], "type": "string" };
+var schema305 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "trellis_cpp"], "type": "string" };
 function validate248(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -37381,7 +37410,7 @@ function validate248(data, { instancePath = "", parentData, parentDataProperty, 
                       }
                       errors++;
                     }
-                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime")) {
+                    if (!(data4 === "torch" || data4 === "ollama" || data4 === "llama_cpp" || data4 === "onnx_runtime" || data4 === "trellis_cpp")) {
                       const err1 = { instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema305.enum }, message: "must be equal to one of the allowed values" };
                       if (vErrors === null) {
                         vErrors = [err1];

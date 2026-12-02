@@ -420,6 +420,38 @@ fn source_progress_preserves_u64_and_job_admission_is_bounded() {
 }
 
 #[test]
+fn retry_credentials_for_loopback_prefix_skip_https_only_constructor() {
+    let loopback = "http://127.0.0.1:9000";
+    let request: S3ImportParams = serde_json::from_value(params(loopback)).unwrap();
+    let prefix = ImportSelection::Prefix(Box::new(PrefixSelection {
+        endpoint: Some((loopback.into(), S3Addressing::Path)),
+        region: "fixture-region".into(),
+        bucket: "fixture-bucket".into(),
+        prefix: "models".into(),
+        allow_loopback_http: true,
+        primary: None,
+        auth: PrefixAuth::Explicit,
+    }));
+    let fresh = |access: &str| -> S3CredentialParams {
+        serde_json::from_value(
+            json!({"access_key_id":access,"secret_access_key":SECRET,"session_token":null}),
+        )
+        .unwrap()
+    };
+    // A retained local-MinIO prefix transfer accepts well-formed fresh keys.
+    assert!(retry_credentials_preflight(&prefix, &request, &fresh(ACCESS)).is_ok());
+    // Shape validation still applies to prefix retries.
+    assert!(retry_credentials_preflight(&prefix, &request, &fresh("bad/key")).is_err());
+    // Pinned sources keep the HTTPS-only constructor preflight.
+    assert!(retry_credentials_preflight(
+        &ImportSelection::ConditionalObject,
+        &request,
+        &fresh(ACCESS)
+    )
+    .is_err());
+}
+
+#[test]
 fn source_authenticated_preflight_keeps_failures_out_of_job_and_snapshots() {
     let (client, mut receiver) = S3Imports::channel();
     for (field, value) in [
@@ -1182,7 +1214,10 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
                     "failed"
                 }
             );
-            assert_eq!(result["result"]["retained_work"], true);
+            // A refusal before any acquisition was admitted releases its empty
+            // reservation instead of occupying the S3 job slot.
+            let admitted = !acquisition.store().acquisitions().unwrap().is_empty();
+            assert_eq!(result["result"]["retained_work"], admitted);
             assert!(library.list_models().await.unwrap().is_empty());
             if mode == 3 {
                 assert!(acquisition.store().acquisitions().unwrap().is_empty());

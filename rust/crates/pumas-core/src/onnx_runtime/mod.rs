@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 mod config;
-mod cuda_driver;
+pub mod cuda_driver;
 mod fake;
 pub mod host_protocol;
 mod manager;
@@ -584,6 +584,9 @@ pub enum OnnxRuntimeErrorCode {
     Backend,
 }
 
+/// The `field` of an [`OnnxRuntimeError::invalid_output`] failure.
+const OUTPUT_FIELD: &str = "output";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct OnnxRuntimeError {
@@ -615,6 +618,22 @@ impl OnnxRuntimeError {
             field: None,
             message: message.into(),
         }
+    }
+
+    /// The model ran but its output cannot be returned (for example NaN). The
+    /// message is Pumas-authored and names the reason, so boundaries may show
+    /// it; other backend messages can carry raw runtime text and are not.
+    pub fn invalid_output(message: impl Into<String>) -> Self {
+        Self {
+            code: OnnxRuntimeErrorCode::Backend,
+            field: Some(OUTPUT_FIELD.to_string()),
+            message: message.into(),
+        }
+    }
+
+    /// Whether this is an [`invalid_output`](Self::invalid_output) failure.
+    pub fn is_invalid_output(&self) -> bool {
+        self.code == OnnxRuntimeErrorCode::Backend && self.field.as_deref() == Some(OUTPUT_FIELD)
     }
 
     fn path(field: impl Into<String>, message: impl Into<String>, source: std::io::Error) -> Self {

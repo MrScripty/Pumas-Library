@@ -12,6 +12,7 @@ import { randomBytes } from 'crypto';
 import log from 'electron-log';
 import { BackendStartupError, BackendStartupFailureReader } from './backend-startup';
 import { decodeS3ImportRpcResult, isS3ImportMethod, S3_RPC_FAILURE, S3_RPC_RESPONSE_LIMIT } from './s3-import-rpc';
+import { requestSecrets } from './s3-sources-contract';
 
 type BridgeTimer = ReturnType<typeof setTimeout>;
 
@@ -1091,6 +1092,8 @@ export class PythonBridge {
   }
 
   private async callRequest(method: string, params: Record<string, unknown>, sourceCall: boolean): Promise<unknown> {
+    // A reply must never echo a credential the request carried.
+    const secrets = sourceCall ? requestSecrets(params) : [];
     if (this.isShuttingDown && method !== 'shutdown') {
       throw new Error('Backend bridge stopping');
     }
@@ -1174,7 +1177,7 @@ export class PythonBridge {
                 : response.error.message || JSON.stringify(response.error);
               finish(new Error(errorMessage));
             } else {
-              finish(null, sourceCall ? decodeS3ImportRpcResult(method, response.result) : response.result);
+              finish(null, sourceCall ? decodeS3ImportRpcResult(method, response.result, secrets) : response.result);
             }
           } catch {
             // Never echo the body: it can carry backend diagnostics.

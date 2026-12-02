@@ -36,6 +36,7 @@ fn descriptor(capability: Capability, input_modalities: &[Modality]) -> Capabili
         availability: Availability::Available,
         option_bounds: vec![],
         voices: vec![],
+        option_choices: vec![],
     }
 }
 
@@ -375,5 +376,14 @@ fn video_bounds_advertise_steps_and_guidance_without_model_limits() {
         bound("guidance"),
         json!({"option":"guidance","minimum":0.0,"maximum":f64::from(u32::MAX)})
     );
+    // The pipeline's own size and rate are declared as defaults; frames it
+    // does not declare stay without one.
+    assert_eq!(
+        bound("width"),
+        json!({"option":"width","minimum":32.0,"maximum":f64::from(u32::MAX),"multiple_of":32.0,"default":768.0})
+    );
+    assert_eq!(bound("height")["default"], json!(512.0));
+    assert_eq!(bound("fps")["default"], json!(24.0));
+    assert!(bound("frames").get("default").is_none());
     assert!(super::video_generation_bounds(None).is_empty());
 }

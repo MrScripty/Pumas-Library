@@ -244,6 +244,10 @@ pub(super) enum RpcOperation {
     /// `get_model_capabilities`: `{"model", "profile"?}`; the
     /// `GET /v1/capabilities` body.
     Capabilities,
+    /// `list_generated_artifacts`: no params; the `GET /v1/artifacts` body.
+    ListArtifacts,
+    /// `delete_generated_artifact`: `{"id"}`; `{"deleted": true}`.
+    DeleteArtifact,
 }
 
 pub(super) fn rpc_operation(method: &str) -> Option<RpcOperation> {
@@ -251,6 +255,8 @@ pub(super) fn rpc_operation(method: &str) -> Option<RpcOperation> {
         "run_model_operation" => Some(RpcOperation::Run),
         "get_served_models" => Some(RpcOperation::ServedModels),
         "get_model_capabilities" => Some(RpcOperation::Capabilities),
+        "list_generated_artifacts" => Some(RpcOperation::ListArtifacts),
+        "delete_generated_artifact" => Some(RpcOperation::DeleteArtifact),
         _ => None,
     }
 }
@@ -266,6 +272,10 @@ pub(super) async fn rpc(
     params: &serde_json::Value,
 ) -> serde_json::Value {
     let response = match operation {
+        RpcOperation::ListArtifacts => return super::artifacts::rpc_list(&state).await,
+        RpcOperation::DeleteArtifact => {
+            return super::artifacts::rpc_delete(&state, params).await
+        }
         RpcOperation::Run => match params.get("request") {
             // A JSON-RPC reply is one JSON value; streamed events need SSE.
             Some(request) if request.get("stream") == Some(&serde_json::Value::Bool(true)) => {
@@ -312,7 +322,7 @@ pub(super) async fn rpc(
 fn served_alias(model: &ServedModelStatus) -> &str {
     model.model_alias.as_deref().unwrap_or(&model.model_id)
 }
-fn enum_name(value: &impl serde::Serialize) -> String {
+pub(super) fn enum_name(value: &impl serde::Serialize) -> String {
     serde_json::to_value(value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -1218,6 +1228,13 @@ async fn describe(
                 Availability::Unavailable { reason }
             }),
             option_bounds,
+            option_choices: if capability == Capability::MeshGeneration
+                && served.provider == RuntimeProviderId::TrellisCpp
+            {
+                mesh::choices()
+            } else {
+                Vec::new()
+            },
             voices: if capability == Capability::SpeechGeneration {
                 if torch_work == Some(openai_gateway::TorchWork::Speech) {
                     torch_voices
@@ -1513,6 +1530,7 @@ fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
         maximum,
         multiple_of: None,
         offset: None,
+        default: None,
     }
 }
 /// Bounds a loaded video pipeline declares: sizes in its dimension multiple,
@@ -1526,24 +1544,37 @@ fn video_generation_bounds(
     let Some(facts) = facts else {
         return vec![];
     };
-    let stepped = |option, step: u32, offset: Option<f64>| OptionBound {
+    let stepped = |option, step: u32, default: Option<u32>| OptionBound {
         option,
         minimum: f64::from(step.max(1)),
         maximum: f64::from(u32::MAX),
         multiple_of: Some(f64::from(step.max(1))),
-        offset,
+        offset: None,
+        default: default.map(f64::from),
     };
     vec![
-        stepped(OptionName::Width, facts.dimension_multiple, None),
-        stepped(OptionName::Height, facts.dimension_multiple, None),
+        stepped(
+            OptionName::Width,
+            facts.dimension_multiple,
+            facts.default_width,
+        ),
+        stepped(
+            OptionName::Height,
+            facts.dimension_multiple,
+            facts.default_height,
+        ),
         OptionBound {
             option: OptionName::Frames,
             minimum: 1.,
             maximum: f64::from(u32::MAX),
             multiple_of: Some(f64::from(facts.frame_multiple.max(1))),
             offset: Some(1.),
+            default: facts.default_frames.map(f64::from),
         },
-        bound(OptionName::Fps, 1., f64::from(u32::MAX)),
+        OptionBound {
+            default: facts.default_fps.map(f64::from),
+            ..bound(OptionName::Fps, 1., f64::from(u32::MAX))
+        },
         bound(OptionName::Seed, 0., f64::from(u32::MAX)),
         bound(OptionName::Steps, 1., f64::from(u32::MAX)),
         bound(OptionName::Guidance, 0., f64::from(u32::MAX)),

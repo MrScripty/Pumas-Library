@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  FlaskConical,
   Gpu,
   Info,
   Link2,
@@ -440,7 +441,15 @@ export function LocalModelRow({
                 </Act>
               )}
               {isLoaded && stopControl ? (
-                stopControl
+                <>
+                  {onServeModel && (
+                    // The run panel of a running model is where it can be tried.
+                    <Act label={`Try ${model.name}`} onClick={() => onServeModel(model)}>
+                      <FlaskConical className="i sm" aria-hidden="true" />
+                    </Act>
+                  )}
+                  {stopControl}
+                </>
               ) : onServeModel ? (
                 <Act
                   label={

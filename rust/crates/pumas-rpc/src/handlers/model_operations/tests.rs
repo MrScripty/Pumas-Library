@@ -1691,6 +1691,7 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
         },
         option_bounds: vec![],
         voices: vec![],
+        option_choices: vec![],
     }
 }
 #[test]

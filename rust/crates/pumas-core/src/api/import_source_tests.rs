@@ -1355,3 +1355,50 @@ async fn a_local_companion_is_used_only_when_its_bytes_match() {
             .is_none()
     );
 }
+
+#[test]
+fn recorded_lookups_list_each_records_answer_and_skip_the_rest() {
+    use crate::models::SourceLookupState;
+    let record = |id: &str, metadata: serde_json::Value| crate::ModelRecord {
+        id: id.into(),
+        path: String::new(),
+        cleaned_name: String::new(),
+        official_name: String::new(),
+        model_type: String::new(),
+        tags: Vec::new(),
+        hashes: HashMap::new(),
+        metadata,
+        updated_at: String::new(),
+    };
+    let listed = recorded_lookups(vec![
+        record(
+            "llm/acme/ambiguous",
+            serde_json::json!({"source_lookup": {
+                "state": "needs_confirmation", "at": "2026-12-01T00:00:00Z",
+                "reason": "two repositories publish these bytes",
+                "candidates": ["acme/a", "acme/b"], "automatic": true}}),
+        ),
+        record("llm/acme/unlooked", serde_json::json!({})),
+        record(
+            "llm/acme/garbled",
+            serde_json::json!({"source_lookup": {"state": "maybe"}}),
+        ),
+        record(
+            "llm/acme/missing",
+            serde_json::json!({"source_lookup": {
+                "state": "lookup_not_found", "at": "2026-12-01T00:00:00Z",
+                "reason": "no repository publishes these bytes", "automatic": false}}),
+        ),
+    ]);
+    assert_eq!(
+        listed
+            .iter()
+            .map(|item| (item.model_id.as_str(), item.lookup.state))
+            .collect::<Vec<_>>(),
+        vec![
+            ("llm/acme/ambiguous", SourceLookupState::NeedsConfirmation),
+            ("llm/acme/missing", SourceLookupState::LookupNotFound),
+        ]
+    );
+    assert_eq!(listed[0].lookup.candidates, vec!["acme/a", "acme/b"]);
+}

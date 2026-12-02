@@ -1,4 +1,5 @@
 import type { OpenDialogOptions } from 'electron';
+import { decodeS3SourceParams, isS3SourceMethod } from './s3-sources-contract';
 import {
   decodeS3TransferRetryParams,
   decodeS3DiscoveryParams,
@@ -78,6 +79,12 @@ export function validateApiCallPayload(rawMethod: unknown, rawParams: unknown): 
   }
 
   const method = rawMethod as RpcMethodName;
+  if (isS3SourceMethod(method)) {
+    const decoded = decodeS3SourceParams(method, rawParams ?? {});
+    // The reason names the field only; it never repeats a submitted value.
+    if (decoded.status !== 'valid') throw new Error(`Invalid S3 source parameters: ${decoded.message}`);
+    return { method, params: decoded.value };
+  }
   if (method === 'inspect_persisted_s3_imports') {
     const decoded = decodeRuntimeLaunchParams(rawParams ?? {});
     if (decoded.status !== 'valid') throw new Error('Invalid S3 inspection parameters');

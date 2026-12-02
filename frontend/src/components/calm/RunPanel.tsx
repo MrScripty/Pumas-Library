@@ -45,6 +45,7 @@ import {
   type RunDraft,
 } from './runPanelModel';
 import { useModelRunOptions } from './useModelRunOptions';
+import { TryPanel } from './TryPanel';
 
 
 interface RunPanelProps {
@@ -469,6 +470,9 @@ export function RunPanel({
               </>
             )}
           </div>
+          {phase === 'running' && served && (
+            <TryPanel model={served.model_alias ?? model.id} profile={served.profile_id} />
+          )}
           {messages}
         </div>
         <div className="dr-foot" style={hue}>

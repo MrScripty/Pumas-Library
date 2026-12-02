@@ -652,18 +652,25 @@ pub async fn reidentify_imported_models(
         })
         .transpose()?
         .unwrap_or_default();
-    let report = state
-        .api
-        .reidentify_imported_models(model_ids, dry_run, claims)
-        .await?;
+    // Boxed: the re-identification future is large, and a written (non-dry)
+    // run nested inline in the dispatch future overflowed the RPC thread's
+    // stack in debug builds.
+    let report = Box::pin(
+        state
+            .api
+            .reidentify_imported_models(model_ids, dry_run, claims),
+    )
+    .await?;
     Ok(json!({ "success": true, "report": report }))
 }
 
-/// Progress of the automatic background source lookup.
+/// Progress of the automatic background source lookup, and the lookup answer
+/// each library record holds (`records`), whoever recorded it.
 pub async fn get_source_lookup_status(
     state: &AppState,
     _params: &Value,
 ) -> pumas_library::Result<Value> {
     let status = state.api.source_lookup_status()?;
-    Ok(json!({ "success": true, "status": status }))
+    let records = state.api.source_lookup_records().await?;
+    Ok(json!({ "success": true, "status": status, "records": records }))
 }

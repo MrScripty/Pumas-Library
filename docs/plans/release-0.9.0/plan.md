@@ -35,7 +35,7 @@ real path when that plan lands on `main`.
 | R-MODALITY | Modality primitives are closed | [Modality primitives](../modality-primitives/plan.md) | Yes | pending |
 | R-AUDIO | End-to-end audio: speech-to-text and text-to-speech | Audio plan *(placeholder, not yet written; no path yet)*, building on modality primitives | Yes | pending |
 | R-VIDEO-3D | End-to-end video and 3D modalities | Video/3D ADR and plan *(placeholder, not yet written; no path yet)* | Yes | pending |
-| R-S3 | S3 can download models from real S3 object stores | [Artifact acquisition](../artifact-acquisition/plan.md), gate AQ-S3 (Q3: AWS S3, one non-AWS compatible service, MinIO) | Yes | pending |
+| R-S3 | S3 can download models from real S3 object stores | [Artifact acquisition](../artifact-acquisition/plan.md), gate AQ-S3 (accepted 2026-12-01 by owner decision on the anonymous AWS and MinIO runs; Q3-U merged in #192) | Yes | accepted |
 | R-TORCH | Torch cross-platform runtime management is accepted | [Torch cross-platform runtime management](../torch-cross-platform-runtime-management/plan.md) | Yes | pending |
 | R-BASALT | Managed Basalt runtime | [PR #173](https://github.com/MrScripty/Pumas-Library/pull/173) (open); it has no plan | Yes | pending |
 | R-GUI | The new "calm" GUI | Calm GUI plan *(placeholder, not yet written)*; mockups in `docs/mockups/calm-gui/` *(placeholder, not yet on `main`)* | Yes | pending |

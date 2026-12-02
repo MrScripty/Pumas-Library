@@ -1927,3 +1927,22 @@ Live evidence (debug `pumas-rpc`, disposable roots, MinIO
 | `start_s3_prefix_import`, no hint | `unknown/gemma3/harrier-oss-v1-270m`; record `model_type: llm` from `model-type-file-signature` (0.65), no `pipeline_tag`, `pending_online_lookup: true` |
 | `start_s3_prefix_import`, `model_type: embedding`, `pipeline_tag: feature-extraction` | `embedding/gemma3/harrier-oss-v1-270m`; `model_type: embedding` from `model-type-resolver-medium-hints`, `pipeline_tag`/`task_type_primary: feature-extraction`, requested values in the evidence, `pending_online_lookup: true` |
 | Saved profile source, `start_s3_source_import` with the same hints | Same placement and record as the hinted prefix import; a blank `model_type` is refused with its reason |
+
+## 2026-12-01 — AQ-S3 accepted (owner decision)
+
+The repository owner decided that the public-bucket evidence is enough for
+AQ-S3. Accepted on: the anonymous AWS S3 run against
+`s3://jumpstart-cache-prod-us-east-1/…/all-MiniLM-L6-v2/artifacts/inference-prepack/v2.0.0/`
+(301 region redirect followed to `us-east-1`, versioned objects read with only
+`s3:GetObject`), and the local MinIO runs (explicit keys, profile and default
+chain, unversioned and versioned buckets, a 2.41 GB anonymous diffusers set
+resumed after a server kill, the refusal reasons and the slot release), all
+recorded in the Q3-U entry above. The Q3-U source merged in PR #192. PR #208
+then made S3 a transport into the shared download pipeline (the same staging
+and `FinalizeDownload` finalization as a Hugging Face download, plus saved
+sources with secrets in the OS keychain); its MinIO runs, recorded in the
+pipeline entry above, cover that merged path. The anonymous AWS run was
+recorded on the Q3-U path before #208 and was not repeated. PR #219 then moved
+explicit S3 imports and `import_acquired_*` onto the same pipeline (entry above).
+Authenticated AWS and a remote non-AWS S3-compatible service were not run and
+do not gate the acceptance.

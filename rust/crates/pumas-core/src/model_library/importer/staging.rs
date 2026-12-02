@@ -304,6 +304,7 @@ impl ModelImporter {
                 });
                 self.create_metadata(spec, &type_info, &files, hashes)?
             };
+            record_copied_custom_code(&stage, &files, &mut metadata);
             // save_metadata would derive the ID from the stage pathname. Keep
             // the intended final ID and publish through held directory authority.
             metadata.model_id = Some(model_id.clone());
@@ -951,6 +952,44 @@ fn settle_unpublished(
         PumasError::Validation { message, .. } => Ok(refused(spec, &message, security_tier)),
         error => Err(error),
     }
+}
+
+/// Record the code that the copied files and their root `config.json`
+/// `auto_map` name, as an in-place import does, so a copied model's
+/// `requires_custom_code` is right from the start. Best effort: a config that
+/// cannot be read leaves the flag as created.
+fn record_copied_custom_code(
+    stage: &DownloadRecoveryDestination,
+    files: &[ModelFileInfo],
+    metadata: &mut ModelMetadata,
+) {
+    use crate::model_library::companion_files::{CompanionInventory, CompanionRecord};
+    use std::io::Read as _;
+    let config = files
+        .iter()
+        .find(|file| file.name == "config.json")
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            let read = stage.open_import_file("config.json").and_then(|config| {
+                config
+                    .take(file.size.unwrap_or(u64::MAX))
+                    .read_to_end(&mut bytes)
+            });
+            match read {
+                Ok(_) => Some(bytes),
+                Err(error) => {
+                    tracing::warn!("Could not read the copied config.json: {error}");
+                    None
+                }
+            }
+        });
+    let inventory = CompanionInventory::default().with_added(
+        files
+            .iter()
+            .map(|file| (file.name.clone(), file.size.unwrap_or_default())),
+        config.as_deref(),
+    );
+    CompanionRecord::custom_code(inventory).apply(metadata);
 }
 
 fn is_model_file(name: &str) -> bool {

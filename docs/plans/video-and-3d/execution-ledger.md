@@ -94,3 +94,51 @@
   - Report: [s4b-ltx-video-generation.md](reports/s4b-ltx-video-generation.md).
   - Finding (library owner): the LTX package was filed under `audio/` despite
     the `video` request, because its repository tags it `text-to-audio`.
+- **S5, image-to-3D through trellis.cpp (2026-12-01), `feat/mesh-generation`:**
+  - Design: the feasibility proof showed trellis.cpp v0.8.1 serving the
+    TRELLIS.2 Q8 GGUFs on the RTX 5090 Laptop GPU, with a textured GLB in
+    about 5–6 min at resolution 1024. ADR 0010 now records the decisions
+    under "3D through trellis.cpp".
+  - `6537effe`: trellis.cpp is the version-managed `trellis-cpp` app. Each
+    current release is listed per build (`+cuda`, `+cuda12`, `+vulkan`,
+    `+rocm`), and the build that fits the host GPU comes first. There is no
+    macOS build. The installer uses the shared native-archive path.
+  - `18c5a1cf`: the `trellis_cpp` provider and `trellis_serve` profiles, the
+    serving adapter and `mesh_generation`:
+    - readiness: ready line, `/health`, and the weight files present;
+    - one generation at a time per profile; another request is refused as
+      busy;
+    - progress parsed from the runtime's stage lines;
+    - cancel by restarting the runtime;
+    - restart when memory exceeds `PUMAS_TRELLIS_MAX_RSS_BYTES`;
+    - the GLB is checked before it is published;
+    - an optional `license` field on served models.
+    The desktop contract was regenerated (additive enum values).
+  - Live A7 passed on an isolated root with the runtime installed through
+    Pumas:
+    - streamed generation: 292 s, 76 progress events, 264,848 vertices and
+      299,452 faces, one component, PBR WebP textures;
+    - memory restart at 3.40 GB (limit set to 3.0 GB for the run);
+    - cancel: the runtime restarted in 1.0 s and nothing was published;
+    - next request: 243 s with a reported random seed;
+    - retention: the limit evicted by size.
+  - GPU peak was 5.9 GB.
+  - Report: [s5-trellis-mesh-generation.md](reports/s5-trellis-mesh-generation.md).
+  - Finding (library owner, not fixed): after the trellis download
+    completed, reclassification moved the model from `diffusion/trellis/` to
+    `diffusion/trellis2-slat-flow/` and left the empty `diffusion/trellis/`
+    directory behind. The completed download record also shows
+    `libraryModelId: null`. The adapter resolves the weights from the model
+    id at each launch.
+  - Finding (harness): `pnpm --dir electron generate:desktop-contract`
+    rebuilds `rust/target/debug/pumas-rpc` without inference features.
+    Rebuild it before a live run.
+  - Open: managed trellis.cpp processes are Linux-only, because the process
+    owner qualifies only Torch and ONNX Runtime on other platforms. The
+    desktop GUI does not yet project the new provider, its options or the
+    `license` field (GUI agent).
+- **S5 (trellis.cpp image-to-3D), #198:** implemented and accepted live (see
+  [s5-trellis-mesh-generation.md](reports/s5-trellis-mesh-generation.md)).
+  Serving is Linux-only for now (the process owner launches only Torch and
+  ONNX Runtime elsewhere); the GUI projection is pending the GUI agent.
+- **S6:** plan moved to `Verifying`; A9 needs the stack merged with CI green.

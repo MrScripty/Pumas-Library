@@ -57,6 +57,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   total size (`PUMAS_GENERATED_ARTIFACTS_MAX_BYTES`,
   `PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS`; by default one tenth of the
   volume and 30 days), with each eviction reported.
+- Image-to-3D generation through trellis.cpp, a new managed native runtime
+  (`trellis-cpp`): its current releases install through the version manager
+  (CUDA 13, CUDA 12 for Pascal/Volta, Vulkan and ROCm builds, the one that
+  fits the GPU listed first; no macOS build exists). A `trellis_cpp` runtime
+  profile serves an `image-to-3d` model such as the TRELLIS.2 GGUFs, and
+  `mesh_generation` turns an image into a textured GLB mesh in the artifact
+  store, with its vertex and face counts. Options are `resolution`
+  (512/1024/1536), `seed` (random and reported when omitted),
+  `background_removal`, `uv_unwrap` and `texture_format`. Streamed requests
+  report the runtime's pipeline stages as progress. trellis.cpp runs one
+  generation at a time, so a second request is refused as busy, and a
+  cancelled generation restarts the runtime. The runtime is also restarted
+  after a generation that leaves it above `PUMAS_TRELLIS_MAX_RSS_BYTES` of
+  memory (by default half of the host's memory). Serving refuses an NVIDIA
+  driver too old for the build's CUDA version, with the official download.
+  `/v1/served-models` and `/v1/capabilities` report the license the library
+  records for each model.
 
 ### Changed
 

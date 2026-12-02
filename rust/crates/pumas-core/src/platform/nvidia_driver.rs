@@ -72,6 +72,56 @@ pub fn probe() -> NvidiaDriverStatus {
     }
 }
 
+/// The compute capability (`major`, `minor`) of every CUDA device the driver
+/// reports, or `None` when the driver cannot be loaded or initialized.
+pub fn probe_compute_capabilities() -> Option<Vec<(i32, i32)>> {
+    // `CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR` and `_MINOR` from the
+    // CUDA driver API's `CUdevice_attribute` enumeration (cuda.h).
+    const MAJOR: i32 = 75;
+    const MINOR: i32 = 76;
+    // SAFETY: As in `probe`, this loads the system's NVIDIA driver by
+    // its fixed name.
+    let library = unsafe { libloading::Library::new(DRIVER_LIBRARY) }.ok()?;
+    type Init = unsafe extern "C" fn(u32) -> i32;
+    type Count = unsafe extern "C" fn(*mut i32) -> i32;
+    type Device = unsafe extern "C" fn(*mut i32, i32) -> i32;
+    type Attribute = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
+    // SAFETY: These are the CUDA driver API's C ABI entry points
+    // `cuInit(unsigned)`, `cuDeviceGetCount(int*)`, `cuDeviceGet(CUdevice*, int)`
+    // and `cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice)`; each
+    // symbol borrows `library`, which outlives every call below.
+    let (init, count, device, attribute) = unsafe {
+        (
+            library.get::<Init>(b"cuInit\0").ok()?,
+            library.get::<Count>(b"cuDeviceGetCount\0").ok()?,
+            library.get::<Device>(b"cuDeviceGet\0").ok()?,
+            library.get::<Attribute>(b"cuDeviceGetAttribute\0").ok()?,
+        )
+    };
+    // SAFETY: Each call writes only through the valid pointers it is given.
+    unsafe {
+        if init(0) != 0 {
+            return None;
+        }
+        let mut devices = 0;
+        if count(&mut devices) != 0 {
+            return None;
+        }
+        let mut capabilities = Vec::new();
+        for ordinal in 0..devices {
+            let (mut handle, mut major, mut minor) = (0, 0, 0);
+            if device(&mut handle, ordinal) != 0
+                || attribute(&mut major, MAJOR, handle) != 0
+                || attribute(&mut minor, MINOR, handle) != 0
+            {
+                return None;
+            }
+            capabilities.push((major, minor));
+        }
+        Some(capabilities)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

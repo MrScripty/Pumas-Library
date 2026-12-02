@@ -183,6 +183,29 @@ describe('useSelectedAppVersions', () => {
     expect(result.current.appVersions.activeVersion).toBe('onnx-runtime-active');
   });
 
+  it('asks for the providers again when an install changes what is installed', async () => {
+    const { result, rerender } = renderHook(() => useSelectedAppVersions('torch'));
+
+    await waitFor(() => {
+      expect(result.current.installedVersionsByAppId['torch']).toEqual(['torch-listed']);
+    });
+    expect(getRuntimeProvidersMock).toHaveBeenCalledTimes(1);
+
+    // An install finishes: the selected app reports a new installed list.
+    getInstalledVersionsMock.mockImplementation((appId) =>
+      Promise.resolve({ success: true, versions: [`${appId}-listed`, `${appId}-new`] })
+    );
+    versionsByAppId.set(
+      'torch',
+      createVersions({ installedVersions: ['torch-installed', 'torch-new'] })
+    );
+    rerender();
+
+    await waitFor(() => {
+      expect(getRuntimeProvidersMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('returns unsupported version state for no selection', async () => {
     const { result } = renderHook(() => useSelectedAppVersions(null));
 

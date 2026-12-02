@@ -12,6 +12,13 @@ on every target:
 | Windows x86_64 (windows-2025) | `["cpu"]`, `driverState: missing`, same reason and link | `cpu` | 0.20.1 / 0.3.0 / 19.0.2 | 0.655, −0.071 |
 | macOS arm64 (macos-15) | `["cpu"]`, reason: CUDA builds are not published for macOS, Torch uses Metal (MPS) | `cpu` | 0.20.1 / 0.3.0 / 19.0.2 | 0.655, −0.071 |
 
+After #201 was rebased onto main (which by then included #189 and #188),
+dispatch run [46794269862](https://github.com/MrScripty/Pumas-Library/actions/runs/46794269862)
+on `62d7a7ad` passed `torch-native-e2e` on all three targets again. In that
+run, "Headless without inference plugins" failed in two `acquired_gguf_vision`
+import tests; the same job passed in the pull-request run on the same commit
+(46794269262).
+
 On every OS the text modality's import probe (which imports
 `compressed_tensors`) passed, and `sdnq_backend` and `video_io` imported. No
 package was left out (`omitted_packages: {}`). Retained per OS:

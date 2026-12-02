@@ -46,6 +46,10 @@ Verification:
     that runtime: 4.83 GiB peak, 4096 finite dimensions, cosine 0.864 for the
     paraphrase vs 0.597 unrelated.
   - Serving it through a Pumas import hit XP-19.
+- After rebasing onto main (#189 and #188 merged), sdnq and av stay image
+  components only. #188 had added them to `IMAGE` (`62d7a7ad`). Dispatch run
+  46794269862 on `62d7a7ad` passed `torch-native-e2e` on all three targets,
+  and the pull-request run 46794269262 passed every job.
 - Report: [v2.14.0-auto-build-and-components-acceptance](reports/v2.14.0-auto-build-and-components-acceptance/README.md).
 
 ## 2026-12-01 — Reconciliation with main, host-driver refusal, serving/restart/repair acceptance

@@ -1183,6 +1183,56 @@ impl VersionManager {
         Ok(())
     }
 
+    /// Device modes the installed Torch builds can run: what a Torch preset
+    /// may choose. `None` when no Torch is installed, so the provider's own
+    /// list stands. A CPU-only build, the automatic choice on a host without
+    /// an NVIDIA driver, offers the CPU; a Mac whose probe ran Metal also
+    /// offers the GPU.
+    pub async fn torch_device_modes(
+        &self,
+    ) -> Result<Option<Vec<pumas_library::models::RuntimeDeviceMode>>> {
+        if self.app_id != AppId::Torch {
+            return Err(failed("Torch manager required"));
+        }
+        let tags = self.get_installed_versions().await?;
+        if tags.is_empty() {
+            return Ok(None);
+        }
+        let read_json = |path: PathBuf| async move {
+            fs::read(path)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let mut offered = Vec::new();
+        for tag in tags {
+            let version_dir = self.versions_dir().join(&tag);
+            let recipe = read_json(version_dir.join("runtime.json")).await;
+            // The former fixed v2.9.1 preset installed CUDA 13.0 and recorded
+            // no build.
+            let build = if recipe["recipe_id"] == "torch-upstream-2.9.1-r1" {
+                Some("cu130")
+            } else {
+                recipe["build"].as_str()
+            };
+            let probe = read_json(version_dir.join("probe-results.json")).await;
+            for mode in super::torch_inspection::runtime_device_modes(build, &probe) {
+                if !offered.contains(&mode) {
+                    offered.push(mode);
+                }
+            }
+        }
+        // One order whichever build is listed first.
+        offered.sort_by_key(|mode| match mode {
+            pumas_library::models::RuntimeDeviceMode::Gpu => 0,
+            pumas_library::models::RuntimeDeviceMode::Hybrid => 1,
+            pumas_library::models::RuntimeDeviceMode::Cpu => 2,
+            _ => 3,
+        });
+        Ok(Some(offered))
+    }
+
     pub async fn torch_runtime_options(&self) -> Result<TorchRuntimeOptions> {
         /// Artifacts the installer recorded in `resolution.json`; empty when
         /// that record is absent or unreadable.

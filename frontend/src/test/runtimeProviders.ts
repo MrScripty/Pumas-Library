@@ -60,7 +60,7 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     app_id: 'torch',
     version_managed: true,
     provider_modes: ['torch_serve'],
-    device_modes: ['gpu', 'hybrid'],
+    device_modes: ['gpu', 'hybrid', 'cpu'],
     supports_managed_profiles: true,
     supports_external_profiles: false,
     artifact_formats: ['safetensors'],

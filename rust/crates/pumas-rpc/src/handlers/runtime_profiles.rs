@@ -51,11 +51,27 @@ struct StopRuntimeProfileParams {
 
 /// The registered runtime providers, each with the runtime app a managed
 /// profile launches and whether this server version-manages that app.
+///
+/// Torch offers the device modes its installed builds run, so a CPU-only
+/// build gets a CPU preset rather than GPU ones it cannot load onto.
 pub async fn get_runtime_providers(state: &AppState) -> crate::contract::RuntimeProvidersOutcome {
-    let managers = state.version_managers.read().await;
-    crate::contract::RuntimeProvidersOutcome::from_registry(&state.provider_registry, |app_id| {
-        managers.contains_key(app_id)
-    })
+    let (mut outcome, torch) = {
+        let managers = state.version_managers.read().await;
+        let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
+            &state.provider_registry,
+            |app_id| managers.contains_key(app_id),
+        );
+        (outcome, managers.get("torch").cloned())
+    };
+    if let Some(torch) = torch {
+        match torch.torch_device_modes().await {
+            Ok(Some(modes)) => outcome.set_device_modes(RuntimeProviderId::Torch, modes),
+            Ok(None) => {}
+            // The provider's own list stands; serving reports its own reason.
+            Err(error) => tracing::warn!(%error, "Installed Torch device modes are unreadable"),
+        }
+    }
+    outcome
 }
 
 pub async fn get_runtime_profiles_snapshot(

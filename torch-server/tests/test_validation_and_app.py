@@ -160,6 +160,35 @@ class TorchValidationTests(unittest.TestCase):
         self.assertEqual(request.model_name, "local/test-model")
         self.assertEqual(request.device, "cpu")
 
+    def test_windows_verbatim_paths_compare_in_ordinary_form(self):
+        validation = importlib.import_module("validation")
+        ordinary = validation.ordinary_path
+        self.assertEqual(
+            ordinary(r"\\?\C:\Pumas\shared-resources\models", windows=True),
+            r"C:\Pumas\shared-resources\models",
+        )
+        self.assertEqual(
+            ordinary(r"\\?\UNC\server\share\models", windows=True), r"\\server\share\models"
+        )
+        self.assertEqual(ordinary("//?/C:/models", windows=True), r"C:\models")
+        self.assertEqual(ordinary(r"C:\models", windows=True), r"C:\models")
+        # Elsewhere a path is never rewritten.
+        self.assertEqual(ordinary(r"\\?\C:\models", windows=False), r"\\?\C:\models")
+
+    def test_a_root_ending_in_a_space_admits_its_models(self):
+        if os.name == "nt":
+            self.skipTest("Windows file names cannot end in a space")
+        validation = importlib.import_module("validation")
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent) / "models "
+            model = root / "bundle"
+            model.mkdir(parents=True)
+            os.environ["PUMAS_TORCH_MODEL_ROOTS"] = str(root)
+            try:
+                self.assertEqual(validation.validate_model_path(str(model)), str(model.resolve()))
+            finally:
+                os.environ.pop("PUMAS_TORCH_MODEL_ROOTS", None)
+
     def test_load_request_rejects_path_outside_approved_roots(self):
         with tempfile.TemporaryDirectory() as approved_root:
             with tempfile.TemporaryDirectory() as external_root:

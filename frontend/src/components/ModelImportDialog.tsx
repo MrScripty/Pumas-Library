@@ -50,6 +50,9 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
     showEmbeddedMetadata,
     showAllEmbeddedMetadata,
     allPickleAcknowledged,
+    fetchMissingConsent,
+    fetchConsentCount,
+    toggleFetchMissingConsent,
     toggleMetadataExpand,
     toggleMetadataSource,
     toggleShowAllEmbeddedMetadata,
@@ -125,6 +128,9 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
           {step === 'lookup' && (
             <ImportLookupStep
               expandedMetadata={expandedMetadata}
+              fetchConsentCount={fetchConsentCount}
+              fetchMissingConsent={fetchMissingConsent}
+              toggleFetchMissingConsent={toggleFetchMissingConsent}
               fileEntries={fileEntries}
               lookupProgress={lookupProgress}
               nonFileEntries={nonFileEntries}

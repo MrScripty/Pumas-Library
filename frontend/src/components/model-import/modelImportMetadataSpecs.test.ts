@@ -1,48 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildEmbeddedMetadataMatch,
-  buildImportBatchSpecs,
-  extractEmbeddedRepoId,
-} from './modelImportWorkflowHelpers';
+import type { ModelImportPlan } from '../../types/api';
+import { buildImportBatchSpecs, isSourceImport } from './modelImportWorkflowHelpers';
+import type { ImportEntryStatus } from './modelImportWorkflowTypes';
 
 describe('modelImportMetadataSpecs', () => {
-  it('extracts embedded Hugging Face repo ids from repo URLs and quantized metadata fallbacks', () => {
-    expect(extractEmbeddedRepoId({
-      'general.repo_url': 'https://huggingface.co/Qwen/Qwen3-8B-GGUF',
-      'general.quantized_by': 'ignored',
-      'general.name': 'ignored',
-    })).toBe('Qwen/Qwen3-8B-GGUF');
-
-    expect(extractEmbeddedRepoId({
-      'general.quantized_by': 'bartowski',
-      'general.name': 'Qwen3-8B-GGUF',
-    })).toBe('bartowski/Qwen3-8B-GGUF');
-
-    expect(extractEmbeddedRepoId({
-      'general.name': 'Qwen3-8B-GGUF',
-    })).toBeNull();
-  });
-
-  it('builds embedded metadata matches and import batch specs from reviewed entries', () => {
-    const embeddedMatch = buildEmbeddedMetadataMatch({
-      path: '/imports/model.gguf',
-      originPath: '/imports/model.gguf',
-      filename: 'model.gguf',
-      kind: 'single_file',
-      status: 'pending',
-      suggestedFamily: 'qwen',
-      suggestedOfficialName: 'Qwen3 8B',
-    }, 'Qwen/Qwen3-8B-GGUF');
-
-    expect(embeddedMatch).toEqual({
-      repo_id: 'Qwen/Qwen3-8B-GGUF',
-      official_name: 'Qwen3 8B',
-      family: 'qwen',
-      match_method: 'filename_exact',
-      match_confidence: 0.9,
-      requires_confirmation: false,
-    });
-
+  it('builds import batch specs from reviewed entries', () => {
     const specs = buildImportBatchSpecs([
       {
         path: '/imports/flux',
@@ -122,5 +84,74 @@ describe('modelImportMetadataSpecs', () => {
         security_acknowledged: false,
       },
     ]);
+  });
+
+  it('never forwards a match that requires confirmation', () => {
+    const [spec] = buildImportBatchSpecs([
+      {
+        path: '/imports/reranker.gguf',
+        originPath: '/imports/reranker.gguf',
+        filename: 'reranker.gguf',
+        kind: 'single_file',
+        status: 'pending',
+        suggestedFamily: 'qwen3',
+        suggestedOfficialName: 'qwen3 reranker',
+        modelType: 'reranker',
+        hfMetadata: {
+          repo_id: 'arthurcollet/Qwen3-Reranker-0.6B-mlx-6bit',
+          official_name: 'Qwen3-Reranker-0.6B-mlx-6bit',
+          family: 'mlx',
+          match_method: 'filename_fuzzy',
+          match_confidence: 0.5,
+          requires_confirmation: true,
+        },
+      },
+    ]);
+    expect(spec?.repo_id).toBeUndefined();
+    expect(spec?.family).toBe('qwen3');
+    expect(spec?.official_name).toBe('qwen3 reranker');
+  });
+
+  it('ingests a confirmed source as a download only with consent for missing files', () => {
+    const plan: ModelImportPlan = {
+      path: '/imports/model.gguf',
+      identification: {
+        status: 'confirmed',
+        source: null,
+        candidates: [],
+        local_files: [],
+        embedded_metadata: {},
+        reasons: [],
+      },
+      package: {
+        repo_id: 'Qwen/Qwen3-8B-GGUF',
+        revision: '0123456789abcdef0123456789abcdef01234567',
+        requested_files: ['qwen3-8b-q4_k_m.gguf'],
+        model_id: 'llm/qwen3/qwen3-8b-gguf',
+        selected_artifact_id: 'qwen3-8b-gguf',
+        model_type: 'llm',
+        destination: '/library/llm/qwen3/qwen3-8b-gguf',
+        files: [],
+        missing_files: ['README.md'],
+      },
+      ingest: 'download',
+      requires_fetch_consent: true,
+      reasons: [],
+    };
+    const entry: ImportEntryStatus = {
+      path: '/imports/model.gguf',
+      originPath: '/imports/model.gguf',
+      filename: 'model.gguf',
+      kind: 'single_file',
+      status: 'pending',
+      suggestedFamily: 'qwen',
+      suggestedOfficialName: 'Qwen3 8B',
+      importPlan: plan,
+    };
+    expect(isSourceImport(entry, false)).toBe(false);
+    expect(isSourceImport(entry, true)).toBe(true);
+    expect(isSourceImport({ ...entry, importPlan: { ...plan, requires_fetch_consent: false } }, false))
+      .toBe(true);
+    expect(isSourceImport({ ...entry, importPlan: { ...plan, ingest: 'copy' } }, true)).toBe(false);
   });
 });

@@ -53,6 +53,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   has its own page with what it has loaded, which library models it opens,
   presets and versions. Light and dark themes follow the system until you
   pick one. Hold-to-delete also works by holding Space or Enter.
+- A local import can now be a download whose bytes are already on disk.
+  `plan_model_import` searches backwards from the files to the repository,
+  revision and files they came from: GGUF embedded metadata, the original
+  file names and Hugging Face search nominate candidates, and a candidate is
+  confirmed only when every weight file equals a published file by SHA-256.
+  `start_source_import` then runs the download of that source with the
+  local bytes in place, so the record is the one a download makes (repo,
+  revision, Hugging Face evidence, task, license, model card, artifact ID).
+  Files the local copy lacks, such as the model card or config, are fetched
+  only with consent, and are named when it is withheld. The import wizard
+  offers this for verified files.
+- `reidentify_imported_models` re-identifies existing imported records in
+  place, from their recorded digests and original file names. It is a dry
+  run unless asked otherwise and applies only byte-confirmed sources.
+
+### Fixed
+
+- Import metadata lookups no longer guess. A GGUF is no longer matched to
+  the safetensors repository it was converted from, a name match always
+  requires confirmation (a reranker was matched to an unrelated mlx
+  repository without it), lookups use the recorded original file name, and
+  a refetch without a recorded repository identifies the model by its bytes
+  instead of deriving an owner from the model ID's family segment. The
+  import wizard no longer turns embedded GGUF metadata into a match itself,
+  and never forwards a match that needs confirmation.
+- Finished downloads no longer stay marked `pending_online_lookup`.
 
 ### Fixed
 

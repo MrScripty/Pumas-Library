@@ -1791,6 +1791,9 @@ async fn dispatch_method(
             models::import_external_diffusers_directory(state, params).await
         }
         "classify_model_import_paths" => models::classify_model_import_paths(state, params).await,
+        "plan_model_import" => models::plan_model_import(state, params).await,
+        "start_source_import" => models::start_source_import(state, params).await,
+        "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
         "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
         "lookup_hf_metadata_for_bundle_directory" => {
             models::lookup_hf_metadata_for_bundle_directory(state, params).await

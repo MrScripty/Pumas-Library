@@ -290,3 +290,118 @@ export interface CheckFilesWritableResponse extends BaseResponse {
     reason?: string;
   }>;
 }
+
+// ============================================================================
+// Import as download (backend-owned identification and planning)
+// ============================================================================
+
+export type SourceIdentificationStatus =
+  | 'confirmed'
+  | 'ambiguous'
+  | 'needs_confirmation'
+  | 'unidentified'
+  | 'unavailable';
+
+export type SourceMatchKind =
+  | 'all_files_match'
+  | 'truncated'
+  | 'some_files_match'
+  | 'name_only'
+  | 'no_match'
+  | 'unchecked';
+
+export interface SourceFileMatch {
+  local_path: string;
+  repo_path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface SourceCandidate {
+  repo_id: string;
+  revision?: string | null;
+  origins: Array<'claimed' | 'embedded_repo_url' | 'embedded_base_model' | 'search'>;
+  match_kind: SourceMatchKind;
+  matched_files: SourceFileMatch[];
+  truncated_files: Array<{
+    local_path: string;
+    repo_path: string;
+    local_size: number;
+    published_size: number;
+  }>;
+  unmatched_files: string[];
+  requires_confirmation: boolean;
+  reasons: string[];
+}
+
+export interface SourceIdentification {
+  status: SourceIdentificationStatus;
+  source?: SourceCandidate | null;
+  candidates: SourceCandidate[];
+  local_files: Array<{
+    path: string;
+    original_name: string;
+    size: number;
+    sha256?: string | null;
+    weight: boolean;
+  }>;
+  embedded_metadata: Record<string, string>;
+  reasons: string[];
+}
+
+export interface PlannedPackageFile {
+  repo_path: string;
+  size?: number | null;
+  sha256?: string | null;
+  state: 'local' | 'truncated' | 'missing';
+  local_path?: string | null;
+}
+
+export interface ImportPackagePlan {
+  repo_id: string;
+  revision: string;
+  requested_files: string[];
+  model_id: string;
+  selected_artifact_id: string;
+  model_type: string;
+  pipeline_tag?: string | null;
+  destination: string;
+  files: PlannedPackageFile[];
+  missing_files: string[];
+  missing_bytes?: number | null;
+  existing_model_id?: string | null;
+}
+
+export interface ModelImportPlan {
+  path: string;
+  identification: SourceIdentification;
+  package?: ImportPackagePlan | null;
+  ingest: 'download' | 'copy';
+  requires_fetch_consent: boolean;
+  reasons: string[];
+}
+
+export interface PlanModelImportResponse extends BaseResponse {
+  plans: ModelImportPlan[];
+}
+
+export interface SourceImportRequest {
+  path: string;
+  repo_id: string;
+  revision?: string | null;
+  fetch_missing: boolean;
+}
+
+export interface SourceImportStarted {
+  path: string;
+  download_id: string;
+  model_id: string;
+  repo_id: string;
+  revision: string;
+  ingested_files: string[];
+  fetched_files: string[];
+}
+
+export interface StartSourceImportResponse extends BaseResponse {
+  import?: SourceImportStarted;
+}

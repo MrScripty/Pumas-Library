@@ -1161,6 +1161,7 @@ impl ModelImporter {
         mode: InPlaceImportMode,
         revision: &DownloadRevision,
     ) -> Result<ModelImportResult> {
+        self.require_model_dir_in_library(&spec.model_dir)?;
         let authority = self.library.mutation_authority()?;
         // An unavailable copied publication is an ordinary read-only refusal,
         // not failed owned work. This grants no authority: the guarded effects
@@ -1194,6 +1195,33 @@ impl ModelImporter {
                 )
             })
             .await?
+    }
+
+    /// An in-place import registers files that already live in the library
+    /// and never moves them; the library root is its filesystem authority.
+    /// A directory elsewhere is refused up front with what to do instead,
+    /// rather than with the capability layer's low-level refusal.
+    fn require_model_dir_in_library(&self, model_dir: &Path) -> Result<()> {
+        let canonical =
+            |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let root = canonical(self.library.library_root());
+        let directory = canonical(model_dir);
+        if directory != root && directory.starts_with(&root) {
+            return Ok(());
+        }
+        Err(PumasError::Validation {
+            field: "model_dir".into(),
+            message: format!(
+                "{} is not inside the library ({}). An in-place import only registers a model \
+                 directory that is already in the library; it never adopts files elsewhere. To \
+                 import files from another place, copy them in with import_model or import_batch, \
+                 or import them as a download of their source with plan_model_import and \
+                 start_source_import. A diffusers folder can be registered where it is with \
+                 import_external_diffusers_directory.",
+                model_dir.display(),
+                self.library.library_root().display()
+            ),
+        })
     }
 
     /// Observe only rooted, bounded canonical evidence before owner admission.
@@ -3331,6 +3359,33 @@ mod tests {
             files.iter().map(|file| file.name.as_str())
         )
         .is_err());
+    }
+
+    /// In-place import is for directories already in the library. One
+    /// elsewhere is refused with what to do instead, and nothing is written.
+    #[tokio::test]
+    async fn in_place_import_outside_the_library_is_refused_with_alternatives() {
+        let (_temp, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let elsewhere = TempDir::new().unwrap();
+        write_min_safetensors(&elsewhere.path().join("model.safetensors"));
+
+        let error = importer
+            .import_in_place(&orphan_spec(elsewhere.path()))
+            .await
+            .unwrap_err();
+
+        let message = error.to_string();
+        assert!(matches!(error, PumasError::Validation { .. }), "{message}");
+        assert!(message.contains("is not inside the library"), "{message}");
+        assert!(message.contains("import_model"), "{message}");
+        assert!(message.contains("start_source_import"), "{message}");
+        assert!(!elsewhere.path().join("metadata.json").exists());
+        // The library root itself is not a model directory either.
+        assert!(importer
+            .import_in_place(&orphan_spec(library.library_root()))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

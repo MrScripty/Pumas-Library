@@ -241,10 +241,14 @@ impl ModelImporter {
             &normalize_name(&spec.official_name),
         );
         // Preflight the whole filename mapping before a stage is created.
+        // File names and layout inside a package are part of its format
+        // (`model.safetensors.index.json`, `tokenizer/...`, shard names), so a
+        // directory is copied exactly as it is; only a lone file's name is
+        // normalized.
         let plan = match if let Some(input) = acquired {
             CopyPlan::verified_set(input.files)
         } else {
-            CopyPlan::open(&source_path, diffusers)
+            CopyPlan::open(&source_path, diffusers || source_metadata.is_dir())
         } {
             Err(PumasError::Validation { message, .. }) => {
                 return Ok(refused(spec, &message, security_tier))
@@ -804,6 +808,16 @@ impl CopyPlan {
             } else {
                 normalize_filename(&original)
             };
+            // A kept name must be storable on every supported filesystem;
+            // refuse it here, before any workspace exists, rather than when
+            // the staged file is created.
+            if preserve_layout
+                && !crate::model_library::download_recovery::is_portable_relative_path(&original)
+            {
+                return Err(invalid_filename(&format!(
+                    "Import source file name {original:?} cannot be stored portably (for example ':' or a reserved device name); rename it and import again"
+                )));
+            }
             if !names.insert(normalized.clone()) {
                 return Err(invalid_filename(
                     "Distinct source files have the same normalized import filename",

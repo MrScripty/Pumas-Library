@@ -7625,10 +7625,13 @@ fn find_primary_model_file_in_selection(
     let mut largest: Option<(PathBuf, u64)> = None;
     let mut largest_projector: Option<(PathBuf, u64)> = None;
 
+    // Packages keep their layout, so weights can sit at any depth
+    // (`weights/quant/model.gguf`). Hidden entries are Pumas's own or
+    // repository plumbing, never weights.
     for entry in WalkDir::new(model_dir)
         .min_depth(1)
-        .max_depth(2) // Allow one level of nesting
         .into_iter()
+        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {

@@ -15,7 +15,10 @@ The [provider/platform report](s3-composed-provider-qualification-2026-10-05.md)
 separates fixtures, native process evidence, the unreleased qualification archive,
 blocked sandbox-enabled browser and official MinIO installation, unrun AWS/other
 providers and unsupported-by-this-run targets. It records exact external missing
-inputs. AC13/AC14, AQ-S3 and full AC17/Q4 remain pending; neither DOM tests nor
+inputs. AC13/AC14 and full AC17/Q4 remain pending. AQ-S3 was accepted on
+2026-12-01 by owner decision on the anonymous AWS and local MinIO runs, waiving
+AC14's authenticated-AWS and non-AWS-service environments for that gate (see
+the execution ledger); neither DOM tests nor
 the qualification archive advance actual-provider or shipping-platform gates.
 
 **2026-10-07 owner-lifecycle qualification update:** Orderly `PumasApi`

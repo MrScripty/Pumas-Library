@@ -2168,6 +2168,44 @@ impl AcquisitionConsumer {
         &self.owner
     }
 
+    /// Verified files of a finished transfer for `demand` whose consumer has
+    /// adopted them (path to custody SHA-256), for a consumer that finalizes
+    /// after adoption and may retry that finalization.
+    #[cfg(feature = "s3")]
+    pub(crate) fn adopted_files(
+        &self,
+        demand: &AcquisitionDemand,
+    ) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+        Ok(self
+            .service
+            .store()
+            .acquisitions()?
+            .into_values()
+            .find(|record| {
+                record.demand == *demand && matches!(record.phase, AcquisitionPhase::Adopted { .. })
+            })
+            .map(|record| {
+                record
+                    .files
+                    .into_iter()
+                    .map(|file| (file.path, file.sha256))
+                    .collect()
+            }))
+    }
+
+    /// Whether an unfinished transfer for `demand` is retained, so a retry of
+    /// the same operation can resume it in its workspace.
+    #[cfg(feature = "s3")]
+    pub(crate) fn retained_transfer(&self, demand: &AcquisitionDemand) -> Result<bool> {
+        Ok(self.service.store().acquisitions()?.values().any(|record| {
+            record.demand == *demand
+                && matches!(
+                    record.phase,
+                    AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady
+                )
+        }))
+    }
+
     /// Read and validate this consumer's completion receipt for an exact
     /// retained record. This grants no filesystem or settlement authority;
     /// adopted consumers use it to verify their own published output before

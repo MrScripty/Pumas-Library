@@ -17,6 +17,7 @@ pub enum RuntimeProfileBinaryLaunchKind {
     LlamaCppRouter,
     LlamaCppDedicated,
     OnnxHost,
+    BasaltServe,
     TrellisServe,
 }
 
@@ -80,6 +81,7 @@ impl From<ProviderBinaryLaunchTarget> for RuntimeProfileBinaryLaunchKind {
             ProviderBinaryLaunchTarget::LlamaCppRouter => Self::LlamaCppRouter,
             ProviderBinaryLaunchTarget::LlamaCppDedicated => Self::LlamaCppDedicated,
             ProviderBinaryLaunchTarget::OnnxHost => Self::OnnxHost,
+            ProviderBinaryLaunchTarget::BasaltServe => Self::BasaltServe,
             ProviderBinaryLaunchTarget::TrellisServe => Self::TrellisServe,
         }
     }

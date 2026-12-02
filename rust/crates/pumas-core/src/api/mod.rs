@@ -32,9 +32,16 @@ mod s3_inspection;
 #[cfg(feature = "s3")]
 mod s3_models;
 #[cfg(feature = "s3")]
+mod s3_sources;
+#[cfg(feature = "s3")]
 pub use s3_inspection::{
     S3PersistedImport, S3PersistedImports, S3PersistedPhase, S3RecordedModelBinding,
     S3RecordedPublicationState,
+};
+#[cfg(feature = "s3")]
+pub use s3_sources::{
+    S3KeychainStatus, S3SavedSource, S3SecretUpdate, S3SourceAddressing, S3SourceConfig,
+    S3SourceCredentialMode, S3SourceSecret,
 };
 mod serving;
 #[cfg(feature = "s3")]

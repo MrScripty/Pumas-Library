@@ -140,6 +140,8 @@ def license_files(root):
         if p.is_file()
         and (
             re.match(r"(?i)^(licen[cs]e|copying|copyright|notice|unlicense)([._-].*)?$", p.name)
+            # Prefixed names such as yaml-rust2's MIT-LICENSE and Apache-LICENSE.
+            or re.match(r"(?i)^[a-z0-9.]+[-_]licen[cs]e(\.(txt|md))?$", p.name)
             or p.parent.name == "LICENSES"
         )
     )

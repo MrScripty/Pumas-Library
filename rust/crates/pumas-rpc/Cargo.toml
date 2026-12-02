@@ -37,7 +37,7 @@ tower-http = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "=0.23.1"
-crc32fast = "=1.5.4"
+crc32fast = "=1.5.5"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Safe API; build the checksum-pinned bundled libjpeg-turbo statically by default.
 turbojpeg = { version = "=1.5.1", default-features = false, features = ["cmake"] }
@@ -71,7 +71,8 @@ s3 = ["pumas-library/s3", "dep:cap-std", "dep:same-file"]
 test-support = ["pumas-app-manager?/test-support"]
 export-contract = ["dep:schemars", "dep:tempfile", "pumas-library/contract-schema"]
 # S3 import ships in every desktop release; see docs/contracts/artifact-acquisition.md.
-default = ["inference-plugins", "s3"]
+default = ["inference-plugins", "basalt", "s3"]
+basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",
     "pumas-library/onnx-runtime",

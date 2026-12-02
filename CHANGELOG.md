@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   credentials found.
 - S3 import is now built into every release (desktop, inference-disabled and
   headless). Before, shipped builds answered every S3 request as unavailable.
+- An S3 import now publishes exactly what a Hugging Face download of the same
+  files publishes. The model type, task, license and card come from the files
+  and the package's own `config.json` and `README.md` card, so packages the
+  first S3 import refused, such as VITS text-to-speech and Stable Diffusion
+  with a classic CLIP tokenizer, now import. A package without a card records
+  the card as absent.
+- Saved S3 sources (RPC `create_s3_source`, `list_s3_sources`,
+  `update_s3_source`, `delete_s3_source`, `start_s3_source_import`). Access
+  keys are stored only in the OS keychain (Keychain, Credential Manager or a
+  Secret Service such as GNOME Keyring); the rest of the source is ordinary
+  Pumas configuration. Where no keychain exists, saving a key is refused with
+  the reason, and profile, credential-chain and one-import keys still work.
 - Typed model operations accept video parts in chat messages
   (`{"kind":"video","encoding":"mp4"|"webm","data_base64":...}`) for models
   whose runtime declares video input. Pumas checks the clip's container
@@ -104,6 +116,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Importing a model folder by copying it keeps every file name and subfolder
+  exactly. Before, only Diffusers folders did; other folders had names
+  rewritten and subfolders flattened, so a sharded Transformers package's
+  `model.safetensors.index.json` became `model_safetensors_index.json` and
+  the model lost its weights. A single imported file is still renamed as
+  before.
+- Registering a folder outside the library in place is refused with a clear
+  reason and what to do instead (copy it in with `import_model`, import it as
+  a download of its source, or register a Diffusers folder where it is),
+  instead of "download recovery path is outside its verified filesystem
+  authority". In-place import still only registers folders already in the
+  library.
 - Import metadata lookups no longer guess. A GGUF is no longer matched to
   the safetensors repository it was converted from, a name match always
   requires confirmation (a reranker was matched to an unrelated mlx
@@ -157,6 +181,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Pumas downloads from upstream on request (managed CPython and uv, ONNX
   Runtime), which Pumas does not redistribute. The Torch acceptance run no
   longer downloads the CPython full archive to collect its licenses.
+
+### Fixed
+
+- A companion backfill dry run now reports the metadata changes the real run
+  makes, per model, in a new `metadata_changes` list (field, `before`,
+  `after`, and kind `fill`, `change` or `remove`). Before, it listed only the
+  files to fetch, so a `requires_custom_code` flip from a stored
+  `config.json` `auto_map`, the card and license records, and keys dropped
+  when `metadata.json` is rewritten were invisible until the real run. The
+  dry run and the real run compute the record with the same code, and the
+  real run reports the changes it applied in the same list. To know the
+  card and license digests and a planned `config.json`'s `auto_map`, the dry
+  run now reads those few planned files into memory, verified against the
+  Hub's published hashes; it still stores and writes nothing.
+- Companion backfill errors now carry their real reason instead of always
+  `hub_unavailable`. New reasons: `repository_moved`, `repository_not_found`,
+  `unauthorized` (gated, private or a rejected token) and `local_failure`;
+  `revision_unavailable` now means the revision itself is missing, and
+  `hub_unavailable` is kept for network failures, rate limits and server
+  errors. A renamed repository (for example `Comfy-Org/flux2-dev` to
+  `Comfy-Org/Flux-2-Dev`) is reported in a new `moved_to` field. The backfill
+  follows it only when the model's pinned commit, or its weight digests,
+  are confirmed in the new repository, and it never changes the recorded
+  `repo_id`.
+- A companion backfill no longer skips models as `model_busy` because a
+  short library change, such as a reconcile, held the library at the
+  moment of placement. Placement now waits for the library within the
+  backfill's configured transfer retry policy
+  (`PUMAS_HF_DOWNLOAD_MAX_RETRIES`, `PUMAS_HF_DOWNLOAD_MAX_RETRY_ELAPSED_SECS`)
+  and wakes as soon as a holder in this process releases it. The wait is
+  reported per model in `root_wait_ms`. The backfill also announces its own
+  placement to the file watcher, as it indexes the model itself; before,
+  that placement triggered a reconcile that held the library while the next
+  model, whose verified files were already staged, tried to place them.
+- A library backfill now removes the staged transfers left by earlier runs
+  that no current plan can resume or reuse, for example after a model's
+  revision or missing files changed. Stages a current plan can still use
+  are kept. The report counts them in `stale_stages_removed` and lists
+  any that could not be removed in `stale_stage_errors`.
+- A copied import, and the metadata written while a download's auxiliary
+  files are stored, now set `requires_custom_code` and `custom_code_sources`
+  from the stored `config.json` `auto_map` instead of recording `false`.
 
 ## [0.8.2] - 2026-12-01
 

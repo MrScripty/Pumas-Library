@@ -26,6 +26,8 @@ mod runtime_profiles;
 #[cfg(feature = "inference-plugins")]
 mod serving;
 #[cfg(feature = "inference-plugins")]
+mod serving_basalt;
+#[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp;
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_router;
@@ -672,6 +674,39 @@ async fn dispatch_admitted_command(
                 state
                     .s3_imports
                     .admit_prefix(*request)
+                    .map(RpcOutcome::S3Import)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Import(
+                    crate::contract::S3ImportOutcome::Unavailable,
+                ))
+            }
+        }
+        source_command @ (RpcCommand::ListS3Sources
+        | RpcCommand::CreateS3Source { .. }
+        | RpcCommand::UpdateS3Source { .. }
+        | RpcCommand::DeleteS3Source { .. }) => {
+            #[cfg(feature = "s3")]
+            {
+                Ok(RpcOutcome::S3Sources(
+                    crate::s3_sources::dispatch(state, source_command).await,
+                ))
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = source_command;
+                Ok(RpcOutcome::S3Sources(
+                    crate::contract::S3SourcesOutcome::Unavailable,
+                ))
+            }
+        }
+        RpcCommand::StartS3SourceImport { request } => {
+            #[cfg(feature = "s3")]
+            {
+                crate::s3_sources::start_import(state, *request)
+                    .await
                     .map(RpcOutcome::S3Import)
             }
             #[cfg(not(feature = "s3"))]
@@ -1418,6 +1453,7 @@ async fn source_commands_report_unavailable_without_s3_feature() {
         RpcCommand::GetS3PrefixDiscovery { operation_id: Some(id.into()) },
         RpcCommand::CancelS3PrefixDiscovery { operation_id: id.into() },
         RpcCommand::StartS3PrefixImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"uri":"s3://fixture-bucket/models/","family":"fixture","official_name":"Fixture"})).unwrap()) },
+        RpcCommand::StartS3SourceImport { request: Box::new(serde_json::from_value(serde_json::json!({"operation_id":id,"source_id":id,"family":"fixture","official_name":"Fixture"})).unwrap()) },
         RpcCommand::StartS3ModelBundleImport {request:serde_json::from_value(bundle.clone()).unwrap()},
         RpcCommand::StartAuthenticatedS3ModelBundleImport {request:serde_json::from_value(serde_json::json!({"source":bundle,"credentials":{"access_key_id":"synthetic-disabled-key","secret_access_key":"synthetic-disabled-secret"}})).unwrap()},
 
@@ -2761,7 +2797,10 @@ mod tests {
         {
             assert_eq!(wire["result"]["success"], true);
             let providers = wire["result"]["providers"].as_array().unwrap();
-            assert_eq!(providers.len(), 5);
+            assert_eq!(
+                providers.len(),
+                5 + usize::from(pumas_library::basalt_distribution::available()),
+            );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
             let rejected = call(json!({"app_id":"ollama"})).await;

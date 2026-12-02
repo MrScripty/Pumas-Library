@@ -44,6 +44,8 @@ mod s3_discovery;
 mod s3_persisted;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_prefix;
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
+mod s3_sources;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -51,6 +53,7 @@ pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
 pub(crate) use s3_persisted::*;
 pub(crate) use s3_prefix::*;
+pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
 
@@ -290,6 +293,19 @@ pub(crate) enum RpcCommand {
     },
     StartS3PrefixImport {
         request: Box<S3PrefixImportParams>,
+    },
+    ListS3Sources,
+    CreateS3Source {
+        request: Box<S3SourceSaveParams>,
+    },
+    UpdateS3Source {
+        request: Box<S3SourceUpdateParams>,
+    },
+    DeleteS3Source {
+        id: String,
+    },
+    StartS3SourceImport {
+        request: Box<S3SourceImportParams>,
     },
     StartAuthenticatedS3PrefixDiscovery {
         request: S3AuthenticatedDiscoveryParams,
@@ -583,6 +599,11 @@ impl RpcCommand {
         match self {
             Self::StartS3PrefixDiscovery { .. } => "start_s3_prefix_discovery",
             Self::StartS3PrefixImport { .. } => "start_s3_prefix_import",
+            Self::ListS3Sources => "list_s3_sources",
+            Self::CreateS3Source { .. } => "create_s3_source",
+            Self::UpdateS3Source { .. } => "update_s3_source",
+            Self::DeleteS3Source { .. } => "delete_s3_source",
+            Self::StartS3SourceImport { .. } => "start_s3_source_import",
             Self::InspectPersistedS3Imports => "inspect_persisted_s3_imports",
             Self::GetS3TransferRetry { .. } => "get_s3_transfer_retry",
             Self::RetryS3ModelTransfer { .. } => "retry_s3_model_transfer",
@@ -737,6 +758,7 @@ pub(crate) enum RpcOutcome {
     S3Import(S3ImportOutcome),
     S3BundleImport(S3BundleImportObservation),
     S3ImportCancel(S3ImportCancelOutcome),
+    S3Sources(S3SourcesOutcome),
     Health(HealthOutcome),
     Shutdown(ShutdownOutcome),
     Status(Box<StatusResponse>),
@@ -871,6 +893,7 @@ impl RpcOutcome {
             Self::S3Import(value) => serde_json::to_value(value),
             Self::S3BundleImport(value) => serde_json::to_value(value),
             Self::S3ImportCancel(value) => serde_json::to_value(value),
+            Self::S3Sources(value) => serde_json::to_value(value),
             Self::Health(value) => serde_json::to_value(value),
             Self::Shutdown(value) => serde_json::to_value(value),
             Self::Status(value) => serde_json::to_value(value),
@@ -7221,6 +7244,36 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "inspect_persisted_s3_imports" => {
             empty()?;
             Ok(RpcCommand::InspectPersistedS3Imports)
+        }
+        "list_s3_sources" => {
+            empty()?;
+            Ok(RpcCommand::ListS3Sources)
+        }
+        "create_s3_source" => {
+            let request = parse_params::<S3SourceSaveParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::CreateS3Source {
+                request: Box::new(request),
+            })
+        }
+        "update_s3_source" => {
+            let request = parse_params::<S3SourceUpdateParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::UpdateS3Source {
+                request: Box::new(request),
+            })
+        }
+        "delete_s3_source" => {
+            let request = parse_params::<S3SourceIdParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::DeleteS3Source { id: request.id })
+        }
+        "start_s3_source_import" => {
+            let request = parse_params::<S3SourceImportParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::StartS3SourceImport {
+                request: Box::new(request),
+            })
         }
         "start_s3_prefix_import" => {
             let request = parse_params::<S3PrefixImportParams>(params)?;

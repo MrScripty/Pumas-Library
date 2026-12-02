@@ -90,6 +90,9 @@ GROUPS = (
         LIB,
         (
             f("copied_import"),
+            # Imports seeded into a download destination: renames and removals
+            # of staged directories must work with Windows handle semantics.
+            f("api::import_source::tests"),
             f("model_library::download_recovery::tests"),
             f("model_library::library::tests"),
             f("path_identity_tests"),

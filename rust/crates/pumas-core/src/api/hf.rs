@@ -77,8 +77,53 @@ pub(crate) struct DownloadSeed {
     pub attested: bool,
 }
 
+/// Name the operation and path on an I/O error that has none, so a refusal
+/// such as Windows' "Access is denied" says what was being done to what.
+fn seed_io_context(
+    operation: &str,
+    path: &std::path::Path,
+) -> impl FnOnce(PumasError) -> PumasError {
+    let operation = operation.to_string();
+    let path = path.to_path_buf();
+    move |error| match error {
+        PumasError::Io {
+            message,
+            path: None,
+            source,
+        } => PumasError::Io {
+            message: format!("{operation}: {message}"),
+            path: Some(path),
+            source,
+        },
+        PumasError::Io {
+            message,
+            path: Some(existing),
+            source,
+        } => PumasError::Io {
+            message: format!("{operation}: {message}"),
+            path: Some(existing),
+            source,
+        },
+        other => other,
+    }
+}
+
+fn seed_io(operation: &str, path: &std::path::Path, error: std::io::Error) -> PumasError {
+    PumasError::Io {
+        message: format!("{operation}: {error}"),
+        path: Some(path.to_path_buf()),
+        source: Some(error),
+    }
+}
+
 /// Copy `seeds` into a private stage, checking each copy's SHA-256 while it
 /// is written, then publish the stage as the (absent) destination directory.
+///
+/// Every handle into the stage is closed before it is renamed or removed:
+/// Windows refuses to rename or delete a directory while a handle to it or
+/// to anything below it is open ("Access is denied"). File handles close at
+/// the end of each copy; the stage's held subdirectory handles are released
+/// with `release_import_descendants`, as copied-import publication does.
 fn place_download_seeds(
     library: &model_library::ModelLibrary,
     dest_dir: &std::path::Path,
@@ -97,31 +142,42 @@ fn place_download_seeds(
         });
     }
     let authority = library.mutation_authority()?;
-    let stage = authority.root().create_import_stage()?;
+    let stage = authority
+        .root()
+        .create_import_stage()
+        .map_err(seed_io_context(
+            "create the import seed stage",
+            library.library_root(),
+        ))?;
+    let stage_path = stage.display_path().to_path_buf();
     let copied = (|| -> Result<()> {
         for seed in seeds {
+            let staged_path = stage_path.join(&seed.repo_path);
             let mut input = std::fs::File::open(&seed.local_path)
-                .map_err(|error| PumasError::io_with_path(error, &seed.local_path))?;
+                .map_err(|error| seed_io("open the local copy", &seed.local_path, error))?;
             let mut output = stage
                 .create_import_file(&seed.repo_path)
-                .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+                .map_err(|error| seed_io("create the staged seed file", &staged_path, error))?;
             let mut hasher = Sha256::new();
             let mut buffer = vec![0_u8; 8 * 1024 * 1024];
             loop {
                 let read = input
                     .read(&mut buffer)
-                    .map_err(|error| PumasError::io_with_path(error, &seed.local_path))?;
+                    .map_err(|error| seed_io("read the local copy", &seed.local_path, error))?;
                 if read == 0 {
                     break;
                 }
                 hasher.update(&buffer[..read]);
                 output
                     .write_all(&buffer[..read])
-                    .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+                    .map_err(|error| seed_io("write the staged seed file", &staged_path, error))?;
             }
             output
                 .sync_all()
-                .map_err(|error| PumasError::io_with_path(error, stage.display_path()))?;
+                .map_err(|error| seed_io("sync the staged seed file", &staged_path, error))?;
+            // Close both files now, before the stage is renamed or removed.
+            drop(output);
+            drop(input);
             let actual = hex::encode(hasher.finalize());
             if !actual.eq_ignore_ascii_case(&seed.sha256) {
                 return Err(PumasError::HashMismatch {
@@ -132,18 +188,31 @@ fn place_download_seeds(
         }
         Ok(())
     })();
-    if let Err(error) = copied {
+    // The held subdirectory handles are no longer needed either way.
+    let released = stage.release_import_descendants().map_err(seed_io_context(
+        "release the import seed stage's directories",
+        &stage_path,
+    ));
+    if let Err(error) = copied.and(released) {
         if let Err(cleanup) = stage.remove_model_directory_all() {
             warn!(
                 "Could not remove the import seed stage {}: {cleanup}",
-                stage.display_path().display()
+                stage_path.display()
             );
         }
         return Err(error);
     }
-    let target = authority.root().resolve(dest_dir)?;
+    let target = authority
+        .root()
+        .resolve(dest_dir)
+        .map_err(|error| seed_io("resolve the download destination", dest_dir, error))?;
     library.notify_owned_move_destination(dest_dir);
-    stage.rename_model_directory_noreplace(&target)
+    stage
+        .rename_model_directory_noreplace(&target)
+        .map_err(seed_io_context(
+            &format!("publish the import seed stage {} as", stage_path.display()),
+            dest_dir,
+        ))
 }
 
 fn remove_download_seeds(
@@ -153,8 +222,13 @@ fn remove_download_seeds(
     let authority = library.mutation_authority()?;
     authority
         .root()
-        .resolve(dest_dir)?
+        .resolve(dest_dir)
+        .map_err(|error| seed_io("resolve the unadmitted seeded destination", dest_dir, error))?
         .remove_model_directory_all()
+        .map_err(seed_io_context(
+            "remove the unadmitted seeded destination",
+            dest_dir,
+        ))
 }
 
 async fn start_recovered_download(
@@ -1972,6 +2046,35 @@ fn partial_download_error(error: &PumasError) -> models::PartialDownloadAction {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// An I/O failure while seeding names what was being done and to what.
+    #[test]
+    fn seeding_io_errors_name_the_operation_and_path() {
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let destination = std::path::Path::new("library/diffusion/acme/model");
+        let error = seed_io_context("publish the import seed stage", destination)(
+            PumasError::from(denied()),
+        );
+        match error {
+            PumasError::Io { message, path, .. } => {
+                assert!(
+                    message.starts_with("publish the import seed stage: "),
+                    "{message}"
+                );
+                assert_eq!(path.as_deref(), Some(destination));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let error = seed_io(
+            "open the local copy",
+            std::path::Path::new("model.gguf"),
+            denied(),
+        );
+        assert!(
+            matches!(&error, PumasError::Io { path: Some(path), .. } if path.ends_with("model.gguf"))
+        );
+        assert!(error.to_string().contains("open the local copy"), "{error}");
+    }
 
     #[tokio::test]
     async fn shutdown_without_hf_client_is_repeatable() {

@@ -169,6 +169,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         Provider::Basalt => "Basalt",
         Provider::TrellisCpp => "trellis.cpp",
         Provider::SdCpp => "stable-diffusion.cpp",
+        Provider::Strata => "Strata",
     };
     (!qualified.contains(&provider)).then(|| {
         let supported = if qualified.is_empty() {

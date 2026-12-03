@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Strata's looped-adapter fork as a managed source build (ADR 0012): the
+  versions list shows the head of `alesha-pro/Strata` `feat/looped-qwen4exp`,
+  and an install checks the host's build tools, downloads NVIDIA's CUDA 13
+  toolkit wheels (verified, resumable), fetches that commit and compiles the
+  engine for this computer's GPUs, recording every input in `BUILD.json`.
+  One Strata server per model serves chat through the gateway, streaming the
+  experts that do not fit in VRAM or RAM from the model files.
+- Loop adapters as components: a Strata model declares its `native` GGUF and
+  optionally a `loop_adapter` from another library model. A serve request's
+  optional `loop_passes` runs the adapter (2-8 passes); without it the same
+  model serves as the base model. A package a declaration uses as an adapter
+  is marked `adapter` in the catalog and is refused when served alone, naming
+  the model to serve instead.
+
 - stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
   current builds (Linux CUDA from upstream's container image with NVIDIA's
   CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS

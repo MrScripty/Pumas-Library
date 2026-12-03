@@ -6754,6 +6754,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn torch_device_modes_follow_the_installed_builds_on_disk() {
+        use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, Hybrid};
+        let (manager, _root) = create_torch_test_manager().await;
+        // Nothing installed: the provider's own list stands.
+        assert_eq!(manager.torch_device_modes().await.unwrap(), None);
+
+        let record = |tag: &str, recipe: &str, probe: Option<&str>| {
+            let runtime = manager.version_path(tag).unwrap();
+            std::fs::write(runtime.join("runtime.json"), recipe).unwrap();
+            if let Some(probe) = probe {
+                std::fs::write(runtime.join("probe-results.json"), probe).unwrap();
+            }
+        };
+        register_test_version(&manager, "v2.14.0").await;
+        record("v2.14.0", r#"{"build":"cpu"}"#, None);
+        assert_eq!(manager.torch_device_modes().await.unwrap(), Some(vec![Cpu]));
+
+        // A CPU build whose probe ran Metal adds the GPU (MPS on a Mac).
+        record(
+            "v2.14.0",
+            r#"{"build":"cpu"}"#,
+            Some(r#"{"capabilities":{"mps_tensor":{"status":"passed"}}}"#),
+        );
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Cpu])
+        );
+
+        // Several builds: their union, in one order whichever is listed first.
+        record("v2.14.0", r#"{"build":"cpu"}"#, Some("{}"));
+        register_test_version(&manager, "v2.15.0").await;
+        record("v2.15.0", r#"{"build":"cu134"}"#, None);
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Hybrid, Cpu])
+        );
+        manager.remove_version("v2.15.0").await.unwrap();
+
+        // The former fixed v2.9.1 preset recorded no build; it installed CUDA.
+        register_test_version(&manager, "v2.9.1").await;
+        record("v2.9.1", r#"{"recipe_id":"torch-upstream-2.9.1-r1"}"#, None);
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Hybrid, Cpu])
+        );
+    }
+
+    #[tokio::test]
     async fn torch_runtime_options_refresh_installs_and_removals_from_another_manager() {
         let (observer, root) = create_torch_test_manager().await;
         let owner = VersionManager::new(root.path(), AppId::Torch)

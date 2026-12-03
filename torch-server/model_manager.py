@@ -455,6 +455,13 @@ class ModelManager:
                 raise KeyError(f"Slot not found: {slot_id}")
             if slot.state == SlotState.LOADING:
                 raise SlotConflict("slot_loading", f"Cannot unload loading slot: {slot_id}")
+            if slot.state == SlotState.ERROR and slot._loaded is None:
+                # A failed load holds nothing on its device: release the slot
+                # even while the device serves another model, so loading it
+                # again can start and report its own outcome.
+                del self.slots[slot_id]
+                logger.info("Released failed slot %s (%s)", slot_id, slot.model_name)
+                return
             if self._get_device_lock(slot.device).locked():
                 raise SlotConflict("runtime_busy", "Cannot unload a model while its device is busy")
             slot.state = SlotState.UNLOADING

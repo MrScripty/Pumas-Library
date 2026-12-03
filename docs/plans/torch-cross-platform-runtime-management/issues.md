@@ -231,3 +231,54 @@
   the sidecar loader directly instead.
 - **Revisit:** when directory imports keep their file names, serve the
   package through Pumas end to end.
+
+## XP-20 — Transformers fetched kernels from the Hub at load time
+
+- **Severity:** High; found by the GUI lane. whisper-tiny did not load.
+- **Evidence:** Transformers 5 depends on `kernels`, and `from_pretrained`
+  turns `use_kernels` on unless `USE_HUB_KERNELS` is off. It then fetches
+  `kernels-community/activation` and other layers from the Hub for CUDA,
+  ROCm and XPU devices. With `HF_HUB_OFFLINE=1` the fetch failed, and the
+  load failed with it.
+- **Disposition:** Fixed in PR #231. Children that load third-party
+  libraries get `USE_HUB_KERNELS=0` and `DIFFUSERS_DISABLE_REMOTE_CODE=1`
+  beside `HF_HUB_OFFLINE=1`. Diffusers' other kernel fetches already need
+  one of these, none of which the sidecar has:
+  - `DIFFUSERS_TRUST_REMOTE_KERNELS`, which is off and not inherited.
+  - An explicit attention backend.
+  - The NATTEN LTX2 processor.
+
+## XP-21 — A retry after a failed load reported "already occupies a Torch slot"
+
+- **Severity:** Medium; it hid the failed load's own reason.
+- **Evidence:** the sidecar keeps a failed load's slot in the `error` state.
+  The serving path counted any slot of the model as occupying it.
+- **Disposition:** Fixed in PR #231. Before a load, the model's `error`
+  slot is unloaded. A `loading` or `ready` slot still occupies the model.
+
+## XP-22 — Torch presets offered only GPU modes
+
+- **Severity:** High for hosts without an NVIDIA driver. The automatic
+  plan installs a CPU build there, and no preset could use it.
+- **Evidence:** the Torch provider listed `gpu` and `hybrid` only.
+- **Disposition:** Fixed in PR #231. `get_runtime_providers` offers for
+  Torch the modes its installed builds run:
+  - Every build: `cpu`.
+  - CUDA and ROCm builds: also `gpu` and `hybrid`.
+  - A CPU build: `gpu` only where the probe ran Metal.
+
+  The acceptance script checks the offer against the installed build.
+
+## XP-23 — A dead download connection could wait forever
+
+- **Severity:** Medium; raised by the trellis lane during a Torch install
+  that spanned a host suspend.
+- **Evidence:**
+  - Torch wheel transfers already bound silence. `wheel_http_client` sets a
+    60 s `read_timeout`, and the acquisition loop retries from the bytes
+    received, with backoff, within its attempt budget. The 19-hour wait
+    happened while the host was suspended, so wheels need no change.
+  - Hugging Face model downloads had only a connect timeout. A scratch
+    `facebook/mms-tts-eng` download sat with no bytes for hours.
+- **Disposition:** Fixed in PR #231. The model download client uses the
+  same 60 s read timeout. There is still no deadline on the whole transfer.

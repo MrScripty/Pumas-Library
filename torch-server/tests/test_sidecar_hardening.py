@@ -397,6 +397,13 @@ class DeviceSynchronizeTests(unittest.TestCase):
             diffusion.finish_device_work(None, None)
         cuda.synchronize.assert_not_called()
 
+    def test_a_cpu_run_does_not_synchronize_a_visible_gpu(self):
+        cuda = types.SimpleNamespace(is_available=lambda: True, synchronize=Mock())
+        with patch.object(diffusion.torch, "cuda", cuda):
+            diffusion.finish_device_work(types.SimpleNamespace(type="cpu"), None)
+            diffusion.finish_device_work("cpu", None)
+        cuda.synchronize.assert_not_called()
+
 
 class PipelineIndexAllowlistTests(unittest.TestCase):
     def index(self, payload):

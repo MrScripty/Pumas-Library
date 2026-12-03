@@ -990,9 +990,67 @@ class AdapterGenerationTests(unittest.TestCase):
         self.assertIs(sibling.vae, adapter.pipeline.vae)
         self.assertTrue(image_facts.accepts_image)
 
-    def test_cpu_device_and_non_directory_are_refused(self):
-        with self.assertRaisesRegex(ModelLoadRefusal, "needs a GPU"):
-            load_video_pipeline(Path("/nonexistent"), SimpleNamespace(type="cpu"))
+    def test_a_cpu_device_loads_the_pipeline_into_system_memory(self):
+        calls = {}
+
+        class Loaded(FakeWan):
+            vae = SimpleNamespace(enable_tiling=lambda: calls.setdefault("tiling", True))
+
+            def to(self, device):
+                calls["to"] = device
+                return self
+
+            def enable_model_cpu_offload(self, device=None):
+                raise AssertionError("a CPU pipeline is not offloaded")
+
+        class WanPipeline:
+            @classmethod
+            def from_pretrained(cls, path, **kwargs):
+                return Loaded()
+
+        device = SimpleNamespace(type="cpu")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model_index.json").write_text(json.dumps(wan_index()))
+            with (
+                patch.object(video_generation, "validate_video_index", return_value=WanPipeline),
+                patch.object(video_generation, "require_safetensors_components"),
+                patch.object(video_generation, "find_image_sibling", return_value=None),
+            ):
+                adapter = load_video_pipeline(root, device)
+        self.assertIs(calls["to"], device)
+        self.assertTrue(calls["tiling"])
+        self.assertEqual(adapter.memory_policy, "cpu")
+        self.assertEqual(adapter.facts.to_dict()["memory_policy"], "cpu")
+        # Running never installs offload hooks on a CPU pipeline.
+        adapter._arm_offload(object())
+
+    def test_a_quantized_package_that_needs_a_gpu_is_refused_on_the_cpu_by_method(self):
+        class WanPipeline:
+            @classmethod
+            def from_pretrained(cls, path, **kwargs):
+                # diffusers' bitsandbytes quantizer with no CUDA visible.
+                raise RuntimeError("No GPU found. A GPU is needed for quantization.")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model_index.json").write_text(json.dumps(wan_index()))
+            with (
+                patch.object(video_generation, "validate_video_index", return_value=WanPipeline),
+                patch.object(video_generation, "require_safetensors_components"),
+                patch.object(
+                    video_generation, "prepare_declared_quantization", return_value=["bitsandbytes"]
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    ModelLoadRefusal, "declares bitsandbytes quantization.*runs on the CPU"
+                ):
+                    load_video_pipeline(root, SimpleNamespace(type="cpu"))
+                # On a GPU the quantizer's own error is not reworded.
+                with self.assertRaisesRegex(RuntimeError, "No GPU found"):
+                    load_video_pipeline(root, SimpleNamespace(type="cuda"))
+
+    def test_non_directory_is_refused(self):
         with tempfile.NamedTemporaryFile() as file:
             with self.assertRaisesRegex(ModelLoadRefusal, "package directory"):
                 load_video_pipeline(Path(file.name), SimpleNamespace(type="cuda"))

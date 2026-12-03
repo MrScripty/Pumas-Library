@@ -4,7 +4,8 @@ import { getLogger } from '../utils/logger';
 
 const logger = getLogger('useInstalledVersionsByAppId');
 
-const NO_VERSIONS: readonly string[] = Object.freeze([]);
+/** Stands for an app whose installed versions have not been read yet. */
+export const UNREAD_VERSIONS: readonly string[] = Object.freeze([]);
 
 export type InstalledVersionsByAppId = Readonly<Record<string, readonly string[]>>;
 
@@ -65,7 +66,7 @@ export function useInstalledVersionsByAppId(
   }, [selectedInstalledVersions]);
 
   return useMemo(
-    () => Object.fromEntries(appIds.map((appId) => [appId, fetched[appId] ?? NO_VERSIONS])),
+    () => Object.fromEntries(appIds.map((appId) => [appId, fetched[appId] ?? UNREAD_VERSIONS])),
     [appIds, fetched]
   );
 }

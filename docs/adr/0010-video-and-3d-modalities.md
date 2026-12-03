@@ -149,11 +149,21 @@ one connected component, no boundary edges).
   (CUDA 13.0 removed code generation for older GPUs), the legacy CUDA 12
   build otherwise, ROCm on AMD, Vulkan without either. There is no macOS
   build; serving is refused there with that reason.
-- **Host driver.** A CUDA build bundles its CUDA runtime with an `$ORIGIN`
-  run path (upstream's choice). Serving reads the bundled
-  `libcudart.so.<major>` and refuses a host whose NVIDIA driver is missing or
-  supports an older CUDA major version (CUDA minor-version compatibility),
-  pointing at NVIDIA's driver download. Pumas does not install the driver.
+- **Linux and Windows.** Upstream publishes every build for both: `.tar.gz`
+  for Linux and `.zip` for Windows. Both archives are flat. The server sits
+  beside the ggml backends and, in a CUDA build, beside the CUDA runtime and
+  cuBLAS it bundles. On Windows the server is `trellis-server.exe`, and
+  Windows loads the DLLs from its directory. The process owner runs it in
+  the kill-on-close Job that every Windows runtime uses. The Job contains the
+  process tree, attributes the listener from its TCP table, and is
+  terminated to stop or restart the server. Decided 2026-12-02; see the
+  [S5b report](../plans/video-and-3d/reports/s5b-trellis-windows.md).
+- **Host driver.** A CUDA build bundles its CUDA runtime, with an `$ORIGIN`
+  run path on Linux (upstream's choice). Serving reads the bundled
+  `libcudart.so.<major>` or `cudart64_<major>.dll` and refuses a host whose
+  NVIDIA driver is missing or supports an older CUDA major version (CUDA
+  minor-version compatibility), pointing at NVIDIA's driver download. Pumas
+  does not install the driver.
 - **One process per model.** A `trellis_cpp` profile (mode `trellis_serve`,
   managed, GPU) launches `trellis-server --host --port --require-gpu --models
   DIR`. DIR is resolved from the model's library id at every launch (the

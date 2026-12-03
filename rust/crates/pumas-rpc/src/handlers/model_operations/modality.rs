@@ -1387,9 +1387,7 @@ mod image_to_text_resolver_tests {
             availability: if available {
                 Availability::Available
             } else {
-                Availability::Unavailable {
-                    reason: AvailabilityReason::RuntimeUnavailable,
-                }
+                Availability::unavailable(AvailabilityReason::RuntimeUnavailable)
             },
             option_bounds: vec![],
             voices: vec![],

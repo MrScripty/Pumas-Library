@@ -7,8 +7,8 @@
 //! `upstream_revision`) or the model directory name.
 
 use crate::model_library::companion_files::{
-    custom_code_sources, model_files, names_custom_code, scan_companions, sha256_of_file,
-    CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
+    custom_code_sources, model_files, names_custom_code, record_repository_rename, scan_companions,
+    sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
 };
 use crate::model_library::{
     companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
@@ -364,7 +364,14 @@ struct LocalModelState {
 
 /// The stored weights that scope the backfill, with recorded digests. The
 /// whole-model SHA-256 in `hashes` describes the primary (largest) weight.
-fn local_weights(metadata: &ModelMetadata, files: &[(String, u64)]) -> Vec<LocalWeight> {
+/// `owns_digest(path, sha256)` says whether a stored file has that digest; it
+/// settles which file a whole-model digest belongs to when a record may
+/// predate the safe-format ranking of primary files.
+fn local_weights(
+    metadata: &ModelMetadata,
+    files: &[(String, u64)],
+    owns_digest: &dyn Fn(&str, &str) -> bool,
+) -> Vec<LocalWeight> {
     let selected = metadata
         .selected_artifact_files
         .clone()
@@ -395,11 +402,38 @@ fn local_weights(metadata: &ModelMetadata, files: &[(String, u64)]) -> Vec<Local
         .and_then(|hashes| hashes.sha256.clone())
         .filter(|sha256| !sha256.is_empty());
     if let Some(sha256) = whole_model_sha256 {
-        if let Some(primary) = weights
-            .iter_mut()
-            .max_by(|left, right| left.size.cmp(&right.size).then(right.path.cmp(&left.path)))
-        {
-            primary.sha256.get_or_insert(sha256);
+        // The record's digest belongs to its primary file. A record written
+        // before safe formats outranked pickle hashed its largest file; when
+        // the two differ, the stored files decide which one it is.
+        let ranked = weights
+            .iter()
+            .enumerate()
+            .max_by(|(_, left), (_, right)| {
+                crate::model_library::primary_file_key(&left.path, left.size)
+                    .cmp(&crate::model_library::primary_file_key(
+                        &right.path,
+                        right.size,
+                    ))
+                    .then(right.path.cmp(&left.path))
+            })
+            .map(|(index, _)| index);
+        let largest = weights
+            .iter()
+            .enumerate()
+            .max_by(|(_, left), (_, right)| {
+                left.size.cmp(&right.size).then(right.path.cmp(&left.path))
+            })
+            .map(|(index, _)| index);
+        let owner = match (ranked, largest) {
+            (Some(ranked), Some(largest))
+                if ranked != largest && !owns_digest(&weights[ranked].path, &sha256) =>
+            {
+                Some(largest)
+            }
+            (ranked, _) => ranked,
+        };
+        if let Some(owner) = owner {
+            weights[owner].sha256.get_or_insert(sha256);
         }
     }
     weights.sort_by(|left, right| left.path.cmp(&right.path));
@@ -411,7 +445,10 @@ fn read_local_state(library: &ModelLibrary, model_dir: &Path) -> Result<Option<L
         return Ok(None);
     };
     let files = model_files(model_dir)?;
-    let weights = local_weights(&metadata, &files);
+    let weights = local_weights(&metadata, &files, &|path, sha256| {
+        sha256_of_file(&model_dir.join(path))
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(sha256))
+    });
     Ok(Some(LocalModelState {
         metadata,
         weights,
@@ -575,8 +612,20 @@ async fn execute(
     let Some((client, plan)) = fetch else {
         return report;
     };
-    // Nothing to fetch: the model is up to date and nothing is recorded.
+    // The Hub redirected the recorded repository and the model's identity was
+    // confirmed there: the record follows it, keeping the old ID as an alias.
+    let rename = plan
+        .moved_to
+        .clone()
+        .and_then(|moved_to| report.repo_id.clone().map(|from| (from, moved_to)));
+    // Nothing to fetch: the model is up to date, and only a rename is recorded.
     if plan.files.is_empty() {
+        if let Some(rename) = rename {
+            match record_rename_only(library, &model_dir, rename, dry_run).await {
+                Ok(changes) => report.metadata_changes = changes,
+                Err(message) => report.message = Some(message),
+            }
+        }
         return report;
     }
     let source = CompanionSource {
@@ -584,7 +633,7 @@ async fn execute(
         revision: plan.revision.as_str().to_string(),
     };
     let result = if dry_run {
-        preview_record(library, &client, &model_dir, &plan, source)
+        preview_record(library, &client, &model_dir, &plan, source, rename)
             .await
             .map(|recorded| (None, recorded))
     } else {
@@ -597,6 +646,7 @@ async fn execute(
             &model_dir,
             &plan,
             source,
+            rename,
             &mut root_wait,
         )
         .await
@@ -626,6 +676,34 @@ async fn execute(
             refused(report, failure_outcome(reason), reason, message)
         }
     }
+}
+
+/// Record only that the recorded repository moved, for a model whose
+/// companions are already stored. A dry run reports the change it would make.
+async fn record_rename_only(
+    library: &Arc<ModelLibrary>,
+    model_dir: &Path,
+    (from, to): (String, String),
+    dry_run: bool,
+) -> std::result::Result<Vec<CompanionMetadataChange>, String> {
+    let rename = move |metadata: &mut ModelMetadata| {
+        record_repository_rename(metadata, &from, &to);
+    };
+    let rewrite = if dry_run {
+        library.preview_metadata_update(model_dir, rename).await
+    } else {
+        let rewrite = library.update_metadata_reporting(model_dir, rename).await;
+        if rewrite.is_ok() {
+            library
+                .index_model_dir(model_dir)
+                .await
+                .map_err(|error| unrecorded(dry_run, &error))?;
+        }
+        rewrite
+    };
+    rewrite
+        .map(|rewrite| metadata_changes(rewrite.as_ref()))
+        .map_err(|error| unrecorded(dry_run, &error))
 }
 
 /// Why a model's backfill stopped.
@@ -685,6 +763,7 @@ async fn preview_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
+    rename: Option<(String, String)>,
 ) -> std::result::Result<Recorded, Failure> {
     let scan_dir = model_dir.to_path_buf();
     let present = match tokio::task::spawn_blocking(move || scan_companions(&scan_dir))
@@ -751,6 +830,9 @@ async fn preview_record(
             let rewrite = library
                 .preview_metadata_update(model_dir, move |metadata| {
                     record.apply(metadata);
+                    if let Some((from, to)) = &rename {
+                        record_repository_rename(metadata, from, to);
+                    }
                 })
                 .await
                 .map_err(metadata_failed)?;
@@ -826,6 +908,7 @@ async fn acquire_root_grant(
 /// another change holds the library, placement waits within [`RootWait`]; a
 /// model still busy after that leaves the verified stage for the next run.
 /// `root_wait` receives how long placement waited for the library.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_and_record(
     library: &Arc<ModelLibrary>,
     client: &HuggingFaceClient,
@@ -833,6 +916,7 @@ async fn fetch_and_record(
     model_dir: &Path,
     plan: &CompanionFetchPlan,
     source: CompanionSource,
+    rename: Option<(String, String)>,
     root_wait: &mut Option<std::time::Duration>,
 ) -> std::result::Result<(BTreeSet<String>, Recorded), Failure> {
     let staged = client
@@ -890,6 +974,9 @@ async fn fetch_and_record(
             let rewrite = library
                 .update_metadata_reporting(model_dir, move |metadata| {
                     record.apply(metadata);
+                    if let Some((from, to)) = &rename {
+                        record_repository_rename(metadata, from, to);
+                    }
                 })
                 .await
                 .map_err(metadata_failed)?;
@@ -910,6 +997,41 @@ async fn fetch_and_record(
 mod tests {
     use super::*;
     use crate::models::{ModelFileInfo, ModelHashes};
+
+    #[test]
+    fn a_digest_recorded_for_the_largest_pickle_stays_with_it() {
+        // A record from before safe formats outranked pickle hashed its
+        // largest file, the pickle.
+        let metadata = ModelMetadata {
+            hashes: Some(ModelHashes {
+                sha256: Some("b".repeat(64)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let files = [
+            ("model.safetensors".to_string(), 60),
+            ("pytorch_model.bin".to_string(), 64),
+        ];
+        let owner = |weights: Vec<LocalWeight>| {
+            weights
+                .into_iter()
+                .find(|weight| weight.sha256.is_some())
+                .map(|weight| weight.path)
+        };
+        let pickle_hash = "b".repeat(64);
+        assert_eq!(
+            owner(local_weights(&metadata, &files, &|path, sha256| {
+                path == "pytorch_model.bin" && sha256 == pickle_hash
+            })),
+            Some("pytorch_model.bin".to_string())
+        );
+        // A current record hashed the safe primary.
+        assert_eq!(
+            owner(local_weights(&metadata, &files, &|path, _| path == "model.safetensors")),
+            Some("model.safetensors".to_string())
+        );
+    }
 
     #[test]
     fn local_weights_follow_the_selection_and_attribute_the_whole_model_digest() {
@@ -938,7 +1060,7 @@ mod tests {
             ("model-00002-of-00002.safetensors".to_string(), 5),
             ("other.gguf".to_string(), 99),
         ];
-        let weights = local_weights(&metadata, &files);
+        let weights = local_weights(&metadata, &files, &|_, _| true);
         assert_eq!(
             weights,
             [

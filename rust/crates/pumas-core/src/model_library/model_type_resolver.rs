@@ -89,6 +89,19 @@ pub(crate) fn resolve_model_type_with_rules_named(
             review_reasons,
         });
     }
+    // A diffusers package declares its pipeline and component classes in
+    // `model_index.json`. What they generate is a file fact that outranks a
+    // repository's task tag (LTX-2 is tagged `text-to-audio`); a tag that
+    // disagrees is recorded for review.
+    if let Some(pipeline) =
+        crate::model_library::diffusers_pipeline::classify_diffusers_directory(model_dir)
+    {
+        return Ok(head_resolution(
+            pipeline.model_type,
+            crate::model_library::diffusers_pipeline::DIFFUSERS_PIPELINE_SOURCE,
+            &medium_hints,
+        ));
+    }
     // A one-logit head (a GGUF `cls.output.weight` llama.cpp ranks with, or a
     // one-label sequence classifier) is shared by rerankers, reward models
     // and regression heads. With reranker evidence beside it, it outranks

@@ -28,6 +28,7 @@ pub mod components;
 pub mod declarations;
 mod dependencies;
 pub(crate) mod dependency_pins;
+pub(crate) mod diffusers_pipeline;
 mod directory_import;
 mod download_recovery;
 pub(crate) mod source_identification;
@@ -123,6 +124,10 @@ pub use importer::{
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
 pub use library::{
+    ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome, DownloadWithoutModel,
+    LibraryConsistencyReport, MisfiledModel, LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+};
+pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,
     MetadataProjectionCleanupExecutionReport, MigrationDryRunItem, MigrationDryRunReport,
     MigrationExecutionItem, MigrationExecutionReport, MigrationPlannedMove,
@@ -170,3 +175,30 @@ pub(crate) const MODEL_FILE_EXTENSIONS: &[&str] = &[
     "onnx",
     "basalt",
 ];
+
+/// Weight formats that load by executing Python pickle code. Runtimes refuse
+/// them when the same weights exist in a safe format.
+const PICKLE_WEIGHT_EXTENSIONS: &[&str] = &["bin", "pt", "pth", "ckpt"];
+
+/// The key that picks a package's primary weight file: the greatest key
+/// wins. A safe weight format (safetensors, GGUF, ONNX, Basalt) outranks a
+/// pickle-based one, which outranks any other file; within a tier the larger
+/// file wins. A repository that ships `model.safetensors` beside
+/// `pytorch_model.bin` is recorded with the safetensors file as its primary.
+/// Every place that names a primary file or attributes its digest uses this
+/// key, so they agree.
+pub(crate) fn primary_file_key(name: &str, size: u64) -> (u8, u64) {
+    let extension = std::path::Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let tier = if PICKLE_WEIGHT_EXTENSIONS.contains(&extension.as_str()) {
+        1
+    } else if MODEL_FILE_EXTENSIONS.contains(&extension.as_str()) {
+        2
+    } else {
+        0
+    };
+    (tier, size)
+}

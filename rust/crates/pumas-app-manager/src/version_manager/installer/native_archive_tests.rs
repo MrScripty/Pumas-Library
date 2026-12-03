@@ -489,10 +489,253 @@ fn trellis_cpp_asset_follows_the_build_the_tag_names() {
             .name,
         "trellis-cuda12-linux-x64.tar.gz"
     );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            VersionInstaller::select_trellis_cpp_asset("v0.8.1+vulkan", &assets)
+                .unwrap()
+                .name,
+            "trellis-vulkan-windows-x64.zip"
+        );
+        // A build the release has no Windows archive for is refused by name.
+        let missing = VersionInstaller::select_trellis_cpp_asset("v0.8.1+cuda12", &assets)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("trellis-cuda12-windows-x64.zip"),
+            "{missing}"
+        );
+    }
     assert!(
         VersionInstaller::select_trellis_cpp_asset("v0.8.1", &assets)
             .unwrap_err()
             .to_string()
             .contains("does not name a build")
+    );
+}
+
+/// The Windows archives of upstream's v0.8.1 release, entry for entry as their
+/// zip central directories list them (read 2026-12-02), with the CUDA major
+/// version each bundles. They are flat: the server beside the ggml backends
+/// and, for a CUDA build, the CUDA runtime and cuBLAS.
+#[cfg(windows)]
+const TRELLIS_WINDOWS_ARCHIVES: [(&str, &[&str], Option<u32>); 4] = [
+    (
+        "trellis-cuda-windows-x64.zip",
+        &[
+            "cublas64_13.dll",
+            "cublasLt64_13.dll",
+            "cudart64_13.dll",
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml-cuda.dll",
+            "ggml.dll",
+            "trellis-cli.exe",
+            "trellis-server.exe",
+        ],
+        Some(13),
+    ),
+    (
+        "trellis-cuda12-windows-x64.zip",
+        &[
+            "cublas64_12.dll",
+            "cublasLt64_12.dll",
+            "cudart64_12.dll",
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml-cuda.dll",
+            "ggml.dll",
+            "trellis-cli.exe",
+            "trellis-server.exe",
+        ],
+        Some(12),
+    ),
+    (
+        "trellis-vulkan-windows-x64.zip",
+        &[
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml-vulkan.dll",
+            "ggml.dll",
+            "trellis-cli.exe",
+            "trellis-server.exe",
+        ],
+        None,
+    ),
+    (
+        "trellis-rocm-windows-x64.zip",
+        &[
+            "ggml-base.dll",
+            "ggml-cpu.dll",
+            "ggml-hip.dll",
+            "ggml.dll",
+            "trellis-cli.exe",
+            "trellis-server.exe",
+        ],
+        None,
+    ),
+];
+
+/// Each upstream Windows archive installs with `trellis-server.exe` at the
+/// version root beside every DLL it loads, and a CUDA build's bundled runtime
+/// gives the CUDA major version serving checks the driver against.
+#[cfg(windows)]
+#[test]
+fn trellis_cpp_windows_zips_install_the_server_beside_its_dlls() {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let dir = tempfile::tempdir().unwrap();
+    for (asset, entries, cuda_major) in TRELLIS_WINDOWS_ARCHIVES {
+        let path = dir.path().join(asset);
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for entry in entries {
+            writer
+                .start_file(*entry, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"MZ").unwrap();
+        }
+        writer.finish().unwrap();
+        let stage = dir.path().join(format!("{asset}.stage"));
+        std::fs::create_dir(&stage).unwrap();
+        VersionInstaller::extract_native_archive_from(
+            NativeRuntime::TrellisCpp,
+            File::open(&path).unwrap(),
+            &stage,
+            asset,
+        )
+        .unwrap();
+        assert_eq!(
+            NativeRuntime::TrellisCpp.entry_relative_path(),
+            "trellis-server.exe"
+        );
+        for entry in entries {
+            assert!(stage.join(entry).is_file(), "{asset}: {entry}");
+        }
+        assert_eq!(
+            pumas_library::trellis_cpp_distribution::installed_cuda_major(&stage),
+            cuda_major,
+            "{asset}"
+        );
+    }
+}
+
+/// Live: the current trellis.cpp releases as GitHub lists them now (no tag is
+/// pinned). For Windows and Linux, the newest release offers exactly the
+/// builds it publishes an archive for, each by its upstream archive name; a
+/// release that publishes fewer builds is listed with fewer, not refused. This
+/// host's smallest published archive downloads with the publisher's SHA-256
+/// and installs with the server and its ggml libraries at the version root.
+/// Run with `--ignored`; set `PUMAS_GITHUB_TOKEN` on shared runners.
+#[tokio::test]
+#[ignore = "live: reads the GitHub release listing and downloads an archive"]
+async fn trellis_cpp_current_release_installs_from_the_real_listing() {
+    use pumas_library::trellis_cpp_distribution as distribution;
+    let cache = tempfile::tempdir().unwrap();
+    let github = GitHubClient::new(cache.path().to_path_buf()).unwrap();
+    let repo = AppId::TrellisCpp.github_repo();
+    let releases = github.get_releases(repo, true).await.unwrap();
+    for os in ["windows", "linux"] {
+        let listed = distribution::installable_releases(releases.clone(), os, "x86_64", None);
+        let newest = listed[0].tag_name.split('+').next().unwrap().to_string();
+        let published = &releases
+            .iter()
+            .find(|release| release.tag_name == newest)
+            .unwrap()
+            .assets;
+        let mut offered: Vec<_> = listed
+            .iter()
+            .filter(|entry| entry.tag_name.starts_with(&format!("{newest}+")))
+            .map(|entry| {
+                let build = distribution::TrellisBuild::from_tag(&entry.tag_name).unwrap();
+                let name = distribution::asset_name(build, os, "x86_64").unwrap();
+                assert_eq!(entry.assets[0].name, name, "{os}: {}", entry.tag_name);
+                name
+            })
+            .collect();
+        offered.sort();
+        let mut expected: Vec<_> = distribution::TrellisBuild::ALL
+            .iter()
+            .filter_map(|build| distribution::asset_name(*build, os, "x86_64"))
+            .filter(|name| published.iter().any(|asset| &asset.name == name))
+            .collect();
+        expected.sort();
+        assert!(
+            !offered.is_empty(),
+            "{os}: {newest} publishes no server archive"
+        );
+        assert_eq!(offered, expected, "{os}");
+        println!("{newest} for {os}: {offered:?}");
+    }
+
+    let host = distribution::installable_releases(
+        releases,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        None,
+    );
+    let newest = host[0].tag_name.split('+').next().unwrap().to_string();
+    let entry = host
+        .iter()
+        .filter(|entry| entry.tag_name.starts_with(&format!("{newest}+")))
+        .min_by_key(|entry| entry.assets[0].size)
+        .unwrap();
+    let build = distribution::TrellisBuild::from_tag(&entry.tag_name).unwrap();
+    let asset = VersionInstaller::select_trellis_cpp_asset(&entry.tag_name, &entry.assets)
+        .unwrap()
+        .clone();
+    let release_tag = entry.tag_name.split('+').next().unwrap();
+    let selection = github
+        .resolve_release_asset(repo, release_tag, &asset.name)
+        .await
+        .unwrap();
+    let digest = selection.manifest().files()[0]
+        .expected_sha256()
+        .expect("publisher SHA-256")
+        .value()
+        .to_string();
+    let bytes = reqwest::get(selection.download_url())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.len() as u64, asset.size);
+    assert_eq!(sha256_hex(&bytes), digest);
+
+    let archive = cache.path().join(&asset.name);
+    std::fs::write(&archive, &bytes).unwrap();
+    let stage = cache.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    VersionInstaller::extract_native_archive_from(
+        NativeRuntime::TrellisCpp,
+        File::open(&archive).unwrap(),
+        &stage,
+        &asset.name,
+    )
+    .unwrap();
+    let server = stage.join(NativeRuntime::TrellisCpp.entry_relative_path());
+    assert!(std::fs::metadata(&server).unwrap().len() > 0);
+    let ggml: Vec<_> = std::fs::read_dir(&stage)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains("ggml"))
+        .collect();
+    assert!(!ggml.is_empty(), "no ggml library beside the server");
+    // Only a CUDA build bundles a CUDA runtime.
+    assert_eq!(
+        distribution::installed_cuda_major(&stage).is_some(),
+        matches!(
+            build,
+            distribution::TrellisBuild::Cuda | distribution::TrellisBuild::Cuda12
+        ),
+        "{ggml:?}"
+    );
+    println!(
+        "installed {} ({} bytes, sha256 {digest}): {} ggml libraries beside {}",
+        asset.name,
+        bytes.len(),
+        ggml.len(),
+        server.display()
     );
 }

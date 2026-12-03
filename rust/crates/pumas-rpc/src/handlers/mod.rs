@@ -1202,6 +1202,18 @@ async fn dispatch_admitted_command(
         RpcCommand::RefreshModelIndex => models::refresh_model_index(state)
             .await
             .map(RpcOutcome::ModelIndexRefresh),
+        RpcCommand::CheckLibraryConsistency => state
+            .api
+            .check_library_consistency()
+            .await
+            .map(Box::new)
+            .map(RpcOutcome::LibraryConsistency),
+        RpcCommand::RepairLibraryConsistency { dry_run } => state
+            .api
+            .repair_library_consistency(dry_run)
+            .await
+            .map(Box::new)
+            .map(RpcOutcome::LibraryConsistency),
         RpcCommand::IntentQueryModels { requirement } => intent::query_models(state, &requirement)
             .await
             .map(Box::new)

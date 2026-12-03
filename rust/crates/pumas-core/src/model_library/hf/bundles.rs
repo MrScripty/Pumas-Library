@@ -1,9 +1,11 @@
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::DownloadRevision;
+use crate::model_library::diffusers_pipeline::{
+    classify_diffusers_pipeline, DiffusersPipelineClass,
+};
 use crate::model_library::external_assets::{
-    is_diffusers_component_entry, is_optional_component_marker,
-    is_supported_text_to_image_pipeline, normalized_component_relative_path,
+    is_diffusers_component_entry, is_optional_component_marker, normalized_component_relative_path,
 };
 use crate::model_library::types::RepoFileTree;
 use crate::models::BundleFormat;
@@ -14,6 +16,8 @@ use std::collections::HashSet;
 pub(crate) struct HfRepoBundleClassification {
     pub bundle_format: BundleFormat,
     pub pipeline_class: String,
+    /// What the declared pipeline generates.
+    pub pipeline: DiffusersPipelineClass,
 }
 
 impl HuggingFaceClient {
@@ -93,15 +97,7 @@ pub(crate) fn classify_repo_bundle_from_parts(
     model_index_data: &str,
 ) -> Option<HfRepoBundleClassification> {
     let model_index: Value = serde_json::from_str(model_index_data).ok()?;
-    let pipeline_class = model_index
-        .get("_class_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-
-    if !is_supported_text_to_image_pipeline(pipeline_class) {
-        return None;
-    }
+    let pipeline = classify_diffusers_pipeline(&model_index)?;
 
     let repo_paths: HashSet<&str> = tree
         .regular_files
@@ -133,7 +129,8 @@ pub(crate) fn classify_repo_bundle_from_parts(
 
     Some(HfRepoBundleClassification {
         bundle_format: BundleFormat::DiffusersDirectory,
-        pipeline_class: pipeline_class.to_string(),
+        pipeline_class: pipeline.pipeline_class.clone(),
+        pipeline,
     })
 }
 
@@ -223,22 +220,63 @@ mod tests {
     fn does_not_classify_unsupported_pipeline_repo() {
         let tree = repo_tree(
             &["model_index.json"],
+            &["prior/diffusion_pytorch_model.safetensors"],
+        );
+
+        let classification = classify_repo_bundle_from_parts(
+            &tree,
+            r#"{
+  "_class_name": "CustomPipeline",
+  "prior": ["custom", "PriorModel"]
+}"#,
+        );
+
+        assert!(classification.is_none());
+    }
+
+    #[test]
+    fn classifies_video_and_conditioned_pipelines_from_their_classes() {
+        let tree = repo_tree(
+            &["model_index.json"],
+            &[
+                "transformer/diffusion_pytorch_model.safetensors",
+                "vae/diffusion_pytorch_model.safetensors",
+                "audio_vae/diffusion_pytorch_model.safetensors",
+            ],
+        );
+        let video = classify_repo_bundle_from_parts(
+            &tree,
+            r#"{
+  "_class_name": "LTX2Pipeline",
+  "transformer": ["diffusers", "LTX2VideoTransformer3DModel"],
+  "vae": ["diffusers", "AutoencoderKLLTX2Video"],
+  "audio_vae": ["diffusers", "AutoencoderKLLTX2Audio"]
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            video.pipeline.model_type,
+            crate::model_library::types::ModelType::Video
+        );
+        assert_eq!(video.pipeline.task, "text-to-video");
+
+        let tree = repo_tree(
+            &["model_index.json"],
             &[
                 "unet/diffusion_pytorch_model.safetensors",
                 "vae/diffusion_pytorch_model.safetensors",
             ],
         );
-
-        let classification = classify_repo_bundle_from_parts(
+        let controlnet = classify_repo_bundle_from_parts(
             &tree,
             r#"{
   "_class_name": "StableDiffusionControlNetPipeline",
   "unet": ["diffusers", "UNet2DConditionModel"],
   "vae": ["diffusers", "AutoencoderKL"]
 }"#,
-        );
-
-        assert!(classification.is_none());
+        )
+        .unwrap();
+        assert_eq!(controlnet.pipeline.task, "image-to-image");
     }
 
     async fn read_request(socket: &mut tokio::net::TcpStream) -> String {

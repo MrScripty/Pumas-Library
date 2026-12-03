@@ -1170,6 +1170,89 @@ impl DownloadRecoveryDestination {
         Ok(())
     }
 
+    /// Remove the bound directory when its whole tree holds no file: empty
+    /// subdirectories go with it. Any file (or symlink, or unreadable entry)
+    /// refuses with `DirectoryNotEmpty` before the bound directory is removed;
+    /// empty subdirectories already visited may have been removed by then,
+    /// which loses nothing.
+    pub(crate) fn remove_empty_directory_tree(&self) -> Result<()> {
+        fn remove_empty_children(directory: &Dir) -> io::Result<()> {
+            for entry in directory.entries()? {
+                let name = entry?.file_name();
+                if !directory.symlink_metadata(&name)?.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::DirectoryNotEmpty,
+                        "the directory holds a file",
+                    ));
+                }
+                let child = open_directory_chain(directory, Path::new(&name), false)?;
+                remove_empty_children(&child)?;
+                directory.remove_dir(&name)?;
+            }
+            Ok(())
+        }
+        let directory = self.directory(false)?;
+        let parent_relative = self
+            .model_relative
+            .parent()
+            .ok_or_else(invalid_capability_path)?;
+        let name = self
+            .model_relative
+            .file_name()
+            .ok_or_else(invalid_capability_path)?;
+        let parent = open_directory_chain(&self.authority.root, parent_relative, false)?;
+        let expected = directory_identity(&directory)?;
+        remove_empty_children(&directory)?;
+        self.authority.require_current()?;
+        if directory_identity(&open_directory_chain(&parent, Path::new(name), false)?)? != expected
+        {
+            return Err(invalid_capability_path().into());
+        }
+        parent.remove_dir(name)?;
+        sync_directory(&parent)?;
+        Ok(())
+    }
+
+    /// After this model directory was moved away, remove the parent
+    /// directories it leaves empty, up to but not including the storage
+    /// bucket (the first path segment). Removal is a held-directory `rmdir`,
+    /// which refuses a directory that is not empty, so a family directory that
+    /// still holds another model, or gained one meanwhile, stays. Returns the
+    /// root-relative directories removed.
+    pub(crate) fn remove_empty_parents(&self) -> Result<Vec<PathBuf>> {
+        self.authority.require_current()?;
+        let mut removed = Vec::new();
+        let mut current = self.model_relative.parent();
+        while let Some(directory) = current {
+            if directory.components().count() < 2 {
+                break;
+            }
+            let parent_relative = directory.parent().ok_or_else(invalid_capability_path)?;
+            let name = directory.file_name().ok_or_else(invalid_capability_path)?;
+            let parent = open_directory_chain(&self.authority.root, parent_relative, false)?;
+            match parent.remove_dir(name) {
+                Ok(()) => {
+                    sync_directory(&parent)?;
+                    removed.push(directory.to_path_buf());
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::DirectoryNotEmpty
+                            | io::ErrorKind::AlreadyExists
+                            | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            current = directory.parent();
+        }
+        self.authority.require_current()?;
+        Ok(removed)
+    }
+
     /// Relocate a bound directory between held roots without replacing a
     /// destination. The caller retains grants for both roots; cross-filesystem
     /// copying is not authorized by this capability.

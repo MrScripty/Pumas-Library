@@ -50,8 +50,10 @@ pub(crate) struct StagedDownloadSpec {
 }
 
 /// How a staged package is classified before it is placed in the library.
+/// The placement and the record are one category: the finalization writes the
+/// record with this category as its hint, from the same files.
 pub(super) struct StagedClassification {
-    /// Placement model type (a valid diffusers layout is always `diffusion`).
+    /// Placement model type: the resolved category.
     pub model_type: String,
     pub resolution: ModelTypeResolution,
     pub diffusers: bool,
@@ -60,20 +62,24 @@ pub(super) struct StagedClassification {
 
 /// Classify the files in `stage_dir` the way a download is classified. Uses
 /// `name_hint` (the directory name the model will have) in place of the stage's
-/// own name. Blocking.
+/// own name. `primary` is the package's primary weight file: when nothing else
+/// classifies the package, its format signature does, exactly as it does for
+/// the record a finalization writes. Blocking.
 pub(super) fn classify_staged_package(
     index: &crate::index::ModelIndex,
     stage_dir: &Path,
     name_hint: &str,
     hints: &DownloadHints,
+    primary: Option<&Path>,
 ) -> Result<StagedClassification> {
     let mut declarations = package_declarations(stage_dir).with_hints(hints);
-    let diffusers = validate_diffusers_directory_for_import(stage_dir).validation_state
-        == crate::models::AssetValidationState::Valid;
-    if diffusers && declarations.pipeline_tag.is_none() {
-        // A Hugging Face download of a diffusers bundle without a task tag
-        // records `text-to-image` the same way.
-        declarations.pipeline_tag = Some("text-to-image".to_string());
+    let bundle = validate_diffusers_directory_for_import(stage_dir);
+    let diffusers = bundle.validation_state == crate::models::AssetValidationState::Valid;
+    if let Some(class) = bundle.classification.as_ref().filter(|_| diffusers) {
+        if declarations.pipeline_tag.is_none() {
+            // The package's own pipeline declares its task.
+            declarations.pipeline_tag = Some(class.task.to_string());
+        }
     }
     let resolution = crate::model_library::resolve_model_type_with_rules_named(
         index,
@@ -83,11 +89,12 @@ pub(super) fn classify_staged_package(
         hints.model_type.as_deref(),
         declarations.evidence.as_ref(),
     )?;
-    let model_type = if diffusers {
-        "diffusion".to_string()
-    } else {
-        resolution.model_type.as_str().to_string()
-    };
+    let file_type = primary.and_then(|path| identify_model_type(path).ok());
+    let resolution = crate::model_library::library::apply_file_signature_fallback(
+        resolution,
+        file_type.as_ref(),
+    );
+    let model_type = resolution.model_type.as_str().to_string();
     Ok(StagedClassification {
         model_type,
         resolution,
@@ -144,8 +151,15 @@ impl ModelImporter {
         let (model_type, primary, declarations) = self
             .library
             .run_import_blocking("classify staged download", move || {
-                let classified = classify_staged_package(&index, &stage_dir, &name_hint, &hints)?;
-                let primary = importer.choose_primary_file(&stage_dir)?.and_then(|path| {
+                let primary_path = importer.choose_primary_file(&stage_dir)?;
+                let classified = classify_staged_package(
+                    &index,
+                    &stage_dir,
+                    &name_hint,
+                    &hints,
+                    primary_path.as_deref(),
+                )?;
+                let primary = primary_path.and_then(|path| {
                     path.strip_prefix(&stage_dir)
                         .ok()
                         .and_then(|relative| relative.to_str())
@@ -461,5 +475,79 @@ mod tests {
             .with_hints(&DownloadHints::default())
             .evidence
             .is_none());
+    }
+
+    /// A staged package nothing but its weights' format classifies (a GGUF
+    /// without a decision or ranking head, no card, no hint) is placed under
+    /// the category its record states.
+    #[cfg(feature = "s3")]
+    #[tokio::test]
+    async fn a_staged_package_is_placed_where_its_record_says_without_a_hint() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("downloads")).unwrap();
+        let library = Arc::new(
+            ModelLibrary::new(temp.path().join("library"))
+                .await
+                .unwrap(),
+        );
+        library
+            .install_mutation_authority(
+                crate::api::RuntimeTasks::new(),
+                crate::model_library::DownloadDestinationRoot::open(library.library_root())
+                    .unwrap(),
+                Arc::new(crate::model_library::DownloadPersistence::new(
+                    &temp.path().join("downloads"),
+                )),
+            )
+            .unwrap();
+        let importer = ModelImporter::new(library.clone());
+        let stage = importer
+            .open_acquisition_stage("s3-placement-fixture".into(), true)
+            .await
+            .unwrap()
+            .unwrap();
+        let weights = crate::model_library::test_gguf_with_string_keys(
+            &[
+                ("general.architecture", "gemma3"),
+                ("general.type", "model"),
+            ],
+            64,
+        );
+        std::fs::write(stage.display_path().join("model-Q8_0.gguf"), &weights).unwrap();
+        let sha256 = {
+            use sha2::Digest;
+            hex::encode(sha2::Sha256::digest(&weights))
+        };
+        let result = importer
+            .finalize_staged_download(
+                stage,
+                StagedDownloadSpec {
+                    official_name: "embedding-model".into(),
+                    family: "gemma3".into(),
+                    source_uri: "s3://bucket/prefix".into(),
+                    file_sha256: [("model-Q8_0.gguf".to_string(), sha256)].into(),
+                    hints: DownloadHints::default(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(result.success, "{result:?}");
+        let model_id = result.model_id.unwrap();
+        let bucket = model_id.split('/').next().unwrap();
+        let recorded = library
+            .load_metadata(&library.library_root().join(&model_id))
+            .unwrap()
+            .unwrap()
+            .model_type
+            .unwrap();
+        assert_eq!(
+            bucket, recorded,
+            "placement and record agree for {model_id}"
+        );
+        assert_ne!(bucket, "unknown", "the file signature classifies it");
+        assert_eq!(
+            library.index().get(&model_id).unwrap().unwrap().model_type,
+            recorded
+        );
     }
 }

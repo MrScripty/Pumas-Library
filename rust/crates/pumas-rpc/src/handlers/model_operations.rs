@@ -1288,7 +1288,7 @@ async fn describe(
                 || capability.artifact_generation())
                 && reason.is_none(),
             availability: reason.map_or(Availability::Available, |reason| {
-                Availability::Unavailable { reason }
+                Availability::unavailable(reason)
             }),
             option_bounds,
             option_choices: if capability == Capability::MeshGeneration

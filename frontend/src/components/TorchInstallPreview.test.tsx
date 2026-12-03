@@ -332,7 +332,7 @@ describe('TorchInstallPreview', () => {
     render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={onInstall} />);
     fireEvent.click(await readyInstallButton());
     const plan = await screen.findByRole('group', { name: 'Automatic build plan' });
-    expect(within(plan).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['cu130', 'cu128', 'cpu']);
+    expect(within(plan).getAllByRole('listitem').map((item) => item.querySelector('.mono')?.textContent)).toEqual(['cu130', 'cu128', 'cpu']);
     expect(plan).toHaveTextContent('supports CUDA 13.0');
     expect(onInstall).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Install with this plan' }));

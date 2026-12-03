@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { Download, FlaskConical, LoaderCircle, Play, TriangleAlert } from 'lucide-react';
+import { ChevronRight, Download, FlaskConical, LoaderCircle, Play, TriangleAlert } from 'lucide-react';
 import { api, isAPIAvailable } from '../../api/adapter';
 import {
   artifactUrl,
@@ -65,8 +65,16 @@ async function readFile(file: File): Promise<FileInput> {
   return { name: file.name, type: file.type, size: file.size, base64: bytesToBase64(await readBytes(file)) };
 }
 
-function availabilityReason(descriptor: CapabilityDescriptor): string {
-  return descriptor.availability.state === 'unavailable' ? descriptor.availability.reason : '';
+/** Why a capability is unavailable: the backend's words, with its code. */
+function UnavailableReason({ descriptor }: { descriptor: CapabilityDescriptor }) {
+  if (descriptor.availability.state !== 'unavailable') return null;
+  const { reason, detail } = descriptor.availability;
+  return (
+    <span className="note">
+      {detail ? `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.` : reason}
+      {detail && <span className="mono try-code"> {reason}</span>}
+    </span>
+  );
 }
 
 /** Save an artifact through the desktop's native save dialog. */
@@ -521,12 +529,17 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       )}
       {unavailable.length > 0 && (
         <details className="adv">
-          <summary>Not available for this model</summary>
-          <ul className="try-list">
+          <summary>
+            <span className="chev">
+              <ChevronRight className="i sm" aria-hidden="true" />
+            </span>
+            Not available for this model
+          </summary>
+          <ul className="try-unavailable">
             {unavailable.map((entry) => (
               <li key={entry.capability}>
                 <span className="try-doc">{CAPABILITY_LABELS[entry.capability as TryCapability]}</span>
-                <span className="note">{availabilityReason(entry)}</span>
+                <UnavailableReason descriptor={entry} />
               </li>
             ))}
           </ul>

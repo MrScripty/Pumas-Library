@@ -234,7 +234,8 @@ impl BinaryLaunchConfig {
     /// Create a launch config for trellis.cpp's `trellis-server` from an
     /// installed version. The listener, model directory and device arguments
     /// come from the profile's launch spec. The server loads its CUDA and ggml
-    /// libraries beside itself (upstream links them with an `$ORIGIN` run path).
+    /// libraries beside itself: upstream links them with an `$ORIGIN` run path
+    /// on Linux, and Windows searches the executable's directory first.
     pub fn trellis_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
         let version_dir = version_dir.as_ref().to_path_buf();
         Self {

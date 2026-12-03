@@ -71,8 +71,8 @@ pub struct TorchInstalledRuntime {
 /// carried the general modalities; reinstalling it probes it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TorchRuntimeCapability {
-    /// `text`, `image` or `audio` for a general modality, or a model family
-    /// such as `flux2_klein`, `cohere_asr` or `nunchaku_z_image`.
+    /// `text`, `image` or `audio` for a general modality, `cohere_asr`, or
+    /// `svdquant` for the Nunchaku extra's quantization backend.
     pub name: String,
     pub status: TorchCapabilityStatus,
     /// Why the capability is unavailable or unknown.
@@ -87,29 +87,33 @@ pub enum TorchCapabilityStatus {
 }
 
 /// Capabilities from a saved `probe-results.json` value. General modalities
-/// a probe from before unified installs did not record are `Unknown`, as are
-/// model families it did not probe; the nunchaku extra is listed only when
-/// the runtime installed it.
+/// a probe from before unified installs did not record are `Unknown`; the
+/// nunchaku extra's `svdquant` backend is listed only when the runtime
+/// installed it (a probe from before it was named reported it as
+/// `nunchaku_z_image`).
 pub(crate) fn runtime_capabilities(
     probe: &serde_json::Value,
     extras: &[String],
 ) -> Vec<TorchRuntimeCapability> {
     const LEGACY: &str = "Probed before every Torch install carried text, image and audio \
          packages; reinstall it to add and check them";
-    let mut names: Vec<(&str, &str)> = vec![
-        ("text", "text_modality"),
-        ("image", "image_modality"),
-        ("audio", "audio_modality"),
-        ("flux2_klein", "flux2_klein"),
-        ("cohere_asr", "cohere_asr"),
+    let mut names: Vec<(&str, &[&str])> = vec![
+        ("text", &["text_modality"]),
+        ("image", &["image_modality"]),
+        ("audio", &["audio_modality"]),
+        ("cohere_asr", &["cohere_asr"]),
     ];
     if extras.iter().any(|extra| extra == "nunchaku") {
-        names.push(("nunchaku_z_image", "nunchaku_z_image"));
+        names.push(("svdquant", &["svdquant", "nunchaku_z_image"]));
     }
     names
         .into_iter()
-        .map(|(name, key)| {
-            let check = &probe["capabilities"][key];
+        .map(|(name, keys)| {
+            let check = keys
+                .iter()
+                .map(|key| &probe["capabilities"][*key])
+                .find(|check| !check.is_null())
+                .unwrap_or(&serde_json::Value::Null);
             let text = |field: &str| check[field].as_str().map(str::to_owned);
             let (status, reason) = match check["status"].as_str() {
                 Some("passed" | "inconclusive") => (TorchCapabilityStatus::Available, None),
@@ -260,9 +264,8 @@ mod tests {
             "text_modality": {"status": "inconclusive"},
             "image_modality": {"status": "unavailable", "reason": "No compatible binary wheel for torchvision"},
             "audio_modality": {"status": "inconclusive"},
-            "flux2_klein": {"status": "unavailable", "error": "Flux2KleinPipeline is unavailable"},
-            "cohere_asr": {"status": "inconclusive"},
-            "nunchaku_z_image": {"status": "not selected"},
+            "cohere_asr": {"status": "unavailable", "error": "CohereAsr is unavailable"},
+            "svdquant": {"status": "not selected"},
         }});
         let capabilities = runtime_capabilities(&current, &[]);
         assert_eq!(
@@ -277,33 +280,40 @@ mod tests {
             ))
         );
         assert_eq!(
-            status_of(&capabilities, "flux2_klein")
-                .unwrap()
-                .1
-                .as_deref(),
-            Some("Flux2KleinPipeline is unavailable")
+            status_of(&capabilities, "cohere_asr").unwrap().1.as_deref(),
+            Some("CohereAsr is unavailable")
         );
+        // No model family is listed: Klein FP8 is not served by Torch.
+        assert!(status_of(&capabilities, "flux2_klein").is_none());
         // An extra is listed only when the runtime installed it.
-        assert!(status_of(&capabilities, "nunchaku_z_image").is_none());
+        assert!(status_of(&capabilities, "svdquant").is_none());
         let with_extra = runtime_capabilities(&current, &["nunchaku".to_owned()]);
         assert_eq!(
-            status_of(&with_extra, "nunchaku_z_image").unwrap().0,
+            status_of(&with_extra, "svdquant").unwrap().0,
             TorchCapabilityStatus::Unknown
+        );
+        // A probe from before the backend was named keeps its result.
+        let named_by_model = serde_json::json!({"capabilities": {
+            "nunchaku_z_image": {"status": "inconclusive"},
+        }});
+        assert_eq!(
+            status_of(
+                &runtime_capabilities(&named_by_model, &["nunchaku".to_owned()]),
+                "svdquant"
+            )
+            .unwrap()
+            .0,
+            TorchCapabilityStatus::Available
         );
 
         // A probe from before unified installs recorded no modalities.
         let legacy = serde_json::json!({"capabilities": {
-            "flux2_klein": {"status": "inconclusive"},
             "cohere_asr": {"status": "not selected"},
         }});
         let legacy = runtime_capabilities(&legacy, &[]);
         let (status, reason) = status_of(&legacy, "text").unwrap();
         assert_eq!(status, TorchCapabilityStatus::Unknown);
         assert!(reason.unwrap().contains("reinstall it"));
-        assert_eq!(
-            status_of(&legacy, "flux2_klein").unwrap().0,
-            TorchCapabilityStatus::Available
-        );
         assert_eq!(
             status_of(&legacy, "cohere_asr").unwrap().0,
             TorchCapabilityStatus::Unknown

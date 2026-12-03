@@ -2986,21 +2986,27 @@ impl VersionInstaller {
         // A CUDA build of ONNX Runtime brings its CUDA runtime and cuDNN
         // libraries, and a Linux CUDA build of llama.cpp its CUDA runtime and
         // cuBLAS: they join the runtime in one verified download set.
-        let live = if matches!(
-            runtime,
-            NativeRuntime::OnnxRuntime | NativeRuntime::LlamaCpp
-        ) {
+        let llama_cpp_cuda_asset = if runtime == NativeRuntime::LlamaCpp {
+            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+            pumas_library::llama_cpp_distribution::cuda_toolkit(&asset.name)
+                .map(|_| asset.name.clone())
+        } else {
+            None
+        };
+        let live = if runtime == NativeRuntime::OnnxRuntime || llama_cpp_cuda_asset.is_some() {
             self.live_native_attempt(&consumer, tag).await?
         } else {
             None
         };
-        let selected = if runtime == NativeRuntime::LlamaCpp {
-            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
-            self.llama_cpp_cuda_selection(tag, &asset.name, live.as_ref())
-                .await?
-        } else {
-            self.onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
-                .await?
+        let selected = match &llama_cpp_cuda_asset {
+            Some(asset_name) => {
+                self.llama_cpp_cuda_selection(tag, asset_name, live.as_ref())
+                    .await?
+            }
+            None => {
+                self.onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
+                    .await?
+            }
         };
         let (cuda, replaced) = match selected {
             Some((selection, replaced)) => (Some(selection), replaced),

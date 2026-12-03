@@ -5,7 +5,11 @@
 //! library root.
 
 use crate::error::{PumasError, Result};
+use crate::model_library::diffusers_pipeline::{
+    classify_diffusers_pipeline, DiffusersPipelineClass,
+};
 use crate::model_library::naming::normalize_name;
+use crate::model_library::types::ModelType;
 use crate::models::{
     resolve_inference_settings, AssetValidationError, AssetValidationState,
     BundleComponentManifestEntry, BundleComponentState, BundleFormat, ExternalDiffusersImportSpec,
@@ -21,6 +25,8 @@ pub const MODEL_EXECUTION_CONTRACT_VERSION: u32 = 1;
 pub(crate) struct DiffusersValidationResult {
     pub entry_path: PathBuf,
     pub pipeline_class: Option<String>,
+    /// What the declared pipeline generates, when its classes name it.
+    pub classification: Option<DiffusersPipelineClass>,
     pub validation_state: AssetValidationState,
     pub validation_errors: Vec<AssetValidationError>,
     pub component_manifest: Vec<BundleComponentManifestEntry>,
@@ -173,7 +179,9 @@ pub(crate) fn build_external_diffusers_metadata(
         match_source: "external_reference",
         classification_source: "external-diffusers-import",
         expected_files: None,
-        pipeline_tag: Some("text-to-image"),
+        // A local directory has no repository task tag; its own pipeline
+        // declares the task.
+        pipeline_tag: None,
     };
     build_diffusers_bundle_metadata(&metadata_spec, validation, model_id)
 }
@@ -190,11 +198,27 @@ pub(crate) fn build_diffusers_bundle_metadata(
     } else {
         Some(validation.validation_errors.clone())
     };
+    // The category and task are what the declared pipeline generates. A
+    // repository task tag stays recorded as evidence; one that names another
+    // category asks for review instead of overruling the package.
+    let classification = validation.classification.as_ref();
+    let model_type = classification.map_or(ModelType::Unknown, |class| class.model_type);
+    let task = classification.map(|class| class.task);
+    let signature = task.map(crate::model_library::task_signature::normalize_task_signature);
+    let tag_conflict = spec.pipeline_tag.is_some_and(|tag| {
+        let tag_type = ModelType::from_pipeline_tag(tag);
+        tag_type != ModelType::Unknown && tag_type != model_type
+    });
+    let review_reasons = if tag_conflict {
+        vec!["model-type-hint-conflict".to_string()]
+    } else {
+        Vec::new()
+    };
     let mut metadata = ModelMetadata {
         schema_version: Some(2),
         model_id: Some(model_id.to_string()),
         family: Some(spec.family.to_string()),
-        model_type: Some("diffusion".to_string()),
+        model_type: Some(model_type.as_str().to_string()),
         official_name: Some(spec.official_name.to_string()),
         cleaned_name: Some(cleaned_name),
         tags: spec.tags.map(|tags| tags.to_vec()),
@@ -211,19 +235,30 @@ pub(crate) fn build_diffusers_bundle_metadata(
         validation_state: Some(validation.validation_state),
         validation_errors,
         expected_files: spec.expected_files.map(|files| files.to_vec()),
-        pipeline_tag: spec.pipeline_tag.map(str::to_string),
-        task_type_primary: Some("text-to-image".to_string()),
-        input_modalities: Some(vec!["text".to_string()]),
-        output_modalities: Some(vec!["image".to_string()]),
+        pipeline_tag: spec.pipeline_tag.or(task).map(str::to_string),
+        task_type_primary: task.map(str::to_string),
+        input_modalities: signature
+            .as_ref()
+            .map(|signature| signature.input_modalities.clone()),
+        output_modalities: signature
+            .as_ref()
+            .map(|signature| signature.output_modalities.clone()),
         task_classification_source: Some(spec.classification_source.to_string()),
         task_classification_confidence: Some(1.0),
-        model_type_resolution_source: Some(spec.classification_source.to_string()),
-        model_type_resolution_confidence: Some(1.0),
+        model_type_resolution_source: Some(
+            if classification.is_some() {
+                crate::model_library::diffusers_pipeline::DIFFUSERS_PIPELINE_SOURCE
+            } else {
+                spec.classification_source
+            }
+            .to_string(),
+        ),
+        model_type_resolution_confidence: Some(if tag_conflict { 0.75 } else { 1.0 }),
         recommended_backend: Some("diffusers".to_string()),
         runtime_engine_hints: Some(vec!["diffusers".to_string(), "pytorch".to_string()]),
         requires_custom_code: Some(false),
-        metadata_needs_review: Some(false),
-        review_reasons: Some(Vec::new()),
+        metadata_needs_review: Some(tag_conflict),
+        review_reasons: Some(review_reasons),
         review_status: Some("pending".to_string()),
         match_source: Some(spec.match_source.to_string()),
         added_date: Some(now.clone()),
@@ -274,6 +309,7 @@ fn validate_diffusers_directory(path: &Path, allow_degraded: bool) -> DiffusersV
             return DiffusersValidationResult {
                 entry_path: fallback_entry_path,
                 pipeline_class: None,
+                classification: None,
                 validation_state: if allow_degraded {
                     AssetValidationState::Degraded
                 } else {
@@ -293,6 +329,7 @@ fn validate_diffusers_directory(path: &Path, allow_degraded: bool) -> DiffusersV
         return DiffusersValidationResult {
             entry_path: canonical_entry_path.clone(),
             pipeline_class: None,
+            classification: None,
             validation_state: if allow_degraded {
                 AssetValidationState::Degraded
             } else {
@@ -314,6 +351,7 @@ fn validate_diffusers_directory(path: &Path, allow_degraded: bool) -> DiffusersV
             return DiffusersValidationResult {
                 entry_path: canonical_entry_path.clone(),
                 pipeline_class: None,
+                classification: None,
                 validation_state: if allow_degraded {
                     AssetValidationState::Degraded
                 } else {
@@ -335,6 +373,7 @@ fn validate_diffusers_directory(path: &Path, allow_degraded: bool) -> DiffusersV
             return DiffusersValidationResult {
                 entry_path: canonical_entry_path.clone(),
                 pipeline_class: None,
+                classification: None,
                 validation_state: if allow_degraded {
                     AssetValidationState::Degraded
                 } else {
@@ -417,6 +456,7 @@ fn validate_diffusers_model_index(
         return DiffusersValidationResult {
             entry_path: canonical_entry_path.clone(),
             pipeline_class: None,
+            classification: None,
             validation_state: if allow_degraded {
                 AssetValidationState::Degraded
             } else {
@@ -431,10 +471,10 @@ fn validate_diffusers_model_index(
         };
     };
 
-    if !is_supported_text_to_image_pipeline(&pipeline_class) {
+    let Some(classification) = classify_diffusers_pipeline(model_index) else {
         return DiffusersValidationResult {
             entry_path: canonical_entry_path.clone(),
-            pipeline_class: Some(pipeline_class),
+            classification: None,
             validation_state: if allow_degraded {
                 AssetValidationState::Degraded
             } else {
@@ -442,12 +482,16 @@ fn validate_diffusers_model_index(
             },
             validation_errors: vec![AssetValidationError {
                 code: "unsupported_pipeline".to_string(),
-                message: "bundle is not a supported text-to-image diffusers pipeline".to_string(),
+                message: format!(
+                    "the classes model_index.json declares for {pipeline_class} name no video, \
+                     image or audio output"
+                ),
                 path: Some(model_index_path.display().to_string()),
             }],
             component_manifest: Vec::new(),
+            pipeline_class: Some(pipeline_class),
         };
-    }
+    };
 
     let validation_errors = collect_component_validation_errors(&component_manifest);
 
@@ -462,6 +506,7 @@ fn validate_diffusers_model_index(
     DiffusersValidationResult {
         entry_path: canonical_entry_path,
         pipeline_class: Some(pipeline_class),
+        classification: Some(classification),
         validation_state,
         validation_errors,
         component_manifest,
@@ -611,28 +656,11 @@ pub(crate) fn is_diffusers_component_entry(value: &Value) -> bool {
     matches!(value, Value::Array(entries) if !entries.is_empty())
 }
 
-pub(crate) fn is_supported_text_to_image_pipeline(class_name: &str) -> bool {
-    let normalized = class_name.trim().to_lowercase();
-    if !normalized.contains("pipeline") {
-        return false;
-    }
-
-    for rejected in [
-        "img2img",
-        "image2image",
-        "inpaint",
-        "controlnet",
-        "refiner",
-        "audio",
-        "speech",
-        "video",
-    ] {
-        if normalized.contains(rejected) {
-            return false;
-        }
-    }
-
-    true
+/// A `model_index.json` declares a diffusers pipeline whose classes name what
+/// it generates (video, images or audio). Other packages are not diffusers
+/// bundles Pumas can classify.
+pub(crate) fn is_supported_diffusers_pipeline(model_index: &Value) -> bool {
+    classify_diffusers_pipeline(model_index).is_some()
 }
 
 /// Bytes of the package's own files. Pumas's control documents

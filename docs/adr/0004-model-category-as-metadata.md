@@ -64,3 +64,39 @@ one type cannot describe.
   image generation until a person chooses its category.
 - New categories are additive on the wire: the desktop contract is regenerated,
   and HTTP consumers must ignore enum values they do not use.
+
+## Amendment (2026-12-02): placement agrees with the record
+
+The owner's rule is that a model's placement and its recorded category always
+agree, whatever the source. Observed violations: LTX-2.3 diffusers packages
+filed under `audio/` (their repository tag `text-to-audio` outranked the
+package, whose `model_index.json` was not read), a Wan package imported from a
+folder recorded as text-to-image, and a staged S3 GGUF placed under
+`unknown/` while its record said `llm`.
+
+- **A diffusers package's declarations are file facts.** What its pipeline and
+  component classes generate (video, images or audio; video outranks the
+  audio decoder of a video model's soundtrack) decides its category
+  (`model-type-diffusers-pipeline`) ahead of task tags, locally and, before a
+  download starts, from the repository's `model_index.json`. Image
+  conditioning declared by the class records `image-to-video` or
+  `image-to-image`. Owner: `model_library/diffusers_pipeline.rs`.
+- **Every acquisition places a model under the category its record states.**
+  Staged downloads and copied or external imports classify with the same
+  evidence, including the file-signature fallback, before placement. A
+  Hugging Face download is placed before its files exist; its pre-download
+  evidence now includes the pipeline declaration.
+- **Existing disagreements are repaired explicitly.** Ordinary re-detection
+  still keeps the storage bucket (only a family change moves a model), so IDs
+  that consumers hold do not change behind their backs. The library
+  consistency check reports every model whose bucket, record or files
+  disagree; its repair, which a person runs, places them under their category
+  through the reclassification path
+  ([contract](../contracts/library-consistency-v1.md)).
+- **A move updates everything that names the model:** index rows that
+  reference it move in one transaction, runtime routes and completed
+  downloads follow it, and parent directories it empties are removed.
+
+Open decision for the owner: `set_model_category` still records a person's
+choice without moving the model, so a chosen category that differs from the
+bucket is reported by the check and placed by the next repair.

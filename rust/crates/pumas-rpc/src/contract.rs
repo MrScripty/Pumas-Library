@@ -569,6 +569,12 @@ pub(crate) enum RpcCommand {
         offset: usize,
     },
     RefreshModelIndex,
+    /// Report where placement and records disagree; changes nothing.
+    CheckLibraryConsistency,
+    /// Repair what the check reports, or with `dry_run` only plan it.
+    RepairLibraryConsistency {
+        dry_run: bool,
+    },
     IntentQueryModels {
         requirement: ModelRequirement,
     },
@@ -726,6 +732,8 @@ impl RpcCommand {
             Self::UpdateModelNotes { .. } => "update_model_notes",
             Self::SetModelCategory { .. } => "set_model_category",
             Self::RefreshModelIndex => "refresh_model_index",
+            Self::CheckLibraryConsistency => "check_library_consistency",
+            Self::RepairLibraryConsistency { .. } => "repair_library_consistency",
             Self::IntentQueryModels { .. } => "intent_query_models",
             Self::IntentGetModel { .. } => "intent_get_model",
             Self::IntentGetModelStatus { .. } => "intent_get_model_status",
@@ -870,6 +878,7 @@ pub(crate) enum RpcOutcome {
     ModelCategory(ModelCategoryOutcome),
     LibraryModelMetadata(Box<LibraryModelMetadataOutcome>),
     ModelIndexRefresh(ModelIndexRefreshOutcome),
+    LibraryConsistency(Box<pumas_library::model_library::LibraryConsistencyReport>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
     IntentGetModelStatus(Box<ObservedModelState>),
@@ -1005,6 +1014,7 @@ impl RpcOutcome {
             Self::ModelCategory(value) => serde_json::to_value(value),
             Self::LibraryModelMetadata(value) => serde_json::to_value(value),
             Self::ModelIndexRefresh(value) => serde_json::to_value(value),
+            Self::LibraryConsistency(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
             Self::IntentGetModelStatus(value) => serde_json::to_value(value),
@@ -6457,6 +6467,16 @@ pub(crate) struct UpdateModelNotesParams {
     notes: Option<String>,
 }
 
+/// `repair_library_consistency` parameters.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct RepairLibraryConsistencyParams {
+    /// Required: `true` reports the plan only, `false` applies it.
+    #[serde(default)]
+    dry_run: Option<bool>,
+}
+
 /// `set_model_category` parameters: `category: null` clears the choice.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7860,6 +7880,19 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             })
         }),
         "refresh_model_index" => empty().map(|()| RpcCommand::RefreshModelIndex),
+        "check_library_consistency" => empty().map(|()| RpcCommand::CheckLibraryConsistency),
+        "repair_library_consistency" => parse_params::<RepairLibraryConsistencyParams>(params)
+            .and_then(|params| {
+                // A repair moves models and changes their IDs: it is never
+                // inferred from a missing field.
+                let dry_run = params.dry_run.ok_or_else(|| {
+                    PublicError::invalid_params_because(
+                        "dry_run is required: true reports the repair plan and changes \
+                         nothing, false applies it",
+                    )
+                })?;
+                Ok(RpcCommand::RepairLibraryConsistency { dry_run })
+            }),
         "intent_query_models" => {
             parse_intent_requirement_params(params).map(|params| RpcCommand::IntentQueryModels {
                 requirement: params.requirement,
@@ -9631,6 +9664,46 @@ mod tests {
             assert!(DownloadListOutcome::new(vec![progress(Some(invalid))]).is_err());
             assert!(project_download_notification(&notification(progress(Some(invalid)))).is_err());
         }
+    }
+
+    #[test]
+    fn library_consistency_commands_require_an_explicit_dry_run_choice() {
+        let check =
+            AdmittedRpcRequest::decode(&request("check_library_consistency", None)).unwrap();
+        assert!(matches!(check.command, RpcCommand::CheckLibraryConsistency));
+        assert_eq!(check.command.method(), "check_library_consistency");
+        for dry_run in [true, false] {
+            let repair = AdmittedRpcRequest::decode(&request(
+                "repair_library_consistency",
+                Some(json!({"dry_run": dry_run})),
+            ))
+            .unwrap();
+            assert!(matches!(
+                repair.command,
+                RpcCommand::RepairLibraryConsistency { dry_run: decoded } if decoded == dry_run
+            ));
+            assert_eq!(repair.command.method(), "repair_library_consistency");
+        }
+        for (method, params) in [
+            ("check_library_consistency", json!({"unexpected": true})),
+            ("repair_library_consistency", json!({})),
+            ("repair_library_consistency", json!({"dry_run": null})),
+            ("repair_library_consistency", json!({"dry_run": "false"})),
+            (
+                "repair_library_consistency",
+                json!({"dry_run": true, "unexpected": 1}),
+            ),
+        ] {
+            let error = admission_error(&request(method, Some(params)));
+            assert_invalid_params(&error.error);
+        }
+        let missing = admission_error(&request("repair_library_consistency", Some(json!({}))));
+        assert!(
+            serde_json::to_string(&missing.error)
+                .unwrap()
+                .contains("dry_run is required"),
+            "a refusal names what is missing"
+        );
     }
 
     #[test]

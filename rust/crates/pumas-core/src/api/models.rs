@@ -868,6 +868,44 @@ impl PumasApi {
         self.primary().model_library.reclassify_all_models().await
     }
 
+    /// Report where the library's placement and records disagree: misfiled
+    /// models, empty directories, index rows without models and completed
+    /// downloads that name no model. Changes nothing.
+    pub async fn check_library_consistency(
+        &self,
+    ) -> Result<model_library::LibraryConsistencyReport> {
+        self.repair_library_consistency(true).await
+    }
+
+    /// Repair what [`Self::check_library_consistency`] finds through the
+    /// reclassification path. With `dry_run`, report the plan only.
+    pub async fn repair_library_consistency(
+        &self,
+        dry_run: bool,
+    ) -> Result<model_library::LibraryConsistencyReport> {
+        self.try_primary()?;
+        let primary = self.primary();
+        // A check is a dry run: it lists the repairs a real run would attempt.
+        let mut report = primary.model_library.repair_consistency(dry_run).await?;
+        if let Some(client) = primary.hf_client.as_ref() {
+            for download in client.list_downloads().await {
+                if download.status == crate::models::DownloadStatus::Completed
+                    && download.library_model_id.is_none()
+                {
+                    report
+                        .downloads_without_model
+                        .push(model_library::DownloadWithoutModel {
+                            download_id: download.download_id,
+                            repo_id: download.repo_id,
+                            reason: "the completed download's record names no library model"
+                                .to_string(),
+                        });
+                }
+            }
+        }
+        Ok(report)
+    }
+
     /// Finish a copied import that is Ready on disk but whose final index
     /// commit was never acknowledged, after re-verifying its confirmed receipt
     /// and rehashing its payload. Refuses, with the reason, anything else.

@@ -797,6 +797,33 @@ impl PumasApiBuilder {
             external_service_tasks: RuntimeTasks::default().with_store_lifetime(store_lifetime),
             instance_shutdown: std::sync::OnceLock::new(),
         });
+        // Records outside the model index that name a model follow it when the
+        // library relocates it: completed downloads and runtime routes. Weak:
+        // the primary owns the library.
+        let relocation_primary = Arc::downgrade(&primary_state);
+        primary_state
+            .model_library
+            .set_model_relocation_notifier(Some(Arc::new(move |old, new| {
+                let primary = relocation_primary.clone();
+                Box::pin(async move {
+                    let Some(primary) = primary.upgrade() else {
+                        return;
+                    };
+                    if let Some(client) = primary.hf_client.as_ref() {
+                        client.note_model_relocated(&old, &new).await;
+                    }
+                    if let Err(error) = primary
+                        .runtime_profile_service
+                        .remap_model_routes(old.clone(), new.clone())
+                        .await
+                    {
+                        tracing::warn!(
+                            "Runtime routes for relocated model {old} could not follow it to \
+                             {new}: {error}"
+                        );
+                    }
+                })
+            })));
         let intent_primary = Arc::downgrade(&primary_state);
         primary_state
             .intent_service

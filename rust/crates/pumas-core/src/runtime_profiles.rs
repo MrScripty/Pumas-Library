@@ -920,6 +920,34 @@ impl RuntimeProfileService {
         .await
     }
 
+    /// The library relocated `old_model_id` to `new_model_id`: every route that
+    /// named the old identity names the new one. A route the new identity
+    /// already has for the same provider is kept and the old one dropped.
+    pub async fn remap_model_routes(
+        &self,
+        old_model_id: String,
+        new_model_id: String,
+    ) -> Result<RuntimeProfileMutationResponse> {
+        self.mutate_config(move |config| {
+            let existing: Vec<RuntimeProviderId> = config
+                .routes
+                .iter()
+                .filter(|route| route.model_id == new_model_id)
+                .map(|route| route.provider)
+                .collect();
+            config.routes.retain(|route| {
+                !(route.model_id == old_model_id && existing.contains(&route.provider))
+            });
+            for route in &mut config.routes {
+                if route.model_id == old_model_id {
+                    route.model_id = new_model_id.clone();
+                }
+            }
+            Ok(RuntimeProfileMutationResponse::success(None))
+        })
+        .await
+    }
+
     pub async fn clear_model_route(
         &self,
         provider: RuntimeProviderId,
@@ -2081,6 +2109,40 @@ mod tests {
             auto_load: true,
         };
         assert!(service.set_model_route(invalid_route).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn routes_follow_a_relocated_model_without_duplicating_one() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let route = |provider, model_id: &str, auto_load| ModelRuntimeRoute {
+            provider,
+            model_id: model_id.to_string(),
+            profile_id: None,
+            auto_load,
+        };
+        for route in [
+            route(RuntimeProviderId::Ollama, "audio/ltx/model", true),
+            route(RuntimeProviderId::LlamaCpp, "audio/ltx/model", false),
+            // The new identity already has its own llama.cpp route; it stays.
+            route(RuntimeProviderId::LlamaCpp, "video/ltx/model", true),
+            route(RuntimeProviderId::Ollama, "llm/other/model", false),
+        ] {
+            service.set_model_route(route).await.unwrap();
+        }
+        service
+            .remap_model_routes("audio/ltx/model".into(), "video/ltx/model".into())
+            .await
+            .unwrap();
+        let routes = service.snapshot().await.unwrap().snapshot.routes;
+        assert_eq!(routes.len(), 3, "{routes:?}");
+        for expected in [
+            route(RuntimeProviderId::Ollama, "llm/other/model", false),
+            route(RuntimeProviderId::Ollama, "video/ltx/model", true),
+            route(RuntimeProviderId::LlamaCpp, "video/ltx/model", true),
+        ] {
+            assert!(routes.contains(&expected), "{expected:?} in {routes:?}");
+        }
     }
 
     #[tokio::test]

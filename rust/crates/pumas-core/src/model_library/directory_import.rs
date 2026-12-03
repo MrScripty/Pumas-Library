@@ -357,14 +357,19 @@ fn collect_model_files(path: &Path, terminal_dirs: &HashSet<PathBuf>) -> Vec<Pat
 }
 
 fn pick_primary_model_info(paths: &[PathBuf]) -> Option<ModelTypeInfo> {
-    let mut largest: Option<(&PathBuf, u64)> = None;
+    // A safe weight format before a pickle-based one, then the largest.
+    let mut largest: Option<(&PathBuf, (u8, u64))> = None;
     for path in paths {
         let Ok(metadata) = std::fs::metadata(path) else {
             continue;
         };
-        let size = metadata.len();
-        if largest.is_none() || size > largest.map(|(_, largest_size)| largest_size).unwrap_or(0) {
-            largest = Some((path, size));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let key = crate::model_library::primary_file_key(&name, metadata.len());
+        if largest.is_none_or(|(_, best)| key > best) {
+            largest = Some((path, key));
         }
     }
 

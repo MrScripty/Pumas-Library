@@ -462,6 +462,16 @@ pub(crate) enum RpcCommand {
         model_id: String,
         repo_id: Option<String>,
     },
+    SetModelComponents {
+        model_id: String,
+        components: pumas_library::model_library::components::ModelComponents,
+    },
+    ClearModelComponents {
+        model_id: String,
+    },
+    GetModelComponents {
+        model_id: String,
+    },
     FinishRetainedImport {
         model_id: String,
     },
@@ -694,6 +704,9 @@ impl RpcCommand {
             Self::GetLinksForModel { .. } => "get_links_for_model",
             Self::DeleteModelWithCascade { .. } => "delete_model_with_cascade",
             Self::ResolveModelDeclarations { .. } => "resolve_model_declarations",
+            Self::SetModelComponents { .. } => "set_model_components",
+            Self::ClearModelComponents { .. } => "clear_model_components",
+            Self::GetModelComponents { .. } => "get_model_components",
             Self::FinishRetainedImport { .. } => "finish_retained_import",
             Self::GetFileLinkCount { .. } => "get_file_link_count",
             Self::CheckFilesWritable { .. } => "check_files_writable",
@@ -847,6 +860,8 @@ pub(crate) enum RpcOutcome {
     LinksForModel(Box<LinksForModelResponse>),
     DeleteModel(DeleteModelResponse),
     ModelDeclarations(ModelDeclarationsOutcome),
+    ModelComponents(ModelComponentsOutcome),
+    ClearedModelComponents(ClearedModelComponentsOutcome),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
     FilesWritable(Box<FilesWritableOutcome>),
@@ -983,6 +998,8 @@ impl RpcOutcome {
             Self::LinksForModel(value) => serde_json::to_value(value),
             Self::DeleteModel(value) => serde_json::to_value(value),
             Self::ModelDeclarations(value) => serde_json::to_value(value),
+            Self::ModelComponents(value) => serde_json::to_value(value),
+            Self::ClearedModelComponents(value) => serde_json::to_value(value),
             Self::FinishRetainedImport(value) => serde_json::to_value(value),
             Self::FileLinkCount(value) => serde_json::to_value(value),
             Self::FilesWritable(value) => serde_json::to_value(value),
@@ -1355,6 +1372,40 @@ impl ModelDeclarationsOutcome {
         Self {
             success: true,
             resolution,
+        }
+    }
+}
+
+/// A model's component declaration (ADR 0011), absent when it has none.
+#[derive(Serialize)]
+pub(crate) struct ModelComponentsOutcome {
+    success: bool,
+    components: Option<pumas_library::model_library::components::ModelComponents>,
+}
+
+impl ModelComponentsOutcome {
+    pub(crate) fn new(
+        components: Option<pumas_library::model_library::components::ModelComponents>,
+    ) -> Self {
+        Self {
+            success: true,
+            components,
+        }
+    }
+}
+
+/// Whether clearing removed a component declaration.
+#[derive(Serialize)]
+pub(crate) struct ClearedModelComponentsOutcome {
+    success: bool,
+    cleared: bool,
+}
+
+impl ClearedModelComponentsOutcome {
+    pub(crate) fn new(cleared: bool) -> Self {
+        Self {
+            success: true,
+            cleared,
         }
     }
 }
@@ -4179,6 +4230,23 @@ impl ModelsOutcome {
     ) -> Result<Self, PumasError> {
         let mut models = BTreeMap::new();
         let mut unavailable_records = Vec::new();
+        // A package another model's declaration uses in an adapter slot is an
+        // adapter of that model, whatever its own files say (ADR 0012).
+        let declared: Vec<(
+            String,
+            pumas_library::model_library::components::ModelComponents,
+        )> = records
+            .iter()
+            .filter_map(|record| {
+                pumas_library::model_library::components::declared_in(&record.metadata)
+                    .map(|components| (record.id.clone(), components))
+            })
+            .collect();
+        let adapters = pumas_library::model_library::components::adapter_packages(
+            declared
+                .iter()
+                .map(|(id, components)| (id.as_str(), components)),
+        );
         for record in records {
             let model_id = record.id.clone();
             let diagnosis = recorded_diagnosis(&record.metadata);
@@ -4200,7 +4268,8 @@ impl ModelsOutcome {
                     Ok(catalog_model)
                 });
             match projected {
-                Ok(catalog_model) => {
+                Ok(mut catalog_model) => {
+                    catalog_model.adapter |= adapters.contains_key(&model_id);
                     models.insert(model_id, catalog_model);
                 }
                 Err(error) => {
@@ -7007,6 +7076,14 @@ struct ModelIdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetModelComponentsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    components: pumas_library::model_library::components::ModelComponents,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResolveModelDeclarationsParams {
     #[serde(alias = "modelId")]
     model_id: String,
@@ -7522,6 +7599,28 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "get_links_for_model" => parse_params::<ModelIdParams>(params).and_then(|params| {
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::GetLinksForModel { model_id })
+        }),
+        "set_model_components" => {
+            parse_params::<SetModelComponentsParams>(params).and_then(|params| {
+                let model_id =
+                    validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
+                params
+                    .components
+                    .validate()
+                    .map_err(PublicError::invalid_params_because)?;
+                Ok(RpcCommand::SetModelComponents {
+                    model_id,
+                    components: params.components,
+                })
+            })
+        }
+        "clear_model_components" => parse_params::<ModelIdParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::ClearModelComponents { model_id })
+        }),
+        "get_model_components" => parse_params::<ModelIdParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::GetModelComponents { model_id })
         }),
         "resolve_model_declarations" => parse_params::<ResolveModelDeclarationsParams>(params)
             .and_then(|params| {
@@ -9959,6 +10058,32 @@ mod tests {
                 "recovery": "finish_retained_import"
             }])
         );
+    }
+
+    #[test]
+    fn a_package_a_declaration_uses_as_an_adapter_is_listed_as_an_adapter() {
+        let metadata = json!({
+            "dependency_bindings": [],
+            "download_incomplete": false,
+            "download_has_part_files": false,
+            "download_missing_expected_files": 0,
+            "download_progress": null
+        });
+        let mut base = metadata.clone();
+        base["components"] = json!({"runtime": "strata", "slots": [
+            {"slot": "native", "file": "m-00001-of-00004.gguf"},
+            {"slot": "loop_adapter", "model_id": "llm/acme/adapter", "file": "ckpt_final.safetensors"}
+        ]});
+        let outcome = models_outcome(vec![
+            catalog_record("llm/acme/base", base),
+            catalog_record("llm/acme/adapter", metadata.clone()),
+            catalog_record("llm/acme/other", metadata),
+        ])
+        .unwrap();
+        let value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(value["models"]["llm/acme/adapter"]["adapter"], true);
+        assert_eq!(value["models"]["llm/acme/base"]["adapter"], false);
+        assert_eq!(value["models"]["llm/acme/other"]["adapter"], false);
     }
 
     #[test]

@@ -1,0 +1,30 @@
+{
+  "id": "strata",
+  "displayName": "Strata",
+  "description": "Strata's looped-adapter fork, built on this computer from source: one server per GGUF chat model, with or without its loop adapter, streaming experts from disk",
+  "icon": "layers",
+  "githubRepo": "alesha-pro/Strata",
+  "installationType": "binary",
+
+  "capabilities": {
+    "hasVersionManagement": true,
+    "supportsShortcuts": false,
+    "hasDependencies": false,
+    "hasConnectionUrl": false,
+    "hasModelLibrary": true,
+    "hasStats": false
+  },
+
+  "modelCompatibility": {
+    "supportedFormats": ["gguf"]
+  },
+
+  "panelLayout": [
+    {"type": "version_manager"},
+    {"type": "runtime_profiles", "config": {"provider": "strata"}},
+    {"type": "model_library", "config": {"filter": "gguf"}}
+  ],
+
+  "sidebarPriority": 25,
+  "enabledByDefault": true
+}

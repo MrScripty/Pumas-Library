@@ -344,6 +344,7 @@ mod tests {
         ServeModelRequest {
             model_id: model.into(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::LlamaCpp,
                 profile_id: RuntimeProfileId::parse("router").unwrap(),
                 device_mode: RuntimeDeviceMode::Cpu,

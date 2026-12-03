@@ -108,6 +108,7 @@ pub(super) async fn serve_basalt_model(
             &version_dir,
             Some(&request.model_id),
             Some(RuntimeProfileLaunchOverrides {
+                loop_passes: None,
                 device: Some(RuntimeDeviceSettings {
                     mode: request.config.device_mode,
                     device_id: request.config.device_id.clone(),

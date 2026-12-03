@@ -100,6 +100,7 @@ pub(super) fn llama_cpp_launch_overrides(
     request: &ServeModelRequest,
 ) -> RuntimeProfileLaunchOverrides {
     RuntimeProfileLaunchOverrides {
+        loop_passes: None,
         device: Some(RuntimeDeviceSettings {
             mode: request.config.device_mode,
             device_id: request.config.device_id.clone(),
@@ -189,6 +190,7 @@ mod tests {
         let request = ServeModelRequest {
             model_id: "llm/qwen/model-gguf".to_string(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::LlamaCpp,
                 profile_id: RuntimeProfileId::parse("llama-router").unwrap(),
                 device_mode: RuntimeDeviceMode::Gpu,
@@ -210,6 +212,7 @@ mod tests {
         let ollama_request = ServeModelRequest {
             model_id: "llm/qwen/model-gguf".to_string(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::Ollama,
                 profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
                 device_mode: RuntimeDeviceMode::Gpu,
@@ -247,6 +250,7 @@ mod tests {
         let request = ServeModelRequest {
             model_id: "models/example.gguf".to_string(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::LlamaCpp,
                 profile_id: RuntimeProfileId::parse("llama-gpu").unwrap(),
                 device_mode: RuntimeDeviceMode::Gpu,
@@ -272,6 +276,7 @@ mod tests {
         let request = ServeModelRequest {
             model_id: "models/example.gguf".to_string(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::LlamaCpp,
                 profile_id: RuntimeProfileId::parse("llama-cpu").unwrap(),
                 device_mode: RuntimeDeviceMode::Cpu,

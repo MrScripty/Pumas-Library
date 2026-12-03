@@ -68,7 +68,8 @@ export type OperationResult =
   | { kind: 'relevance_scores'; results: { index: number; relevance_score: number }[] }
   | { kind: 'audio'; encoding: 'pcm_s16le' | 'pcm_f32le'; sample_rate_hz: number; channels: number; sample_count: number; data_base64: string }
   | { kind: 'video'; artifact: ArtifactRef; width: number; height: number; frames: number; fps: number; seed: number }
-  | { kind: 'mesh'; artifact: ArtifactRef; vertices: number; faces: number; seed: number };
+  | { kind: 'mesh'; artifact: ArtifactRef; vertices: number; faces: number; seed: number }
+  | { kind: 'image'; png_base64: string; seed: number };
 
 export interface ArtifactRecord {
   id: string;
@@ -123,7 +124,7 @@ type Field =
   | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'model' | 'profile' | 'max_request_bytes'
   | 'capabilities' | 'id' | 'media_type' | 'bytes' | 'sha256' | 'kind' | 'text' | 'finish_reason' | 'vectors'
   | 'results' | 'index' | 'relevance_score' | 'encoding' | 'sample_rate_hz' | 'channels' | 'sample_count'
-  | 'data_base64' | 'artifact' | 'width' | 'height' | 'frames' | 'fps' | 'seed' | 'vertices' | 'faces' | 'result'
+  | 'data_base64' | 'artifact' | 'width' | 'height' | 'frames' | 'fps' | 'seed' | 'vertices' | 'faces' | 'result' | 'png_base64'
   | 'file' | 'created_unix' | 'facts' | 'max_bytes' | 'max_bytes_source' | 'max_bytes_unavailable_reason'
   | 'max_age_seconds' | 'max_age_source' | 'max_age_unavailable_reason' | 'artifacts' | 'total_bytes'
   | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path';
@@ -295,6 +296,12 @@ function result(value: unknown): OperationResult {
         fps: num(raw.fps, 'result.fps'),
         seed: num(raw.seed, 'result.seed'),
       };
+    case 'image': {
+      const png = str(raw.png_base64, 'result.png_base64');
+      // A PNG starts with 0x89 'P' 'N' 'G', which base64 encodes as "iVBORw0KGgo".
+      if (!png.startsWith('iVBORw0KGgo')) return fail('result.png_base64 is not a PNG');
+      return { kind: 'image', png_base64: png, seed: num(raw.seed, 'result.seed') };
+    }
     case 'mesh':
       return {
         kind: 'mesh',

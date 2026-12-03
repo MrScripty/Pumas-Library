@@ -44,6 +44,9 @@ async fn serving_test_state() -> (TempDir, AppState) {
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
             ),
+            sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(
+                reqwest::Client::new().into(),
+            ),
         },
     )
 }
@@ -52,6 +55,7 @@ fn onnx_serving_request() -> ServeModelRequest {
     ServeModelRequest {
         model_id: "embeddings/nomic/model".to_string(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::OnnxRuntime,
             profile_id: RuntimeProfileId::parse("onnx-cpu").unwrap(),
             device_mode: RuntimeDeviceMode::Cpu,

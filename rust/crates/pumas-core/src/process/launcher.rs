@@ -252,6 +252,53 @@ impl BinaryLaunchConfig {
         }
     }
 
+    /// Create a launch config for stable-diffusion.cpp's `sd-server` from an
+    /// installed version. The listener, component and memory arguments come
+    /// from the profile's launch spec and the served model's declaration. The
+    /// server loads its ggml and CUDA libraries beside itself (`$ORIGIN`).
+    pub fn sd_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
+        let version_dir = version_dir.as_ref().to_path_buf();
+        Self {
+            tag: tag.into(),
+            binary_path: version_dir.join(crate::sd_cpp_distribution::entry_relative_path()),
+            pid_file: version_dir.join("sd-server.pid"),
+            // A CUDA build loads only its own CUDA libraries.
+            env_vars: crate::sd_cpp_distribution::library_path(&version_dir)
+                .map(|dir| {
+                    HashMap::from([(
+                        "LD_LIBRARY_PATH".to_string(),
+                        dir.to_string_lossy().into_owned(),
+                    )])
+                })
+                .unwrap_or_default(),
+            version_dir,
+            command: None,
+            extra_args: vec![],
+            log_file: None,
+            ready_timeout: Duration::from_secs(60),
+            health_check_url: None,
+        }
+    }
+
+    /// Create a launch config for Strata's API server from an installed
+    /// version: the version's own Python runs `terminal/serve/server.py`,
+    /// which starts the engine with the run configuration written at launch.
+    pub fn strata_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
+        let version_dir = version_dir.as_ref().to_path_buf();
+        Self {
+            tag: tag.into(),
+            binary_path: version_dir.join(crate::strata_distribution::SERVER_PYTHON),
+            pid_file: version_dir.join("strata-server.pid"),
+            version_dir,
+            command: None,
+            extra_args: vec![],
+            env_vars: HashMap::new(),
+            log_file: None,
+            ready_timeout: Duration::from_secs(60),
+            health_check_url: None,
+        }
+    }
+
     /// Set extra arguments.
     pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
         self.extra_args = args;

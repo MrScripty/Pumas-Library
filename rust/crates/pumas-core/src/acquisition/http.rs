@@ -474,6 +474,10 @@ fn same_http_resource(provider: &str, left: &str, right: &str) -> bool {
         }
         let host = url.host_str()?;
         let github = provider == "github" && host == "release-assets.githubusercontent.com";
+        // Container registry blobs (the stable-diffusion.cpp image's layers)
+        // redirect to GitHub's package CDN with a fresh Azure SAS grant on
+        // every request; the path names the content-addressed blob.
+        let oci = provider == "oci" && host == "pkg-containers.githubusercontent.com";
         let hf = provider == "huggingface"
             && matches!(
                 host,
@@ -482,7 +486,7 @@ fn same_http_resource(provider: &str, left: &str, right: &str) -> bool {
                     | "cas-bridge.xethub.hf.co"
                     | "us.aws.cdn.hf.co"
             );
-        if !github && !hf {
+        if !github && !hf && !oci {
             return None;
         }
         // Preserve the original encoding of representation parameters. In
@@ -498,6 +502,23 @@ fn same_http_resource(provider: &str, left: &str, right: &str) -> bool {
                 let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
                 let grant = if github {
                     matches!(key, "se" | "st" | "ske" | "skt" | "sig" | "jwt")
+                } else if oci {
+                    matches!(
+                        key,
+                        "se" | "st"
+                            | "sig"
+                            | "ske"
+                            | "skt"
+                            | "sktid"
+                            | "skoid"
+                            | "sks"
+                            | "skv"
+                            | "sp"
+                            | "spr"
+                            | "sr"
+                            | "sv"
+                            | "hmac"
+                    )
                 } else {
                     matches!(
                         key,
@@ -1747,6 +1768,11 @@ mod tests {
                 "Signature",
             ),
             ("huggingface", "https://us.aws.cdn.hf.co/object", "Policy"),
+            (
+                "oci",
+                "https://pkg-containers.githubusercontent.com/ghcrblobs11/blobs/sha256:00",
+                "sig",
+            ),
         ] {
             let original = format!("{prefix}?versionId=v1&{auth}=old");
             let refreshed = format!("{prefix}?versionId=v1&{auth}=new");

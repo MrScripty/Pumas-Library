@@ -171,13 +171,20 @@ function ResultView({ result, inputs }: { result: OperationResult; inputs: strin
     case 'video':
       return (
         <div>
-          {/* A generated clip has no speech or caption track; its prompt is shown above. */}
+          {/* A generated clip has no caption track; its prompt is shown above, and a model that declares audio output adds its sound. */}
           {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
           <video controls src={artifactUrl(result.artifact.id)} aria-label="Generated video" style={{ width: '100%', borderRadius: 8 }} />
           <p className="note">
             {result.width}×{result.height}, {result.frames} frames at {result.fps} fps, seed {result.seed}, {formatBytes(result.artifact.bytes)}
           </p>
           <SaveArtifact artifact={result.artifact} label="Save video" />
+        </div>
+      );
+    case 'image':
+      return (
+        <div>
+          <img src={`data:image/png;base64,${result.png_base64}`} alt={`Generated from the prompt, seed ${result.seed}`} style={{ width: '100%', borderRadius: 8 }} />
+          <p className="note">seed {result.seed}</p>
         </div>
       );
     case 'mesh':
@@ -254,7 +261,7 @@ function CapabilityForm({
           onFile={(audio) => onChange({ audio })}
         />
       )}
-      {(capability === 'speech_generation' || capability === 'video_generation' || capability === 'rerank'
+      {(capability === 'speech_generation' || capability === 'video_generation' || capability === 'image_generation' || capability === 'rerank'
         || (capability === 'mesh_generation' && acceptsModality(descriptor, 'text'))) && (
         <label className="field">
           <span>{capability === 'rerank' ? 'Query' : capability === 'speech_generation' ? 'Text to speak' : 'Prompt'}</span>
@@ -270,9 +277,10 @@ function CapabilityForm({
           <textarea className="input" rows={4} value={draft.lines} onChange={(event) => onChange({ lines: event.target.value })} />
         </label>
       )}
-      {(capability === 'mesh_generation' || (capability === 'video_generation' && acceptsModality(descriptor, 'image'))) && (
+      {(capability === 'mesh_generation'
+        || ((capability === 'video_generation' || capability === 'image_generation') && acceptsModality(descriptor, 'image'))) && (
         <FileField
-          label={capability === 'mesh_generation' ? 'Image' : 'Conditioning image'}
+          label={capability === 'mesh_generation' ? 'Image' : capability === 'image_generation' ? 'Image to edit' : 'Conditioning image'}
           hint={capability === 'mesh_generation' ? 'PNG or JPEG of the subject' : 'Optional PNG or JPEG'}
           accept="image/png,image/jpeg"
           file={draft.image}

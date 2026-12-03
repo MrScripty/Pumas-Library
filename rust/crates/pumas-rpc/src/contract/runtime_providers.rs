@@ -167,6 +167,7 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
             model_id: "llm/qwen/qwen3-8b".into(),
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
             reranker_without_ranking_head: false,
+            adapter_of: Vec::new(),
             package_bytes: Some(5 * GIB),
             trained_context_tokens: sampled.then_some(32_768),
             memory: FreeMemoryObservation {
@@ -203,6 +204,8 @@ mod tests {
             "onnx_runtime",
             "torch",
             "trellis_cpp",
+            "sd_cpp",
+            "strata",
         ];
         if pumas_library::basalt_distribution::available() {
             expected.push("basalt");

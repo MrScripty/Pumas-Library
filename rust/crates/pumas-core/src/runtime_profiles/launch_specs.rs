@@ -265,7 +265,9 @@ fn profile_runtime_env_vars(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
-            | RuntimeProfileBinaryLaunchKind::TrellisServe,
+            | RuntimeProfileBinaryLaunchKind::TrellisServe
+            | RuntimeProfileBinaryLaunchKind::SdServe
+            | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -345,6 +347,32 @@ fn profile_runtime_extra_args(
             // serving mode: the server refuses to fall back to it.
             let mut args = runtime_listener_args(endpoint_url, port)?;
             args.push("--require-gpu".to_string());
+            Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            // The component, memory and access arguments are added per model
+            // at launch. `sd-server` names its listener options differently.
+            Ok(vec![
+                "--listen-ip".to_string(),
+                runtime_host(endpoint_url)?.to_string(),
+                "--listen-port".to_string(),
+                port.value().to_string(),
+            ])
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {
+            // Strata's own API server, from the installed version (the
+            // process's working directory). The run configuration and the
+            // ready file are added per model at launch.
+            let mut args = vec![
+                "-B".to_string(),
+                crate::strata_distribution::SERVER.to_string(),
+                "--engine".to_string(),
+                "strata".to_string(),
+                "--offline".to_string(),
+            ];
+            args.extend(runtime_listener_args(endpoint_url, port)?);
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),

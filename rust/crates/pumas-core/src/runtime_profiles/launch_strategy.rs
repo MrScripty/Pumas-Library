@@ -19,6 +19,8 @@ pub enum RuntimeProfileBinaryLaunchKind {
     OnnxHost,
     BasaltServe,
     TrellisServe,
+    SdServe,
+    StrataServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,6 +85,8 @@ impl From<ProviderBinaryLaunchTarget> for RuntimeProfileBinaryLaunchKind {
             ProviderBinaryLaunchTarget::OnnxHost => Self::OnnxHost,
             ProviderBinaryLaunchTarget::BasaltServe => Self::BasaltServe,
             ProviderBinaryLaunchTarget::TrellisServe => Self::TrellisServe,
+            ProviderBinaryLaunchTarget::SdServe => Self::SdServe,
+            ProviderBinaryLaunchTarget::StrataServe => Self::StrataServe,
         }
     }
 }

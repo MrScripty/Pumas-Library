@@ -36,6 +36,10 @@ pub(super) fn validate_provider_placement(
         ProviderServingPlacementPolicy::LlamaCppRuntime => {
             validate_llama_cpp_placement(model_id, request, profile, context)
         }
+        // The engine refuses a context it cannot hold, with its reason.
+        ProviderServingPlacementPolicy::ContextOnly => {
+            validate_profile_only_placement(model_id, request, profile, true)
+        }
     }
 }
 

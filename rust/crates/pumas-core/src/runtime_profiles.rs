@@ -120,6 +120,8 @@ impl RuntimeProviderAdapters {
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
             Arc::new(TrellisCppRuntimeProviderAdapter),
+            Arc::new(SdCppRuntimeProviderAdapter),
+            Arc::new(StrataRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
             adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
@@ -492,6 +494,52 @@ impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
     }
 }
 
+pub struct SdCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for SdCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::SdCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::sd_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::SdCpp
+            || profile.provider_mode != RuntimeProviderMode::SdServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "stable-diffusion.cpp requires a managed sd_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub struct StrataRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for StrataRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::Strata
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::strata())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::Strata
+            || profile.provider_mode != RuntimeProviderMode::StrataServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "Strata requires a managed strata_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 pub struct OnnxRuntimeProviderAdapter;
 
 #[async_trait]
@@ -594,6 +642,9 @@ pub struct RuntimeProfileLaunchSpec {
 pub struct RuntimeProfileLaunchOverrides {
     pub device: Option<RuntimeDeviceSettings>,
     pub context_size: Option<u32>,
+    /// Recurrent passes of a declared loop adapter (Strata); `None` serves
+    /// the base model.
+    pub loop_passes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

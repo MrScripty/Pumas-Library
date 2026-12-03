@@ -367,8 +367,11 @@ impl ModelLibrary {
                 "needs confirmation: only weak evidence{evidence} says {category}; the record \
                  keeps {recorded} until a person chooses the category (set_model_category)"
             )),
-            // Nor does it move a model: an ID change waits for a person.
-            _ if weak_evidence && target.is_some() => Some(format!(
+            // Nor does it move a model to another category: that ID change
+            // waits for a person. Weak evidence speaks only to the category,
+            // so a move that changes only the family directory (bucket,
+            // record and category agree) goes ahead.
+            _ if weak_evidence && misplaced && target.is_some() => Some(format!(
                 "needs confirmation: only weak evidence{evidence} says {category}; the model \
                  stays at {model_id} until a person chooses the category (set_model_category)"
             )),

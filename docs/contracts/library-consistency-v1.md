@@ -59,10 +59,12 @@ reclassification path:
 
 Weak evidence never decides a repair. When the category rests only on a
 fallback (the weights' format signature, names, the folder) or a lone task
-tag, the repair neither restates the record nor moves the model; it is
-refused with a reason starting `needs confirmation`, and a person settles
-the category with `set_model_category` (a person's choice is strong
-evidence, so the next repair places the model).
+tag, the repair neither restates the record nor moves the model to another
+category bucket; it is refused with a reason starting `needs confirmation`,
+and a person settles the category with `set_model_category` (a person's
+choice is strong evidence, so the next repair places the model). Weak
+evidence speaks only to the category: a move that changes only the family
+directory, where the bucket, the record and the category agree, goes ahead.
 
 A model is not relocated while application links (`ModelMapper`) point
 into its directory, nor when an index row already holds its target ID, nor

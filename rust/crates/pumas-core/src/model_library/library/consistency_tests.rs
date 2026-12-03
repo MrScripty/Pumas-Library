@@ -303,6 +303,11 @@ async fn a_stale_index_row_at_the_target_refuses_the_move_and_keeps_references()
 
     let report = library.repair_consistency(false).await.unwrap();
     let finding = &report.misfiled_models[0];
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::StaleTargetRow)
+    );
+    assert!(!finding.needs_confirmation);
     assert!(finding
         .blocked_reason
         .as_deref()
@@ -375,7 +380,9 @@ async fn a_repair_refuses_a_model_that_changed_since_its_check() {
         .await
         .unwrap();
     let refused = library.apply_checked_finding(&checked).await.unwrap_err();
+    assert_eq!(refused.code, ConsistencyBlockCode::ChangedSinceCheck);
     assert!(refused
+        .error
         .to_string()
         .contains("changed since the consistency check"));
     assert!(dir.is_dir());
@@ -407,15 +414,18 @@ async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
         .find(|finding| finding.model_id == id)
         .unwrap();
     assert_eq!(finding.category, "audio");
-    assert!(finding
-        .blocked_reason
-        .as_deref()
-        .is_some_and(|reason| reason.contains("weak evidence")));
+    assert!(finding.needs_confirmation);
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::NeedsConfirmation)
+    );
     assert!(report
         .repairs
         .iter()
         .filter(|repair| repair.subject == id)
-        .all(|repair| repair.outcome == ConsistencyRepairOutcome::Refused));
+        .all(|repair| repair.outcome == ConsistencyRepairOutcome::Refused
+            && repair.needs_confirmation
+            && repair.reason_code == Some(ConsistencyBlockCode::NeedsConfirmation)));
     assert!(dir.is_dir(), "the model stays where it is");
 
     // Ordinary re-detection records the fallback's category in place; the
@@ -430,9 +440,119 @@ async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
         .find(|finding| finding.model_id == id)
         .unwrap();
     assert_eq!(finding.recorded_category, "audio");
+    assert!(finding.needs_confirmation, "{finding:#?}");
+    assert!(library.library_root().join(&id).is_dir());
+}
+
+#[tokio::test]
+async fn a_move_on_a_task_tag_alone_waits_for_a_persons_category() {
+    // LTX-2.3 fp8 single-file checkpoints: recorded as video from their task
+    // tag, stored under audio/. Nothing in their files says video.
+    let (_temp, library) = fixture().await;
+    let id = "audio/ltx-2_3/ltx-2_3-fp8";
+    let dir = add_model(
+        &library,
+        id,
+        &[("README.md", "# LTX-2.3 fp8")],
+        "image-to-video",
+    )
+    .await;
+    let mut metadata = library.load_metadata(&dir).unwrap().unwrap();
+    metadata.model_type = Some("video".into());
+    library.save_metadata(&dir, &metadata).await.unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == id)
+        .unwrap_or_else(|| panic!("{report:#?}"));
+    assert_eq!(finding.category, "video");
+    assert_eq!(
+        finding.category_source.as_deref(),
+        Some("model-type-resolver-medium-hints")
+    );
+    assert!(finding.needs_confirmation, "{finding:#?}");
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::NeedsConfirmation)
+    );
+    let wire = serde_json::to_value(finding).unwrap();
+    assert_eq!(wire["needs_confirmation"], true);
+    assert_eq!(wire["blocked_code"], "needs_confirmation");
+    // The reason stays readable for people.
     assert!(finding
         .blocked_reason
         .as_deref()
-        .is_some_and(|reason| reason.contains("only a fallback")));
-    assert!(library.library_root().join(&id).is_dir());
+        .is_some_and(|reason| reason.starts_with("needs confirmation")
+            && reason.contains("set_model_category")));
+    assert!(dir.is_dir(), "the model stays until a person confirms it");
+
+    // A person's choice is strong evidence: the next repair places it.
+    library
+        .set_model_category(id, Some(ModelType::Video))
+        .await
+        .unwrap();
+    assert!(dir.is_dir(), "choosing a category never moves the model");
+    let report = library.repair_consistency(false).await.unwrap();
+    let new_id = "video/ltx-2_3/ltx-2_3-fp8";
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == id)
+        .unwrap_or_else(|| panic!("{report:#?}"));
+    assert_eq!(finding.blocked_reason, None, "{finding:#?}");
+    assert_eq!(finding.target_model_id.as_deref(), Some(new_id));
+    assert!(report.repairs.iter().any(|repair| repair.subject == id
+        && repair.outcome == ConsistencyRepairOutcome::Applied
+        && repair.target.as_deref() == Some(new_id)));
+    assert!(!dir.exists());
+    assert!(library.library_root().join(new_id).is_dir());
+    assert!(library.index().get(new_id).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_family_only_move_goes_ahead_on_weak_category_evidence() {
+    // Stored under the bucket its task tag gives it, but in a family
+    // directory its record no longer names. The weak evidence is about the
+    // category, which nothing disputes.
+    let (_temp, library) = fixture().await;
+    let old_id = "video/old-family/ltx-2_3-fp8";
+    let dir = add_model(
+        &library,
+        old_id,
+        &[("README.md", "# LTX-2.3 fp8")],
+        "image-to-video",
+    )
+    .await;
+    let mut metadata = library.load_metadata(&dir).unwrap().unwrap();
+    metadata.family = Some("ltx-2_3".into());
+    library.save_metadata(&dir, &metadata).await.unwrap();
+    library.index_model_dir(&dir).await.unwrap();
+
+    let report = library.repair_consistency(false).await.unwrap();
+    let new_id = "video/ltx-2_3/ltx-2_3-fp8";
+    let finding = report
+        .misfiled_models
+        .iter()
+        .find(|finding| finding.model_id == old_id)
+        .unwrap_or_else(|| panic!("{report:#?}"));
+    assert_eq!(
+        finding.category_source.as_deref(),
+        Some("model-type-resolver-medium-hints")
+    );
+    assert_eq!(finding.storage_bucket, "video");
+    assert_eq!(finding.recorded_category, "video");
+    assert_eq!(finding.category, "video");
+    assert_eq!(finding.target_model_id.as_deref(), Some(new_id));
+    assert_eq!(finding.blocked_reason, None, "{finding:#?}");
+    assert!(report
+        .repairs
+        .iter()
+        .any(|repair| repair.subject == old_id
+            && repair.outcome == ConsistencyRepairOutcome::Applied));
+    assert!(!dir.exists());
+    assert!(library.library_root().join(new_id).is_dir());
+    assert!(!library.library_root().join("video/old-family").exists());
 }

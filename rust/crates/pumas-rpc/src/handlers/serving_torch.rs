@@ -140,7 +140,27 @@ pub(super) async fn serve_torch_model(
             return non_critical_failure_response(state, fail(ModelServeErrorCode::ModelNotExecutable, if is_flux { "Acquire Qwen/Qwen3-8B and the standalone Comfy-Org/flux2-dev FLUX.2 VAE in Pumas first" } else { "Acquire the complete Tongyi-MAI/Z-Image-Turbo pipeline and Nunchaku FP4 rank-128 checkpoint in Pumas first" })).await;
         }
     };
+    // The model's own files come first; then the device, before any
+    // memory check, so no memory figure is quoted for a device the
+    // adapter cannot use.
+    let mode = match load_device_mode(state, &request).await {
+        Ok(mode) => mode,
+        Err((code, reason)) => {
+            return non_critical_failure_response(state, fail(code, &reason)).await;
+        }
+    };
     let resources = state.api.get_system_resources().await?;
+    let cuda_gpu_seen = resources.success && resources.resources.gpu.memory_total > 0;
+    let device = match image_load_device(profile_device(mode), cuda_gpu_seen, is_flux) {
+        Ok(device) => device,
+        Err(reason) => {
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::UnsupportedPlacement, &reason),
+            )
+            .await;
+        }
+    };
     if is_flux {
         let fp8_encoder = is_validated_fp8_qwen3_encoder(&components).await;
         if !flux_ram_sufficient(
@@ -182,24 +202,24 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
-    let slots = client.list_slots().await?;
-    if slots.iter().any(|slot| slot.model_name == request.model_id) {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This image model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This image model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
-    // The managed profile owns device visibility; CUDA device zero is its first
-    // visible device, even if the host's physical device ID differs.
     let slot = match client
         .load_image_model(
             &checkpoint.to_string_lossy(),
             &request.model_id,
-            &ComputeDevice::Cuda(0),
+            &device,
             if is_flux {
                 "flux2-klein-9b-kv-fp8"
             } else {
@@ -241,6 +261,36 @@ pub(super) async fn serve_torch_model(
     .await
 }
 
+/// The CUDA device an image adapter loads on, or why it cannot load. Both
+/// adapters Torch serves compute on a CUDA GPU (they offload weights to
+/// system memory, not the computation), so only a CUDA device is admitted.
+/// An `Auto` preset leaves the device to the runtime, which takes the first
+/// CUDA GPU when one is visible; `cuda_gpu_seen` is Pumas' GPU telemetry.
+fn image_load_device(
+    device: ComputeDevice,
+    cuda_gpu_seen: bool,
+    is_flux: bool,
+) -> Result<ComputeDevice, String> {
+    let needs = if is_flux {
+        "The FLUX.2 Klein 9B KV FP8 recipe computes on a CUDA GPU and only offloads its weights to system memory"
+    } else {
+        "Nunchaku Z-Image runs FP4 kernels that exist only for CUDA GPUs"
+    };
+    match device {
+        ComputeDevice::Cuda(index) => Ok(ComputeDevice::Cuda(index)),
+        ComputeDevice::Auto if cuda_gpu_seen => Ok(ComputeDevice::Cuda(0)),
+        ComputeDevice::Auto => Err(format!(
+            "{needs}; this preset leaves the device to the runtime and Pumas sees no CUDA GPU on this host"
+        )),
+        ComputeDevice::Cpu => Err(format!(
+            "{needs}; this preset runs on the CPU, so choose a GPU preset"
+        )),
+        ComputeDevice::Mps => Err(format!(
+            "{needs}; this Mac's GPU is Metal, which these kernels do not support"
+        )),
+    }
+}
+
 /// The speech task a library audio model's record declares, as the Torch
 /// sidecar names it. A record that states no speech task leaves the choice to
 /// the runtime, which takes the one task the package's architecture
@@ -263,10 +313,10 @@ fn torch_speech_task(metadata: &Value) -> &'static str {
 /// The sidecar load type that asks it to choose the speech task.
 const TORCH_SPEECH_ANY_MODEL_TYPE: &str = "speech";
 
-/// The device a managed Torch profile loads an audio or text model on. The
-/// profile owns device visibility, so CUDA device zero is its first visible
-/// device. On Apple silicon the GPU is Metal (MPS); there is no CUDA.
-fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
+/// The device a managed Torch profile loads a model on. The profile owns
+/// device visibility, so CUDA device zero is its first visible device. On
+/// Apple silicon the GPU is Metal (MPS); there is no CUDA.
+fn profile_device(mode: RuntimeDeviceMode) -> ComputeDevice {
     match mode {
         RuntimeDeviceMode::Cpu => ComputeDevice::Cpu,
         RuntimeDeviceMode::Auto => ComputeDevice::Auto,
@@ -278,6 +328,44 @@ fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
             }
         }
     }
+}
+
+/// The device mode a Torch load runs with. Torch places models by profile,
+/// so a request either repeats the profile's mode or asks for `Auto`, which
+/// takes the profile's. A profile that cannot be read refuses the load with
+/// the reason, rather than guessing a mode.
+async fn load_device_mode(
+    state: &AppState,
+    request: &ServeModelRequest,
+) -> Result<RuntimeDeviceMode, (ModelServeErrorCode, String)> {
+    if request.config.device_mode != RuntimeDeviceMode::Auto {
+        return Ok(request.config.device_mode);
+    }
+    let response = state
+        .api
+        .get_runtime_profiles_snapshot()
+        .await
+        .map_err(|error| {
+            (
+                ModelServeErrorCode::Unknown,
+                format!("The runtime profile's device could not be read: {error}"),
+            )
+        })?;
+    response
+        .snapshot
+        .profiles
+        .iter()
+        .find(|profile| profile.profile_id == request.config.profile_id)
+        .map(|profile| profile.device.mode)
+        .ok_or_else(|| {
+            (
+                ModelServeErrorCode::ProfileNotFound,
+                format!(
+                    "Runtime profile {} is not configured",
+                    request.config.profile_id.as_str()
+                ),
+            )
+        })
 }
 
 /// Serve a library audio model through the managed Torch runtime, to
@@ -322,14 +410,16 @@ async fn serve_torch_audio_model(
         )
         .await;
     }
-    let slots = client.list_slots().await?;
-    if slots.iter().any(|slot| slot.model_name == request.model_id) {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This audio model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This audio model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -337,7 +427,7 @@ async fn serve_torch_audio_model(
         .load_model(
             &package.to_string_lossy(),
             &request.model_id,
-            &audio_device(request.config.device_mode),
+            &profile_device(request.config.device_mode),
             Some(task),
         )
         .await
@@ -429,25 +519,29 @@ async fn serve_torch_video_model(
         )
         .await;
     }
-    let slots = client.list_slots().await?;
-    if slots.iter().any(|slot| slot.model_name == request.model_id) {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This video model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This video model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
-    // The managed profile owns device visibility; CUDA device zero is its
-    // first visible device.
+    // On the CPU the sidecar keeps the pipeline in system memory and runs it
+    // there; on a GPU it uses model CPU offload.
+    let device = match load_device_mode(state, &request).await {
+        Ok(mode) => profile_device(mode),
+        Err((code, reason)) => {
+            return non_critical_failure_response(state, fail(code, &reason)).await;
+        }
+    };
     let slot = match client
-        .load_video_model(
-            &package.to_string_lossy(),
-            &request.model_id,
-            &ComputeDevice::Cuda(0),
-        )
+        .load_video_model(&package.to_string_lossy(), &request.model_id, &device)
         .await
     {
         Ok(slot) if slot.state == SlotState::Ready && slot.generation.is_some() => slot,
@@ -509,6 +603,33 @@ impl TextEncoderKind {
             _ => None,
         }
     }
+}
+
+/// Why `model_id` cannot load now because of its Torch slots, if it cannot.
+///
+/// A slot left in the error state by a failed load holds nothing: it is
+/// released here so loading again reaches the model and reports its own
+/// reason, instead of `occupied`. A loading or ready slot still occupies the
+/// model; a failed slot the sidecar will not release refuses with its reason.
+async fn slot_refusal(
+    client: &TorchClient,
+    model_id: &str,
+    occupied: &str,
+) -> pumas_library::Result<Option<String>> {
+    let mut refusal = None;
+    for slot in client.list_slots().await? {
+        if slot.model_name != model_id {
+            continue;
+        }
+        if slot.state != SlotState::Error {
+            refusal = Some(occupied.to_string());
+        } else if let Err(error) = client.unload_slot_if_present(&slot.slot_id).await {
+            return Ok(Some(format!(
+                "This model's failed Torch slot could not be released: {error}"
+            )));
+        }
+    }
+    Ok(refusal)
 }
 
 /// The package directory holding a library model's Transformers files.
@@ -595,14 +716,16 @@ async fn serve_torch_text_model(
         )
         .await;
     }
-    let slots = client.list_slots().await?;
-    if slots.iter().any(|slot| slot.model_name == request.model_id) {
+    if let Some(reason) = slot_refusal(
+        &client,
+        &request.model_id,
+        "This model already occupies a Torch slot; unload it before loading again",
+    )
+    .await?
+    {
         return non_critical_failure_response(
             state,
-            fail(
-                ModelServeErrorCode::ProviderLoadFailed,
-                "This model already occupies a Torch slot; unload it before loading again",
-            ),
+            fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
         )
         .await;
     }
@@ -610,7 +733,7 @@ async fn serve_torch_text_model(
         .load_text_encoder(
             &package.to_string_lossy(),
             &request.model_id,
-            &audio_device(request.config.device_mode),
+            &profile_device(request.config.device_mode),
             kind.slot_type,
             declarations.as_ref(),
         )
@@ -1096,6 +1219,191 @@ mod tests {
         assert!(!reason.contains("Transformers"));
     }
 
+    const FAILED_SLOT: &str = r#"{"slots":[{"slot_id":"failed","model_name":"audio/whisper-tiny","model_path":"/fixture","device":"cpu","state":"error"}]}"#;
+    const UNLOADED: (u16, &str) = (200, r#"{"status":"ok"}"#);
+
+    /// Serve `/api/slots` with `slots`, answer `/api/unload` with `unload`'s
+    /// status and body, and record each request.
+    async fn spawn_slot_stub(
+        slots: &'static str,
+        unload: (u16, &'static str),
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the head, then any JSON body the head announces.
+                let head_end = loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break None;
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = buffer.windows(4).position(|b| b == b"\r\n\r\n") {
+                        break Some(end + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&buffer[..head_end]).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while buffer.len() < head_end + length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
+                }
+                let request = String::from_utf8_lossy(&buffer).into_owned();
+                let line = request.lines().next().unwrap_or_default().to_string();
+                recorded.lock().unwrap().push(request);
+                let (status, body) = if line.starts_with("GET /api/slots") {
+                    (200, slots)
+                } else {
+                    unload
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (endpoint, requests)
+    }
+
+    #[tokio::test]
+    async fn a_failed_load_releases_its_slot_so_loading_again_reports_its_own_reason() {
+        let (endpoint, requests) = spawn_slot_stub(FAILED_SLOT, UNLOADED).await;
+        let client = TorchClient::new(Some(&endpoint));
+
+        assert_eq!(
+            slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                .await
+                .unwrap(),
+            None
+        );
+
+        let requests = requests.lock().unwrap();
+        let unload = requests
+            .iter()
+            .find(|request| request.starts_with("POST /api/unload"))
+            .expect("the failed slot is unloaded");
+        assert!(unload.contains(r#""slot_id":"failed""#));
+    }
+
+    #[tokio::test]
+    async fn a_failed_slot_the_sidecar_keeps_refuses_with_its_reason() {
+        let (endpoint, _) = spawn_slot_stub(
+            FAILED_SLOT,
+            (
+                409,
+                r#"{"detail":{"code":"runtime_busy","message":"Cannot unload a model while its device is busy"}}"#,
+            ),
+        )
+        .await;
+        let client = TorchClient::new(Some(&endpoint));
+
+        let reason = slot_refusal(&client, "audio/whisper-tiny", "occupied")
+            .await
+            .unwrap()
+            .expect("the load is refused");
+        assert!(
+            reason.starts_with("This model's failed Torch slot could not be released"),
+            "{reason}"
+        );
+        assert!(reason.contains("device is busy"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_slot_another_load_released_first_is_not_a_refusal() {
+        // Two loads of one model saw the same failed slot; the other released
+        // it, so this one's unload finds no such slot. Nothing is held.
+        let (endpoint, _) = spawn_slot_stub(
+            FAILED_SLOT,
+            (
+                404,
+                r#"{"detail":{"code":"slot_not_found","message":"Slot not found: failed"}}"#,
+            ),
+        )
+        .await;
+        let client = TorchClient::new(Some(&endpoint));
+
+        assert_eq!(
+            slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn image_adapters_load_only_on_a_cuda_device() {
+        for is_flux in [false, true] {
+            assert_eq!(
+                image_load_device(ComputeDevice::Cuda(1), false, is_flux),
+                Ok(ComputeDevice::Cuda(1))
+            );
+            // An Auto preset takes the first CUDA GPU when telemetry sees one.
+            assert_eq!(
+                image_load_device(ComputeDevice::Auto, true, is_flux),
+                Ok(ComputeDevice::Cuda(0))
+            );
+            for (device, cuda_gpu_seen, names) in [
+                (ComputeDevice::Cpu, true, "this preset runs on the CPU"),
+                (
+                    ComputeDevice::Auto,
+                    false,
+                    "Pumas sees no CUDA GPU on this host",
+                ),
+                (ComputeDevice::Mps, true, "this Mac's GPU is Metal"),
+            ] {
+                let reason = image_load_device(device.clone(), cuda_gpu_seen, is_flux)
+                    .expect_err("only a CUDA device is admitted");
+                assert!(reason.contains("CUDA GPU"), "{reason}");
+                assert!(reason.contains(names), "{device:?}: {reason}");
+                assert!(!reason.contains("GiB"), "{reason}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loading_or_ready_slot_still_occupies_the_model() {
+        for state in ["loading", "ready"] {
+            let slots: &'static str = Box::leak(
+                format!(
+                    r#"{{"slots":[{{"slot_id":"live","model_name":"audio/whisper-tiny","model_path":"/fixture","device":"cpu","state":"{state}"}},{{"slot_id":"other","model_name":"other","model_path":"/fixture","device":"cpu","state":"error"}}]}}"#
+                )
+                .into_boxed_str(),
+            );
+            let (endpoint, requests) = spawn_slot_stub(slots, UNLOADED).await;
+            let client = TorchClient::new(Some(&endpoint));
+
+            assert_eq!(
+                slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("occupied")
+            );
+            // Another model's failed slot is not this load's to release.
+            assert!(requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| !request.starts_with("POST /api/unload")));
+        }
+    }
+
     #[test]
     fn a_gpu_profile_loads_on_the_platform_gpu() {
         let expected = if cfg!(target_os = "macos") {
@@ -1103,9 +1411,9 @@ mod tests {
         } else {
             ComputeDevice::Cuda(0)
         };
-        assert_eq!(audio_device(RuntimeDeviceMode::Gpu), expected);
-        assert_eq!(audio_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
-        assert_eq!(audio_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
+        assert_eq!(profile_device(RuntimeDeviceMode::Gpu), expected);
+        assert_eq!(profile_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
+        assert_eq!(profile_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub mod download_store;
 mod external_assets;
 mod hashing;
 mod hf;
+#[cfg(test)]
+pub(crate) use hf::download_transport_builder;
 pub(crate) use hf::DownloadInvocationContext;
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
@@ -124,8 +126,9 @@ pub use importer::{
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
 pub use library::{
-    ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome, DownloadWithoutModel,
-    LibraryConsistencyReport, MisfiledModel, LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+    ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
+    DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,
+    LIBRARY_CONSISTENCY_CONTRACT_VERSION,
 };
 pub use library::{
     MetadataProjectionCleanupDryRunItem, MetadataProjectionCleanupDryRunReport,

@@ -2297,6 +2297,33 @@ def installed_resolution_evidence(root: Path, python: str) -> dict:
     }
 
 
+def check_preset_device_modes(base: str, root: Path, capabilities: dict, *, rpc_call=None) -> list:
+    """Torch presets offer the device modes the installed build runs.
+
+    Every build runs on the CPU. A CUDA or ROCm build adds the GPU modes; a
+    CPU build, the automatic choice without an NVIDIA driver, adds the GPU
+    only where the probe ran Metal.
+    """
+    if rpc_call is None:
+        rpc_call = rpc
+    recipe = json.loads(
+        (root / "torch-versions" / TAG / "runtime.json").read_text(encoding="utf-8")
+    )
+    build = recipe.get("build")
+    providers = rpc_call(base, "get_runtime_providers").get("providers", [])
+    torch = next((entry for entry in providers if entry.get("provider") == "torch"), {})
+    modes = torch.get("device_modes")
+    accelerated = isinstance(build, str) and build.startswith(("cu", "rocm"))
+    metal = capabilities.get("mps_tensor", {}).get("status") == "passed"
+    expected = (["gpu", "hybrid"] if accelerated else ["gpu"] if metal else []) + ["cpu"]
+    require(
+        modes == expected and (SETTINGS["device"] == "auto" or SETTINGS["device"] in modes),
+        "Torch presets offer the device modes the installed build runs",
+        {"build": build, "device_modes": modes, "expected": expected},
+    )
+    return modes
+
+
 def exercise(base: str, root: Path, state: dict) -> dict:
     preflight_torch_release(base, state)
     preview = request_install_selection(base)
@@ -2336,6 +2363,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
             probe,
         )
     state["gpu_probe"] = gpu_probe_evidence(probe)
+    state["device_modes"] = check_preset_device_modes(base, root, capabilities)
     # Every install carries the text stack, compressed-tensors included; each
     # image component imports or names why the install left it out.
     # The text modality's import probe covers compressed_tensors; the lock
@@ -2412,6 +2440,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "sidecar_generation": trial["generation"],
         "stop_result": stopped["stopped"],
         "stopped": True,
+        "device_modes": state["device_modes"],
     }
 
 
@@ -2893,6 +2922,40 @@ def gpu_probe_evidence(probe: dict) -> dict:
     }
 
 
+class PresetDeviceModesFixture(unittest.TestCase):
+    def check(self, build: str, modes: list, capabilities: dict | None = None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / "torch-versions" / TAG
+            runtime.mkdir(parents=True)
+            (runtime / "runtime.json").write_text(json.dumps({"build": build}), encoding="utf-8")
+
+            def fake_rpc(_base, method, _params=None, timeout=120):
+                self.assertEqual(method, "get_runtime_providers")
+                return {"providers": [{"provider": "torch", "device_modes": modes}]}
+
+            return check_preset_device_modes(
+                "http://fixture", root, capabilities or {}, rpc_call=fake_rpc
+            )
+
+    def test_a_cpu_build_offers_only_the_cpu(self) -> None:
+        with patch.dict(SETTINGS, {"device": "cpu"}):
+            self.assertEqual(self.check("cpu", ["cpu"]), ["cpu"])
+            with self.assertRaisesRegex(RuntimeError, "device modes the installed build"):
+                self.check("cpu", ["gpu", "hybrid", "cpu"])
+
+    def test_a_cuda_build_offers_the_gpu_modes_and_the_cpu(self) -> None:
+        with patch.dict(SETTINGS, {"device": "gpu"}):
+            self.assertEqual(
+                self.check("cu130", ["gpu", "hybrid", "cpu"]), ["gpu", "hybrid", "cpu"]
+            )
+
+    def test_a_mac_cpu_build_offers_the_gpu_where_metal_ran(self) -> None:
+        metal = {"mps_tensor": {"status": "passed"}}
+        with patch.dict(SETTINGS, {"device": "cpu"}):
+            self.assertEqual(self.check("cpu", ["gpu", "cpu"], metal), ["gpu", "cpu"])
+
+
 class HostDriverAndServingFixture(unittest.TestCase):
     def setUp(self):
         self.saved = dict(SETTINGS)
@@ -3171,6 +3234,7 @@ def main() -> None:
                 EvidenceCollectionFixture,
                 LauncherRootFinalizationFixture,
                 RestartAcceptanceFixture,
+                PresetDeviceModesFixture,
                 HostDriverAndServingFixture,
             )
         )

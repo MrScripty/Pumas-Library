@@ -436,7 +436,13 @@ impl ProviderBehavior {
         Self {
             provider: RuntimeProviderId::Torch,
             provider_modes: vec![RuntimeProviderMode::TorchServe],
-            device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::Hybrid],
+            // Every Torch build runs on the CPU. The RPC narrows this to what
+            // the installed builds run, so a CPU-only build offers the CPU.
+            device_modes: vec![
+                RuntimeDeviceMode::Gpu,
+                RuntimeDeviceMode::Hybrid,
+                RuntimeDeviceMode::Cpu,
+            ],
             local_artifact_formats: vec![ExecutableArtifactFormat::Safetensors],
             serving_tasks: vec![
                 ServingTask::ImageGeneration,

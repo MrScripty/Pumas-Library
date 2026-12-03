@@ -105,6 +105,19 @@ impl ModelRunOptionsOutcome {
 }
 
 impl RuntimeProvidersOutcome {
+    /// Offer `modes` for `provider`: the modes its installed runtimes run.
+    pub(crate) fn set_device_modes(
+        &mut self,
+        provider: RuntimeProviderId,
+        modes: Vec<RuntimeDeviceMode>,
+    ) {
+        for descriptor in &mut self.providers {
+            if descriptor.provider == provider {
+                descriptor.device_modes = modes.clone();
+            }
+        }
+    }
+
     /// Projects `registry`, asking `is_version_managed` about each provider's
     /// runtime app id.
     pub(crate) fn from_registry(
@@ -231,7 +244,29 @@ mod tests {
         assert_eq!(providers[1]["version_managed"], false);
         assert_eq!(
             providers[3]["device_modes"],
-            serde_json::json!(["gpu", "hybrid"])
+            serde_json::json!(["gpu", "hybrid", "cpu"])
+        );
+    }
+
+    #[test]
+    fn a_cpu_only_torch_install_narrows_torch_to_the_cpu() {
+        let registry = ProviderRegistry::builtin();
+        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true);
+        outcome.set_device_modes(RuntimeProviderId::Torch, vec![RuntimeDeviceMode::Cpu]);
+        let value = serde_json::to_value(&outcome).unwrap();
+        let providers = value["providers"].as_array().unwrap();
+        let modes = |id: &str| {
+            providers
+                .iter()
+                .find(|provider| provider["provider"] == id)
+                .unwrap()["device_modes"]
+                .clone()
+        };
+        assert_eq!(modes("torch"), serde_json::json!(["cpu"]));
+        // Other providers keep their own modes.
+        assert_eq!(
+            modes("onnx_runtime"),
+            serde_json::json!(["auto", "cpu", "gpu"])
         );
     }
 }

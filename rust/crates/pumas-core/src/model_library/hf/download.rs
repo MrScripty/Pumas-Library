@@ -232,18 +232,36 @@ fn resolve_exact_recovery_files(
                     filename: filename.clone(),
                     size: Some(file.size),
                     sha256: Some(file.sha256.clone()),
+                    git_oid: None,
                 });
             }
             tree.regular_files
                 .iter()
                 .any(|file| file == filename)
-                .then(|| FileToDownload {
-                    filename: filename.clone(),
-                    size: None,
-                    sha256: None,
-                })
+                .then(|| regular_file_to_download(tree, filename))
         })
         .collect()
+}
+
+/// A file the pinned tree publishes outside LFS, as every selection and
+/// recovery selects it. A weight committed as a plain Git file carries the
+/// size the tree publishes for it, so it ranks as a primary file by its size
+/// and is verified by that size and, before its bytes are published, by the
+/// Git blob id the pinned tree publishes for it. Other plain Git files carry
+/// neither.
+fn regular_file_to_download(
+    tree: &crate::model_library::RepoFileTree,
+    filename: &str,
+) -> FileToDownload {
+    let weight = crate::model_library::sharding::is_weight_file(filename)
+        .then(|| tree.regular_file_detail(filename))
+        .flatten();
+    FileToDownload {
+        filename: filename.to_string(),
+        size: weight.map(|detail| detail.size),
+        sha256: None,
+        git_oid: weight.map(|detail| detail.git_oid.clone()),
+    }
 }
 
 #[cfg(test)]
@@ -303,8 +321,9 @@ impl ResolvedDownloadSelection {
                     field: "download.integrity".into(),
                     message: format!("{path} is not a selected file without a published digest"),
                 })?;
-            // The size stays unpublished, as for any file outside LFS, so the
-            // download's own bookkeeping (totals, primary file) is unchanged.
+            // The size stays as selected (a weight's published size, no size
+            // for other plain Git files), so the download's own bookkeeping
+            // (totals, primary file) is unchanged.
             file.sha256 = Some(sha256.to_ascii_lowercase());
         }
         self.files =
@@ -342,16 +361,13 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .chain(
                 tree.regular_files
                     .iter()
                     .filter(|path| requested_names.contains(path.as_str()))
-                    .map(|path| FileToDownload {
-                        filename: path.clone(),
-                        size: None,
-                        sha256: None,
-                    }),
+                    .map(|path| regular_file_to_download(&tree, path)),
             )
             .collect();
         let matched_names: HashSet<&str> =
@@ -367,10 +383,14 @@ fn resolve_download_selection(
             .lfs_files
             .iter()
             .find(|file| file.filename == *filename);
-        vec![FileToDownload {
-            filename: filename.clone(),
-            size: lfs.map(|file| file.size),
-            sha256: lfs.map(|file| file.sha256.clone()),
+        vec![match lfs {
+            Some(file) => FileToDownload {
+                filename: filename.clone(),
+                size: Some(file.size),
+                sha256: Some(file.sha256.clone()),
+                git_oid: None,
+            },
+            None => regular_file_to_download(&tree, filename),
         }]
     } else if let Some(quant) = &request.quant {
         let matching: Vec<FileToDownload> = tree
@@ -381,6 +401,7 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .collect();
         if matching.is_empty() {
@@ -396,15 +417,25 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
-            .chain(tree.regular_files.iter().map(|path| FileToDownload {
-                filename: path.clone(),
-                size: None,
-                sha256: None,
-            }))
+            .chain(
+                tree.regular_files
+                    .iter()
+                    .map(|path| regular_file_to_download(&tree, path)),
+            )
             .collect()
     } else {
-        if tree.lfs_files.is_empty() {
+        // Weights a repository commits as plain Git files (small ones often
+        // are, such as a tiny model's `model.safetensors`) are as much its
+        // weights as the LFS ones.
+        let regular_weights = tree
+            .regular_files
+            .iter()
+            .filter(|path| crate::model_library::sharding::is_weight_file(path))
+            .map(|path| regular_file_to_download(&tree, path))
+            .collect::<Vec<_>>();
+        if tree.lfs_files.is_empty() && regular_weights.is_empty() {
             return Err(PumasError::ModelNotFound {
                 model_id: request.repo_id.clone(),
             });
@@ -415,7 +446,9 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
+            .chain(regular_weights)
             .collect()
     };
 
@@ -449,6 +482,7 @@ fn resolve_download_selection(
                 filename: index,
                 size: None,
                 sha256: None,
+                git_oid: None,
             });
         }
     }
@@ -821,7 +855,24 @@ fn validate_pinned_execution_tree(
                 ),
             });
         }
+        let published_regular = (matching_regular == 1)
+            .then(|| tree.regular_file_detail(&file.filename))
+            .flatten();
         match (file.size, file.sha256.as_deref()) {
+            // A weight published outside LFS whose local copy an import
+            // attested: it keeps the size the pinned tree publishes for it.
+            (Some(expected_size), Some(attested_sha256))
+                if matching_regular == 1
+                    && published_regular.is_some_and(|detail| detail.size == expected_size) =>
+            {
+                if !is_canonical_sha256(attested_sha256) {
+                    return Err(PumasError::Validation {
+                        field: "download.integrity".into(),
+                        message: format!("Attested hash is invalid for {}", file.filename),
+                    });
+                }
+                validated.push(file.clone());
+            }
             (Some(expected_size), Some(expected_sha256)) => {
                 if !is_canonical_sha256(expected_sha256) {
                     return Err(PumasError::Validation {
@@ -873,9 +924,12 @@ fn validate_pinned_execution_tree(
                         filename: file.filename.clone(),
                         size: Some(remote.size),
                         sha256: Some(remote.sha256.clone()),
+                        git_oid: None,
                     });
                 } else if matching_regular == 1 {
-                    validated.push(file.clone());
+                    // As every selection selects it: a weight with its
+                    // published size and Git blob id.
+                    validated.push(regular_file_to_download(tree, &file.filename));
                 } else {
                     return Err(PumasError::Validation {
                         field: "download.integrity".into(),
@@ -885,6 +939,17 @@ fn validate_pinned_execution_tree(
                         ),
                     });
                 }
+            }
+            // A weight published outside LFS carries the size the pinned
+            // tree records for it, and nothing else.
+            (Some(expected_size), None)
+                if matching_lfs.is_empty()
+                    && matching_regular == 1
+                    && tree
+                        .regular_file_detail(&file.filename)
+                        .is_some_and(|detail| detail.size == expected_size) =>
+            {
+                validated.push(file.clone());
             }
             // A file published outside LFS carries a SHA-256 only when an
             // import attested it: a local copy matched the file's published
@@ -907,6 +972,27 @@ fn validate_pinned_execution_tree(
                         file.filename
                     ),
                 })
+            }
+        }
+        // A weight published outside LFS is verified against the Git blob
+        // id the pinned tree publishes now; an admitted id must still be it.
+        if matching_regular == 1 {
+            let published = regular_file_to_download(tree, &file.filename).git_oid;
+            if file
+                .git_oid
+                .as_deref()
+                .is_some_and(|admitted| published.as_deref() != Some(admitted))
+            {
+                return Err(PumasError::Validation {
+                    field: "download.integrity".into(),
+                    message: format!(
+                        "Pinned repository evidence changed for admitted file {}",
+                        file.filename
+                    ),
+                });
+            }
+            if let Some(validated) = validated.last_mut() {
+                validated.git_oid = published;
             }
         }
     }
@@ -9810,6 +9896,7 @@ mod tests {
                     filename: format!("file-{index}"),
                     size: *size,
                     sha256: None,
+                    git_oid: None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -10175,6 +10262,7 @@ mod tests {
                 filename: filename.clone(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             })
             .collect::<Vec<_>>();
         DownloadState {
@@ -10371,6 +10459,7 @@ mod tests {
                 filename: "weights.gguf".into(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             }],
         )
         .unwrap();
@@ -14357,6 +14446,7 @@ mod tests {
             filename: "model.onnx".into(),
             size: Some(4),
             sha256: Some(SHA256.into()),
+            git_oid: None,
         }];
         let mut request = recovery_test_request("acme/model", &["model.onnx".into()]);
         request.model_type = Some("vision".into());
@@ -14618,6 +14708,7 @@ mod tests {
             filename: "model.onnx".into(),
             size: Some(4),
             sha256: Some(SHA256.into()),
+            git_oid: None,
         }];
         let mut request = recovery_test_request("acme/model", &["model.onnx".into()]);
         request.model_type = Some("vision".into());
@@ -15833,11 +15924,13 @@ mod tests {
                 filename: "config.json".to_string(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             },
             FileToDownload {
                 filename: "weights.gguf".to_string(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             },
         ];
         set_test_file_digest(&mut state, "config.json", b"{}");
@@ -15945,11 +16038,13 @@ mod tests {
                 filename: "config.json".to_string(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             },
             FileToDownload {
                 filename: "weights.gguf".to_string(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             },
         ];
         set_test_file_digest(&mut state, "config.json", b"{}");
@@ -16412,6 +16507,7 @@ mod tests {
                     filename: "weights.gguf".to_string(),
                     size: Some(4),
                     sha256: None,
+                    git_oid: None,
                 }],
                 DownloadDestination::Recovery(verified.destination.clone()),
                 cancel_flag,
@@ -19494,6 +19590,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -19612,6 +19709,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -19732,6 +19830,7 @@ mod tests {
                         filename: "nested/weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -19985,6 +20084,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -20368,6 +20468,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -20482,6 +20583,7 @@ mod tests {
                     filename: "weights-1.gguf".to_string(),
                     size: Some(2),
                     sha256: None,
+                    git_oid: None,
                 }],
                 files_completed: 0,
                 download_request: Some(request),
@@ -20571,6 +20673,7 @@ mod tests {
                     filename: "other.gguf".to_string(),
                     size: Some(1),
                     sha256: None,
+                    git_oid: None,
                 }],
                 files_completed: 0,
                 download_request: Some(unrelated_request),
@@ -21592,6 +21695,7 @@ mod tests {
                         filename: "model.safetensors".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: Some(request),
@@ -21675,11 +21779,13 @@ mod tests {
                             filename: "config.json".to_string(),
                             size: Some(128),
                             sha256: None,
+                            git_oid: None,
                         },
                         FileToDownload {
                             filename: "model.safetensors".to_string(),
                             size: Some(896),
                             sha256: None,
+                            git_oid: None,
                         },
                     ],
                     files_completed: 0,
@@ -21761,11 +21867,13 @@ mod tests {
                             filename: "config.json".to_string(),
                             size: Some(128),
                             sha256: None,
+                            git_oid: None,
                         },
                         FileToDownload {
                             filename: "model.safetensors".to_string(),
                             size: Some(896),
                             sha256: None,
+                            git_oid: None,
                         },
                     ],
                     files_completed: 0,
@@ -21878,6 +21986,7 @@ mod tests {
                         filename: "model.Q4_K_M.gguf".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: Some(request),
@@ -22525,6 +22634,7 @@ mod tests {
                         filename: "model.safetensors".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: None,
@@ -22983,6 +23093,149 @@ mod tests {
             .files
             .iter()
             .any(|file| file.filename == "tokenizer/vocab.txt"));
+    }
+
+    /// hf-internal-testing/tiny-random-bert's layout: `model.safetensors`
+    /// committed as a plain Git file beside LFS `pytorch_model.bin` and ONNX
+    /// weights.
+    fn plain_git_weight_tree() -> RepoFileTree {
+        RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: vec![
+                LfsFileInfo {
+                    filename: "pytorch_model.bin".into(),
+                    size: 540_217,
+                    sha256: "b".repeat(64),
+                },
+                LfsFileInfo {
+                    filename: "onnx/model.onnx".into(),
+                    size: 449_599,
+                    sha256: "c".repeat(64),
+                },
+            ],
+            regular_files: vec!["config.json".into(), "model.safetensors".into()],
+            regular_file_details: Some(vec![
+                crate::model_library::types::RegularFileInfo {
+                    filename: "config.json".into(),
+                    size: 548,
+                    git_oid: "d".repeat(40),
+                },
+                crate::model_library::types::RegularFileInfo {
+                    filename: "model.safetensors".into(),
+                    size: 520_212,
+                    git_oid: "e".repeat(40),
+                },
+            ]),
+            cached_at: "fixture".into(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        }
+    }
+
+    #[test]
+    fn full_repo_selection_includes_weights_committed_outside_lfs() {
+        let mut request = recovery_test_request("acme/model", &[]);
+        request.filenames = None;
+        let revision =
+            DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap();
+        let tree = plain_git_weight_tree();
+        let selection = resolve_download_selection(&request, revision, tree.clone()).unwrap();
+        let safetensors = selection
+            .files
+            .iter()
+            .find(|file| file.filename == "model.safetensors")
+            .expect("the plain-Git weight is downloaded");
+        assert_eq!(safetensors.size, Some(520_212));
+        assert_eq!(safetensors.sha256, None);
+        assert_eq!(selection.manifest.files().len(), selection.files.len());
+        // It ranks as the primary file: a safe format, by its published size.
+        let primary = selection
+            .files
+            .iter()
+            .max_by_key(|file| {
+                crate::model_library::primary_file_key(&file.filename, file.size.unwrap_or(0))
+            })
+            .unwrap();
+        assert_eq!(primary.filename, "model.safetensors");
+        // A recovery of the same selection resolves the same files.
+        let bound = selection
+            .files
+            .iter()
+            .map(|file| file.filename.clone())
+            .collect::<Vec<_>>();
+        let recovered = resolve_exact_recovery_files(&tree, &bound).unwrap();
+        assert_eq!(
+            recovered
+                .iter()
+                .find(|file| file.filename == "model.safetensors")
+                .unwrap()
+                .size,
+            Some(520_212)
+        );
+        // A size the pinned tree does not publish is refused.
+        let mut wrong = selection.files.clone();
+        for file in &mut wrong {
+            if file.filename == "model.safetensors" {
+                file.size = Some(1);
+            }
+        }
+        assert!(validate_pinned_execution_tree("acme/model", &wrong, &tree).is_err());
+    }
+
+    #[test]
+    fn every_selection_of_a_plain_git_weight_carries_its_published_size() {
+        let tree = plain_git_weight_tree();
+        let revision =
+            DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap();
+        let weight = |files: &[FileToDownload]| {
+            files
+                .iter()
+                .find(|file| file.filename == "model.safetensors")
+                .map(|file| (file.size, file.sha256.clone()))
+                .unwrap()
+        };
+        let recovered = resolve_exact_recovery_files(&tree, &["model.safetensors".into()]).unwrap();
+        assert_eq!(weight(&recovered), (Some(520_212), None));
+
+        // An explicit list and a single filename select it as recovery does.
+        let explicit = recovery_test_request("acme/model", &["model.safetensors".into()]);
+        let mut single = recovery_test_request("acme/model", &[]);
+        single.filenames = None;
+        single.filename = Some("model.safetensors".into());
+        for request in [explicit, single] {
+            let selection =
+                resolve_download_selection(&request, revision.clone(), tree.clone()).unwrap();
+            assert_eq!(weight(&selection.files), weight(&recovered));
+            let manifest_file = selection
+                .manifest
+                .files()
+                .iter()
+                .find(|file| file.logical_path() == "model.safetensors")
+                .unwrap();
+            assert_eq!(
+                manifest_file.verification(),
+                crate::acquisition::FileVerificationRequirement::SizeAndImmutableRevision
+            );
+            // A plain Git file that is not a weight still carries no size.
+            assert!(selection
+                .files
+                .iter()
+                .filter(|file| file.filename == "config.json")
+                .all(|file| file.size.is_none()));
+
+            // An import's attested digest keeps the published size.
+            let mut attested = selection;
+            attested
+                .attest_regular_file_digests(&std::collections::BTreeMap::from([(
+                    "model.safetensors".to_string(),
+                    (520_212, "f".repeat(64)),
+                )]))
+                .unwrap();
+            assert_eq!(
+                weight(&attested.files),
+                (Some(520_212), Some("f".repeat(64)))
+            );
+        }
     }
 
     #[test]
@@ -23848,16 +24101,15 @@ mod tests {
         let error = await_pinned_integrity_error(&client, &download_id).await;
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
-        assert_eq!(
-            std::fs::read(destination.join("weights.gguf.part")).unwrap(),
-            b"bad!"
-        );
+        // Bytes that are not the published ones are discarded, never
+        // promoted, so a resume fetches the file again.
+        assert!(!destination.join("weights.gguf.part").exists());
         assert!(!destination.join("weights.gguf").exists());
         assert!(destination.join(".pumas_download").exists());
     }
 
     #[tokio::test]
-    async fn pinned_worker_keeps_downloaded_hash_mismatch_without_retry_or_publish() {
+    async fn pinned_worker_discards_downloaded_hash_mismatch_without_retry_or_publish() {
         use tokio::io::AsyncWriteExt;
 
         const COMMIT: &str = "6666666666666666666666666666666666666666";
@@ -23897,12 +24149,204 @@ mod tests {
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
         assert!(server.await.unwrap(), "hash mismatch must not retry");
-        assert_eq!(
-            std::fs::read(destination.join("weights.gguf.part")).unwrap(),
-            b"bad!"
-        );
+        // Discarded, not published, so a resume fetches the file again
+        // (a_refused_body_is_fetched_again_on_resume).
+        assert!(!destination.join("weights.gguf.part").exists());
         assert!(!destination.join("weights.gguf").exists());
         assert!(destination.join(".pumas_download").exists());
+    }
+
+    /// How the pinned tree publishes `model.safetensors` (4 bytes, the
+    /// digest of `good`): through LFS with its SHA-256, or as a plain Git
+    /// file with its Git blob id.
+    #[derive(Clone, Copy)]
+    enum PublishedAs {
+        Lfs,
+        PlainGit,
+    }
+
+    /// Download `model.safetensors` at `commit` while a local server answers
+    /// each request with the next body of `served`; then, after a refusal,
+    /// resume it once per remaining body. Returns each attempt's outcome
+    /// (`None` on completion) and the destination.
+    async fn download_published_weight(
+        commit: &'static str,
+        published_as: PublishedAs,
+        served: &'static [&'static [u8; 4]],
+    ) -> (TempDir, std::path::PathBuf, Vec<Option<String>>) {
+        use sha1::Digest as _;
+        use tokio::io::AsyncWriteExt;
+
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for body in served {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_pinned_test_request(&mut socket).await;
+                assert!(
+                    request.starts_with(&format!(
+                        "GET /acme/model/resolve/{commit}/model.safetensors HTTP/1.1"
+                    )),
+                    "{request}"
+                );
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                socket.write_all(*body).await.unwrap();
+            }
+        });
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
+        let revision = DownloadRevision::from_commit(commit).unwrap();
+        let (lfs_files, regular_files, regular_file_details) = match published_as {
+            PublishedAs::Lfs => (
+                vec![LfsFileInfo {
+                    filename: "model.safetensors".into(),
+                    size: 4,
+                    sha256: hex::encode(sha2::Sha256::digest(b"good")),
+                }],
+                Vec::new(),
+                None,
+            ),
+            PublishedAs::PlainGit => {
+                let mut blob = sha1::Sha1::new();
+                blob.update(b"blob 4\0good");
+                (
+                    Vec::new(),
+                    vec!["model.safetensors".to_string()],
+                    Some(vec![crate::model_library::types::RegularFileInfo {
+                        filename: "model.safetensors".into(),
+                        size: 4,
+                        git_oid: hex::encode(blob.finalize()),
+                    }]),
+                )
+            }
+        };
+        let tree = RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files,
+            regular_files,
+            regular_file_details,
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        };
+        std::fs::write(
+            client.get_cache_path(&format!("acme/model@{commit}"), "files"),
+            serde_json::to_vec(&tree).unwrap(),
+        )
+        .unwrap();
+        let destination = temp.path().join("library/model");
+        let request = recovery_test_request("acme/model", &["model.safetensors".into()]);
+        let download_id = client
+            .start_download_at_revision(&request, &destination, None, revision)
+            .await
+            .unwrap();
+        let mut outcomes = Vec::new();
+        for attempt in 0..served.len() {
+            if attempt > 0 {
+                assert!(
+                    client.resume_download(&download_id).await.unwrap(),
+                    "a refused download can be resumed"
+                );
+            }
+            let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    client.observe_finished_download_tasks().await;
+                    let settled = client
+                        .downloads
+                        .read()
+                        .await
+                        .get(&download_id)
+                        .filter(|state| {
+                            matches!(
+                                state.status,
+                                DownloadStatus::Completed | DownloadStatus::Error
+                            )
+                        })
+                        .map(|state| state.error.clone());
+                    if let Some(error) =
+                        settled.filter(|_| !client.download_tasks.contains(&download_id))
+                    {
+                        break error;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the download should settle");
+            let done = outcome.is_none();
+            outcomes.push(outcome);
+            if done {
+                break;
+            }
+        }
+        if outcomes.len() < served.len() || outcomes.last().is_some_and(Option::is_some) {
+            server.abort();
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("the server answers every request")
+                .unwrap();
+        }
+        (temp, destination, outcomes)
+    }
+
+    #[tokio::test]
+    async fn plain_git_weight_matching_its_published_blob_id_completes() {
+        let (_temp, destination, outcomes) = download_published_weight(
+            "abababababababababababababababababababab",
+            PublishedAs::PlainGit,
+            &[b"good"],
+        )
+        .await;
+        assert_eq!(outcomes, vec![None]);
+        assert_eq!(
+            std::fs::read(destination.join("model.safetensors")).unwrap(),
+            b"good"
+        );
+    }
+
+    /// A body of the published size with other bytes is refused before it is
+    /// published or recorded, whether the tree publishes the file through
+    /// LFS or as a plain Git file; a resume fetches it again and completes
+    /// once the server sends the published bytes.
+    #[tokio::test]
+    async fn a_refused_body_is_fetched_again_on_resume() {
+        for (commit, published_as, kind) in [
+            (
+                "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                PublishedAs::PlainGit,
+                "Git blob",
+            ),
+            (
+                "efefefefefefefefefefefefefefefefefefefef",
+                PublishedAs::Lfs,
+                "SHA-256",
+            ),
+        ] {
+            let (_temp, destination, outcomes) =
+                download_published_weight(commit, published_as, &[b"bad!", b"good"]).await;
+            let refused = outcomes[0]
+                .as_deref()
+                .expect("a body that is not the published one is refused");
+            // The refusal names the digest and the file it refused.
+            assert!(refused.starts_with("Hash mismatch"), "{refused}");
+            assert!(
+                refused.contains(&format!("{kind} ")) && refused.contains(" of model.safetensors"),
+                "{refused}"
+            );
+            assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+            assert_eq!(outcomes[1], None, "the resume completes: {outcomes:?}");
+            assert_eq!(
+                std::fs::read(destination.join("model.safetensors")).unwrap(),
+                b"good"
+            );
+            assert!(!destination.join("model.safetensors.part").exists());
+        }
     }
 
     #[tokio::test]
@@ -24217,6 +24661,7 @@ mod tests {
             filename: "weights.gguf".into(),
             size: None,
             sha256: None,
+            git_oid: None,
         }];
         let malformed = RepoFileTree {
             repo_id: "acme/model".into(),

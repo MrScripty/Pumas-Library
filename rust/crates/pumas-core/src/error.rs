@@ -6,6 +6,13 @@
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+/// When a rate limit lifts, as the end of a sentence; nothing when unknown.
+fn retry_after_text(retry_after_secs: Option<u64>) -> String {
+    retry_after_secs
+        .map(|seconds| format!(", retry after {seconds} seconds"))
+        .unwrap_or_default()
+}
+
 /// Main error type for the Pumas library.
 #[derive(Debug, Error)]
 pub enum PumasError {
@@ -20,7 +27,7 @@ pub enum PumasError {
     #[error("Request timeout after {0:?}")]
     Timeout(std::time::Duration),
 
-    #[error("Rate limited by {service}, retry after {retry_after_secs:?} seconds")]
+    #[error("Rate limited by {service}{}", retry_after_text(*.retry_after_secs))]
     RateLimited {
         service: String,
         retry_after_secs: Option<u64>,
@@ -473,8 +480,15 @@ mod tests {
             service: "GitHub".into(),
             retry_after_secs: Some(60),
         };
-        assert!(err.to_string().contains("Rate limited"));
-        assert!(err.to_string().contains("GitHub"));
+        assert_eq!(
+            err.to_string(),
+            "Rate limited by GitHub, retry after 60 seconds"
+        );
+        let err = PumasError::RateLimited {
+            service: "GitHub".into(),
+            retry_after_secs: None,
+        };
+        assert_eq!(err.to_string(), "Rate limited by GitHub");
     }
 
     #[test]

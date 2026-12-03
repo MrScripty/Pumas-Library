@@ -13,7 +13,7 @@ use crate::acquisition::{
 };
 use crate::config::{AppId, NetworkConfig};
 use crate::models::{CacheStatus, GitHubReleasesCache};
-use crate::network::client::HttpClient;
+use crate::network::client::{error_chain, HttpClient};
 use crate::network::retry::{retry_async, RetryConfig};
 use crate::{PumasError, Result};
 use async_trait::async_trait;
@@ -22,10 +22,11 @@ use mini_moka::sync::Cache;
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::fs;
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -35,6 +36,88 @@ use url::Url;
 
 // Re-export for convenience
 pub use crate::models::{GitHubAsset, GitHubRelease};
+
+/// The releases listed for an app's versions.
+#[derive(Debug, Clone)]
+pub struct ReleaseListing {
+    pub releases: Vec<GitHubRelease>,
+    /// Set when the latest refresh from GitHub failed, so these releases are
+    /// the cached listing rather than GitHub's current one.
+    pub refresh_failure: Option<ReleaseRefreshFailure>,
+    /// These releases are an expired cache that is being refreshed in the
+    /// background. [`GitHubClient::get_cache_status`] reports the refresh's
+    /// end: a valid cache, or the reason it failed.
+    pub refresh_pending: bool,
+}
+
+impl ReleaseListing {
+    /// A listing whose source answered.
+    pub fn current(releases: Vec<GitHubRelease>) -> Self {
+        Self {
+            releases,
+            refresh_failure: None,
+            refresh_pending: false,
+        }
+    }
+}
+
+/// Why refreshing a release listing from GitHub failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRefreshFailure {
+    pub reason: String,
+    /// When the cached listing was fetched (RFC 3339), if it is on disk.
+    pub cached_at: Option<String>,
+    /// GitHub refused the refresh because of its rate limit.
+    pub rate_limited: bool,
+    /// Seconds until GitHub's rate limit lifts, when GitHub said.
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Why a refresh failed, as recorded until another refresh starts.
+#[derive(Debug, Clone)]
+struct RecordedRefreshFailure {
+    reason: String,
+    rate_limited: bool,
+    /// Seconds GitHub said to wait, counted from `recorded_at`.
+    retry_after_secs: Option<u64>,
+    recorded_at: Instant,
+}
+
+impl RecordedRefreshFailure {
+    fn from_error(error: &PumasError) -> Self {
+        let (rate_limited, retry_after_secs) = match error {
+            PumasError::RateLimited {
+                retry_after_secs, ..
+            } => (true, *retry_after_secs),
+            _ => (false, None),
+        };
+        Self {
+            reason: error.to_string(),
+            rate_limited,
+            retry_after_secs,
+            recorded_at: Instant::now(),
+        }
+    }
+
+    fn for_listing(self, cached_at: Option<String>) -> ReleaseRefreshFailure {
+        self.for_listing_at(cached_at, Instant::now())
+    }
+
+    /// The failure as listed at `now`: the wait GitHub asked for is reported
+    /// as what remains of it, so a failure served from the cache for an hour
+    /// does not keep repeating the original countdown.
+    fn for_listing_at(self, cached_at: Option<String>, now: Instant) -> ReleaseRefreshFailure {
+        let elapsed_secs = now.saturating_duration_since(self.recorded_at).as_secs();
+        ReleaseRefreshFailure {
+            reason: self.reason,
+            cached_at,
+            rate_limited: self.rate_limited,
+            retry_after_secs: self
+                .retry_after_secs
+                .map(|secs| secs.saturating_sub(elapsed_secs)),
+        }
+    }
+}
 
 /// Optional token for GitHub API requests. It raises the anonymous rate limit
 /// and is never stored by Pumas; an unset or empty variable means anonymous.
@@ -357,6 +440,7 @@ impl ReleasesCache {
             age_seconds,
             last_fetched,
             releases_count,
+            refresh_error: None,
         }
     }
 
@@ -465,13 +549,14 @@ fn may_be_legacy_truncated(repo: &str, entry: &StoredReleasesCache) -> bool {
 }
 
 const TORCH_RELEASES_MAX_PAGES: u32 = 20;
-const TORCH_RELEASES_DEADLINE: Duration = Duration::from_secs(120);
 
+/// Pages of a release listing. There is no deadline on the whole listing: a
+/// page request fails only when GitHub stops sending it (see
+/// `NetworkConfig::GITHUB_API_STALL_TIMEOUT`), so a slow connection finishes.
 #[derive(Clone, Copy)]
 struct ReleasePagePolicy {
     max_pages: u32,
     require_complete: bool,
-    deadline: Option<Duration>,
 }
 
 fn page_policy(repo: &str) -> ReleasePagePolicy {
@@ -479,13 +564,11 @@ fn page_policy(repo: &str) -> ReleasePagePolicy {
         ReleasePagePolicy {
             max_pages: TORCH_RELEASES_MAX_PAGES,
             require_complete: true,
-            deadline: Some(TORCH_RELEASES_DEADLINE),
         }
     } else {
         ReleasePagePolicy {
             max_pages: NetworkConfig::GITHUB_RELEASES_MAX_PAGES,
             require_complete: false,
-            deadline: None,
         }
     }
 }
@@ -501,42 +584,77 @@ where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Result<Vec<GitHubRelease>>>,
 {
-    let collect = async {
-        let mut all_releases = Vec::new();
-        for page in 1..=policy.max_pages {
-            let releases = fetch_page(page).await?;
-            let count = releases.len();
-            all_releases.extend(releases);
-            if count < per_page {
-                return Ok(all_releases);
-            }
-            if page == policy.max_pages {
-                if policy.require_complete {
-                    return Err(PumasError::GitHubApi {
-                        message: format!(
-                            "Torch release listing exceeded the {page}-page budget before its end"
-                        ),
-                        status_code: None,
-                    });
-                }
-                return Ok(all_releases);
-            }
+    let mut all_releases = Vec::new();
+    for page in 1..=policy.max_pages {
+        let releases = fetch_page(page).await?;
+        let count = releases.len();
+        all_releases.extend(releases);
+        if count < per_page {
+            return Ok(all_releases);
         }
-        Err(PumasError::GitHubApi {
-            message: "GitHub release page budget is zero".into(),
-            status_code: None,
-        })
-    };
-    if let Some(deadline) = policy.deadline {
-        tokio::time::timeout(deadline, collect)
-            .await
-            .map_err(|_| PumasError::GitHubApi {
-                message: "Torch release listing timed out before its end".into(),
-                status_code: None,
-            })?
-    } else {
-        collect.await
+        if page == policy.max_pages {
+            if policy.require_complete {
+                return Err(PumasError::GitHubApi {
+                    message: format!(
+                        "Torch release listing exceeded the {page}-page budget before its end"
+                    ),
+                    status_code: None,
+                });
+            }
+            return Ok(all_releases);
+        }
     }
+    Err(PumasError::GitHubApi {
+        message: "GitHub release page budget is zero".into(),
+        status_code: None,
+    })
+}
+
+/// Read a GitHub API response body as JSON. The body is gzip-compressed when
+/// GitHub honoured the `Accept-Encoding: gzip` the API headers ask for. A body
+/// that stops arriving is a network error, so its request is retried.
+async fn read_api_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    what: &str,
+    stall_timeout: Duration,
+) -> Result<T> {
+    let gzip = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("gzip"));
+    let body = response.bytes().await.map_err(|error| {
+        let cause = error_chain(&error);
+        // The message is the reason callers show, so it names the cause.
+        let message = if error.is_timeout() {
+            format!(
+                "GitHub stopped sending the {what} for {} seconds",
+                stall_timeout.as_secs_f32()
+            )
+        } else {
+            format!("Reading the {what} from GitHub failed: {cause}")
+        };
+        PumasError::Network {
+            message,
+            cause: Some(cause),
+        }
+    })?;
+    let json = if gzip {
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(body.as_ref())
+            .read_to_end(&mut decoded)
+            .map_err(|error| PumasError::Network {
+                message: format!("GitHub sent the {what} as damaged gzip: {error}"),
+                cause: Some(error.to_string()),
+            })?;
+        decoded
+    } else {
+        body.to_vec()
+    };
+    serde_json::from_slice(&json).map_err(|error| PumasError::Json {
+        message: format!("Failed to parse the {what}: {error}"),
+        source: None,
+    })
 }
 
 /// GitHub API client.
@@ -554,6 +672,14 @@ pub struct GitHubClient {
     /// Pending fetch operations - allows request coalescing.
     /// When a fetch is in progress, other callers subscribe to receive the same result.
     pending_fetches: Mutex<HashMap<String, watch::Receiver<Option<FetchResult>>>>,
+    /// Why the latest refresh of a repository's releases failed, until
+    /// another refresh starts.
+    refresh_failures: std::sync::Mutex<HashMap<String, RecordedRefreshFailure>>,
+    /// How long a response may go without a byte; see `http`.
+    stall_timeout: Duration,
+    /// Retries of one GitHub API request: a release page, or the metadata of
+    /// one release.
+    api_retry: RetryConfig,
     #[cfg(test)]
     follower_joined: Notify,
 }
@@ -649,17 +775,28 @@ impl GitHubClient {
     fn with_config(cache_dir: PathBuf, ttl: Duration, api_base: String) -> Result<Self> {
         let api_token =
             GitHubApiToken::for_api_base(&api_base, std::env::var_os(GITHUB_API_TOKEN_ENV));
-        let mut client = Self::with_http(HttpClient::new()?, cache_dir, ttl, api_base);
+        // No deadline on a whole request: a release listing is megabytes, and
+        // a slow connection that keeps sending it finishes.
+        let http = HttpClient::with_progress_timeouts(
+            NetworkConfig::GITHUB_API_CONNECT_TIMEOUT,
+            NetworkConfig::GITHUB_API_STALL_TIMEOUT,
+        )?;
+        let mut client = Self::with_http(http, cache_dir, ttl, api_base);
         client.api_token = api_token;
         Ok(client)
     }
 
     /// Headers for a request to the GitHub API origin.
     fn api_headers(&self) -> Vec<(String, String)> {
-        let mut headers = vec![(
-            "Accept".to_string(),
-            "application/vnd.github.v3+json".to_string(),
-        )];
+        // GitHub compresses a release listing to about a third of its size.
+        // `read_api_json` decodes the bodies.
+        let mut headers = vec![
+            (
+                "Accept".to_string(),
+                "application/vnd.github.v3+json".to_string(),
+            ),
+            ("Accept-Encoding".to_string(), "gzip".to_string()),
+        ];
         if let Some(GitHubApiToken(token)) = &self.api_token {
             headers.push(("Authorization".to_string(), format!("Bearer {token}")));
         }
@@ -677,6 +814,11 @@ impl GitHubClient {
             is_fetching: AtomicBool::new(false),
             fetch_lock: RwLock::new(()),
             pending_fetches: Mutex::new(HashMap::new()),
+            refresh_failures: std::sync::Mutex::new(HashMap::new()),
+            stall_timeout: NetworkConfig::GITHUB_API_STALL_TIMEOUT,
+            api_retry: RetryConfig::new()
+                .with_max_attempts(3)
+                .with_base_delay(Duration::from_secs(2)),
             #[cfg(test)]
             follower_joined: Notify::new(),
         }
@@ -770,34 +912,125 @@ impl GitHubClient {
         Ok(Self::releases_for_app(app_id, releases))
     }
 
-    /// Releases for listing an app's versions. Unlike
-    /// [`Self::get_releases_for_app`], a stale cache is returned at once and
-    /// refreshed in the background: [`Self::get_cache_status`] reports the
-    /// refresh as fetching, and the next call after it returns the new
-    /// listing. A missing cache or `force_refresh` still waits for GitHub.
+    /// Releases for listing an app's versions; see
+    /// [`Self::release_listing_for_app`].
     pub async fn get_releases_for_app_listing(
         self: &Arc<Self>,
         app_id: AppId,
         force_refresh: bool,
     ) -> Result<Vec<GitHubRelease>> {
+        Ok(self
+            .release_listing_for_app(app_id, force_refresh)
+            .await?
+            .releases)
+    }
+
+    /// Releases for listing an app's versions. Unlike
+    /// [`Self::get_releases_for_app`], a stale cache is returned at once and
+    /// refreshed in the background: [`Self::get_cache_status`] reports the
+    /// refresh as fetching, and the next call after it returns the new
+    /// listing. A missing cache or `force_refresh` still waits for GitHub.
+    ///
+    /// When a refresh fails, the cached listing is returned with the reason
+    /// rather than an error; there is an error only when nothing is cached.
+    pub async fn release_listing_for_app(
+        self: &Arc<Self>,
+        app_id: AppId,
+        force_refresh: bool,
+    ) -> Result<ReleaseListing> {
         let repo = app_id.github_repo();
         if !force_refresh && self.cache.get_memory(repo).is_none() {
             if let Some(entry) = self.cache.get_disk_entry_async(repo).await {
                 if !self.cache.is_disk_cache_valid(&entry.snapshot)
                     && !may_be_legacy_truncated(repo, &entry)
                 {
+                    // The new refresh supersedes the last one's failure: until
+                    // it ends, the listing and the cache status say a refresh
+                    // is running instead of repeating that failure.
+                    self.clear_refresh_failure(repo);
                     let client = Arc::clone(self);
+                    let cached = entry.snapshot.releases.clone();
                     tokio::spawn(async move {
                         // Concurrent refreshes of one repository share a fetch.
                         if let Err(error) = client.get_releases(repo, true).await {
                             warn!("Background release refresh failed for {}: {}", repo, error);
+                            // Later listings serve the cached releases, with
+                            // the reason, until the memory cache expires or a
+                            // refresh is asked for, instead of each starting
+                            // another refresh.
+                            client.cache.set_memory(repo, cached);
                         }
                     });
-                    return Ok(Self::releases_for_app(app_id, entry.snapshot.releases));
+                    return Ok(ReleaseListing {
+                        releases: Self::releases_for_app(app_id, entry.snapshot.releases),
+                        refresh_failure: None,
+                        refresh_pending: true,
+                    });
                 }
             }
         }
-        self.get_releases_for_app(app_id, force_refresh).await
+        match self.get_releases(repo, force_refresh).await {
+            Ok(releases) => Ok(ReleaseListing {
+                releases: Self::releases_for_app(app_id, releases),
+                refresh_failure: self.recorded_refresh_failure(repo).await,
+                refresh_pending: false,
+            }),
+            Err(error) => match self.cache.get_disk_entry_async(repo).await {
+                Some(entry) if !may_be_legacy_truncated(repo, &entry) => {
+                    warn!(
+                        "Refreshing releases for {} failed, listing the cached ones: {}",
+                        repo, error
+                    );
+                    // As after a failed background refresh: later listings
+                    // serve these releases with the recorded failure until
+                    // the memory cache expires or a refresh is asked for,
+                    // instead of a stale disk cache starting another refresh
+                    // that GitHub would refuse the same way.
+                    self.cache.set_memory(repo, entry.snapshot.releases.clone());
+                    Ok(ReleaseListing {
+                        releases: Self::releases_for_app(app_id, entry.snapshot.releases),
+                        refresh_failure: Some(
+                            RecordedRefreshFailure::from_error(&error)
+                                .for_listing(Some(entry.snapshot.last_fetched)),
+                        ),
+                        refresh_pending: false,
+                    })
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
+    fn recorded_failure(&self, repo: &str) -> Option<RecordedRefreshFailure> {
+        self.refresh_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(repo)
+            .cloned()
+    }
+
+    /// Forget why the last refresh of `repo` failed, because another starts.
+    fn clear_refresh_failure(&self, repo: &str) {
+        self.refresh_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(repo);
+    }
+
+    /// The reason the latest refresh of `repo` failed, if it did and no
+    /// refresh has started since.
+    fn refresh_error(&self, repo: &str) -> Option<String> {
+        self.recorded_failure(repo).map(|failure| failure.reason)
+    }
+
+    async fn recorded_refresh_failure(&self, repo: &str) -> Option<ReleaseRefreshFailure> {
+        let failure = self.recorded_failure(repo)?;
+        let cached_at = self
+            .cache
+            .get_disk_entry_async(repo)
+            .await
+            .map(|entry| entry.snapshot.last_fetched);
+        Some(failure.for_listing(cached_at))
     }
 
     fn releases_for_app(app_id: AppId, mut releases: Vec<GitHubRelease>) -> Vec<GitHubRelease> {
@@ -1083,21 +1316,28 @@ impl GitHubClient {
         tag: &str,
         asset_name: &str,
     ) -> std::result::Result<GitHubReleaseAssetSelection, GitHubReleaseAssetResolutionError> {
-        let url = build_release_tag_url(&self.api_base, repo, tag)?;
-        let retry_config = RetryConfig::new()
-            .with_max_attempts(3)
-            .with_base_delay(Duration::from_secs(2));
-        let http = self.http.clone();
-        let url_string = url.to_string();
+        let url = build_release_tag_url(&self.api_base, repo, tag)?.to_string();
+        let what = format!("{repo} release {tag} asset metadata");
         let headers = self.api_headers();
 
+        // Reading the body is part of each attempt, as for a release page, so
+        // metadata whose body stalls is requested again.
         let (result, stats) = retry_async(
-            &retry_config,
-            || {
-                let http = http.clone();
-                let url = url_string.clone();
-                let headers = headers.clone();
-                async move { http.get_with_headers(&url, &headers).await }
+            &self.api_retry,
+            || async {
+                let response = self.http.get_with_headers(&url, &headers).await?;
+                let status = response.status();
+                if let Some(error) = github_rate_limit_error(&response) {
+                    return Err(error);
+                }
+                if !status.is_success() {
+                    return Err(PumasError::GitHubApi {
+                        message: format!("GitHub API returned {status}"),
+                        status_code: Some(status.as_u16()),
+                    });
+                }
+                read_api_json::<GitHubReleaseAssetResponse>(response, &what, self.stall_timeout)
+                    .await
             },
             |error| error.is_retryable(),
         )
@@ -1105,29 +1345,11 @@ impl GitHubClient {
 
         if stats.attempts > 1 {
             debug!(
-                "GitHub release asset resolution succeeded after {} attempts",
-                stats.attempts
+                "GitHub API request for {} took {} attempts",
+                what, stats.attempts
             );
         }
-
-        let response = result?;
-        let status = response.status();
-        if let Some(error) = github_rate_limit_error(&response) {
-            return Err(GitHubReleaseAssetResolutionError::Api(error));
-        }
-        if !status.is_success() {
-            return Err(GitHubReleaseAssetResolutionError::Api(
-                PumasError::GitHubApi {
-                    message: format!("GitHub API returned {status}"),
-                    status_code: Some(status.as_u16()),
-                },
-            ));
-        }
-        let release: GitHubReleaseAssetResponse =
-            response.json().await.map_err(|error| PumasError::Json {
-                message: format!("Failed to parse GitHub release asset metadata: {error}"),
-                source: None,
-            })?;
+        let release = result?;
         if release.tag_name != tag {
             return Err(GitHubReleaseAssetResolutionError::TagMismatch {
                 requested: tag.to_string(),
@@ -1167,9 +1389,12 @@ impl GitHubClient {
 
     /// Get cache status for a repository.
     pub async fn get_cache_status(&self, repo: &str) -> CacheStatus {
-        self.cache
+        let mut status = self
+            .cache
             .get_status_async(repo, self.is_fetching.load(Ordering::SeqCst))
-            .await
+            .await;
+        status.refresh_error = self.refresh_error(repo);
+        status
     }
 
     /// Invalidate cache for a repository.
@@ -1184,8 +1409,17 @@ impl GitHubClient {
     /// If a fetch is already in progress for this repo, wait for and return
     /// the same result instead of making a duplicate request.
     async fn fetch_releases_from_network(&self, repo: &str) -> Result<Vec<GitHubRelease>> {
-        self.coalesced_fetch(repo, || self.do_fetch_releases(repo))
-            .await
+        self.clear_refresh_failure(repo);
+        let result = self
+            .coalesced_fetch(repo, || self.do_fetch_releases(repo))
+            .await;
+        if let Err(error) = &result {
+            self.refresh_failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(repo.to_string(), RecordedRefreshFailure::from_error(error));
+        }
+        result
     }
 
     async fn coalesced_fetch<F, Fut>(&self, repo: &str, fetch: F) -> Result<Vec<GitHubRelease>>
@@ -1280,22 +1514,26 @@ impl GitHubClient {
             "{}/repos/{}/releases?per_page={}&page={}",
             self.api_base, repo, per_page, page
         );
-
-        let retry_config = RetryConfig::new()
-            .with_max_attempts(3)
-            .with_base_delay(Duration::from_secs(2));
-
-        let http = self.http.clone();
-        let url_clone = url.clone();
+        let what = format!("{repo} release list (page {page})");
         let headers = self.api_headers();
 
+        // Reading the body is part of each attempt, so a page whose body
+        // stalls is requested again.
         let (result, stats) = retry_async(
-            &retry_config,
-            || {
-                let http = http.clone();
-                let url = url_clone.clone();
-                let headers = headers.clone();
-                async move { http.get_with_headers(&url, &headers).await }
+            &self.api_retry,
+            || async {
+                let response = self.http.get_with_headers(&url, &headers).await?;
+                let status = response.status();
+                if let Some(error) = github_rate_limit_error(&response) {
+                    return Err(error);
+                }
+                if !status.is_success() {
+                    return Err(PumasError::GitHubApi {
+                        message: format!("GitHub API returned {}", status),
+                        status_code: Some(status.as_u16()),
+                    });
+                }
+                read_api_json(response, &what, self.stall_timeout).await
             },
             |e| e.is_retryable(),
         )
@@ -1303,28 +1541,11 @@ impl GitHubClient {
 
         if stats.attempts > 1 {
             debug!(
-                "GitHub API request succeeded after {} attempts",
-                stats.attempts
+                "GitHub API request for {} took {} attempts",
+                what, stats.attempts
             );
         }
-
-        let response = result?;
-        let status = response.status();
-        if let Some(error) = github_rate_limit_error(&response) {
-            return Err(error);
-        }
-
-        if !status.is_success() {
-            return Err(PumasError::GitHubApi {
-                message: format!("GitHub API returned {}", status),
-                status_code: Some(status.as_u16()),
-            });
-        }
-
-        response.json().await.map_err(|e| PumasError::Json {
-            message: format!("Failed to parse GitHub releases: {}", e),
-            source: None,
-        })
+        result
     }
 }
 
@@ -1397,6 +1618,48 @@ mod tests {
             );
         }
         assert!(GitHubApiToken::for_api_base("https://api.github.com", None).is_none());
+    }
+
+    #[test]
+    fn a_recorded_rate_limit_reports_the_wait_that_remains() {
+        let failure = RecordedRefreshFailure::from_error(&PumasError::RateLimited {
+            service: "api.github.com".into(),
+            retry_after_secs: Some(60),
+        });
+        let at = |elapsed: Duration| {
+            failure
+                .clone()
+                .for_listing_at(None, failure.recorded_at + elapsed)
+                .retry_after_secs
+        };
+
+        assert_eq!(at(Duration::ZERO), Some(60));
+        assert_eq!(at(Duration::from_millis(999)), Some(60));
+        assert_eq!(at(Duration::from_secs(45)), Some(15));
+        assert_eq!(at(Duration::from_secs(60)), Some(0));
+        assert_eq!(at(Duration::from_secs(30 * 60)), Some(0), "saturates");
+        // A listing taken at an instant before the failure was recorded does
+        // not report more than GitHub asked for.
+        let earlier = failure.recorded_at.checked_sub(Duration::from_secs(5));
+        if let Some(earlier) = earlier {
+            assert_eq!(
+                failure
+                    .clone()
+                    .for_listing_at(None, earlier)
+                    .retry_after_secs,
+                Some(60)
+            );
+        }
+
+        let without_hint = RecordedRefreshFailure::from_error(&PumasError::RateLimited {
+            service: "api.github.com".into(),
+            retry_after_secs: None,
+        });
+        let listed = without_hint
+            .clone()
+            .for_listing_at(None, without_hint.recorded_at + Duration::from_secs(10));
+        assert!(listed.rate_limited);
+        assert_eq!(listed.retry_after_secs, None);
     }
 
     #[test]
@@ -1671,7 +1934,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn torch_page_budget_and_deadline_fail_without_partial_listing() {
+    async fn torch_page_budget_fails_without_partial_listing() {
         let budget = collect_release_pages(1, page_policy(AppId::Torch.github_repo()), |_| async {
             Ok(vec![github_release(vec![])])
         })
@@ -1679,20 +1942,6 @@ mod tests {
         let error = budget.unwrap_err();
         assert!(matches!(&error, PumasError::GitHubApi { .. }));
         assert!(error.to_string().contains("page budget"));
-
-        let policy = ReleasePagePolicy {
-            max_pages: 20,
-            require_complete: true,
-            deadline: Some(Duration::from_millis(1)),
-        };
-        let timeout = collect_release_pages(1, policy, |_| async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            Ok(vec![github_release(vec![])])
-        })
-        .await;
-        let error = timeout.unwrap_err();
-        assert!(matches!(&error, PumasError::GitHubApi { .. }));
-        assert!(error.to_string().contains("timed out"));
     }
 
     #[tokio::test]
@@ -2145,6 +2394,10 @@ mod tests {
         assert!(!status.is_fetching);
     }
 }
+
+#[cfg(test)]
+#[path = "github_slow_network_tests.rs"]
+mod slow_network_tests;
 
 #[cfg(test)]
 mod loopback_artifact_fixture_tests {

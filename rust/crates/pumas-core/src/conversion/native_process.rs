@@ -400,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn conversion_processes_run_with_telemetry_disabled_and_the_hub_offline() {
         let mut command =
-            shell("printf '%s %s %s\\n' \"$HF_HUB_DISABLE_TELEMETRY\" \"$DO_NOT_TRACK\" \"$HF_HUB_OFFLINE\"");
+            shell("printf '%s %s %s %s %s\\n' \"$HF_HUB_DISABLE_TELEMETRY\" \"$DO_NOT_TRACK\" \"$HF_HUB_OFFLINE\" \"$USE_HUB_KERNELS\" \"$DIFFUSERS_DISABLE_REMOTE_CODE\"");
         command.env("HF_HUB_DISABLE_TELEMETRY", "0");
         let mut lines = Vec::new();
         run(
@@ -411,7 +411,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(lines, ["1 1 1"]);
+        assert_eq!(lines, ["1 1 1 0 1"]);
     }
 
     #[cfg(unix)]

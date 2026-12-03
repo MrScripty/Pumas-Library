@@ -442,6 +442,7 @@ impl HuggingFaceClient {
                 filename: weight.path.clone(),
                 size: Some(weight.size),
                 sha256: weight.sha256.clone(),
+                git_oid: None,
             })
             .collect::<Vec<_>>();
         let mode = if target.whole_repository {

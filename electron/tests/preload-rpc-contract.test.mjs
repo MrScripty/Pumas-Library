@@ -740,7 +740,8 @@ test('GitHub cache status rejects malformed snapshots and preserves null versus 
     harness.respondWith(response);
     await assert.rejects(harness.api.get_github_cache_status('ollama'), { name: 'DesktopContractError' });
   }
-  for (const response of [empty, { ...empty, age_seconds: null, last_fetched: null, releases_count: null }]) {
+  for (const response of [empty, { ...empty, age_seconds: null, last_fetched: null, releases_count: null, refresh_error: null },
+    { ...empty, age_seconds: null, last_fetched: null, releases_count: null, refresh_error: 'GitHub stopped sending the list' }]) {
     harness.respondWith(response);
     assert.deepEqual(toPlainValue(await harness.api.get_github_cache_status('ollama')), response);
   }

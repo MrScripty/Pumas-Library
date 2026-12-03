@@ -3,6 +3,7 @@
 //! Neither reads the network. The RPC layer projects both into its closed
 //! desktop wire types.
 
+use pumas_library::models::RuntimeDeviceMode;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -127,6 +128,33 @@ pub(crate) fn runtime_capabilities(
             }
         })
         .collect()
+}
+
+/// Device modes one installed Torch build can run, in the order a new
+/// preset prefers them.
+///
+/// Every build runs on the CPU. A CUDA or ROCm build adds the GPU and the
+/// GPU-and-system-memory split; a CPU build adds the GPU only where its
+/// install-time probe ran a tensor on Metal (MPS on Apple silicon), which a
+/// GPU preset loads onto there. A runtime with no recorded build predates
+/// that record and keeps the GPU modes it was offered before.
+pub(crate) fn runtime_device_modes(
+    build: Option<&str>,
+    probe: &serde_json::Value,
+) -> Vec<RuntimeDeviceMode> {
+    let accelerated = match build {
+        None => true,
+        Some(build) => build.starts_with("cu") || build.starts_with("rocm"),
+    };
+    let metal = probe["capabilities"]["mps_tensor"]["status"] == "passed";
+    let mut modes = Vec::new();
+    if accelerated {
+        modes.extend([RuntimeDeviceMode::Gpu, RuntimeDeviceMode::Hybrid]);
+    } else if metal {
+        modes.push(RuntimeDeviceMode::Gpu);
+    }
+    modes.push(RuntimeDeviceMode::Cpu);
+    modes
 }
 
 /// `probe-results.json`, written by `torch-server/probe_runtime.py` at install
@@ -284,5 +312,36 @@ mod tests {
         assert!(runtime_capabilities(&serde_json::Value::Null, &[])
             .iter()
             .all(|capability| capability.status == TorchCapabilityStatus::Unknown));
+    }
+
+    #[test]
+    fn a_cpu_build_offers_the_cpu_and_metal_only_where_the_probe_ran_it() {
+        use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, Hybrid};
+        let probe =
+            |status: &str| serde_json::json!({"capabilities": {"mps_tensor": {"status": status}}});
+        assert_eq!(
+            runtime_device_modes(Some("cpu"), &probe("unavailable")),
+            [Cpu]
+        );
+        assert_eq!(
+            runtime_device_modes(Some("cpu"), &serde_json::Value::Null),
+            [Cpu]
+        );
+        assert_eq!(
+            runtime_device_modes(Some("cpu"), &probe("passed")),
+            [Gpu, Cpu]
+        );
+        assert_eq!(
+            runtime_device_modes(Some("cu130"), &probe("unavailable")),
+            [Gpu, Hybrid, Cpu]
+        );
+        assert_eq!(
+            runtime_device_modes(Some("rocm7.0"), &serde_json::Value::Null),
+            [Gpu, Hybrid, Cpu]
+        );
+        assert_eq!(
+            runtime_device_modes(None, &serde_json::Value::Null),
+            [Gpu, Hybrid, Cpu]
+        );
     }
 }

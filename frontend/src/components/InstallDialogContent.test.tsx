@@ -197,4 +197,28 @@ describe('InstallDialogContent', () => {
     expect(screen.getByText('No versions available')).toBeInTheDocument();
     expect(screen.getByText('Try adjusting the filters above')).toBeInTheDocument();
   });
+
+  it('keeps showing the cached versions with the reason their refresh failed', () => {
+    renderInstallDialogContent({
+      listingRefreshFailure: {
+        reason: 'Network error: GitHub stopped sending the pytorch/pytorch release list (page 1) for 30 seconds',
+        cachedAt: '2026-11-30T12:00:00Z',
+      },
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent('Showing the version list saved');
+    expect(screen.getByText(/Refreshing it from GitHub failed: .*stopped sending/)).toBeInTheDocument();
+    expect(screen.getByText('1.00 GB')).toBeInTheDocument();
+  });
+
+  it('says why no versions could be listed instead of suggesting filters', () => {
+    renderInstallDialogContent({
+      filteredVersions: [],
+      listingError: 'GitHub stopped sending the release list for 30 seconds',
+    });
+
+    expect(screen.getByText('Could not list the versions')).toBeInTheDocument();
+    expect(screen.getByText('GitHub stopped sending the release list for 30 seconds')).toBeInTheDocument();
+    expect(screen.queryByText('Try adjusting the filters above')).not.toBeInTheDocument();
+  });
 });

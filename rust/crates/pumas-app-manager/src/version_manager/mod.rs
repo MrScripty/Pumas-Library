@@ -977,11 +977,20 @@ impl VersionManager {
         &self,
         force_refresh: bool,
     ) -> Result<Vec<pumas_library::network::GitHubRelease>> {
+        Ok(self.get_release_listing(force_refresh).await?.releases)
+    }
+
+    /// The releases available to install, and why the listing is the cached
+    /// one when refreshing it failed.
+    pub async fn get_release_listing(
+        &self,
+        force_refresh: bool,
+    ) -> Result<pumas_library::network::ReleaseListing> {
         if self.app_id == AppId::OnnxRuntime {
             if force_refresh {
                 self.cuda_availability.refresh();
             }
-            let mut releases = installer::list_onnx_runtime_releases(
+            let mut listing = installer::list_onnx_runtime_releases(
                 self.cuda_availability.sources(),
                 &self.github_client,
                 force_refresh,
@@ -989,23 +998,24 @@ impl VersionManager {
             .await?;
             // A CUDA build whose libraries cannot be installed is listed with
             // the reason, and the builds that install instead.
-            self.cuda_availability.annotate(&mut releases).await;
-            return Ok(releases);
+            self.cuda_availability.annotate(&mut listing.releases).await;
+            return Ok(listing);
         }
-        let mut releases = self
+        let mut listing = self
             .github_client
-            .get_releases_for_app_listing(self.app_id, force_refresh)
+            .release_listing_for_app(self.app_id, force_refresh)
             .await?;
+        let releases = &mut listing.releases;
         if self.app_id == AppId::Torch {
             releases.retain(installer::is_torch_runtime_release);
-            for release in &mut releases {
+            for release in releases.iter_mut() {
                 // GitHub's archive is PyTorch source, not the managed wheel recipe.
                 release.archive_size = None;
                 release.total_size = None;
                 release.dependencies_size = None;
             }
         }
-        Ok(releases)
+        Ok(listing)
     }
 
     /// Get a specific release by tag.
@@ -6742,6 +6752,54 @@ mod tests {
         let status = manager.get_version_status().await.unwrap();
         assert_eq!(status.active_version.as_deref(), Some("other"));
         assert_eq!(status.default_version.as_deref(), Some("other"));
+    }
+
+    #[tokio::test]
+    async fn torch_device_modes_follow_the_installed_builds_on_disk() {
+        use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, Hybrid};
+        let (manager, _root) = create_torch_test_manager().await;
+        // Nothing installed: the provider's own list stands.
+        assert_eq!(manager.torch_device_modes().await.unwrap(), None);
+
+        let record = |tag: &str, recipe: &str, probe: Option<&str>| {
+            let runtime = manager.version_path(tag).unwrap();
+            std::fs::write(runtime.join("runtime.json"), recipe).unwrap();
+            if let Some(probe) = probe {
+                std::fs::write(runtime.join("probe-results.json"), probe).unwrap();
+            }
+        };
+        register_test_version(&manager, "v2.14.0").await;
+        record("v2.14.0", r#"{"build":"cpu"}"#, None);
+        assert_eq!(manager.torch_device_modes().await.unwrap(), Some(vec![Cpu]));
+
+        // A CPU build whose probe ran Metal adds the GPU (MPS on a Mac).
+        record(
+            "v2.14.0",
+            r#"{"build":"cpu"}"#,
+            Some(r#"{"capabilities":{"mps_tensor":{"status":"passed"}}}"#),
+        );
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Cpu])
+        );
+
+        // Several builds: their union, in one order whichever is listed first.
+        record("v2.14.0", r#"{"build":"cpu"}"#, Some("{}"));
+        register_test_version(&manager, "v2.15.0").await;
+        record("v2.15.0", r#"{"build":"cu134"}"#, None);
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Hybrid, Cpu])
+        );
+        manager.remove_version("v2.15.0").await.unwrap();
+
+        // The former fixed v2.9.1 preset recorded no build; it installed CUDA.
+        register_test_version(&manager, "v2.9.1").await;
+        record("v2.9.1", r#"{"recipe_id":"torch-upstream-2.9.1-r1"}"#, None);
+        assert_eq!(
+            manager.torch_device_modes().await.unwrap(),
+            Some(vec![Gpu, Hybrid, Cpu])
+        );
     }
 
     #[tokio::test]

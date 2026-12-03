@@ -1306,6 +1306,8 @@ async fn a_local_companion_is_used_only_when_its_bytes_match() {
         filename: "README.md".into(),
         size: Some(10),
         sha256: Some(sha256.into()),
+
+        git_oid: None,
     };
     let published = hex::encode(Sha256::digest(b"card bytes"));
     let copy = verified_local_copy(&identification, "README.md", &lfs(&published), None)
@@ -1327,6 +1329,8 @@ async fn a_local_companion_is_used_only_when_its_bytes_match() {
         filename: "README.md".into(),
         size: None,
         sha256: None,
+
+        git_oid: None,
     };
     let published_blob = crate::model_library::RegularFileInfo {
         filename: "README.md".into(),

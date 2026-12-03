@@ -805,14 +805,21 @@ fn analyze_tensor_names(header: &serde_json::Value) -> (ModelType, Option<ModelF
         "text_encoder",
         "controlnet",
         "diffusion_model",
+        // Autoencoder (VAE) layouts: the original `encoder.down.N` /
+        // `decoder.up.N` naming and the latent quantization convolutions.
+        "encoder.down.",
+        "decoder.up.",
+        "encoder.mid.",
+        "decoder.mid.",
+        "quant_conv",
     ];
 
     // Embedding-specific patterns (pooling, sentence transformers, etc.)
     let embedding_patterns = ["pooler", "sentence_", "dense_layer", "projection"];
 
-    // Audio patterns (speech, music, audio processing)
+    // Audio patterns (speech, music, audio processing). A speech encoder's
+    // convolution stem is counted separately (`is_speech_encoder_conv_stem`).
     let audio_patterns = [
-        "encoder.conv",
         "mel_",
         "audio_encoder",
         "spectrogram",
@@ -863,6 +870,9 @@ fn analyze_tensor_names(header: &serde_json::Value) -> (ModelType, Option<ModelF
                 audio_indicators += 1;
             }
         }
+        if is_speech_encoder_conv_stem(&lower) {
+            audio_indicators += 1;
+        }
 
         for pattern in vision_patterns {
             if lower.contains(pattern) {
@@ -903,6 +913,17 @@ fn analyze_tensor_names(header: &serde_json::Value) -> (ModelType, Option<ModelF
     let family = detect_family_from_tensors(&tensor_names, model_type);
 
     (model_type, family)
+}
+
+/// Whether a (lowercased) tensor name belongs to a speech encoder's
+/// convolution stem over audio features: `encoder.conv1`, `encoder.conv2`,
+/// ..., or `encoder.conv.conv_layers.N`. An autoencoder's
+/// `encoder.conv_in`/`conv_out`/`conv_norm_out` (`encoder.conv_...`) is not
+/// one.
+fn is_speech_encoder_conv_stem(name: &str) -> bool {
+    const STEM: &str = "encoder.conv";
+    name.match_indices(STEM)
+        .any(|(at, _)| !name[at + STEM.len()..].starts_with('_'))
 }
 
 /// Detect model family from tensor names.
@@ -1032,6 +1053,145 @@ pub fn extract_gguf_metadata(path: impl AsRef<Path>) -> Result<HashMap<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tensors(names: &[&str]) -> serde_json::Value {
+        serde_json::Value::Object(
+            names
+                .iter()
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        serde_json::json!({"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn an_autoencoder_is_image_generation_not_audio() {
+        // A FLUX.2-style VAE: `encoder.conv_in`/`conv_out` once matched the
+        // speech-encoder stem pattern and made it audio.
+        let mut names = vec![
+            "encoder.conv_in.weight",
+            "encoder.conv_in.bias",
+            "encoder.conv_out.weight",
+            "encoder.conv_out.bias",
+            "encoder.norm_out.weight",
+            "decoder.conv_in.weight",
+            "decoder.conv_in.bias",
+            "decoder.conv_out.weight",
+            "decoder.conv_out.bias",
+        ];
+        for block in [
+            "encoder.down.0.block.0.conv1.weight",
+            "encoder.down.0.block.0.conv2.weight",
+            "encoder.down.1.block.0.conv1.weight",
+            "encoder.mid.attn_1.q.weight",
+            "encoder.mid.block_1.conv1.weight",
+            "decoder.mid.attn_1.q.weight",
+            "decoder.up.0.block.0.conv1.weight",
+            "decoder.up.1.block.0.conv1.weight",
+            "decoder.up.2.block.0.conv1.weight",
+        ] {
+            names.push(block);
+        }
+        assert_eq!(
+            analyze_tensor_names(&tensors(&names)).0,
+            ModelType::Diffusion
+        );
+        // A diffusers-layout VAE as well.
+        let diffusers = [
+            "encoder.conv_in.weight",
+            "encoder.conv_in.bias",
+            "encoder.conv_out.weight",
+            "encoder.conv_out.bias",
+            "encoder.down_blocks.0.resnets.0.conv1.weight",
+            "encoder.mid_block.attentions.0.to_q.weight",
+            "decoder.up_blocks.0.resnets.0.conv1.weight",
+            "decoder.mid_block.resnets.0.conv1.weight",
+            "quant_conv.weight",
+            "post_quant_conv.weight",
+        ];
+        assert_eq!(
+            analyze_tensor_names(&tensors(&diffusers)).0,
+            ModelType::Diffusion
+        );
+    }
+
+    #[test]
+    fn a_speech_encoder_stays_audio() {
+        let whisper = [
+            "model.encoder.conv1.weight",
+            "model.encoder.conv1.bias",
+            "model.encoder.conv2.weight",
+            "model.encoder.conv2.bias",
+            "model.encoder.embed_positions.weight",
+            "model.decoder.embed_tokens.weight",
+        ];
+        assert_eq!(analyze_tensor_names(&tensors(&whisper)).0, ModelType::Audio);
+
+        // A stem of stacked 1-D convolutions (Speech2Text layout).
+        let conv_layers = [
+            "model.encoder.conv.conv_layers.0.weight",
+            "model.encoder.conv.conv_layers.0.bias",
+            "model.encoder.conv.conv_layers.1.weight",
+            "model.encoder.conv.conv_layers.1.bias",
+            "model.encoder.embed_positions.weights",
+            "model.decoder.embed_tokens.weight",
+        ];
+        assert_eq!(
+            analyze_tensor_names(&tensors(&conv_layers)).0,
+            ModelType::Audio
+        );
+
+        // A three-convolution stem whose first convolution has no bias
+        // (Moonshine layout), ahead of a decoder whose attention and MLP
+        // tensors would otherwise read as an LLM.
+        let mut three_convs = vec![
+            "model.encoder.conv1.weight",
+            "model.encoder.conv2.weight",
+            "model.encoder.conv2.bias",
+            "model.encoder.conv3.weight",
+            "model.encoder.conv3.bias",
+            "model.encoder.groupnorm.weight",
+            "model.decoder.embed_tokens.weight",
+            "proj_out.weight",
+        ];
+        for layer in [
+            "model.decoder.layers.0.self_attn.q_proj.weight",
+            "model.decoder.layers.0.self_attn.k_proj.weight",
+            "model.decoder.layers.0.encoder_attn.q_proj.weight",
+            "model.decoder.layers.0.mlp.fc1.weight",
+            "model.decoder.layers.1.self_attn.q_proj.weight",
+            "model.decoder.layers.1.mlp.fc1.weight",
+        ] {
+            three_convs.push(layer);
+        }
+        assert_eq!(
+            analyze_tensor_names(&tensors(&three_convs)).0,
+            ModelType::Audio
+        );
+    }
+
+    #[test]
+    fn a_speech_conv_stem_is_told_from_an_autoencoder_stem() {
+        for stem in [
+            "model.encoder.conv1.weight",
+            "encoder.conv2.bias",
+            "model.encoder.conv.conv_layers.0.weight",
+        ] {
+            assert!(is_speech_encoder_conv_stem(stem), "{stem}");
+        }
+        for not_stem in [
+            "encoder.conv_in.weight",
+            "encoder.conv_out.bias",
+            "encoder.conv_norm_out.weight",
+            "encoder.down.0.block.0.conv1.weight",
+        ] {
+            assert!(!is_speech_encoder_conv_stem(not_stem), "{not_stem}");
+        }
+    }
 
     #[test]
     fn truncated_gguf_is_identified_as_unknown_not_an_io_failure() {

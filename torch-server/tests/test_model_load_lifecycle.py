@@ -223,6 +223,20 @@ class ModelLoadLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result.exception, error)
         await self._assert_capacity_reusable(slot)
 
+    async def test_a_failed_slot_is_released_while_its_device_is_busy(self):
+        """A failed load holds nothing, so another model's work cannot block its release."""
+        self.manager.worker_error = RuntimeError("controlled worker failure")
+        slot = await self._start_load()
+        with self.assertLogs("model_manager", level="ERROR"):
+            self.manager.release_worker.set()
+            with self.assertRaises(RuntimeError):
+                await self.task
+        self.assertEqual(slot.state, SlotState.ERROR)
+        await self.device_lock.acquire()
+        self.device_held = True
+        await self.manager.unload(slot.slot_id)
+        self.assertEqual(self.manager.list_slots(), [])
+
     async def test_publication_failure_disposes_loaded_result(self):
         """Unexpected publication failure retains its exception while disposing the model."""
         error = TypeError("controlled publication failure")

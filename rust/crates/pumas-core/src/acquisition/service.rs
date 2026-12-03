@@ -1759,7 +1759,33 @@ impl AcquisitionService {
                 }
                 stage.verify_file(&selected, true)
             })
-            .await?;
+            .await;
+            if let Err(PumasError::HashMismatch { expected, actual }) = &staged {
+                // The staged bytes are not the ones the source publishes
+                // (its SHA-256 or Git blob id). Nothing was published or
+                // recorded; discard them so a retry or resume fetches the
+                // file again instead of meeting the same bytes forever. If
+                // the discard fails, the refusal keeps its reason and says
+                // so.
+                let discard = workspace.clone();
+                let path = file.logical_path().to_owned();
+                let discarded = owned(
+                    context,
+                    "discard mismatched staged acquisition file",
+                    move || discard.remove_part(&path),
+                )
+                .await
+                .and_then(|()| self.forget_checkpoint((operation.record.id, file_index)));
+                if let Err(error) = discarded {
+                    return Err(PumasError::HashMismatch {
+                        expected: expected.clone(),
+                        actual: format!(
+                            "{actual}; the mismatched bytes were not discarded: {error}"
+                        ),
+                    });
+                }
+            }
+            let staged = staged?;
             self.record_published(context, operation, file_index, staged)
                 .await?;
         }
@@ -7550,15 +7576,17 @@ mod tests {
                         })
                     );
                 }
-                let expected = match reply {
-                    ColdReply::CorruptPrefix => b"EVILTAIL".as_slice(),
-                    ColdReply::CorruptBody => b"DATAEVIL".as_slice(),
-                    _ => b"DATA".as_slice(),
-                };
-                assert_eq!(
-                    std::fs::read(stage.join("payload.bin.part")).unwrap(),
-                    expected
-                );
+                if matches!(reply, ColdReply::CorruptPrefix | ColdReply::CorruptBody) {
+                    // Assembled bytes that fail the publisher's digest are
+                    // discarded, so the next attempt fetches the file again.
+                    assert!(!stage.join("payload.bin.part").exists());
+                } else {
+                    // A refused response leaves the verified prefix in place.
+                    assert_eq!(
+                        std::fs::read(stage.join("payload.bin.part")).unwrap(),
+                        b"DATA"
+                    );
+                }
                 assert!(!stage.join("payload.bin").exists());
                 let records = store.acquisitions().unwrap();
                 let record = records.values().next().unwrap();
@@ -7693,10 +7721,9 @@ mod tests {
             } else {
                 assert!(matches!(result, Err(PumasError::HashMismatch { .. })));
                 assert!(!stage.join("payload.bin").exists());
-                assert_eq!(
-                    std::fs::read(stage.join("payload.bin.part")).unwrap(),
-                    bytes
-                );
+                // Bytes that fail the publisher's digest are discarded, so
+                // the next attempt fetches the file again.
+                assert!(!stage.join("payload.bin.part").exists());
                 let records = store.acquisitions().unwrap();
                 let record = records.values().next().unwrap();
                 assert!(matches!(record.phase, AcquisitionPhase::Transferring));

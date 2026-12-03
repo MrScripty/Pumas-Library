@@ -81,6 +81,10 @@ export function rpcRequestTimeoutMs(method: string): number {
   // does; the backend ends it when this socket closes, so the deadline only
   // bounds an abandoned call.
   if (method === 'run_model_operation') return 900_000;
+  // A first version listing waits for GitHub. The backend gives up only when
+  // GitHub stops sending, not after a fixed time, so a listing arriving on a
+  // slow connection finishes; this deadline only bounds an abandoned call.
+  if (method === 'get_available_versions') return 900_000;
   return 60_000;
 }
 

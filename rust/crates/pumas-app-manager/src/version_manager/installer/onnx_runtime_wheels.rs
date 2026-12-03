@@ -34,7 +34,7 @@ use pumas_library::acquisition::{
     FileVerificationRequirement, RevisionStrength, Sha256Evidence,
 };
 use pumas_library::config::AppId;
-use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease};
+use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease, ReleaseListing};
 use pumas_library::onnx_runtime_distribution::{self as distribution, OnnxRuntimeVariant};
 use pumas_library::{PumasError, Result};
 use std::cmp::Reverse;
@@ -55,9 +55,8 @@ const RECORD_SCHEMA: u32 = 1;
 /// How long a listing waits for the package indexes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ListingDeadlines {
-    /// For the CPU build index. The desktop gives a listing 60 seconds; an
-    /// index that has not answered by then leaves time to ask the GitHub
-    /// releases instead.
+    /// For the CPU build index. An index that has not answered by then is
+    /// passed over for the GitHub releases.
     pub(super) runtime_index: Duration,
     /// For the CUDA build indexes, from the start of the listing. They are
     /// read while the CPU index is, so a slow feed delays no CPU build.
@@ -98,12 +97,13 @@ pub(crate) fn is_wheel_release(release: &GitHubRelease) -> bool {
 
 /// List ONNX Runtime builds from the first release source that lists any:
 /// the Python package indexes, then the GitHub releases. Fails with every
-/// source's reason when none does.
+/// source's reason when none does. A GitHub listing whose refresh failed is
+/// the cached one, with the reason.
 pub(crate) async fn list_releases(
     sources: &CudaWheelSources,
     github: &Arc<GitHubClient>,
     force_refresh: bool,
-) -> Result<Vec<GitHubRelease>> {
+) -> Result<ReleaseListing> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let mut failures = Vec::new();
     match WheelPlatform::host() {
@@ -112,7 +112,7 @@ pub(crate) async fn list_releases(
         )),
         Some(platform) => {
             match list_index_releases(sources, platform, ListingDeadlines::LISTING).await {
-                Ok(releases) => return Ok(releases),
+                Ok(releases) => return Ok(ReleaseListing::current(releases)),
                 Err(error) => failures.push(format!(
                     "Python package indexes ({}): {}",
                     sources.runtime_index,
@@ -127,10 +127,10 @@ pub(crate) async fn list_releases(
     );
     let repository = AppId::OnnxRuntime.github_repo();
     match github
-        .get_releases_for_app_listing(AppId::OnnxRuntime, force_refresh)
+        .release_listing_for_app(AppId::OnnxRuntime, force_refresh)
         .await
     {
-        Ok(releases) if !releases.is_empty() => return Ok(releases),
+        Ok(listing) if !listing.releases.is_empty() => return Ok(listing),
         Ok(_) => failures.push(format!(
             "GitHub releases ({repository}): no release has a compatible build for {os}-{arch}"
         )),

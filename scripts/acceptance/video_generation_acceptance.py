@@ -18,6 +18,9 @@ Run under `~/.cache/pumas-agents/gpu.sh`. Usage:
 
     video_generation_acceptance.py ROOT PACKAGE_DIR TORCH_VERSIONS VERSION WIDTH HEIGHT FRAMES FPS [STEPS GUIDANCE]
 
+`VIDEO_ACCEPTANCE_DEVICE=cpu` serves the model on a CPU profile instead, where
+the pipeline runs in system memory (slowly).
+
 With a pipeline that declares image conditioning, it also checks A5: a
 `prompt` of text and a generated PNG produces a clip of the requested size.
 """
@@ -40,6 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 BINARY = REPO / "rust/target/debug/pumas-rpc"
 PROFILE_ID = "video-generation-acceptance"
 ALIAS = "video-gen"
+DEVICE = os.environ.get("VIDEO_ACCEPTANCE_DEVICE", "gpu")
 PROMPT = "A kingfisher diving into a quiet river, cinematic"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -166,16 +170,16 @@ def main():
         profile = rpc(base, "upsert_runtime_profile", {"profile": {
             "profile_id": PROFILE_ID, "provider": "torch", "provider_mode": "torch_serve",
             "management_mode": "managed", "name": "Video generation acceptance", "enabled": True,
-            "device": {"mode": "gpu"}, "runtime_version": version}})
+            "device": {"mode": DEVICE}, "runtime_version": version}})
         require(profile.get("success") is True, "profile", profile)
         served = rpc(base, "serve_model", {"request": {"model_id": model_id, "config": {
-            "provider": "torch", "profile_id": PROFILE_ID, "device_mode": "gpu",
+            "provider": "torch", "profile_id": PROFILE_ID, "device_mode": DEVICE,
             "keep_loaded": True, "model_alias": ALIAS}}}, timeout=1800)
         require(served.get("loaded") is True, "serve", served)
         _, _, body = request(base, "/v1/served-models")
         entry = next(m for m in json.loads(body)["models"] if m["model"] == ALIAS)
         video = next(c for c in entry["capabilities"] if c["capability"] == "video_generation")
-        emit("discovery", modalities=entry["modalities"], descriptor=video)
+        emit("discovery", device=DEVICE, modalities=entry["modalities"], descriptor=video)
         require(video["availability"]["state"] == "available", "A4 available", video)
 
         started = time.monotonic()

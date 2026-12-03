@@ -632,6 +632,14 @@ mod torch_tests {
             spec.env_vars.get("HF_HUB_OFFLINE").map(String::as_str),
             Some("1")
         );
+        // The owned child environment turns Hub kernels and Diffusers remote
+        // code off; the sidecar's own variables, applied on top, keep that.
+        for (name, value) in crate::platform::child_environment::third_party_library_environment() {
+            assert!(
+                spec.env_vars.get(name).is_none_or(|set| set == value),
+                "the Torch launch spec overrides {name}"
+            );
+        }
         assert!(spec
             .pid_file
             .starts_with("/fixture/launcher-data/runtime-profiles/torch"));

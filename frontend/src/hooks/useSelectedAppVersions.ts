@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   getAppVersionState,
   isVersionSupportedAppId,
@@ -6,10 +6,15 @@ import {
   type AppVersionState,
 } from '../utils/appVersionState';
 import {
+  UNREAD_VERSIONS,
   useInstalledVersionsByAppId,
   type InstalledVersionsByAppId,
 } from './useInstalledVersionsByAppId';
-import { useRuntimeProviders, versionManagedAppIds } from './useRuntimeProviders';
+import {
+  refreshRuntimeProviders,
+  useRuntimeProviders,
+  versionManagedAppIds,
+} from './useRuntimeProviders';
 import { useVersions, type UseVersionsResult } from './useVersions';
 
 export interface UseSelectedAppVersionsResult {
@@ -38,6 +43,26 @@ export function useSelectedAppVersions(selectedAppId: string | null): UseSelecte
     selectedAppId,
     isSupported ? selectedVersions.installedVersions : null
   );
+
+  // A provider's offer can follow what is installed (Torch's device modes
+  // follow its installed builds), so an install or removal re-asks for it.
+  const previousInstalled = useRef<InstalledVersionsByAppId>({});
+  useEffect(() => {
+    const before = previousInstalled.current;
+    previousInstalled.current = installedVersionsByAppId;
+    const changed = Object.entries(installedVersionsByAppId).some(([appId, versions]) => {
+      const earlier = before[appId];
+      return (
+        earlier !== undefined &&
+        earlier !== UNREAD_VERSIONS &&
+        versions !== UNREAD_VERSIONS &&
+        earlier.join('\n') !== versions.join('\n')
+      );
+    });
+    if (changed) {
+      void refreshRuntimeProviders();
+    }
+  }, [installedVersionsByAppId]);
 
   // Until the backend has said which apps it version-manages, read as loading
   // rather than unsupported; a failed lookup falls back to unsupported.

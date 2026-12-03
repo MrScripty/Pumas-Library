@@ -58,6 +58,40 @@ impl RateLimitState {
     }
 }
 
+/// An error with the causes reqwest keeps in its source chain, such as
+/// "operation timed out".
+pub(crate) fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}
+
+/// A failed request, saying in words whether connecting timed out or the
+/// server stopped answering; the cause keeps the full error chain.
+fn request_failed(method: &str, url: &str, error: &reqwest::Error) -> PumasError {
+    let cause = error_chain(error);
+    let host = extract_domain(url);
+    let message = if error.is_timeout() && error.is_connect() {
+        format!("Connecting to {host} timed out")
+    } else if error.is_timeout() {
+        format!("{host} stopped answering {method} {url}")
+    } else {
+        format!("{method} {url} failed: {cause}")
+    };
+    PumasError::Network {
+        message,
+        cause: Some(cause),
+    }
+}
+
 /// HTTP client with rate limiting awareness.
 pub struct HttpClient {
     client: Client,
@@ -89,11 +123,36 @@ impl HttpClient {
         Ok(Self::from_client(client))
     }
 
+    /// A client with no deadline on a whole request: connecting may take
+    /// `connect`, and a response may go `stall` without sending a byte. A
+    /// large response on a slow connection finishes while it keeps arriving.
+    pub fn with_progress_timeouts(connect: Duration, stall: Duration) -> Result<Self> {
+        let client = Client::builder()
+            .connect_timeout(connect)
+            .read_timeout(stall)
+            .user_agent("Pumas-Library/1.0")
+            .build()
+            .map_err(|e| PumasError::Network {
+                message: format!("Failed to create HTTP client: {}", e),
+                cause: Some(e.to_string()),
+            })?;
+
+        Ok(Self::from_client(client))
+    }
+
     /// Fixture traffic never consults ambient proxy configuration or follows a
     /// redirect away from its independently validated literal-loopback source.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn loopback_fixture() -> Result<Self> {
+        Self::loopback_fixture_with_stall(NetworkConfig::GITHUB_API_STALL_TIMEOUT)
+    }
+
+    /// A loopback fixture client whose responses count as stalled after
+    /// `stall` without a byte.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn loopback_fixture_with_stall(stall: Duration) -> Result<Self> {
         let client = Self::loopback_fixture_builder(Client::builder())
+            .read_timeout(stall)
             .build()
             .map_err(|error| PumasError::Network {
                 message: "Failed to construct loopback fixture HTTP client".into(),
@@ -107,7 +166,7 @@ impl HttpClient {
         builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(NetworkConfig::REQUEST_TIMEOUT)
+            .connect_timeout(NetworkConfig::GITHUB_API_CONNECT_TIMEOUT)
             .user_agent("Pumas-Library/1.0")
     }
 
@@ -185,10 +244,10 @@ impl HttpClient {
             request = request.header(key.as_str(), value.as_str());
         }
 
-        let response = request.send().await.map_err(|e| PumasError::Network {
-            message: format!("GET {} failed: {}", url, e),
-            cause: Some(e.to_string()),
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| request_failed("GET", url, &e))?;
 
         self.update_rate_limits(&response);
         self.check_response_status(response, url).await

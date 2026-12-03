@@ -759,6 +759,7 @@ fn companion_size_for_option(tree: &RepoFileTree, option: &DownloadOption) -> Op
                     filename: filename.clone(),
                     size: None,
                     sha256: None,
+                    git_oid: None,
                 })
                 .collect::<Vec<_>>(),
             CompanionMode::ExplicitFiles,
@@ -771,6 +772,7 @@ fn companion_size_for_option(tree: &RepoFileTree, option: &DownloadOption) -> Op
                     filename: file.filename.clone(),
                     size: Some(file.size),
                     sha256: Some(file.sha256.clone()),
+                    git_oid: None,
                 })
                 .collect(),
             CompanionMode::Scoped,

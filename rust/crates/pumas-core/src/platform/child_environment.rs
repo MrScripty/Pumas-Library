@@ -172,11 +172,22 @@ pub const THIRD_PARTY_TELEMETRY_OPT_OUT: &[(&str, &str)] = &[
 /// Keeps third-party libraries off the Hugging Face Hub. Pumas downloads every
 /// model file into the library; runtimes and conversions read only what is
 /// there, so a missing file fails the load instead of being fetched behind
-/// Pumas into the Hugging Face cache.
+/// Pumas into the Hugging Face cache. Nor do they fetch code: a load never
+/// downloads kernels or other code from the Hub to run.
 ///
 /// - `HF_HUB_OFFLINE`: `huggingface_hub`, and through it Transformers,
 ///   Diffusers and sentence-transformers.
-pub const HUGGING_FACE_HUB_OFFLINE: &[(&str, &str)] = &[("HF_HUB_OFFLINE", "1")];
+/// - `USE_HUB_KERNELS`: Transformers' hub-kernels integration. Transformers
+///   5 swaps layers such as activations for compiled kernels it fetches from
+///   the Hub (`kernels-community/...`) on every load unless this is off; with
+///   the Hub offline the fetch fails, and the load with it.
+/// - `DIFFUSERS_DISABLE_REMOTE_CODE`: Diffusers' processors that download
+///   their kernels from the Hub refuse instead.
+pub const HUGGING_FACE_HUB_OFFLINE: &[(&str, &str)] = &[
+    ("HF_HUB_OFFLINE", "1"),
+    ("USE_HUB_KERNELS", "0"),
+    ("DIFFUSERS_DISABLE_REMOTE_CODE", "1"),
+];
 
 /// Everything Pumas sets for processes that may load third-party libraries:
 /// [`THIRD_PARTY_TELEMETRY_OPT_OUT`] and [`HUGGING_FACE_HUB_OFFLINE`].
@@ -271,6 +282,25 @@ mod tests {
         let configured: Vec<_> = command.get_envs().collect();
         for (name, value) in third_party_library_environment() {
             assert!(configured.contains(&(OsStr::new(name), Some(OsStr::new(value)))));
+        }
+    }
+
+    #[test]
+    fn owned_children_fetch_no_kernels_or_remote_code_from_the_hub() {
+        let mut command = Command::new("runtime");
+        command.env("USE_HUB_KERNELS", "1");
+        command.env("DIFFUSERS_DISABLE_REMOTE_CODE", "0");
+        apply_owned_child_environment(&mut command);
+        let configured: Vec<_> = command.get_envs().collect();
+        for (name, value) in [
+            ("HF_HUB_OFFLINE", "1"),
+            ("USE_HUB_KERNELS", "0"),
+            ("DIFFUSERS_DISABLE_REMOTE_CODE", "1"),
+        ] {
+            assert!(
+                configured.contains(&(OsStr::new(name), Some(OsStr::new(value)))),
+                "{name} is not {value}"
+            );
         }
     }
 

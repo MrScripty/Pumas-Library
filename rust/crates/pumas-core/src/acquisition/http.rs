@@ -990,6 +990,84 @@ mod tests {
         assert!(request.contains("accept-encoding: identity"));
     }
 
+    /// A model download connection that goes silent mid-body fails its
+    /// attempt with a retryable error once the download transport's stall
+    /// bound passes, and the next attempt resumes from the bytes received.
+    #[tokio::test]
+    async fn a_silent_model_download_fails_retryably_and_resumes_from_its_bytes() {
+        async fn head(stream: &mut tokio::net::TcpStream) -> String {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            String::from_utf8(request).unwrap().to_ascii_lowercase()
+        }
+        let stall = std::time::Duration::from_millis(300);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/artifact", listener.local_addr().unwrap());
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            // First attempt: three of six bytes, then silence on an open socket.
+            let (mut first, _) = listener.accept().await.unwrap();
+            head(&mut first).await;
+            first
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nETag: \"fixture-v1\"\r\nContent-Length: 6\r\n\r\nabc",
+                )
+                .await
+                .unwrap();
+            // Second attempt: the rest, as a range from the received offset.
+            let (mut second, _) = listener.accept().await.unwrap();
+            let resumed = head(&mut second).await;
+            second
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nETag: \"fixture-v1\"\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndef",
+                )
+                .await
+                .unwrap();
+            let _ = release_rx.await;
+            drop(first);
+            resumed
+        });
+        let client = crate::model_library::download_transport_builder(stall)
+            .build()
+            .unwrap();
+        let manifest = manifest(selected_file(6), RevisionStrength::Immutable);
+        let mut sink = TestSink::default();
+        let mut host = TestHost {
+            pause: false,
+            cancel: false,
+            progress: Vec::new(),
+        };
+
+        let opened = open_http_artifact(&client, &url, &manifest, 0, 0, None)
+            .await
+            .unwrap();
+        let stalled = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            stream_http_artifact(opened, 0, &mut sink, &mut host),
+        )
+        .await
+        .expect("a silent connection must not hang the download");
+        let error = stalled.expect_err("a silent connection fails the attempt");
+        assert!(error.is_retryable(), "{error:?}");
+        assert_eq!(sink.bytes, b"abc");
+
+        let resumed = open_http_artifact(&client, &url, &manifest, 0, 3, None)
+            .await
+            .unwrap();
+        let outcome = stream_http_artifact(resumed, 3, &mut sink, &mut host)
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            HttpBodyOutcome::Complete { downloaded: 6 }
+        ));
+        assert_eq!(sink.bytes, b"abcdef");
+        let _ = release_tx.send(());
+        assert!(server.await.unwrap().contains("range: bytes=3-"));
+    }
+
     #[tokio::test]
     async fn conflicting_duplicate_content_range_fields_are_rejected_in_both_orders() {
         for headers in [

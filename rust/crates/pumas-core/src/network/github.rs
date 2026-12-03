@@ -26,7 +26,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::fs;
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -78,7 +78,9 @@ pub struct ReleaseRefreshFailure {
 struct RecordedRefreshFailure {
     reason: String,
     rate_limited: bool,
+    /// Seconds GitHub said to wait, counted from `recorded_at`.
     retry_after_secs: Option<u64>,
+    recorded_at: Instant,
 }
 
 impl RecordedRefreshFailure {
@@ -93,15 +95,26 @@ impl RecordedRefreshFailure {
             reason: error.to_string(),
             rate_limited,
             retry_after_secs,
+            recorded_at: Instant::now(),
         }
     }
 
     fn for_listing(self, cached_at: Option<String>) -> ReleaseRefreshFailure {
+        self.for_listing_at(cached_at, Instant::now())
+    }
+
+    /// The failure as listed at `now`: the wait GitHub asked for is reported
+    /// as what remains of it, so a failure served from the cache for an hour
+    /// does not keep repeating the original countdown.
+    fn for_listing_at(self, cached_at: Option<String>, now: Instant) -> ReleaseRefreshFailure {
+        let elapsed_secs = now.saturating_duration_since(self.recorded_at).as_secs();
         ReleaseRefreshFailure {
             reason: self.reason,
             cached_at,
             rate_limited: self.rate_limited,
-            retry_after_secs: self.retry_after_secs,
+            retry_after_secs: self
+                .retry_after_secs
+                .map(|secs| secs.saturating_sub(elapsed_secs)),
         }
     }
 }
@@ -1595,6 +1608,48 @@ mod tests {
             );
         }
         assert!(GitHubApiToken::for_api_base("https://api.github.com", None).is_none());
+    }
+
+    #[test]
+    fn a_recorded_rate_limit_reports_the_wait_that_remains() {
+        let failure = RecordedRefreshFailure::from_error(&PumasError::RateLimited {
+            service: "api.github.com".into(),
+            retry_after_secs: Some(60),
+        });
+        let at = |elapsed: Duration| {
+            failure
+                .clone()
+                .for_listing_at(None, failure.recorded_at + elapsed)
+                .retry_after_secs
+        };
+
+        assert_eq!(at(Duration::ZERO), Some(60));
+        assert_eq!(at(Duration::from_millis(999)), Some(60));
+        assert_eq!(at(Duration::from_secs(45)), Some(15));
+        assert_eq!(at(Duration::from_secs(60)), Some(0));
+        assert_eq!(at(Duration::from_secs(30 * 60)), Some(0), "saturates");
+        // A listing taken at an instant before the failure was recorded does
+        // not report more than GitHub asked for.
+        let earlier = failure.recorded_at.checked_sub(Duration::from_secs(5));
+        if let Some(earlier) = earlier {
+            assert_eq!(
+                failure
+                    .clone()
+                    .for_listing_at(None, earlier)
+                    .retry_after_secs,
+                Some(60)
+            );
+        }
+
+        let without_hint = RecordedRefreshFailure::from_error(&PumasError::RateLimited {
+            service: "api.github.com".into(),
+            retry_after_secs: None,
+        });
+        let listed = without_hint
+            .clone()
+            .for_listing_at(None, without_hint.recorded_at + Duration::from_secs(10));
+        assert!(listed.rate_limited);
+        assert_eq!(listed.retry_after_secs, None);
     }
 
     #[test]

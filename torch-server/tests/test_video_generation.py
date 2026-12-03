@@ -1025,6 +1025,31 @@ class AdapterGenerationTests(unittest.TestCase):
         # Running never installs offload hooks on a CPU pipeline.
         adapter._arm_offload(object())
 
+    def test_a_quantized_package_that_needs_a_gpu_is_refused_on_the_cpu_by_method(self):
+        class WanPipeline:
+            @classmethod
+            def from_pretrained(cls, path, **kwargs):
+                # diffusers' bitsandbytes quantizer with no CUDA visible.
+                raise RuntimeError("No GPU found. A GPU is needed for quantization.")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "model_index.json").write_text(json.dumps(wan_index()))
+            with (
+                patch.object(video_generation, "validate_video_index", return_value=WanPipeline),
+                patch.object(video_generation, "require_safetensors_components"),
+                patch.object(
+                    video_generation, "prepare_declared_quantization", return_value=["bitsandbytes"]
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    ModelLoadRefusal, "declares bitsandbytes quantization.*runs on the CPU"
+                ):
+                    load_video_pipeline(root, SimpleNamespace(type="cpu"))
+                # On a GPU the quantizer's own error is not reworded.
+                with self.assertRaisesRegex(RuntimeError, "No GPU found"):
+                    load_video_pipeline(root, SimpleNamespace(type="cuda"))
+
     def test_non_directory_is_refused(self):
         with tempfile.NamedTemporaryFile() as file:
             with self.assertRaisesRegex(ModelLoadRefusal, "package directory"):

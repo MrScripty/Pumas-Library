@@ -931,16 +931,29 @@ def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
     index = read_pipeline_index(model_dir)
     pipeline_class = validate_video_index(index)
     require_safetensors_components(model_dir, index)
-    prepare_declared_quantization(model_dir, index)
+    methods = prepare_declared_quantization(model_dir, index)
     import torch
 
-    pipeline = pipeline_class.from_pretrained(
-        str(model_dir),
-        torch_dtype=torch.bfloat16,
-        local_files_only=True,
-        use_safetensors=True,
-        trust_remote_code=False,
-    )
+    try:
+        pipeline = pipeline_class.from_pretrained(
+            str(model_dir),
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+            use_safetensors=True,
+            trust_remote_code=False,
+        )
+        if on_cpu:
+            pipeline.to(device)
+    except Exception as error:
+        if on_cpu and methods:
+            # Quantizers such as bitsandbytes, or FP8 recipes with CUDA
+            # kernels, need a GPU and fail with their own words on the CPU.
+            raise ModelLoadRefusal(
+                f"This package declares {', '.join(methods)} quantization, which did not load "
+                f"on the CPU ({type(error).__name__}: {error}); this preset runs on the CPU, "
+                "so choose a GPU preset"
+            ) from error
+        raise
     facts = derive_generation_facts(pipeline)
     # Built before offload, from modules that carry no hooks yet. The sibling
     # arms offload once here, so a sibling that cannot offload is dropped at
@@ -948,8 +961,7 @@ def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
     image_pipeline, image_facts = _image_variant(pipeline_class, pipeline)
     if on_cpu:
         # The sibling shares the declared pipeline's modules, so moving the
-        # declared pipeline places both.
-        pipeline.to(device)
+        # declared pipeline (above) placed both.
         facts = replace(facts, memory_policy=CPU_MEMORY_POLICY)
         if image_facts is not None:
             image_facts = replace(image_facts, memory_policy=CPU_MEMORY_POLICY)

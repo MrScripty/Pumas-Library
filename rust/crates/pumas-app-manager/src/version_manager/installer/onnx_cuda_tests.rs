@@ -1993,3 +1993,7 @@ mod installs {
 
 #[path = "onnx_runtime_wheels_tests.rs"]
 mod runtime_wheels;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "llama_cpp_cuda_install_tests.rs"]
+mod llama_cpp_installs;

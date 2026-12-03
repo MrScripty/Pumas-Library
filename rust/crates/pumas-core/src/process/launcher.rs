@@ -110,7 +110,7 @@ impl BinaryLaunchConfig {
         let version_dir = version_dir.as_ref().to_path_buf();
         let host = host.into();
         let binary_path = llama_cpp_server_binary_path(&version_dir);
-        let env_vars = llama_cpp_runtime_env(&binary_path);
+        let env_vars = llama_cpp_runtime_env(&binary_path, &version_dir);
         let pid_file = version_dir.join("llama-server.pid");
 
         Self {
@@ -145,7 +145,7 @@ impl BinaryLaunchConfig {
         let version_dir = version_dir.as_ref().to_path_buf();
         let host = host.into();
         let binary_path = llama_cpp_server_binary_path(&version_dir);
-        let env_vars = llama_cpp_runtime_env(&binary_path);
+        let env_vars = llama_cpp_runtime_env(&binary_path, &version_dir);
         let pid_file = version_dir.join("llama-server.pid");
 
         Self {
@@ -352,8 +352,13 @@ fn llama_cpp_server_binary_path(version_dir: &Path) -> PathBuf {
         .unwrap_or(legacy_path)
 }
 
+/// The library search path of a llama.cpp server: the directory of the server
+/// itself, which holds its ggml and llama libraries, then the CUDA libraries
+/// Pumas installed with a CUDA build. A CUDA build's path holds only those
+/// two directories, so its CUDA backend loads the CUDA runtime and cuBLAS of
+/// its own install and never the host's toolkit.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn llama_cpp_runtime_env(binary_path: &Path) -> HashMap<String, String> {
+fn llama_cpp_runtime_env(binary_path: &Path, version_dir: &Path) -> HashMap<String, String> {
     let mut env_vars = HashMap::new();
 
     if let Some(binary_dir) = binary_path.parent() {
@@ -363,7 +368,11 @@ fn llama_cpp_runtime_env(binary_path: &Path) -> HashMap<String, String> {
             "LD_LIBRARY_PATH"
         };
         let mut value = binary_dir.to_string_lossy().to_string();
-        if let Some(existing) = std::env::var_os(key).filter(|existing| !existing.is_empty()) {
+        if let Some(cuda) = crate::cuda_libraries::installed_cuda_library_dir(version_dir) {
+            value.push(':');
+            value.push_str(&cuda.to_string_lossy());
+        } else if let Some(existing) = std::env::var_os(key).filter(|existing| !existing.is_empty())
+        {
             value.push(':');
             value.push_str(&existing.to_string_lossy());
         }
@@ -374,8 +383,16 @@ fn llama_cpp_runtime_env(binary_path: &Path) -> HashMap<String, String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn llama_cpp_runtime_env(_binary_path: &Path) -> HashMap<String, String> {
+fn llama_cpp_runtime_env(_binary_path: &Path, _version_dir: &Path) -> HashMap<String, String> {
     HashMap::new()
+}
+
+/// Why the llama.cpp version at `version_dir` cannot be launched, if it is a
+/// CUDA build installed without its own CUDA libraries.
+pub(crate) fn llama_cpp_launch_refusal(version_dir: &Path) -> Option<String> {
+    let binary_path = llama_cpp_server_binary_path(version_dir);
+    let binary_dir = binary_path.parent()?;
+    crate::llama_cpp_distribution::missing_cuda_libraries(binary_dir, version_dir)
 }
 
 fn find_llama_cpp_runtime_binary(root: &Path, binary_name: &str) -> Option<PathBuf> {
@@ -777,6 +794,40 @@ mod tests {
             .env_vars
             .get(library_path_key)
             .is_some_and(|value| value.contains(archive_dir.to_string_lossy().as_ref())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_llama_cpp_cuda_build_searches_only_its_own_libraries() {
+        let temp_dir = TempDir::new().unwrap();
+        let version_dir = temp_dir.path().join("llama-cpp-versions/b12969+cuda-12");
+        let archive_dir = version_dir.join("llama-b12969");
+        fs::create_dir_all(&archive_dir).unwrap();
+        fs::write(archive_dir.join("llama-server"), b"archive").unwrap();
+        fs::write(archive_dir.join("libggml-cuda.so"), b"backend").unwrap();
+        let cuda = version_dir.join("cuda").join("lib");
+        fs::create_dir_all(&cuda).unwrap();
+        fs::write(version_dir.join("cuda").join("libraries.json"), b"{}").unwrap();
+
+        let config = BinaryLaunchConfig::llama_cpp_dedicated(
+            "b12969+cuda-12",
+            &version_dir,
+            "127.0.0.1",
+            18081,
+            temp_dir.path().join("model.gguf"),
+        );
+
+        assert_eq!(config.binary_path, archive_dir.join("llama-server"));
+        assert_eq!(
+            config.env_vars.get("LD_LIBRARY_PATH"),
+            Some(&format!("{}:{}", archive_dir.display(), cuda.display()))
+        );
+        assert_eq!(llama_cpp_launch_refusal(&version_dir), None);
+
+        // Installed before Pumas brought the CUDA libraries: not launched.
+        fs::remove_file(version_dir.join("cuda").join("libraries.json")).unwrap();
+        let reason = llama_cpp_launch_refusal(&version_dir).unwrap();
+        assert!(reason.contains("install it again"), "{reason}");
     }
 
     #[test]

@@ -1156,9 +1156,16 @@ impl GitHubClient {
                 let mut variant_release = release.clone();
                 variant_release.tag_name = format!("{}+{}", release.tag_name, variant.id);
                 variant_release.name = format!("{} ({})", release.tag_name, variant.label);
-                variant_release.assets = vec![asset.clone()];
-                variant_release.archive_size = Some(asset.size);
-                variant_release.total_size = Some(asset.size);
+                // A Windows CUDA build needs the CUDA runtime DLLs upstream
+                // publishes beside it; they install as one set.
+                let cudart = crate::llama_cpp_distribution::windows_cudart_asset_name(&asset.name)
+                    .and_then(|name| release.assets.iter().find(|other| other.name == name));
+                let total = asset.size + cudart.map_or(0, |cudart| cudart.size);
+                variant_release.assets = std::iter::once(asset.clone())
+                    .chain(cudart.cloned())
+                    .collect();
+                variant_release.archive_size = Some(total);
+                variant_release.total_size = Some(total);
                 variant_release
             })
             .collect()
@@ -2346,6 +2353,72 @@ mod tests {
 
         assert_eq!(variants.len(), 1);
         assert_eq!(variants[0].tag_name, "b9082+cpu");
+    }
+
+    #[test]
+    fn a_windows_cuda_variant_carries_its_cuda_runtime_archive() {
+        let release = github_release(vec![
+            github_asset("cudart-llama-bin-win-cuda-12.4-x64.zip", 20),
+            github_asset("cudart-llama-bin-win-cuda-13.5-x64.zip", 30),
+            github_asset("cudart-llama-b9082-bin-ubuntu-cuda-12.8-x64.tar.gz", 40),
+            github_asset("llama-b9082-bin-win-cuda-12.4-x64.zip", 2),
+            github_asset("llama-b9082-bin-win-cuda-13.5-x64.zip", 3),
+            github_asset("llama-b9082-bin-win-vulkan-x64.zip", 4),
+            github_asset("llama-b9082-bin-ubuntu-cuda-12.8-x64.tar.gz", 5),
+        ]);
+
+        let windows = GitHubClient::expand_llama_cpp_release_variants_for_platform(
+            release.clone(),
+            "windows",
+            "x64",
+        );
+        let names = |tag: &str| -> Vec<String> {
+            windows
+                .iter()
+                .find(|variant| variant.tag_name == tag)
+                .unwrap_or_else(|| panic!("{tag} is listed"))
+                .assets
+                .iter()
+                .map(|asset| asset.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names("b9082+cuda-12"),
+            [
+                "llama-b9082-bin-win-cuda-12.4-x64.zip",
+                "cudart-llama-bin-win-cuda-12.4-x64.zip"
+            ]
+        );
+        assert_eq!(
+            names("b9082+cuda-13"),
+            [
+                "llama-b9082-bin-win-cuda-13.5-x64.zip",
+                "cudart-llama-bin-win-cuda-13.5-x64.zip"
+            ]
+        );
+        assert_eq!(
+            names("b9082+vulkan"),
+            ["llama-b9082-bin-win-vulkan-x64.zip"]
+        );
+        let cuda12 = windows
+            .iter()
+            .find(|variant| variant.tag_name == "b9082+cuda-12")
+            .unwrap();
+        assert_eq!(cuda12.total_size, Some(22));
+
+        // Linux CUDA builds take NVIDIA's CUDA wheels instead of upstream's
+        // library archive, so the variant is the build archive alone.
+        let linux =
+            GitHubClient::expand_llama_cpp_release_variants_for_platform(release, "linux", "x64");
+        let cuda = linux
+            .iter()
+            .find(|variant| variant.tag_name == "b9082+cuda-12")
+            .unwrap();
+        assert_eq!(cuda.assets.len(), 1);
+        assert_eq!(
+            cuda.assets[0].name,
+            "llama-b9082-bin-ubuntu-cuda-12.8-x64.tar.gz"
+        );
     }
 
     fn github_asset(name: &str, size: u64) -> GitHubAsset {

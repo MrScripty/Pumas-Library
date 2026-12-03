@@ -65,7 +65,7 @@ const MAX_RESOLUTION_ROUNDS: usize = 64;
 const INDEX_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The selection an install attempt downloads, kept in its workspace.
 pub(super) const SELECTION_FILE: &str = "cuda-wheels.json";
-const SELECTION_SCHEMA: u32 = 1;
+pub(super) const SELECTION_SCHEMA: u32 = 1;
 const RECORD_SCHEMA: u32 = 1;
 
 fn refused(message: impl Into<String>) -> PumasError {
@@ -330,6 +330,75 @@ pub(super) async fn resolve_excluding(
         requirement_file.filename
     );
 
+    let wheels = resolve_library_wheels(
+        sources,
+        client,
+        &roots,
+        &format!("{ORT_GPU_PROJECT} {release}"),
+        &LibrarySubject {
+            name: format!("ONNX Runtime {release}"),
+            alternative: "install another build or release of ONNX Runtime",
+        },
+        cuda_major,
+        platform,
+        skipped_files,
+    )
+    .await?;
+    let runtime = requirement_file
+        .sha256
+        .as_deref()
+        .filter(|digest| valid_sha256(digest))
+        .map(|digest| SelectedWheel {
+            project: ORT_GPU_PROJECT.to_owned(),
+            version: release.to_string(),
+            filename: requirement_file.filename.clone(),
+            url: requirement_file.url.to_string(),
+            sha256: digest.to_owned(),
+            size: requirement_file.size,
+        });
+    Ok(CudaWheelSelection {
+        schema_version: SELECTION_SCHEMA,
+        tag: tag.to_owned(),
+        platform: platform.id().to_owned(),
+        cuda_major,
+        requirements: RequirementsSource {
+            index: requirement_index.display(),
+            project: ORT_GPU_PROJECT.to_owned(),
+            version: release.to_string(),
+            wheel: requirement_file.filename,
+            requires: roots
+                .iter()
+                .map(|requirement| requirement.text.clone())
+                .collect(),
+            runtime,
+        },
+        wheels,
+    })
+}
+
+/// What a set of CUDA library wheels is resolved for, for refusals: its name
+/// (`ONNX Runtime 1.24.2`) and what the user can do instead.
+pub(super) struct LibrarySubject {
+    pub(super) name: String,
+    pub(super) alternative: &'static str,
+}
+
+/// Resolve the newest NVIDIA wheels for `platform` that satisfy `roots` (the
+/// NVIDIA packages `root_name` requires) and every NVIDIA package they
+/// require in turn, without the wheel files named in `skipped_files`. The
+/// CUDA runtime among them must be a CUDA `cuda_major` release. Every refusal
+/// names what is missing.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn resolve_library_wheels(
+    sources: &CudaWheelSources,
+    client: reqwest::Client,
+    roots: &[Requirement],
+    root_name: &str,
+    subject: &LibrarySubject,
+    cuda_major: u32,
+    platform: WheelPlatform,
+    skipped_files: &BTreeSet<String>,
+) -> Result<Vec<SelectedWheel>> {
     // Resolve the NVIDIA packages and the NVIDIA packages they require.
     let wheel_index = PackageIndex::new(&sources.wheel_index, client, sources.cache.clone())?;
     let mut listings: HashMap<String, Vec<IndexFile>> = HashMap::new();
@@ -356,9 +425,8 @@ pub(super) async fn resolve_excluding(
                 entry.required_by_packages.insert(package.to_owned());
             }
         };
-        let root_name = format!("{ORT_GPU_PROJECT} {release}");
-        for requirement in &roots {
-            want(requirement, &root_name, None);
+        for requirement in roots {
+            want(requirement, root_name, None);
         }
         for (name, package) in &chosen {
             for requirement in &package.requires {
@@ -442,9 +510,8 @@ pub(super) async fn resolve_excluding(
                 }
                 return Err(refused(format!(
                     "No release of {name} on {} has a {} wheel that satisfies {} \
-                         (required by {}), so the CUDA {cuda_major} libraries of ONNX Runtime \
-                         {release} cannot be installed; install another build or release of \
-                         ONNX Runtime",
+                         (required by {}), so the CUDA {cuda_major} libraries of {} cannot be \
+                         installed; {}",
                     wheel_index.display(),
                     platform.id(),
                     ranges(),
@@ -453,7 +520,9 @@ pub(super) async fn resolve_excluding(
                         .iter()
                         .cloned()
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    subject.name,
+                    subject.alternative
                 )));
             };
             let file = best_wheel(files, &version, platform)
@@ -489,8 +558,9 @@ pub(super) async fn resolve_excluding(
     }
     if !settled {
         return Err(refused(format!(
-            "The CUDA {cuda_major} library requirements of ONNX Runtime {release} did not settle \
-             on one set of NVIDIA packages"
+            "The CUDA {cuda_major} library requirements of {} did not settle on one set of \
+             NVIDIA packages",
+            subject.name
         )));
     }
 
@@ -500,14 +570,15 @@ pub(super) async fn resolve_excluding(
         .find(|(name, _)| is_cuda_runtime_project(name))
         .ok_or_else(|| {
             refused(format!(
-                "The CUDA {cuda_major} requirements of ONNX Runtime {release} resolved no CUDA \
-                 runtime package"
+                "The CUDA {cuda_major} requirements of {} resolved no CUDA runtime package",
+                subject.name
             ))
         })?;
     if runtime.1.version.major() != u64::from(cuda_major) {
         return Err(refused(format!(
-            "The CUDA {cuda_major} requirements of ONNX Runtime {release} resolved {} {}, which \
-             is not a CUDA {cuda_major} runtime",
+            "The CUDA {cuda_major} requirements of {} resolved {} {}, which is not a CUDA \
+             {cuda_major} runtime",
+            subject.name,
             runtime.0,
             runtime.1.version.as_str()
         )));
@@ -525,36 +596,7 @@ pub(super) async fn resolve_excluding(
         })
         .collect();
     wheels.sort_by(|left, right| left.filename.cmp(&right.filename));
-    let runtime = requirement_file
-        .sha256
-        .as_deref()
-        .filter(|digest| valid_sha256(digest))
-        .map(|digest| SelectedWheel {
-            project: ORT_GPU_PROJECT.to_owned(),
-            version: release.to_string(),
-            filename: requirement_file.filename.clone(),
-            url: requirement_file.url.to_string(),
-            sha256: digest.to_owned(),
-            size: requirement_file.size,
-        });
-    Ok(CudaWheelSelection {
-        schema_version: SELECTION_SCHEMA,
-        tag: tag.to_owned(),
-        platform: platform.id().to_owned(),
-        cuda_major,
-        requirements: RequirementsSource {
-            index: requirement_index.display(),
-            project: ORT_GPU_PROJECT.to_owned(),
-            version: release.to_string(),
-            wheel: requirement_file.filename,
-            requires: roots
-                .iter()
-                .map(|requirement| requirement.text.clone())
-                .collect(),
-            runtime,
-        },
-        wheels,
-    })
+    Ok(wheels)
 }
 
 /// A wheel of a kept selection that can no longer be downloaded.
@@ -660,50 +702,85 @@ pub(super) fn write_selection(path: &Path, selection: &CudaWheelSelection) -> Re
     pumas_library::metadata::atomic_write_json(path, selection, false)
 }
 
-/// The acquisition manifest of an ONNX Runtime CUDA install: the release
-/// archive first, then every wheel, each with the SHA-256 its publisher gave.
-pub(super) fn composite_manifest(
-    archive: &ArtifactManifest,
-    selection: &CudaWheelSelection,
+/// Who a download set of release archives and CUDA library wheels belongs
+/// to: the acquisition provider, the authority of the set's revision, and
+/// the runtime named in refusals.
+pub(super) struct InstallSet {
+    pub(super) provider: &'static str,
+    pub(super) authority: &'static str,
+    pub(super) runtime: &'static str,
+}
+
+/// The download set of an ONNX Runtime CUDA install: the release archive or
+/// `onnxruntime-gpu` wheel, then NVIDIA's CUDA library wheels.
+pub(super) const ONNX_RUNTIME_CUDA_SET: InstallSet = InstallSet {
+    provider: "onnx-runtime",
+    authority: "pumas.onnx_runtime.cuda_set.sha256",
+    runtime: "ONNX Runtime",
+};
+
+/// The acquisition manifest of one install's download set: the files of
+/// `archives` in order, then every wheel, each with the SHA-256 its publisher
+/// gave. Its revision is the digest of every file's identity and SHA-256, so
+/// a different set is a different acquisition. (For one archive file it is
+/// the revision earlier versions of Pumas gave an ONNX Runtime CUDA set, so
+/// their retained downloads still resume.)
+pub(super) fn install_set_manifest(
+    install: &InstallSet,
+    archives: &[&ArtifactManifest],
+    wheels: &[SelectedWheel],
 ) -> Result<ArtifactManifest> {
     let invalid = |error: pumas_library::acquisition::ManifestValidationError| {
         refused(format!(
-            "The ONNX Runtime CUDA download set is not a valid selection: {error}"
+            "The {} download set is not a valid selection: {error}",
+            install.runtime
         ))
     };
-    let archive_file = archive
-        .files()
+    let first = archives
         .first()
-        .ok_or_else(|| refused("The ONNX Runtime archive selection has no file"))?;
+        .filter(|archive| !archive.files().is_empty())
+        .ok_or_else(|| {
+            refused(format!(
+                "The {} archive selection has no file",
+                install.runtime
+            ))
+        })?;
     let mut set = Sha256::new();
-    set.update(archive.source().revision().value().as_bytes());
-    set.update(b"\0");
-    set.update(
-        archive_file
-            .expected_sha256()
-            .map(|digest| digest.value())
-            .unwrap_or_default()
-            .as_bytes(),
-    );
-    for wheel in &selection.wheels {
+    let mut files = Vec::new();
+    for archive in archives {
+        for file in archive.files() {
+            if !files.is_empty() {
+                set.update(b"\n");
+            }
+            set.update(archive.source().revision().value().as_bytes());
+            set.update(b"\0");
+            set.update(
+                file.expected_sha256()
+                    .map(|digest| digest.value())
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            files.push(file.clone());
+        }
+    }
+    for wheel in wheels {
         set.update(b"\n");
         set.update(wheel.filename.as_bytes());
         set.update(b"\0");
         set.update(wheel.sha256.as_bytes());
     }
     let source = ArtifactSourceIdentity::new(
-        "onnx-runtime",
-        archive.source().source_id(),
+        install.provider,
+        first.source().source_id(),
         ArtifactRevisionEvidence::new(
-            "pumas.onnx_runtime.cuda_set.sha256",
+            install.authority,
             format!("{:x}", set.finalize()),
             RevisionStrength::Weak,
         )
         .map_err(invalid)?,
     )
     .map_err(invalid)?;
-    let mut files = vec![archive_file.clone()];
-    for wheel in &selection.wheels {
+    for wheel in wheels {
         files.push(
             ArtifactFile::new(
                 wheel.filename.clone(),

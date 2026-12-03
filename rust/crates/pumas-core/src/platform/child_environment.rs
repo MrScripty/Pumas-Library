@@ -286,6 +286,25 @@ mod tests {
     }
 
     #[test]
+    fn owned_children_fetch_no_kernels_or_remote_code_from_the_hub() {
+        let mut command = Command::new("runtime");
+        command.env("USE_HUB_KERNELS", "1");
+        command.env("DIFFUSERS_DISABLE_REMOTE_CODE", "0");
+        apply_owned_child_environment(&mut command);
+        let configured: Vec<_> = command.get_envs().collect();
+        for (name, value) in [
+            ("HF_HUB_OFFLINE", "1"),
+            ("USE_HUB_KERNELS", "0"),
+            ("DIFFUSERS_DISABLE_REMOTE_CODE", "1"),
+        ] {
+            assert!(
+                configured.contains(&(OsStr::new(name), Some(OsStr::new(value)))),
+                "{name} is not {value}"
+            );
+        }
+    }
+
+    #[test]
     fn short_names_do_not_match_longer_prefixes() {
         assert!(!is_inherited(OsStr::new("LC")));
         assert!(!is_inherited(OsStr::new("OLLAMA")));

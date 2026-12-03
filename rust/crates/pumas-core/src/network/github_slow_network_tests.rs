@@ -520,15 +520,12 @@ async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
     let repo = AppId::Ollama.github_repo();
-    client
-        .cache
-        .set_disk(repo, &[cached_release("v0.1.0")])
-        .unwrap();
-    let cached_at = client.cache.get_disk(repo).unwrap().last_fetched;
+    // The usual case: refresh is pressed on a listing that has expired.
+    let stale = write_stale_cache(&client, repo);
     let expected = ReleaseRefreshFailure {
         // The HTTP client names the rate-limited host: api.github.com in use.
         reason: "Rate limited by 127.0.0.1, retry after 60 seconds".into(),
-        cached_at: Some(cached_at),
+        cached_at: Some(stale.last_fetched),
         rate_limited: true,
         retry_after_secs: Some(60),
     };
@@ -547,12 +544,33 @@ async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
         client.get_cache_status(repo).await.refresh_error,
         Some(expected.reason.clone())
     );
-    // A later listing from the cache keeps the rate limit's details.
+    // The follow-up listing from the stale cache keeps the rate limit's
+    // details instead of starting another refresh GitHub would refuse.
     let listing = client
         .release_listing_for_app(AppId::Ollama, false)
         .await
         .unwrap();
-    assert_eq!(listing.refresh_failure, Some(expected));
+    assert_eq!(listing.releases[0].tag_name, "v0.1.0");
+    assert!(!listing.refresh_pending);
+    let failure = listing.refresh_failure.expect("the rate limit");
+    // The wait reported is what remains of it, so it may have ticked down.
+    assert!(
+        matches!(failure.retry_after_secs, Some(59..=60)),
+        "{failure:?}"
+    );
+    assert_eq!(
+        failure,
+        ReleaseRefreshFailure {
+            retry_after_secs: failure.retry_after_secs,
+            ..expected.clone()
+        }
+    );
+    assert_eq!(
+        client.get_cache_status(repo).await.refresh_error,
+        Some(expected.reason)
+    );
+    tokio::time::sleep(STALL).await;
+    assert_eq!(server.connections(), 1, "no second request to GitHub");
 }
 
 #[tokio::test]

@@ -968,6 +968,12 @@ impl GitHubClient {
                         "Refreshing releases for {} failed, listing the cached ones: {}",
                         repo, error
                     );
+                    // As after a failed background refresh: later listings
+                    // serve these releases with the recorded failure until
+                    // the memory cache expires or a refresh is asked for,
+                    // instead of a stale disk cache starting another refresh
+                    // that GitHub would refuse the same way.
+                    self.cache.set_memory(repo, entry.snapshot.releases.clone());
                     Ok(ReleaseListing {
                         releases: Self::releases_for_app(app_id, entry.snapshot.releases),
                         refresh_failure: Some(

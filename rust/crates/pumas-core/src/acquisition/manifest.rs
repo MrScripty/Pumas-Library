@@ -203,6 +203,12 @@ pub struct ArtifactFile {
     expected_size: Option<u64>,
     expected_sha256: Option<Sha256Evidence>,
     verification: FileVerificationRequirement,
+    /// The Git blob id the source publishes for a file it stores outside
+    /// LFS: SHA-1 over `blob {len}\0` and the bytes. Checked on the staged
+    /// bytes before publication, as an expected SHA-256 is. Omitted from the
+    /// wire when absent, so manifests without it are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_git_blob: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +219,8 @@ struct ArtifactFileWire {
     expected_size: Option<u64>,
     expected_sha256: Option<Sha256Evidence>,
     verification: FileVerificationRequirement,
+    #[serde(default)]
+    expected_git_blob: Option<String>,
 }
 
 impl ArtifactFile {
@@ -244,7 +252,26 @@ impl ArtifactFile {
             expected_size,
             expected_sha256,
             verification,
+            expected_git_blob: None,
         })
+    }
+
+    /// The same file, also verified against the Git blob id its source
+    /// publishes (40 hexadecimal characters).
+    pub fn with_expected_git_blob(
+        mut self,
+        git_blob: impl Into<String>,
+    ) -> Result<Self, ManifestValidationError> {
+        let git_blob = git_blob.into();
+        if git_blob.len() != 40 || !git_blob.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ManifestValidationError::InvalidGitBlob);
+        }
+        self.expected_git_blob = Some(git_blob.to_ascii_lowercase());
+        Ok(self)
+    }
+
+    pub fn expected_git_blob(&self) -> Option<&str> {
+        self.expected_git_blob.as_deref()
     }
 
     pub fn logical_path(&self) -> &str {
@@ -276,14 +303,20 @@ impl<'de> Deserialize<'de> for ArtifactFile {
         D: Deserializer<'de>,
     {
         let wire = ArtifactFileWire::deserialize(deserializer)?;
-        Self::new(
+        let file = Self::new(
             wire.logical_path,
             wire.source_key,
             wire.expected_size,
             wire.expected_sha256,
             wire.verification,
         )
-        .map_err(serde::de::Error::custom)
+        .map_err(serde::de::Error::custom)?;
+        match wire.expected_git_blob {
+            Some(git_blob) => file
+                .with_expected_git_blob(git_blob)
+                .map_err(serde::de::Error::custom),
+            None => Ok(file),
+        }
     }
 }
 
@@ -481,6 +514,8 @@ pub enum ManifestValidationError {
     InvalidSourceKey,
     #[error("artifact SHA-256 must contain exactly 64 hexadecimal characters")]
     InvalidSha256,
+    #[error("artifact Git blob id must contain exactly 40 hexadecimal characters")]
+    InvalidGitBlob,
     #[error("artifact manifest contains the same logical path more than once")]
     DuplicateLogicalPath,
     #[error("artifact manifest contains file/directory paths that collide under case-insensitive Unicode-normalized comparison")]

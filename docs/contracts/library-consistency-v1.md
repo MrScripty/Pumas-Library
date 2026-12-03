@@ -28,12 +28,27 @@ reason naming the field.
 | --- | --- |
 | `dry_run` | `true` when nothing was changed. |
 | `models_checked` | Model directories examined. |
-| `misfiled_models` | Models whose storage bucket (first ID segment) differs from their category, whose record differs from what their files now say, or whose family directory differs from their recorded family. Each names `storage_bucket`, `recorded_category`, `category`, `category_source` (the evidence), `target_model_id` (absent when only the record changes), a `reason`, and `blocked_reason` when the repair cannot place it (for example the target already exists, or an import is unfinished). |
+| `misfiled_models` | Models whose storage bucket (first ID segment) differs from their category, whose record differs from what their files now say, or whose family directory differs from their recorded family. Each names `storage_bucket`, `recorded_category`, `category`, `category_source` (the evidence), `target_model_id` (absent when only the record changes), a `reason`, and, when the repair cannot place it, `blocked_reason` (text for people), `blocked_code` (why, as a code) and `needs_confirmation` (`true` when only a person's choice of category settles it). |
 | `empty_directories` | Library-relative directories whose whole tree holds no file. Storage bucket directories and hidden (Pumas-private) directories are not listed. |
 | `stale_index_rows` | Index rows whose model directory does not exist. Reported only; `refresh_model_index` reconciles them. |
 | `unindexed_models` | Model directories with metadata but no index row. Reported only, as above. |
 | `downloads_without_model` | Completed downloads in this session whose record names no library model. |
-| `repairs` | One entry per action: `action` (`relocate`, `update_record`, `remove_empty_directory`), `subject`, `target`, `outcome` (`planned`, `applied`, `refused`) and the `reason` for a refusal. |
+| `repairs` | One entry per action: `action` (`relocate`, `update_record`, `remove_empty_directory`), `subject`, `target`, `outcome` (`planned`, `applied`, `refused`), and for a refusal its `reason` (text for people), `reason_code` and `needs_confirmation`. |
+
+`blocked_code` and `reason_code` take one of:
+
+| Code | Meaning |
+| --- | --- |
+| `needs_confirmation` | Only weak evidence gives the category; a person chooses it with `set_model_category`. `needs_confirmation` is `true` exactly for this code. |
+| `application_links` | Application links point into the model's directory. |
+| `target_exists` | A model already exists at the target ID. |
+| `stale_target_row` | An index row already holds the target ID without its directory. |
+| `not_plannable` | The model cannot be reclassified now (an unfinished import, an unreadable record). |
+| `changed_since_check` | The model changed between the check and the repair. |
+| `repair_failed` | The repair itself failed; the reason says how. |
+
+Callers decide from the codes and `needs_confirmation`, never from the
+wording of a reason, which may change.
 
 Consumers must ignore fields and enum values they do not know.
 
@@ -57,12 +72,14 @@ reclassification path:
    one;
 5. parent directories the move emptied are removed, below the storage bucket.
 
-Weak evidence never decides a repair on its own. A plan that would restate a
-recorded category from a fallback (the weights' format signature, names,
-the folder) or a lone task tag is refused, and so is a move out of a category
-bucket that only a fallback supports (moving out of `unknown/` is allowed);
-the reason says so, and a person settles the category with
-`set_model_category`.
+Weak evidence never decides a repair. When the category rests only on a
+fallback (the weights' format signature, names, the folder) or a lone task
+tag, the repair neither restates the record nor moves the model to another
+category bucket; it is refused with `needs_confirmation: true` (code
+`needs_confirmation`), and a person settles the category with `set_model_category` (a person's
+choice is strong evidence, so the next repair places the model). Weak
+evidence speaks only to the category: a move that changes only the family
+directory, where the bucket, the record and the category agree, goes ahead.
 
 A model is not relocated while application links (`ModelMapper`) point
 into its directory, nor when an index row already holds its target ID, nor

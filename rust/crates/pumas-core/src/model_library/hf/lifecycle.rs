@@ -824,11 +824,13 @@ mod tests {
                 filename: "config.json".into(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             },
             FileToDownload {
                 filename: "weights.bin".into(),
                 size: Some(4),
                 sha256: Some("A".repeat(64)),
+                git_oid: None,
             },
         ];
         let selection = super::super::acquisition_source::manifest_for_download(

@@ -266,6 +266,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   downloads and S3 finalization pick the primary file the same way: a safe
   format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
   the largest.
+- A full-repository download includes weights the repository commits as
+  plain Git files instead of LFS (a small model's `model.safetensors`, for
+  example). They were left out, so such a package was recorded with its
+  pickle or another format as the primary. They are verified against the
+  size the pinned commit publishes, whether the whole repository, a list
+  of files or a single file is selected, and when a download is recovered,
+  and, before they are put in place, against the Git blob id the pinned
+  commit publishes for them (their content hash); a file of the right size
+  with other bytes is refused with that reason and not imported.
+- A file whose transferred bytes do not match the digest its source
+  publishes (an LFS SHA-256 or a Git blob id) is refused with a reason that
+  names the file. Its bytes are discarded instead of kept as a partial
+  file, and nothing is recorded for it, so resuming the download fetches it
+  again. Before, the kept bytes failed the same check on every resume and
+  the download could only be cancelled. (Where a final file of an older
+  download is being matched against a new transfer, the mismatched part is
+  kept and the next attempt fetches the file afresh.)
+- A download of a repository with a weight stored outside LFS that was in
+  progress under an earlier release does not resume after the upgrade: the
+  weight is now selected with its size and Git blob id, so the resume is
+  refused with "Exact acquisition demand changed selection or workspace"
+  and nothing is lost. Cancel it and start the download again.
+- A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
+  recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
+  matched the speech-encoder pattern and made it audio. Speech encoders'
+  convolution stems (`encoder.conv1`, `encoder.conv.conv_layers.N`) still
+  count as audio.
+- The library consistency repair acts only on strong evidence: a category
+  resting on a fallback (format signature, names, folder) or a lone task
+  tag is reported with `needs_confirmation: true` and the code
+  `needs_confirmation` (`blocked_code` on a finding, `reason_code` on a
+  repair; every refusal carries a code beside its reason), and neither
+  restated nor moved to another category until a person chooses it. A
+  move within the category bucket to the recorded family goes ahead.
 - A model placed from a staged download (an S3 prefix, for example) is filed
   under the category its record states: without a hint, a GGUF went to
   `unknown/` while its record said `llm`.

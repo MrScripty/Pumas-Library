@@ -13,8 +13,9 @@ mod consistency;
 #[cfg(test)]
 mod consistency_tests;
 pub use consistency::{
-    ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome, DownloadWithoutModel,
-    LibraryConsistencyReport, MisfiledModel, LIBRARY_CONSISTENCY_CONTRACT_VERSION,
+    ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
+    DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,
+    LIBRARY_CONSISTENCY_CONTRACT_VERSION,
 };
 mod migration;
 mod projection;

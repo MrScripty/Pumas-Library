@@ -133,6 +133,60 @@ fn failure(message: impl Into<String>) -> PumasError {
     PumasError::Other(message.into())
 }
 
+/// Why this process owner does not launch a provider's binary profile on an
+/// operating system (`std::env::consts::OS`), if it does not.
+///
+/// Every platform supervises the process tree it launches: a Linux process
+/// group whose leader dies with its supervising thread, a Windows
+/// kill-on-close Job that dies with Pumas, a macOS process group. What differs
+/// is what keeps a child from outliving a crashed Pumas, and which runtimes
+/// were qualified on top of that:
+///
+/// - Linux qualifies every binary runtime.
+/// - Windows qualifies the runtimes whose whole lifecycle rests on the Job
+///   (start, listener attribution from the Job's TCP table, stop and restart
+///   by terminating the Job): Torch, ONNX Runtime and trellis.cpp. llama.cpp
+///   router observation is Linux-only, and Ollama, llama.cpp and Basalt were
+///   not qualified there.
+/// - macOS has no kernel parent-death binding, so only the Pumas-owned Torch
+///   sidecar and ONNX host qualify: they watch their parent themselves.
+fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str) -> Option<String> {
+    use crate::models::RuntimeProviderId as Provider;
+    let (platform, qualified): (&str, &[Provider]) = match os {
+        "linux" => return None,
+        "windows" => (
+            "Windows",
+            &[Provider::Torch, Provider::OnnxRuntime, Provider::TrellisCpp],
+        ),
+        "macos" => ("macOS", &[Provider::Torch, Provider::OnnxRuntime]),
+        other => (other, &[]),
+    };
+    let name = |provider: Provider| match provider {
+        Provider::Torch => "Torch",
+        Provider::Ollama => "Ollama",
+        Provider::LlamaCpp => "llama.cpp",
+        Provider::OnnxRuntime => "ONNX Runtime",
+        Provider::Basalt => "Basalt",
+        Provider::TrellisCpp => "trellis.cpp",
+    };
+    (!qualified.contains(&provider)).then(|| {
+        let supported = if qualified.is_empty() {
+            "none".to_string()
+        } else {
+            qualified
+                .iter()
+                .map(|provider| name(*provider))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "{} profiles cannot be launched as managed processes on {platform}; the managed \
+             runtimes qualified there are: {supported}",
+            name(provider)
+        )
+    })
+}
+
 impl RuntimeProfileProcessOwner {
     pub(crate) fn with_store_lifetime(
         store_lifetime: crate::platform::store_lifetime::StoreLifetime,
@@ -205,18 +259,8 @@ impl RuntimeProfileProcessOwner {
         {
             #[cfg(target_os = "linux")]
             crate::platform::linux_group::ensure_supported().map_err(|e| failure(e.to_string()))?;
-            // Torch sidecars and ONNX hosts are Pumas-owned processes whose
-            // lifecycle (listener custody, parent watch) is qualified on every
-            // platform; the other binary runtimes are qualified on Linux only.
-            #[cfg(not(target_os = "linux"))]
-            if !matches!(
-                spec.provider,
-                crate::models::RuntimeProviderId::Torch
-                    | crate::models::RuntimeProviderId::OnnxRuntime
-            ) {
-                return Err(failure(
-                    "Only Torch and ONNX Runtime binary profiles are supported on this platform",
-                ));
+            if let Some(reason) = platform_launch_refusal(spec.provider, std::env::consts::OS) {
+                return Err(failure(reason));
             }
             #[cfg(target_os = "linux")]
             let router_models = RouterModelState::for_spec(&spec);
@@ -1151,6 +1195,14 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         });
     }
 }
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    not(target_env = "uclibc")
+))]
+#[path = "process_owner_platform_tests.rs"]
+mod platform_tests;
 
 #[cfg(all(test, target_os = "linux", not(target_env = "uclibc")))]
 mod tests {

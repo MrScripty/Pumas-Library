@@ -570,6 +570,19 @@ jobs:
       # runnable test on this host, and every exit status is checked.
       - name: Test native Rust behavior (${{ matrix.shard }})
         run: python scripts/rust/native_qualification.py --shard ${{ matrix.shard }}
+      # Live: today's trellis.cpp listing offers every build as its upstream
+      # Windows zip, and the smallest one downloads with the publisher's
+      # SHA-256 and installs with the server beside its DLLs on Windows.
+      - name: Install the current trellis.cpp release on Windows (live listing)
+        if: runner.os == 'Windows' && matrix.shard == 'torch'
+        env:
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        # The test must run, not just match nothing: require its one pass.
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path rust/Cargo.toml -p pumas-app-manager --lib -- --ignored --exact version_manager::installer::native_archive_tests::trellis_cpp_current_release_installs_from_the_real_listing --nocapture | tee "$RUNNER_TEMP/trellis-live.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/trellis-live.log"
 
   torch-native-e2e:
     name: Torch native RPC E2E (${{ matrix.os }})

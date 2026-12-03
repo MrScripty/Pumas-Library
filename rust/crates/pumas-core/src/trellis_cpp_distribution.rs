@@ -9,11 +9,19 @@
 //!   Linux (`.tar.gz`) and Windows (`.zip`). There is no macOS build. The
 //!   listing offers every build of every release as `<tag>+<build>`; none is
 //!   pinned, and the build that fits this host's GPU is listed first.
+//! - **Layout.** Both archives are flat: the server (`trellis-server`,
+//!   `trellis-server.exe`) sits beside the ggml backend libraries and, for a
+//!   CUDA build, the CUDA runtime and cuBLAS it bundles. Linux links them with
+//!   an `$ORIGIN` run path; Windows loads DLLs from the executable's
+//!   directory first.
 //! - **Host driver.** The NVIDIA driver belongs to the operating system. A CUDA
-//!   build bundles its CUDA runtime (`libcudart.so.<major>`); it runs on a
-//!   driver that supports that CUDA major version or newer (NVIDIA's CUDA
-//!   minor-version compatibility, CUDA Compatibility guide). The major version
-//!   is read from the installed files, not from a table here.
+//!   build bundles its CUDA runtime (`libcudart.so.<major>`,
+//!   `cudart64_<major>.dll`); it runs on a driver that supports that CUDA
+//!   major version or newer (NVIDIA's CUDA minor-version compatibility, CUDA
+//!   Compatibility guide). The major version is read from the installed
+//!   files, not from a table here. The Windows ROCm and Vulkan archives
+//!   bundle no GPU runtime (no HIP or Vulkan loader DLL): those come with the
+//!   host's GPU driver.
 //! - **Model files.** `trellis-server --models DIR` loads its weights by fixed
 //!   file names in one directory ([`MODEL_FILES`]); that set is the runtime's
 //!   declaration, not a per-model rule.
@@ -385,17 +393,23 @@ mod tests {
         .unwrap()
     }
 
-    const UPSTREAM: [&str; 10] = [
+    /// The assets of upstream's v0.8.1 release, as GitHub lists them
+    /// (2026-12-02), including the desktop app's packages, which are not
+    /// server archives.
+    const UPSTREAM: [&str; 13] = [
         "trellis-cuda-linux-x64.tar.gz",
-        "trellis-cuda12-linux-x64.tar.gz",
-        "trellis-vulkan-linux-x64.tar.gz",
-        "trellis-rocm-linux-x64.tar.gz",
         "trellis-cuda-windows-x64.zip",
+        "trellis-cuda12-linux-x64.tar.gz",
         "trellis-cuda12-windows-x64.zip",
-        "trellis-vulkan-windows-x64.zip",
+        "trellis-rocm-linux-x64.tar.gz",
         "trellis-rocm-windows-x64.zip",
-        "trellis-studio-linux-x64.AppImage",
-        "source.tar.gz",
+        "trellis-studio-linux-amd64.deb",
+        "trellis-studio-linux-x86_64-portable.tar.gz",
+        "trellis-studio-linux-x86_64.AppImage",
+        "trellis-studio-windows-x64-portable.zip",
+        "trellis-studio-windows-x64-setup.exe",
+        "trellis-vulkan-linux-x64.tar.gz",
+        "trellis-vulkan-windows-x64.zip",
     ];
 
     #[test]
@@ -426,6 +440,32 @@ mod tests {
         );
         assert_eq!(windows[0].tag_name, "v0.8.1+vulkan");
         assert_eq!(windows[0].assets[0].name, "trellis-vulkan-windows-x64.zip");
+    }
+
+    #[test]
+    fn windows_lists_every_server_zip_and_never_the_desktop_app() {
+        let listed = installable_releases(
+            vec![release("v0.8.1", &UPSTREAM)],
+            "windows",
+            "x86_64",
+            Some(TrellisBuild::Cuda),
+        );
+        let entries: Vec<_> = listed
+            .iter()
+            .map(|entry| (entry.tag_name.as_str(), entry.assets[0].name.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("v0.8.1+cuda", "trellis-cuda-windows-x64.zip"),
+                ("v0.8.1+cuda12", "trellis-cuda12-windows-x64.zip"),
+                ("v0.8.1+vulkan", "trellis-vulkan-windows-x64.zip"),
+                ("v0.8.1+rocm", "trellis-rocm-windows-x64.zip"),
+            ]
+        );
+        assert!(listed[0].name.contains("CUDA 13, recommended"));
+        // Each entry carries only its own archive.
+        assert!(listed.iter().all(|entry| entry.assets.len() == 1));
     }
 
     #[test]

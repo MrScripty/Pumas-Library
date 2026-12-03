@@ -27,6 +27,7 @@
 //! ```
 
 mod gpu;
+pub mod memory;
 mod resources;
 mod utils;
 

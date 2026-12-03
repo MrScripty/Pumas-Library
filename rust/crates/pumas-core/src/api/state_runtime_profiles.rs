@@ -336,9 +336,13 @@ async fn prepare_runtime_profile_launch_spec(
             .await
             .map_err(|err| PumasError::Other(format!("model directory check failed: {err}")))?
             .map_err(|message| PumasError::InvalidParams { message })?;
+            // The child gets the plain form of each path: a canonical Windows
+            // path is verbatim (`\\?\`), which the server need not accept.
             launch_spec.extra_args.extend([
                 "--models".to_string(),
-                models_dir.to_string_lossy().into_owned(),
+                crate::platform::child_process_path(&models_dir)
+                    .to_string_lossy()
+                    .into_owned(),
             ]);
             // The server stages each request's image and output under the
             // temporary directory. It is this profile's own scratch, emptied
@@ -352,7 +356,9 @@ async fn prepare_runtime_profile_launch_spec(
             async_fs::create_dir_all(&scratch)
                 .await
                 .map_err(|err| PumasError::io_with_path(err, &scratch))?;
-            let scratch = scratch.to_string_lossy().into_owned();
+            let scratch = crate::platform::child_process_path(&scratch)
+                .to_string_lossy()
+                .into_owned();
             for variable in ["TMPDIR", "TMP", "TEMP"] {
                 launch_spec
                     .env_vars

@@ -117,7 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   memory (by default half of the host's memory). Serving refuses an NVIDIA
   driver too old for the build's CUDA version, with the official download.
   `/v1/served-models` and `/v1/capabilities` report the license the library
-  records for each model.
+  records for each model. It serves on Linux and Windows (upstream's
+  Windows zips); on macOS it is refused with the reason.
 - Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
   or too old is refused before anything downloads, with the reason (the CUDA
   version the build needs and what the driver supports) and NVIDIA's driver

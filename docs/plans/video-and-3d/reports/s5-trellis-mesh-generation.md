@@ -102,4 +102,5 @@ boundary" holds by position welding, not as a watertight manifold.
 - **Platforms.** The process owner qualifies binary runtime profiles other
   than Torch and ONNX on Linux only, so trellis.cpp serving is Linux-only for
   now. Windows builds install, but launching them is refused with that
-  reason. Only Linux was observed.
+  reason. Only Linux was observed. Superseded on 2026-12-02 by
+  [S5b](s5b-trellis-windows.md): trellis.cpp is qualified on Windows.

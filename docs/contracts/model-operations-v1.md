@@ -483,8 +483,9 @@ cancel interface, so:
   and each flow-sampler step within a stage (`phase` is `<stage> sampling`,
   `step` of `total_steps`).
 - **Cancellation restarts the runtime.** When the caller disconnects, Pumas
-  closes the request and restarts the trellis.cpp process (SIGTERM, then
-  SIGKILL after the process owner's grace), because the runtime would
+  closes the request and restarts the trellis.cpp process (on Linux SIGTERM,
+  then SIGKILL after the process owner's grace; on Windows its Job is
+  terminated), because the runtime would
   otherwise finish the cancelled work. Nothing is published. While it
   restarts, the model is briefly not listed in `/v1/served-models`, and
   requests are refused.
@@ -505,13 +506,14 @@ cancel interface, so:
 trellis.cpp is a version-managed runtime (`trellis-cpp`): the listing offers
 every build of every current release as `<tag>+cuda` (CUDA 13, compute
 capability 7.5 and newer), `+cuda12` (Pascal/Volta), `+vulkan` and `+rocm`,
-with the build that fits the host's GPU first and marked recommended. There
-is no macOS build; on macOS serving is refused with that reason. A CUDA build
+with the build that fits the host's GPU first and marked recommended. Linux
+installs the `.tar.gz` archives and Windows the `.zip` archives; there is no
+macOS build, and on macOS serving is refused with that reason. A CUDA build
 bundles its CUDA runtime; serving refuses a host whose NVIDIA driver is
 missing or does not support that CUDA major version, naming the official
 driver download (the driver is the operating system's; Pumas does not install
-it). Managed trellis.cpp processes are qualified on Linux; on other platforms
-the process owner refuses to launch them.
+it). The memory restart reads the resident set on Linux and the working set
+on Windows.
 
 Generated artifacts are kept until deleted or evicted: `GET /v1/artifacts`
 lists them (`artifacts` with `id`, `media_type`, `bytes`, `sha256`, `file`,

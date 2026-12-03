@@ -769,7 +769,10 @@ mod tests {
         assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::ChatCompletions));
         assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::StrataServe));
         assert_eq!(behavior.managed_runtime_app_id, "strata");
-        assert_eq!(behavior.unload_behavior, ProviderUnloadBehavior::DedicatedProcess);
+        assert_eq!(
+            behavior.unload_behavior,
+            ProviderUnloadBehavior::DedicatedProcess
+        );
     }
 
     #[test]

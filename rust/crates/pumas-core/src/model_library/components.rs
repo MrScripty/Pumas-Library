@@ -206,19 +206,22 @@ fn sd_cpp_extra(components: &ModelComponents) -> Result<(), String> {
 }
 
 /// The runtimes that load multi-component models, with their vocabularies.
-pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[RuntimeSlots {
-    runtime: SD_CPP_RUNTIME,
-    label: "stable-diffusion.cpp",
-    recipe: RecipeRule::Required,
-    slots: SD_CPP_SLOTS,
-    extra: Some(sd_cpp_extra),
-}, RuntimeSlots {
-    runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
-    label: "Strata",
-    recipe: RecipeRule::Absent,
-    slots: crate::strata_distribution::COMPONENT_SLOTS,
-    extra: None,
-}];
+pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[
+    RuntimeSlots {
+        runtime: SD_CPP_RUNTIME,
+        label: "stable-diffusion.cpp",
+        recipe: RecipeRule::Required,
+        slots: SD_CPP_SLOTS,
+        extra: Some(sd_cpp_extra),
+    },
+    RuntimeSlots {
+        runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
+        label: "Strata",
+        recipe: RecipeRule::Absent,
+        slots: crate::strata_distribution::COMPONENT_SLOTS,
+        extra: None,
+    },
+];
 
 /// The vocabulary of `runtime`, when a plugin registered one.
 pub fn runtime_slots(runtime: &str) -> Option<&'static RuntimeSlots> {
@@ -489,7 +492,10 @@ mod tests {
         );
         let metadata = serde_json::json!({ "components": looped });
         assert_eq!(declared_in(&metadata), Some(looped));
-        assert_eq!(declared_in(&serde_json::json!({ "components": null })), None);
+        assert_eq!(
+            declared_in(&serde_json::json!({ "components": null })),
+            None
+        );
     }
 
     #[test]

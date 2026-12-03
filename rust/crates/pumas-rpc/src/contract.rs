@@ -4232,14 +4232,16 @@ impl ModelsOutcome {
         let mut unavailable_records = Vec::new();
         // A package another model's declaration uses in an adapter slot is an
         // adapter of that model, whatever its own files say (ADR 0012).
-        let declared: Vec<(String, pumas_library::model_library::components::ModelComponents)> =
-            records
-                .iter()
-                .filter_map(|record| {
-                    pumas_library::model_library::components::declared_in(&record.metadata)
-                        .map(|components| (record.id.clone(), components))
-                })
-                .collect();
+        let declared: Vec<(
+            String,
+            pumas_library::model_library::components::ModelComponents,
+        )> = records
+            .iter()
+            .filter_map(|record| {
+                pumas_library::model_library::components::declared_in(&record.metadata)
+                    .map(|components| (record.id.clone(), components))
+            })
+            .collect();
         let adapters = pumas_library::model_library::components::adapter_packages(
             declared
                 .iter()

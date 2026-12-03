@@ -90,9 +90,11 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         spec.launch_strategy,
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::StrataServe)
     ) {
-        let model_id = model_id.as_deref().ok_or_else(|| PumasError::InvalidParams {
-            message: "model_id is required to launch a Strata profile".into(),
-        })?;
+        let model_id = model_id
+            .as_deref()
+            .ok_or_else(|| PumasError::InvalidParams {
+                message: "model_id is required to launch a Strata profile".into(),
+            })?;
         let library = &primary.model_library;
         if library.get_model(model_id).await?.is_none() {
             return Err(PumasError::ModelNotFound {

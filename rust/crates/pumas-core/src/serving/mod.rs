@@ -598,7 +598,11 @@ pub(crate) fn adapter_refusal(model_id: &str, adapter_of: &[String]) -> Option<M
                 "this package is an adapter that {} applies to its own weights; it is not a \
                  model on its own. Serve {} instead",
                 adapter_of.join(", "),
-                if adapter_of.len() == 1 { "that model" } else { "one of those models" }
+                if adapter_of.len() == 1 {
+                    "that model"
+                } else {
+                    "one of those models"
+                }
             ),
         )
         .for_model(model_id)
@@ -1215,8 +1219,16 @@ mod tests {
         assert!(!response.valid);
         let error = &response.errors[0];
         assert_eq!(error.code, ModelServeErrorCode::ModelNotExecutable);
-        assert!(error.message.contains("llm/qwen/looped-base"), "{}", error.message);
-        assert!(error.message.contains("Serve that model instead"), "{}", error.message);
+        assert!(
+            error.message.contains("llm/qwen/looped-base"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("Serve that model instead"),
+            "{}",
+            error.message
+        );
         context.adapter_of.clear();
         assert!(service.validate_request(&request(), &context).valid);
     }

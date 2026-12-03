@@ -111,7 +111,11 @@ pub(super) async fn download_set(
         .map_err(refused)?;
     let platform = WheelPlatform::cuda_host()
         .ok_or_else(|| refused("NVIDIA publishes CUDA toolkit wheels for Linux x64 only here"))?;
-    let index = PackageIndex::new(&sources.wheel_index, sources.client()?, sources.cache.clone())?;
+    let index = PackageIndex::new(
+        &sources.wheel_index,
+        sources.client()?,
+        sources.cache.clone(),
+    )?;
     let mut listed = Vec::new();
     for project in strata::TOOLKIT_WHEELS {
         let files = index.files(project).await?.ok_or_else(|| {
@@ -179,8 +183,12 @@ fn choose_wheels(
                 COMPILER_WHEELS.join(", ")
             ))
         })?;
-    let compiler_minor = minor_of(&compiler)
-        .ok_or_else(|| refused(format!("CUDA compiler version {} has no minor part", compiler.as_str())))?;
+    let compiler_minor = minor_of(&compiler).ok_or_else(|| {
+        refused(format!(
+            "CUDA compiler version {} has no minor part",
+            compiler.as_str()
+        ))
+    })?;
     let mut chosen = Vec::new();
     for project in strata::TOOLKIT_WHEELS {
         let version = if COMPILER_WHEELS.contains(&project) {
@@ -196,7 +204,9 @@ fn choose_wheels(
                 })?
         } else {
             versions(project).into_iter().next().ok_or_else(|| {
-                refused(format!("no CUDA {major} release of {project} for this host"))
+                refused(format!(
+                    "no CUDA {major} release of {project} for this host"
+                ))
             })?
         };
         let files = &listed
@@ -205,7 +215,10 @@ fn choose_wheels(
             .ok_or_else(|| refused(format!("{project} was not listed")))?
             .1;
         let file = best_wheel(files, &version, platform).ok_or_else(|| {
-            refused(format!("{project} {} has no wheel for this host", version.as_str()))
+            refused(format!(
+                "{project} {} has no wheel for this host",
+                version.as_str()
+            ))
         })?;
         let sha256 = file.sha256.clone().ok_or_else(|| {
             refused(format!(
@@ -227,7 +240,9 @@ fn choose_wheels(
 
 fn manifest(commit: &str, wheels: &[ToolkitWheel]) -> Result<ArtifactManifest> {
     let invalid = |error: pumas_library::acquisition::ManifestValidationError| {
-        refused(format!("the Strata toolkit download set is not valid: {error}"))
+        refused(format!(
+            "the Strata toolkit download set is not valid: {error}"
+        ))
     };
     let mut set = Sha256::new();
     set.update(commit.as_bytes());
@@ -277,7 +292,11 @@ fn tool_line(program: &str, args: &[&str]) -> std::result::Result<String, String
         .output()
         .map_err(|error| format!("{program} is not available ({error})"))?;
     if !output.status.success() {
-        return Err(format!("{program} {} failed ({})", args.join(" "), output.status));
+        return Err(format!(
+            "{program} {} failed ({})",
+            args.join(" "),
+            output.status
+        ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     Ok(text.lines().next().unwrap_or_default().trim().to_owned())
@@ -306,7 +325,8 @@ const HOST_TOOLS_HINT: &str =
 
 /// Check the host's build tools before anything is downloaded.
 pub(super) fn probe_host_tools() -> std::result::Result<HostTools, String> {
-    let missing = |reason: String| format!("Strata is built on this computer: {reason}. {HOST_TOOLS_HINT}");
+    let missing =
+        |reason: String| format!("Strata is built on this computer: {reason}. {HOST_TOOLS_HINT}");
     let git = tool_line("git", &["--version"]).map_err(missing)?;
     let cmake = tool_line("cmake", &["--version"]).map_err(missing)?;
     let (cmake_major, cmake_minor) = version_in(&cmake)
@@ -337,7 +357,11 @@ pub(super) fn probe_host_tools() -> std::result::Result<HostTools, String> {
             "import sys, venv; print('Python %d.%d' % sys.version_info[:2])",
         ],
     )
-    .map_err(|reason| missing(format!("{reason}; Strata's server needs Python 3 with venv")))?;
+    .map_err(|reason| {
+        missing(format!(
+            "{reason}; Strata's server needs Python 3 with venv"
+        ))
+    })?;
     let (python_major, python_minor) =
         version_in(&python).ok_or_else(|| missing(format!("python3 reported {python}")))?;
     if (python_major, python_minor) < strata::MIN_PYTHON {
@@ -380,16 +404,22 @@ pub(super) fn extract_toolkit_wheel(file: File, wheel: &str, prefix: &Path) -> R
             continue;
         }
         if super::onnx_cuda::is_link(&entry) {
-            return Err(refused(format!("{wheel}: {} is a link", relative.display())));
+            return Err(refused(format!(
+                "{wheel}: {} is a link",
+                relative.display()
+            )));
         }
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| PumasError::io_with_path(error, parent))?;
         }
-        let mut target = File::create(&out).map_err(|error| PumasError::io_with_path(error, &out))?;
+        let mut target =
+            File::create(&out).map_err(|error| PumasError::io_with_path(error, &out))?;
         std::io::copy(&mut entry, &mut target)
             .map_err(|error| PumasError::io_with_path(error, &out))?;
-        target.flush().map_err(|error| PumasError::io_with_path(error, &out))?;
+        target
+            .flush()
+            .map_err(|error| PumasError::io_with_path(error, &out))?;
         #[cfg(unix)]
         if entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
             use std::os::unix::fs::PermissionsExt;
@@ -489,7 +519,11 @@ pub(super) fn build(
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
         command
     };
-    run(git(&["init", "-q", "."]), &source, "Preparing the Strata source")?;
+    run(
+        git(&["init", "-q", "."]),
+        &source,
+        "Preparing the Strata source",
+    )?;
     let remote = format!("https://github.com/{}.git", strata::SOURCE_REPO);
     run(
         git(&["fetch", "-q", "--depth", "1", "--no-tags", &remote, commit]),
@@ -497,7 +531,14 @@ pub(super) fn build(
         "Fetching the Strata source",
     )?;
     run(
-        git(&["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD"]),
+        git(&[
+            "-c",
+            "advice.detachedHead=false",
+            "checkout",
+            "-q",
+            "--detach",
+            "FETCH_HEAD",
+        ]),
         &source,
         "Checking out the Strata source",
     )?;
@@ -556,7 +597,11 @@ pub(super) fn build(
         format!("-DCUDAToolkit_ROOT={}", toolkit.display()),
     ];
     configure.extend(options.iter().cloned());
-    run(cmake(configure), &work, "Configuring the Strata engine build")?;
+    run(
+        cmake(configure),
+        &work,
+        "Configuring the Strata engine build",
+    )?;
     run(
         cmake(vec![
             "--build".to_owned(),
@@ -573,7 +618,10 @@ pub(super) fn build(
     // Assemble the version.
     let engine = stage.join(strata::ENGINE);
     copy_file(&build_dir.join("strata"), &engine, true)?;
-    copy_tree(&source.join(strata::TERMINAL_DIR), &stage.join(strata::TERMINAL_DIR))?;
+    copy_tree(
+        &source.join(strata::TERMINAL_DIR),
+        &stage.join(strata::TERMINAL_DIR),
+    )?;
     let libraries = stage.join(strata::CUDA_LIBRARY_DIR);
     std::fs::create_dir_all(&libraries)
         .map_err(|error| PumasError::io_with_path(error, &libraries))?;
@@ -693,7 +741,10 @@ mod tests {
             version_in("c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"),
             Some((13, 3))
         );
-        assert_eq!(version_in("Ubuntu clang version 18.1.3 (1ubuntu1)"), Some((18, 1)));
+        assert_eq!(
+            version_in("Ubuntu clang version 18.1.3 (1ubuntu1)"),
+            Some((18, 1))
+        );
         assert_eq!(version_in("Python 3.12"), Some((3, 12)));
         assert_eq!(version_in("git version 2.43.0"), Some((2, 43)));
         assert_eq!(version_in("no version here"), None);
@@ -751,7 +802,10 @@ mod tests {
                     file("nvidia-cublas", "12.9.1.4", 'e'),
                 ],
             ),
-            ("nvidia-cuda-cccl", vec![file("nvidia-cuda-cccl", "13.3.5.0.6", 'f')]),
+            (
+                "nvidia-cuda-cccl",
+                vec![file("nvidia-cuda-cccl", "13.3.5.0.6", 'f')],
+            ),
         ];
         let chosen = choose_wheels(&listed, platform).unwrap();
         let versions: Vec<(&str, &str)> = chosen
@@ -777,15 +831,33 @@ mod tests {
     fn a_missing_wheel_or_digest_is_refused_with_its_name() {
         let platform = WheelPlatform::for_target("linux", "x86_64").unwrap();
         let mut listed = vec![
-            ("nvidia-cuda-nvcc", vec![file("nvidia-cuda-nvcc", "13.4.59", 'a')]),
+            (
+                "nvidia-cuda-nvcc",
+                vec![file("nvidia-cuda-nvcc", "13.4.59", 'a')],
+            ),
             ("nvidia-nvvm", vec![file("nvidia-nvvm", "13.4.59", 'b')]),
-            ("nvidia-cuda-crt", vec![file("nvidia-cuda-crt", "13.4.59", 'c')]),
-            ("nvidia-cuda-runtime", vec![file("nvidia-cuda-runtime", "13.5.1", 'd')]),
-            ("nvidia-cublas", vec![file("nvidia-cublas", "13.10.1.6", 'e')]),
-            ("nvidia-cuda-cccl", vec![file("nvidia-cuda-cccl", "13.3.5.0.6", 'f')]),
+            (
+                "nvidia-cuda-crt",
+                vec![file("nvidia-cuda-crt", "13.4.59", 'c')],
+            ),
+            (
+                "nvidia-cuda-runtime",
+                vec![file("nvidia-cuda-runtime", "13.5.1", 'd')],
+            ),
+            (
+                "nvidia-cublas",
+                vec![file("nvidia-cublas", "13.10.1.6", 'e')],
+            ),
+            (
+                "nvidia-cuda-cccl",
+                vec![file("nvidia-cuda-cccl", "13.3.5.0.6", 'f')],
+            ),
         ];
         let error = choose_wheels(&listed, platform).unwrap_err().to_string();
-        assert!(error.contains("nvidia-cuda-runtime of CUDA 13.4"), "{error}");
+        assert!(
+            error.contains("nvidia-cuda-runtime of CUDA 13.4"),
+            "{error}"
+        );
         listed[3].1 = vec![file("nvidia-cuda-runtime", "13.4.49", 'd')];
         listed[4].1[0].sha256 = None;
         let error = choose_wheels(&listed, platform).unwrap_err().to_string();
@@ -803,7 +875,8 @@ mod tests {
             let plain = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
             zip.start_file("nvidia/cu13/bin/nvcc", exec).unwrap();
             zip.write_all(b"#!/bin/sh\n").unwrap();
-            zip.start_file("nvidia/cu13/lib/libcudart.so.13", plain).unwrap();
+            zip.start_file("nvidia/cu13/lib/libcudart.so.13", plain)
+                .unwrap();
             zip.write_all(&[0; 4096]).unwrap();
             zip.start_file("w-1.dist-info/RECORD", plain).unwrap();
             zip.write_all(b"x").unwrap();
@@ -817,7 +890,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_ne!(std::fs::metadata(&nvcc).unwrap().permissions().mode() & 0o111, 0);
+            assert_ne!(
+                std::fs::metadata(&nvcc).unwrap().permissions().mode() & 0o111,
+                0
+            );
             link_development_names(&prefix.join("nvidia/cu13")).unwrap();
             assert!(prefix.join("nvidia/cu13/lib/libcudart.so").exists());
         }

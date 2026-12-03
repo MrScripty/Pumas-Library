@@ -134,7 +134,10 @@ pub fn commit_prefix(tag: &str) -> Option<&str> {
 }
 
 fn is_commit(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The ref's head as the source listing reads it.
@@ -176,8 +179,7 @@ pub fn listed_commit(release: &GitHubRelease) -> Option<&str> {
         .next()?
         .strip_prefix("commit ")?
         .trim();
-    (is_commit(commit) && commit_prefix(&release.tag_name) == Some(&commit[..12]))
-        .then_some(commit)
+    (is_commit(commit) && commit_prefix(&release.tag_name) == Some(&commit[..12])).then_some(commit)
 }
 
 /// The host facts that decide whether this host can build and run Strata.
@@ -527,7 +529,13 @@ pub(crate) async fn prepare_launch(
     let pack = pack_dir(pack_cache, &config.tag, &files.native)
         .map_err(|error| crate::PumasError::io_with_path(error, &files.native))?;
     if !pack_is_complete(&pack) {
-        build_pack(&version_dir, &files.native, &pack, &runtime_dir.join(PACK_LOG_FILE)).await?;
+        build_pack(
+            &version_dir,
+            &files.native,
+            &pack,
+            &runtime_dir.join(PACK_LOG_FILE),
+        )
+        .await?;
     }
 
     tokio::fs::create_dir_all(runtime_dir)
@@ -603,7 +611,10 @@ async fn build_pack(
     log_path: &Path,
 ) -> crate::Result<()> {
     let partial = pack.with_extension("partial");
-    if tokio::fs::try_exists(&partial).await.map_err(|error| crate::PumasError::io_with_path(error, &partial))? {
+    if tokio::fs::try_exists(&partial)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &partial))?
+    {
         tokio::fs::remove_dir_all(&partial)
             .await
             .map_err(|error| crate::PumasError::io_with_path(error, &partial))?;
@@ -618,7 +629,8 @@ async fn build_pack(
             .await
             .map_err(|error| crate::PumasError::io_with_path(error, parent))?;
     }
-    let log = std::fs::File::create(log_path).map_err(|error| crate::PumasError::io_with_path(error, log_path))?;
+    let log = std::fs::File::create(log_path)
+        .map_err(|error| crate::PumasError::io_with_path(error, log_path))?;
     let mut command = std::process::Command::new(version_dir.join(SERVER_PYTHON));
     crate::platform::child_environment::apply_owned_child_environment(&mut command);
     command
@@ -627,14 +639,16 @@ async fn build_pack(
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map_err(|error| crate::PumasError::io_with_path(error, log_path))?)
+        .stdout(
+            log.try_clone()
+                .map_err(|error| crate::PumasError::io_with_path(error, log_path))?,
+        )
         .stderr(log);
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    let status = command
-        .status()
-        .await
-        .map_err(|error| crate::PumasError::io_with_path(error, &version_dir.join(SERVER_PYTHON)))?;
+    let status = command.status().await.map_err(|error| {
+        crate::PumasError::io_with_path(error, version_dir.join(SERVER_PYTHON))
+    })?;
     if !status.success() || !pack_is_complete(&partial) {
         return Err(crate::PumasError::InvalidParams {
             message: format!(
@@ -683,10 +697,19 @@ mod tests {
 
     #[test]
     fn malformed_commits_and_tags_are_not_versions() {
-        assert_eq!(version_tag("AEBF1CFA9B408E11E967A2C99FE2DA5440665908"), None);
+        assert_eq!(
+            version_tag("AEBF1CFA9B408E11E967A2C99FE2DA5440665908"),
+            None
+        );
         assert_eq!(version_tag("aebf1cfa"), None);
-        assert_eq!(commit_prefix("feat-looped-qwen4exp-aebf1cfa9b40+cuda12"), None);
-        assert_eq!(commit_prefix("feat-looped-qwen4exp-aebf1cfa9b4+cuda13"), None);
+        assert_eq!(
+            commit_prefix("feat-looped-qwen4exp-aebf1cfa9b40+cuda12"),
+            None
+        );
+        assert_eq!(
+            commit_prefix("feat-looped-qwen4exp-aebf1cfa9b4+cuda13"),
+            None
+        );
         assert_eq!(commit_prefix("main-aebf1cfa9b40+cuda13"), None);
         let mut release = source_release(&SourceHead {
             commit: COMMIT.into(),
@@ -714,7 +737,10 @@ mod tests {
         let mut old_driver = host();
         old_driver.driver_cuda = Some((12, 8));
         let reason = host_refusal(&old_driver).unwrap();
-        assert!(reason.contains("CUDA 12.8") && reason.contains("nvidia.com"), "{reason}");
+        assert!(
+            reason.contains("CUDA 12.8") && reason.contains("nvidia.com"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -738,7 +764,10 @@ mod tests {
     #[test]
     fn loop_passes_need_an_adapter_and_a_supported_count() {
         assert_eq!(LoopSetting::from_request(None, false), Ok(LoopSetting::Off));
-        assert_eq!(LoopSetting::from_request(Some(1), true), Ok(LoopSetting::Off));
+        assert_eq!(
+            LoopSetting::from_request(Some(1), true),
+            Ok(LoopSetting::Off)
+        );
         assert_eq!(
             LoopSetting::from_request(Some(2), true),
             Ok(LoopSetting::Passes(2))

@@ -650,6 +650,41 @@ impl From<pumas_library::PumasError> for RpcDispatchError {
     }
 }
 
+/// The component-declaration commands (ADR 0011), kept out of the dispatch
+/// frame.
+async fn dispatch_components_command(
+    state: &AppState,
+    command: RpcCommand,
+) -> pumas_library::Result<RpcOutcome> {
+    match command {
+        RpcCommand::SetModelComponents {
+            model_id,
+            components,
+        } => state
+            .api
+            .set_model_components(&model_id, components)
+            .await
+            .map(|components| crate::contract::ModelComponentsOutcome::new(Some(components)))
+            .map(RpcOutcome::ModelComponents),
+        RpcCommand::ClearModelComponents { model_id } => state
+            .api
+            .clear_model_components(&model_id)
+            .await
+            .map(crate::contract::ClearedModelComponentsOutcome::new)
+            .map(RpcOutcome::ClearedModelComponents),
+        RpcCommand::GetModelComponents { model_id } => state
+            .api
+            .get_model_components(&model_id)
+            .await
+            .map(crate::contract::ModelComponentsOutcome::new)
+            .map(RpcOutcome::ModelComponents),
+        other => Err(pumas_library::PumasError::Other(format!(
+            "{} is not a component command",
+            other.method()
+        ))),
+    }
+}
+
 async fn dispatch_admitted_command(
     state: &AppState,
     command: RpcCommand,
@@ -1016,27 +1051,12 @@ async fn dispatch_admitted_command(
             .await
             .map(crate::contract::ModelDeclarationsOutcome::new)
             .map(RpcOutcome::ModelDeclarations),
-        RpcCommand::SetModelComponents {
-            model_id,
-            components,
-        } => state
-            .api
-            .set_model_components(&model_id, components)
-            .await
-            .map(|components| crate::contract::ModelComponentsOutcome::new(Some(components)))
-            .map(RpcOutcome::ModelComponents),
-        RpcCommand::ClearModelComponents { model_id } => state
-            .api
-            .clear_model_components(&model_id)
-            .await
-            .map(crate::contract::ClearedModelComponentsOutcome::new)
-            .map(RpcOutcome::ClearedModelComponents),
-        RpcCommand::GetModelComponents { model_id } => state
-            .api
-            .get_model_components(&model_id)
-            .await
-            .map(crate::contract::ModelComponentsOutcome::new)
-            .map(RpcOutcome::ModelComponents),
+        // One boxed helper: each arm here adds stack to every request's frame.
+        command @ (RpcCommand::SetModelComponents { .. }
+        | RpcCommand::ClearModelComponents { .. }
+        | RpcCommand::GetModelComponents { .. }) => {
+            Box::pin(dispatch_components_command(state, command)).await
+        }
         RpcCommand::FinishRetainedImport { model_id } => state
             .api
             .finish_retained_import(&model_id)

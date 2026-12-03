@@ -123,7 +123,11 @@ pub(super) async fn serve_validated(
             super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
         Some(ProviderServingAdapterKind::SdCppRuntime) => {
-            super::serving_sd_cpp::serve_sd_cpp_model(state, request, operation).await
+            // Boxed: its future would otherwise grow every serve's stack frame.
+            Box::pin(super::serving_sd_cpp::serve_sd_cpp_model(
+                state, request, operation,
+            ))
+            .await
         }
         None => {
             let error = serving_error(

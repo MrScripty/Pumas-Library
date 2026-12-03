@@ -85,17 +85,24 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
-    let device = profile_device(load_device_mode(state, &request).await);
-    if device == ComputeDevice::Cpu {
-        return non_critical_failure_response(
-            state,
-            fail(
-                ModelServeErrorCode::UnsupportedPlacement,
-                image_cpu_refusal(is_flux),
-            ),
-        )
-        .await;
-    }
+    let mode = match load_device_mode(state, &request).await {
+        Ok(mode) => mode,
+        Err((code, reason)) => {
+            return non_critical_failure_response(state, fail(code, &reason)).await;
+        }
+    };
+    let resources = state.api.get_system_resources().await?;
+    let cuda_gpu_seen = resources.success && resources.resources.gpu.memory_total > 0;
+    let device = match image_load_device(profile_device(mode), cuda_gpu_seen, is_flux) {
+        Ok(device) => device,
+        Err(reason) => {
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::UnsupportedPlacement, &reason),
+            )
+            .await;
+        }
+    };
     let assets = async {
         let model = state
             .api
@@ -151,7 +158,6 @@ pub(super) async fn serve_torch_model(
             return non_critical_failure_response(state, fail(ModelServeErrorCode::ModelNotExecutable, if is_flux { "Acquire Qwen/Qwen3-8B and the standalone Comfy-Org/flux2-dev FLUX.2 VAE in Pumas first" } else { "Acquire the complete Tongyi-MAI/Z-Image-Turbo pipeline and Nunchaku FP4 rank-128 checkpoint in Pumas first" })).await;
         }
     };
-    let resources = state.api.get_system_resources().await?;
     if is_flux {
         let fp8_encoder = is_validated_fp8_qwen3_encoder(&components).await;
         if !flux_ram_sufficient(
@@ -252,14 +258,33 @@ pub(super) async fn serve_torch_model(
     .await
 }
 
-/// Why an image adapter cannot load on a CPU preset. Both adapters Torch
-/// serves compute on a CUDA GPU; they offload weights to system memory, not
-/// the computation.
-fn image_cpu_refusal(is_flux: bool) -> &'static str {
-    if is_flux {
-        "The FLUX.2 Klein 9B KV FP8 recipe computes on a CUDA GPU and only offloads its weights to system memory; this preset runs on the CPU, so choose a GPU preset"
+/// The CUDA device an image adapter loads on, or why it cannot load. Both
+/// adapters Torch serves compute on a CUDA GPU (they offload weights to
+/// system memory, not the computation), so only a CUDA device is admitted.
+/// An `Auto` preset leaves the device to the runtime, which takes the first
+/// CUDA GPU when one is visible; `cuda_gpu_seen` is Pumas' GPU telemetry.
+fn image_load_device(
+    device: ComputeDevice,
+    cuda_gpu_seen: bool,
+    is_flux: bool,
+) -> Result<ComputeDevice, String> {
+    let needs = if is_flux {
+        "The FLUX.2 Klein 9B KV FP8 recipe computes on a CUDA GPU and only offloads its weights to system memory"
     } else {
-        "Nunchaku Z-Image runs FP4 kernels that exist only for CUDA GPUs; this preset runs on the CPU, so choose a GPU preset"
+        "Nunchaku Z-Image runs FP4 kernels that exist only for CUDA GPUs"
+    };
+    match device {
+        ComputeDevice::Cuda(index) => Ok(ComputeDevice::Cuda(index)),
+        ComputeDevice::Auto if cuda_gpu_seen => Ok(ComputeDevice::Cuda(0)),
+        ComputeDevice::Auto => Err(format!(
+            "{needs}; this preset leaves the device to the runtime and Pumas sees no CUDA GPU on this host"
+        )),
+        ComputeDevice::Cpu => Err(format!(
+            "{needs}; this preset runs on the CPU, so choose a GPU preset"
+        )),
+        ComputeDevice::Mps => Err(format!(
+            "{needs}; this Mac's GPU is Metal, which these kernels do not support"
+        )),
     }
 }
 
@@ -304,20 +329,40 @@ fn profile_device(mode: RuntimeDeviceMode) -> ComputeDevice {
 
 /// The device mode a Torch load runs with. Torch places models by profile,
 /// so a request either repeats the profile's mode or asks for `Auto`, which
-/// takes the profile's.
-async fn load_device_mode(state: &AppState, request: &ServeModelRequest) -> RuntimeDeviceMode {
+/// takes the profile's. A profile that cannot be read refuses the load with
+/// the reason, rather than guessing a mode.
+async fn load_device_mode(
+    state: &AppState,
+    request: &ServeModelRequest,
+) -> Result<RuntimeDeviceMode, (ModelServeErrorCode, String)> {
     if request.config.device_mode != RuntimeDeviceMode::Auto {
-        return request.config.device_mode;
+        return Ok(request.config.device_mode);
     }
-    match state.api.get_runtime_profiles_snapshot().await {
-        Ok(response) => response
-            .snapshot
-            .profiles
-            .iter()
-            .find(|profile| profile.profile_id == request.config.profile_id)
-            .map_or(RuntimeDeviceMode::Auto, |profile| profile.device.mode),
-        Err(_) => RuntimeDeviceMode::Auto,
-    }
+    let response = state
+        .api
+        .get_runtime_profiles_snapshot()
+        .await
+        .map_err(|error| {
+            (
+                ModelServeErrorCode::Unknown,
+                format!("The runtime profile's device could not be read: {error}"),
+            )
+        })?;
+    response
+        .snapshot
+        .profiles
+        .iter()
+        .find(|profile| profile.profile_id == request.config.profile_id)
+        .map(|profile| profile.device.mode)
+        .ok_or_else(|| {
+            (
+                ModelServeErrorCode::ProfileNotFound,
+                format!(
+                    "Runtime profile {} is not configured",
+                    request.config.profile_id.as_str()
+                ),
+            )
+        })
 }
 
 /// Serve a library audio model through the managed Torch runtime, to
@@ -486,7 +531,12 @@ async fn serve_torch_video_model(
     }
     // On the CPU the sidecar keeps the pipeline in system memory and runs it
     // there; on a GPU it uses model CPU offload.
-    let device = profile_device(load_device_mode(state, &request).await);
+    let device = match load_device_mode(state, &request).await {
+        Ok(mode) => profile_device(mode),
+        Err((code, reason)) => {
+            return non_critical_failure_response(state, fail(code, &reason)).await;
+        }
+    };
     let slot = match client
         .load_video_model(&package.to_string_lossy(), &request.model_id, &device)
         .await
@@ -1294,13 +1344,32 @@ mod tests {
     }
 
     #[test]
-    fn a_cpu_preset_is_refused_with_the_image_adapters_own_requirement() {
+    fn image_adapters_load_only_on_a_cuda_device() {
         for is_flux in [false, true] {
-            let reason = image_cpu_refusal(is_flux);
-            assert!(reason.contains("CUDA GPU"), "{reason}");
-            assert!(reason.contains("this preset runs on the CPU"), "{reason}");
-            assert!(reason.contains("choose a GPU preset"), "{reason}");
-            assert!(!reason.contains("GiB"), "{reason}");
+            assert_eq!(
+                image_load_device(ComputeDevice::Cuda(1), false, is_flux),
+                Ok(ComputeDevice::Cuda(1))
+            );
+            // An Auto preset takes the first CUDA GPU when telemetry sees one.
+            assert_eq!(
+                image_load_device(ComputeDevice::Auto, true, is_flux),
+                Ok(ComputeDevice::Cuda(0))
+            );
+            for (device, cuda_gpu_seen, names) in [
+                (ComputeDevice::Cpu, true, "this preset runs on the CPU"),
+                (
+                    ComputeDevice::Auto,
+                    false,
+                    "Pumas sees no CUDA GPU on this host",
+                ),
+                (ComputeDevice::Mps, true, "this Mac's GPU is Metal"),
+            ] {
+                let reason = image_load_device(device.clone(), cuda_gpu_seen, is_flux)
+                    .expect_err("only a CUDA device is admitted");
+                assert!(reason.contains("CUDA GPU"), "{reason}");
+                assert!(reason.contains(names), "{device:?}: {reason}");
+                assert!(!reason.contains("GiB"), "{reason}");
+            }
         }
     }
 

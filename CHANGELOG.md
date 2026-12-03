@@ -248,14 +248,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   plain Git files instead of LFS (a small model's `model.safetensors`, for
   example). They were left out, so such a package was recorded with its
   pickle or another format as the primary. They are verified against the
-  size the pinned commit publishes.
+  size the pinned commit publishes, whether the whole repository, a list
+  of files or a single file is selected, and when a download is recovered.
 - A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
   recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
-  matched the speech-encoder pattern and made it audio.
+  matched the speech-encoder pattern and made it audio. Speech encoders'
+  convolution stems (`encoder.conv1`, `encoder.conv.conv_layers.N`) still
+  count as audio.
 - The library consistency repair acts only on strong evidence: a category
   resting on a fallback (format signature, names, folder) or a lone task
   tag is reported with a reason starting `needs confirmation`, and neither
-  restated nor moved until a person chooses it.
+  restated nor moved to another category until a person chooses it. A
+  move within the category bucket to the recorded family goes ahead.
 - A model placed from a staged download (an S3 prefix, for example) is filed
   under the category its record states: without a hint, a GGUF went to
   `unknown/` while its record said `llm`.

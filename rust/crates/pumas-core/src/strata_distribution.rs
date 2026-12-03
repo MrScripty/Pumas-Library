@@ -351,8 +351,9 @@ impl LoopSetting {
 }
 
 /// The engine arguments of one served model. The engine decides its own VRAM
-/// expert cache and prompt chunking (`auto`) and keeps as many experts in RAM
-/// as the memory available at its start allows (`--resident-experts`),
+/// expert cache and prompt chunking (`auto`). With no RAM option it keeps
+/// every expert in RAM when they fit, and otherwise its own budgeted RAM copy
+/// of the most used ones, sized from the memory available at its start,
 /// reading the rest from the model files on the SSD.
 pub fn engine_args(
     version_dir: &Path,
@@ -378,7 +379,6 @@ pub fn engine_args(
         "auto".into(),
         "--prefill".into(),
         "auto".into(),
-        "--resident-experts".into(),
     ]);
     // Without a requested context the engine sizes its own and reports it.
     if let Some(context) = max_context {

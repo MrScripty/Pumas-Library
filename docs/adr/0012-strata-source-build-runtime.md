@@ -115,10 +115,10 @@ could not target compute capability 12.0; NVIDIA's CUDA 13 wheels could.
   version's pack tool, in the launcher's cache
   (`launcher-data/cache/strata-packs`), keyed by the native file's identity
   and the runtime version. It is disposable and rebuilt when missing.
-- **Memory follows the engine's own policy.** `--expert-cache auto`,
-  `--prefill auto` and `--resident-experts`, which keeps as many experts in
-  RAM as the memory available at its start allows and maps the rest from the
-  model files. Pumas sets no context unless the request names one; the served
+- **Memory follows the engine's own policy.** `--expert-cache auto` and
+  `--prefill auto`, and no RAM option: the engine keeps every expert in RAM
+  when they fit, and otherwise a RAM copy of the most used ones sized from the
+  memory available at its start, reading the rest from the model files. Pumas sets no context unless the request names one; the served
   model reports the engine's context.
 - **Readiness** is the owned process listening and `/health` reporting this
   model loaded. Loading a 94 GB model streams it from disk, so readiness is

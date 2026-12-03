@@ -30,8 +30,9 @@ use chrono::Utc;
 use futures::future::{BoxFuture, Shared};
 use futures::FutureExt;
 use pumas_library::acquisition::{
-    AcquisitionConsumer, AcquisitionDemand, AcquisitionHttpRequest, AcquisitionHttpSource,
-    AcquisitionRetryPolicy, AcquisitionWorkspace, ReservedDirectory, ReservedDirectoryBinding,
+    AcquisitionConsumer, AcquisitionDemand, AcquisitionHttpClient, AcquisitionHttpRequest,
+    AcquisitionHttpSource, AcquisitionRetryPolicy, AcquisitionWorkspace, ReservedDirectory,
+    ReservedDirectoryBinding,
 };
 use pumas_library::config::{AppId, InstallationConfig, PathsConfig};
 use pumas_library::metadata::{InstalledVersionMetadata, MetadataManager};
@@ -3181,17 +3182,23 @@ impl VersionInstaller {
                     .flatten();
                 #[cfg(not(feature = "test-support"))]
                 let fixture_client: Option<reqwest::Client> = None;
-                let client = if let Some(client) = fixture_client {
-                    client
-                } else {
+                let builder = || {
                     reqwest::Client::builder()
                         .connect_timeout(InstallationConfig::URL_FETCH_TIMEOUT)
                         .user_agent("pumas-library")
-                        .build()
-                        .map_err(|error| PumasError::Network {
-                            message: "Failed to create shared artifact HTTP client".into(),
-                            cause: Some(error.to_string()),
-                        })?
+                };
+                let client_error = |error: reqwest::Error| PumasError::Network {
+                    message: "Failed to create shared artifact HTTP client".into(),
+                    cause: Some(error.to_string()),
+                };
+                // A source that carries credentials (the stable-diffusion.cpp
+                // image registry's token) is fetched only over HTTPS.
+                let client = if let Some(client) = fixture_client {
+                    AcquisitionHttpClient::from(client)
+                } else if sources.iter().any(|source| source.authorization.is_some()) {
+                    AcquisitionHttpClient::https(builder()).map_err(client_error)?
+                } else {
+                    AcquisitionHttpClient::from(builder().build().map_err(client_error)?)
                 };
                 let host = NativeHttpAttemptHost {
                     cancelled_transfer_workspace: Some(custody.clone()),

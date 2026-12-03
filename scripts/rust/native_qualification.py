@@ -81,6 +81,8 @@ GROUPS = (
             f("locked_stage_stays_owned", WINDOWS),
             # Acquisition workspace cleanup must run on every native host.
             f("native_"),
+            # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
+            f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
         ),
     ),
     Group(
@@ -106,6 +108,13 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
+            # A trellis.cpp profile's process tree starts, owns its listener,
+            # restarts and stops with nothing left running (Unix process
+            # groups, Windows Jobs); macOS refuses it with the reason.
+            f("runtime_profiles::process_owner::platform_tests::"),
+            # The trellis.cpp restart policy reads process and host memory.
+            f("system::memory::tests"),
+            f("trellis_cpp_distribution::tests"),
         ),
         test_args=("--nocapture",),
     ),

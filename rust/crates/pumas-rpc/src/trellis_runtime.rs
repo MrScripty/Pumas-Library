@@ -239,42 +239,9 @@ impl TrellisRuntimes {
     }
 }
 
-/// The resident memory of a process, in bytes, when the platform reports it.
-pub fn process_rss_bytes(pid: u32) -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        kibibytes_field(&status, "VmRSS:")
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        None
-    }
-}
-
 fn physical_memory_bytes() -> Result<u64, String> {
-    #[cfg(target_os = "linux")]
-    {
-        let meminfo = std::fs::read_to_string("/proc/meminfo")
-            .map_err(|error| format!("the host's memory size could not be read: {error}"))?;
-        kibibytes_field(&meminfo, "MemTotal:")
-            .ok_or_else(|| "the host's memory size is not reported".to_string())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Err("this platform's memory size is not read by Pumas".to_string())
-    }
-}
-
-/// A `Name:   1234 kB` field of a procfs status file, in bytes.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn kibibytes_field(text: &str, name: &str) -> Option<u64> {
-    let line = text.lines().find(|line| line.starts_with(name))?;
-    let mut words = line[name.len()..].split_whitespace();
-    let value: u64 = words.next()?.parse().ok()?;
-    (words.next() == Some("kB")).then_some(())?;
-    value.checked_mul(1024)
+    pumas_library::system::memory::physical_memory_bytes()
+        .ok_or_else(|| "the host's memory size is not reported".to_string())
 }
 
 #[cfg(test)]
@@ -321,14 +288,6 @@ mod tests {
         let reason = policy.restart_reason(Some(9_200_000_000)).unwrap();
         assert!(reason.contains("9200000000") && reason.contains(MAX_RSS_SETTING));
         assert_eq!(policy.restart_reason(None), None);
-    }
-
-    #[test]
-    fn procfs_fields_are_read_in_bytes() {
-        let status = "Name:\ttrellis-server\nVmHWM:\t 9182608 kB\nVmRSS:\t 6568652 kB\n";
-        assert_eq!(kibibytes_field(status, "VmRSS:"), Some(6_568_652 * 1024));
-        assert_eq!(kibibytes_field(status, "VmSwap:"), None);
-        assert_eq!(kibibytes_field("VmRSS: 12 pages", "VmRSS:"), None);
     }
 
     #[tokio::test]

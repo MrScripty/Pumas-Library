@@ -542,6 +542,35 @@ mod tests {
     }
 
     #[test]
+    fn loop_passes_are_a_strata_option_within_what_an_adapter_runs() {
+        let mut config = serving_config();
+        assert!(config.validate_numeric_bounds("m").is_empty());
+        assert!(serde_json::to_value(&config)
+            .unwrap()
+            .get("loop_passes")
+            .is_none());
+        config.loop_passes = Some(2);
+        let errors = config.validate_numeric_bounds("m");
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].message.contains("only Strata profiles"),
+            "{}",
+            errors[0].message
+        );
+        config.provider = RuntimeProviderId::Strata;
+        assert!(config.validate_numeric_bounds("m").is_empty());
+        config.loop_passes = Some(9);
+        let errors = config.validate_numeric_bounds("m");
+        assert!(errors[0].message.contains("2..=8"), "{}", errors[0].message);
+        let decoded: ModelServingConfig = serde_json::from_value(serde_json::json!({
+            "provider": "strata", "profile_id": "strata", "device_mode": "gpu",
+            "loop_passes": 3
+        }))
+        .unwrap();
+        assert_eq!(decoded.loop_passes, Some(3));
+    }
+
+    #[test]
     fn serving_contract_serializes_with_snake_case_fields() {
         let request = ServeModelRequest {
             model_id: "models/example".to_string(),

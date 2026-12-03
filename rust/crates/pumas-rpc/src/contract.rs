@@ -10061,6 +10061,32 @@ mod tests {
     }
 
     #[test]
+    fn a_package_a_declaration_uses_as_an_adapter_is_listed_as_an_adapter() {
+        let metadata = json!({
+            "dependency_bindings": [],
+            "download_incomplete": false,
+            "download_has_part_files": false,
+            "download_missing_expected_files": 0,
+            "download_progress": null
+        });
+        let mut base = metadata.clone();
+        base["components"] = json!({"runtime": "strata", "slots": [
+            {"slot": "native", "file": "m-00001-of-00004.gguf"},
+            {"slot": "loop_adapter", "model_id": "llm/acme/adapter", "file": "ckpt_final.safetensors"}
+        ]});
+        let outcome = models_outcome(vec![
+            catalog_record("llm/acme/base", base),
+            catalog_record("llm/acme/adapter", metadata.clone()),
+            catalog_record("llm/acme/other", metadata),
+        ])
+        .unwrap();
+        let value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(value["models"]["llm/acme/adapter"]["adapter"], true);
+        assert_eq!(value["models"]["llm/acme/base"]["adapter"], false);
+        assert_eq!(value["models"]["llm/acme/other"]["adapter"], false);
+    }
+
+    #[test]
     fn one_malformed_record_is_reported_without_hiding_the_rest_of_the_catalog() {
         let valid_metadata = json!({
             "dependency_bindings": [],

@@ -85,24 +85,6 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
-    let mode = match load_device_mode(state, &request).await {
-        Ok(mode) => mode,
-        Err((code, reason)) => {
-            return non_critical_failure_response(state, fail(code, &reason)).await;
-        }
-    };
-    let resources = state.api.get_system_resources().await?;
-    let cuda_gpu_seen = resources.success && resources.resources.gpu.memory_total > 0;
-    let device = match image_load_device(profile_device(mode), cuda_gpu_seen, is_flux) {
-        Ok(device) => device,
-        Err(reason) => {
-            return non_critical_failure_response(
-                state,
-                fail(ModelServeErrorCode::UnsupportedPlacement, &reason),
-            )
-            .await;
-        }
-    };
     let assets = async {
         let model = state
             .api
@@ -156,6 +138,27 @@ pub(super) async fn serve_torch_model(
         Err(error) => {
             tracing::warn!(%error, "Torch pipeline asset resolution failed");
             return non_critical_failure_response(state, fail(ModelServeErrorCode::ModelNotExecutable, if is_flux { "Acquire Qwen/Qwen3-8B and the standalone Comfy-Org/flux2-dev FLUX.2 VAE in Pumas first" } else { "Acquire the complete Tongyi-MAI/Z-Image-Turbo pipeline and Nunchaku FP4 rank-128 checkpoint in Pumas first" })).await;
+        }
+    };
+    // The model's own files come first; then the device, before any
+    // memory check, so no memory figure is quoted for a device the
+    // adapter cannot use.
+    let mode = match load_device_mode(state, &request).await {
+        Ok(mode) => mode,
+        Err((code, reason)) => {
+            return non_critical_failure_response(state, fail(code, &reason)).await;
+        }
+    };
+    let resources = state.api.get_system_resources().await?;
+    let cuda_gpu_seen = resources.success && resources.resources.gpu.memory_total > 0;
+    let device = match image_load_device(profile_device(mode), cuda_gpu_seen, is_flux) {
+        Ok(device) => device,
+        Err(reason) => {
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::UnsupportedPlacement, &reason),
+            )
+            .await;
         }
     };
     if is_flux {

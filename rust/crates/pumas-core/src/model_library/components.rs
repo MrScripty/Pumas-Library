@@ -31,9 +31,11 @@ const MAX_TEXT_BYTES: usize = 1024;
 pub struct ModelComponents {
     /// The runtime whose slot vocabulary the declaration uses (`sd-cpp`).
     pub runtime: String,
-    /// The runtime's recipe the model follows (a stable-diffusion.cpp recipe
-    /// id such as `flux3-klein` or `ltx25-dev`).
-    pub recipe: String,
+    /// The runtime's recipe the model follows, for runtimes that have recipes
+    /// (a stable-diffusion.cpp recipe id such as `flux3-klein` or
+    /// `ltx25-dev`). Whether it is required is the runtime's rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
     /// One entry per filled slot.
     pub slots: Vec<ComponentSlot>,
 }
@@ -104,26 +106,157 @@ fn recipe_id(value: &str) -> Result<(), String> {
     }
 }
 
+/// What a slot's file is to the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotRole {
+    /// Model weights the runtime loads as part of the model.
+    Weights,
+    /// An adapter applied to other weights; its package is not a model the
+    /// runtime serves alone.
+    Adapter,
+}
+
+/// One slot of a runtime's vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotSpec {
+    pub id: &'static str,
+    /// Every declaration for the runtime fills it.
+    pub required: bool,
+    pub role: SlotRole,
+}
+
+/// Whether a runtime's declarations name a recipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipeRule {
+    Required,
+    Optional,
+    Absent,
+}
+
+/// A runtime's further rule for a declaration, with the refusal reason.
+pub type ExtraRule = fn(&ModelComponents) -> Result<(), String>;
+
+/// One runtime's component vocabulary: the slots it loads and the rules a
+/// declaration for it meets beyond the shared shape. Each runtime plugin that
+/// loads multi-component models registers one in [`RUNTIME_SLOTS`].
+pub struct RuntimeSlots {
+    /// The `runtime` value declarations use.
+    pub runtime: &'static str,
+    /// The runtime's name in refusal reasons.
+    pub label: &'static str,
+    pub recipe: RecipeRule,
+    pub slots: &'static [SlotSpec],
+    /// The runtime's own further rules, checked after the shared ones.
+    pub extra: Option<ExtraRule>,
+}
+
+impl RuntimeSlots {
+    pub fn slot(&self, id: &str) -> Option<&SlotSpec> {
+        self.slots.iter().find(|slot| slot.id == id)
+    }
+}
+
+const fn weights(id: &'static str) -> SlotSpec {
+    SlotSpec {
+        id,
+        required: false,
+        role: SlotRole::Weights,
+    }
+}
+
+/// stable-diffusion.cpp's recipe slots (its server's slot table). Which are
+/// required depends on the recipe, which the running server checks when the
+/// model is served.
+const SD_CPP_SLOTS: &[SlotSpec] = &[
+    weights("model"),
+    weights("diffusion_model"),
+    weights("high_noise_diffusion_model"),
+    weights("uncond_diffusion_model"),
+    weights("clip_l"),
+    weights("clip_g"),
+    weights("t5xxl"),
+    weights("llm"),
+    weights("llm_vision"),
+    weights("audio_encoder"),
+    weights("embeddings_connectors"),
+    weights("clip_vision"),
+    weights("vae"),
+    weights("audio_vae"),
+    weights("tae"),
+    weights("taesd"),
+    weights("tokenizer"),
+    weights("control_net"),
+];
+
+/// stable-diffusion.cpp loads no model without a main model slot.
+fn sd_cpp_extra(components: &ModelComponents) -> Result<(), String> {
+    if components
+        .slots
+        .iter()
+        .any(|slot| matches!(slot.slot.as_str(), "diffusion_model" | "model"))
+    {
+        Ok(())
+    } else {
+        Err(
+            "a declaration fills the diffusion_model or model slot: stable-diffusion.cpp \
+             loads no model without one"
+                .to_string(),
+        )
+    }
+}
+
+/// The runtimes that load multi-component models, with their vocabularies.
+pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[RuntimeSlots {
+    runtime: SD_CPP_RUNTIME,
+    label: "stable-diffusion.cpp",
+    recipe: RecipeRule::Required,
+    slots: SD_CPP_SLOTS,
+    extra: Some(sd_cpp_extra),
+}];
+
+/// The vocabulary of `runtime`, when a plugin registered one.
+pub fn runtime_slots(runtime: &str) -> Option<&'static RuntimeSlots> {
+    RUNTIME_SLOTS.iter().find(|entry| entry.runtime == runtime)
+}
+
 impl ModelComponents {
-    /// Check the record's shape: a known runtime, a well-formed recipe id, and
-    /// distinct slots the runtime can load, each naming a relative file.
+    /// Check the record: a runtime with a registered vocabulary, its recipe
+    /// rule, distinct slots that runtime loads (every required one filled),
+    /// each naming a relative file, and the runtime's own further rules.
     pub fn validate(&self) -> Result<(), String> {
-        if self.runtime != SD_CPP_RUNTIME {
-            return Err(format!(
-                "runtime {:?} has no component slots; the supported runtime is {SD_CPP_RUNTIME}",
-                self.runtime
-            ));
+        let vocabulary = runtime_slots(&self.runtime).ok_or_else(|| {
+            format!(
+                "runtime {:?} declares no component slots; the runtimes with slots are {}",
+                self.runtime,
+                RUNTIME_SLOTS
+                    .iter()
+                    .map(|entry| entry.runtime)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        match (vocabulary.recipe, self.recipe.as_deref()) {
+            (RecipeRule::Required, None) => {
+                return Err(format!(
+                    "a {} declaration names the recipe the model follows",
+                    vocabulary.label
+                ))
+            }
+            (RecipeRule::Absent, Some(_)) => {
+                return Err(format!("{} declarations name no recipe", vocabulary.label))
+            }
+            (_, Some(recipe)) => recipe_id(recipe)?,
+            (_, None) => {}
         }
-        recipe_id(&self.recipe)?;
         if self.slots.is_empty() || self.slots.len() > MAX_SLOTS {
             return Err(format!("a declaration fills 1-{MAX_SLOTS} slots"));
         }
         let mut seen = HashSet::new();
         for slot in &self.slots {
-            if crate::sd_cpp_distribution::slot_flag(&slot.slot).is_none() {
+            if vocabulary.slot(&slot.slot).is_none() {
                 return Err(format!(
-                    "slot {:?} is not a stable-diffusion.cpp component slot",
-                    slot.slot
+                    "slot {:?} is not a {} component slot",
+                    slot.slot, vocabulary.label
                 ));
             }
             if !seen.insert(slot.slot.as_str()) {
@@ -134,14 +267,20 @@ impl ModelComponents {
             }
             relative_path("file", &slot.file)?;
         }
-        if !seen.contains("diffusion_model") && !seen.contains("model") {
-            return Err(
-                "a declaration fills the diffusion_model or model slot: stable-diffusion.cpp \
-                 loads no model without one"
-                    .to_string(),
-            );
+        if let Some(missing) = vocabulary
+            .slots
+            .iter()
+            .find(|slot| slot.required && !seen.contains(slot.id))
+        {
+            return Err(format!(
+                "a {} declaration fills the {} slot",
+                vocabulary.label, missing.id
+            ));
         }
-        Ok(())
+        match vocabulary.extra {
+            Some(extra) => extra(self),
+            None => Ok(()),
+        }
     }
 
     /// Find every slot's file under the library root. `own_model_id` is the
@@ -234,7 +373,7 @@ mod tests {
     fn klein() -> ModelComponents {
         ModelComponents {
             runtime: SD_CPP_RUNTIME.into(),
-            recipe: "flux3-klein".into(),
+            recipe: Some("flux3-klein".into()),
             slots: vec![
                 slot("diffusion_model", None, "flux-3-image-klein-Q8_0.gguf"),
                 slot(
@@ -287,12 +426,29 @@ mod tests {
     }
 
     #[test]
+    fn every_sd_cpp_slot_has_its_runtime_option() {
+        for slot in SD_CPP_SLOTS {
+            assert!(
+                crate::sd_cpp_distribution::slot_flag(slot.id).is_some(),
+                "{}",
+                slot.id
+            );
+        }
+    }
+
+    #[test]
     fn malformed_records_are_refused_with_the_reason() {
         let mut record = klein();
         record.runtime = "torch".into();
-        assert!(record.validate().unwrap_err().contains("supported runtime"));
+        assert!(record
+            .validate()
+            .unwrap_err()
+            .contains("runtimes with slots are sd-cpp"));
         let mut record = klein();
-        record.recipe = "flux 3".into();
+        record.recipe = None;
+        assert!(record.validate().unwrap_err().contains("names the recipe"));
+        let mut record = klein();
+        record.recipe = Some("flux 3".into());
         assert!(record.validate().unwrap_err().contains("recipe"));
         let mut record = klein();
         record.slots.push(slot("vae", None, "other.safetensors"));

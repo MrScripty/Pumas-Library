@@ -242,6 +242,18 @@ async fn served_facts(
     key: &str,
     declared: &pumas_library::model_library::components::ModelComponents,
 ) -> Result<ServedFacts, String> {
+    use pumas_library::model_library::components::SD_CPP_RUNTIME;
+    if declared.runtime != SD_CPP_RUNTIME {
+        return Err(format!(
+            "the model's components are declared for runtime {:?}, not stable-diffusion.cpp \
+             ({SD_CPP_RUNTIME})",
+            declared.runtime
+        ));
+    }
+    let wanted = declared
+        .recipe
+        .as_deref()
+        .ok_or("the model's stable-diffusion.cpp declaration names no recipe")?;
     let runtimes = &state.sd_cpp_runtimes;
     let recipes = runtimes
         .recipes(endpoint, key)
@@ -249,12 +261,12 @@ async fn served_facts(
         .map_err(|error| format!("the recipe catalog could not be read: {error}"))?;
     let recipe = recipes
         .into_iter()
-        .find(|recipe| recipe.id == declared.recipe)
+        .find(|recipe| recipe.id == wanted)
         .ok_or_else(|| {
             format!(
                 "the installed stable-diffusion.cpp has no recipe {:?}; declare one of its \
                  recipes for this model",
-                declared.recipe
+                wanted
             )
         })?;
     let filled: HashSet<&str> = declared

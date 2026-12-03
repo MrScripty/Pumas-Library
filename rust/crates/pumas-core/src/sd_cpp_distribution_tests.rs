@@ -144,7 +144,7 @@ fn the_image_is_the_build_of_the_release_with_its_commit() {
 }
 
 #[test]
-fn only_the_server_and_its_runtime_libraries_leave_the_image() {
+fn only_the_server_and_its_libraries_leave_the_image() {
     assert_eq!(
         oci_install_path("sd.cpp/bin/sd-server"),
         Some("sd-server".into())
@@ -154,29 +154,27 @@ fn only_the_server_and_its_runtime_libraries_leave_the_image() {
         Some("libggml-cuda.so".into())
     );
     assert_eq!(oci_install_path("sd.cpp/bin/nested/x"), None);
+    // CUDA comes from NVIDIA's wheels, never from the image's CUDA layer.
     assert_eq!(
         oci_install_path("usr/local/cuda-12.6/targets/x86_64-linux/lib/libcublasLt.so.12.6.4.1"),
-        Some("libcublasLt.so.12.6.4.1".into())
+        None
     );
-    assert_eq!(
-        oci_install_path("usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0"),
-        Some("libgomp.so.1.0.0".into())
-    );
-    // The CUDA backend does not load without NCCL.
-    assert_eq!(
-        oci_install_path("usr/lib/x86_64-linux-gnu/libnccl.so.2.23.4"),
-        Some("libnccl.so.2.23.4".into())
-    );
-    // The driver library and anything else in the image stay out.
     assert_eq!(
         oci_install_path("usr/lib/x86_64-linux-gnu/libcuda.so.1"),
         None
     );
-    assert_eq!(
-        oci_install_path("usr/local/cuda-12.6/targets/x86_64-linux/lib/libcufft.so.11"),
-        None
-    );
     assert_eq!(oci_install_path("sd-server"), None);
+}
+
+#[test]
+fn the_cuda_wheels_cover_every_library_the_backend_links() {
+    assert!(CUDA_WHEELS
+        .iter()
+        .all(|(project, _)| project.ends_with("-cu12")));
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(library_path(dir.path()), None);
+    std::fs::create_dir_all(dir.path().join(CUDA_LIBRARY_DIR)).unwrap();
+    assert_eq!(library_path(dir.path()), Some(dir.path().join("cuda/lib")));
 }
 
 #[test]

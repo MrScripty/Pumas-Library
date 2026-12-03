@@ -52,12 +52,17 @@ which component slots a model has and what it can do (its built-in
   (`org.opencontainers.image.revision`). Pumas lists it as the `+cuda` build of
   the newest release, checks at install that the image still carries that
   release's commit (upstream rebuilds it for its newest commit only), and
-  downloads every layer as a content-addressed blob whose SHA-256 is its
-  digest. From the layers it keeps only `sd.cpp/bin` and the CUDA runtime
-  libraries the CUDA backend links (cudart, cuBLAS, cuBLASLt) plus the OpenMP
-  runtime, beside the server, where its `$ORIGIN` run path finds them.
-  **Owner decision pending:** this OCI source, NVIDIA's CUDA wheels for the
-  libraries, or zips only.
+  downloads only the layer its build history names as the copy of
+  `/sd.cpp/bin` (the server and its own libraries), a content-addressed blob
+  whose SHA-256 is its digest. The CUDA runtime is the install's own (owner
+  decision, 2026-12-03): the newest CUDA 12 releases of NVIDIA's
+  `nvidia-cuda-runtime-cu12` (at least 12.6.77), `nvidia-cublas-cu12` (at least
+  12.6.4.1, cuBLAS and cuBLASLt) and `nvidia-nccl-cu12` (at least 2.23.4) wheels,
+  the versions the image was built against, resolved from PyPI with no pin and
+  installed into the version's `cuda/lib`, as ONNX Runtime's CUDA builds get
+  theirs. `libggml-cuda.so` links all four. The server runs with only that
+  directory on its library path, so the host's CUDA libraries never load; the
+  image's 1.4 GB CUDA layer is not downloaded.
 - **Host requirements are checked, not assumed.** After extraction the
   installer reads the GNU C library versions the binaries require from their
   ELF version tables and refuses an older host with both versions. The NVIDIA

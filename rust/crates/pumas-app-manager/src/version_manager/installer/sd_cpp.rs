@@ -39,6 +39,9 @@ pub(super) struct SdCppDownload {
     pub sources: Vec<AcquisitionHttpSource>,
     pub set: SdCppSet,
     pub build: distribution::SdBuild,
+    /// The NVIDIA CUDA library wheels of the Linux CUDA build, downloaded after
+    /// its image layer.
+    pub cuda: Option<super::onnx_cuda::CudaWheelSelection>,
 }
 
 fn refused(message: impl Into<String>) -> PumasError {
@@ -140,6 +143,7 @@ pub(super) fn archive_download(
         sources,
         set: SdCppSet::Archives,
         build,
+        cuda: None,
     })
 }
 
@@ -180,6 +184,133 @@ struct Document {
 #[derive(Deserialize)]
 struct ImageConfig {
     config: ImageConfigBody,
+    #[serde(default)]
+    history: Vec<HistoryEntry>,
+}
+
+/// One build step of the image; steps that made no layer are marked empty.
+#[derive(Deserialize)]
+struct HistoryEntry {
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    empty_layer: bool,
+}
+
+/// The layer the image's build step that copied `sd.cpp/bin` produced: the
+/// server and its own libraries. The image's other layers (its base system and
+/// NVIDIA's CUDA packages) are not downloaded.
+fn bin_layer_index(history: &[HistoryEntry], layer_count: usize) -> Result<usize> {
+    let steps: Vec<&HistoryEntry> = history.iter().filter(|step| !step.empty_layer).collect();
+    if steps.len() != layer_count {
+        return Err(refused(format!(
+            "The image's build history names {} layers and its manifest {layer_count}; Pumas \
+             cannot tell which layer holds the server",
+            steps.len()
+        )));
+    }
+    let matches: Vec<usize> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| {
+            step.created_by
+                .as_deref()
+                .is_some_and(|command| command.contains(distribution::OCI_BIN_STEP))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(refused(
+            "The image's build history has no step that copies the server into /sd.cpp/bin",
+        )),
+        _ => Err(refused(
+            "The image's build history copies the server into /sd.cpp/bin in more than one step",
+        )),
+    }
+}
+
+/// Resolve the newest CUDA 12 release of each NVIDIA library wheel the CUDA
+/// backend links, at least the version the image was built against. NVIDIA
+/// publishes these wheels without further NVIDIA dependencies.
+pub(super) async fn resolve_cuda_wheels(
+    sources: &super::onnx_cuda::CudaWheelSources,
+    tag: &str,
+) -> Result<super::onnx_cuda::CudaWheelSelection> {
+    use super::onnx_cuda::{CudaWheelSelection, RequirementsSource, SelectedWheel};
+    use super::python_index::{
+        best_wheel, platform_versions, PackageIndex, PyVersion, WheelPlatform,
+    };
+    let platform = WheelPlatform::cuda_host().ok_or_else(|| {
+        refused("NVIDIA's CUDA library wheels exist only for Linux and Windows x64")
+    })?;
+    let index = PackageIndex::new(
+        &sources.wheel_index,
+        sources.client()?,
+        sources.cache.clone(),
+    )?;
+    let mut wheels = Vec::new();
+    for (project, minimum) in distribution::CUDA_WHEELS {
+        let minimum_version = PyVersion::parse(minimum)
+            .ok_or_else(|| refused(format!("{minimum} is not a Python package version")))?;
+        let files = index
+            .files(project)
+            .await?
+            .ok_or_else(|| refused(format!("{} has no project {project}", index.display())))?;
+        let version = platform_versions(&files, platform)
+            .into_iter()
+            .find(|version| {
+                version.major() == minimum_version.major() && *version >= minimum_version
+            })
+            .ok_or_else(|| {
+                refused(format!(
+                    "{} has no {project} wheel for {} at {minimum} or a newer {}.x release",
+                    index.display(),
+                    platform.id(),
+                    minimum_version.major()
+                ))
+            })?;
+        let file = best_wheel(&files, &version, platform).ok_or_else(|| {
+            refused(format!(
+                "{project} {} has no wheel for {}",
+                version.as_str(),
+                platform.id()
+            ))
+        })?;
+        let sha256 = file.sha256.clone().ok_or_else(|| {
+            refused(format!(
+                "{} publishes no SHA-256 for {}; Pumas installs only verified files",
+                index.display(),
+                file.filename
+            ))
+        })?;
+        wheels.push(SelectedWheel {
+            project: project.to_string(),
+            version: version.as_str().to_owned(),
+            filename: file.filename.clone(),
+            url: file.url.to_string(),
+            sha256,
+            size: file.size,
+        });
+    }
+    Ok(CudaWheelSelection {
+        schema_version: super::onnx_cuda::SELECTION_SCHEMA,
+        tag: tag.to_owned(),
+        platform: platform.id().to_owned(),
+        cuda_major: 12,
+        requirements: RequirementsSource {
+            index: index.display(),
+            project: "stable-diffusion.cpp".to_owned(),
+            version: tag.to_owned(),
+            wheel: distribution::OCI_IMAGE.to_owned(),
+            requires: distribution::CUDA_WHEELS
+                .iter()
+                .map(|(project, minimum)| format!("{project}>={minimum},<13"))
+                .collect(),
+            runtime: None,
+        },
+        wheels,
+    })
 }
 
 #[derive(Deserialize)]
@@ -253,7 +384,11 @@ async fn registry_get(
 
 /// The download set of the Linux CUDA build: every layer of upstream's image
 /// for linux/amd64, after checking the image was built from `tag`'s commit.
-pub(super) async fn image_download(client: &reqwest::Client, tag: &str) -> Result<SdCppDownload> {
+pub(super) async fn image_download(
+    client: &reqwest::Client,
+    tag: &str,
+    wheel_sources: &super::onnx_cuda::CudaWheelSources,
+) -> Result<SdCppDownload> {
     let registry = distribution::OCI_REGISTRY;
     let repository = distribution::OCI_REPOSITORY;
     let token_url = format!("https://{registry}/token?scope=repository:{repository}:pull");
@@ -344,9 +479,18 @@ pub(super) async fn image_download(client: &reqwest::Client, tag: &str) -> Resul
             "The stable-diffusion.cpp image download set is not a valid selection: {error}"
         ))
     };
+    let bin = bin_layer_index(&image_config.history, manifest.layers.len())?;
+    let cuda = resolve_cuda_wheels(wheel_sources, tag).await?;
     let mut files = Vec::new();
     let mut sources = Vec::new();
-    for (index, layer) in manifest.layers.iter().enumerate() {
+    let mut set = Sha256::new();
+    set.update(manifest_digest.as_bytes());
+    for (index, layer) in manifest
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index == bin)
+    {
         if !layer
             .media_type
             .as_deref()
@@ -373,13 +517,36 @@ pub(super) async fn image_download(client: &reqwest::Client, tag: &str) -> Resul
             authorization: Some(format!("Bearer {token}")),
         });
     }
+    for wheel in &cuda.wheels {
+        set.update(b"\n");
+        set.update(wheel.filename.as_bytes());
+        set.update(b"\0");
+        set.update(wheel.sha256.as_bytes());
+        files.push(
+            ArtifactFile::new(
+                wheel.filename.clone(),
+                format!("python-index:{}:{}", wheel.project, wheel.filename),
+                wheel.size,
+                Some(
+                    Sha256Evidence::new("python.package_index.sha256", wheel.sha256.clone())
+                        .map_err(invalid)?,
+                ),
+                FileVerificationRequirement::Sha256,
+            )
+            .map_err(invalid)?,
+        );
+        sources.push(AcquisitionHttpSource {
+            url: wheel.url.clone(),
+            authorization: None,
+        });
+    }
     let source = ArtifactSourceIdentity::new(
         "oci",
         format!("{registry}/{repository}"),
         ArtifactRevisionEvidence::new(
-            "oci.manifest.digest",
-            digest_hex(&manifest_digest)?,
-            RevisionStrength::Immutable,
+            "pumas.sd_cpp.cuda_set.sha256",
+            format!("{:x}", set.finalize()),
+            RevisionStrength::Weak,
         )
         .map_err(invalid)?,
     )
@@ -389,6 +556,7 @@ pub(super) async fn image_download(client: &reqwest::Client, tag: &str) -> Resul
         sources,
         set: SdCppSet::ImageLayers,
         build: distribution::SdBuild::Cuda,
+        cuda: Some(cuda),
     })
 }
 
@@ -525,7 +693,8 @@ fn extract_image_layers(files: Vec<File>, stage: &Path) -> Result<()> {
 pub(super) fn extract(
     download_set: SdCppSet,
     build: distribution::SdBuild,
-    files: Vec<File>,
+    cuda: Option<&super::onnx_cuda::CudaWheelSelection>,
+    mut files: Vec<File>,
     stage: &Path,
 ) -> Result<()> {
     match download_set {
@@ -536,7 +705,27 @@ pub(super) fn extract(
             VersionInstaller::validate_native_output(stage)?;
             VersionInstaller::hoist_single_archive_root(stage)?;
         }
-        SdCppSet::ImageLayers => extract_image_layers(files, stage)?,
+        SdCppSet::ImageLayers => {
+            let selection =
+                cuda.ok_or_else(|| refused("The CUDA build's library wheels were not selected"))?;
+            let wheels = files.split_off(1);
+            extract_image_layers(files, stage)?;
+            let platform = super::python_index::WheelPlatform::cuda_host()
+                .ok_or_else(|| refused("NVIDIA's CUDA library wheels exist only for x64"))?;
+            super::onnx_cuda::extract_libraries(wheels, selection, stage, platform)?;
+            let library_dir = stage.join(distribution::CUDA_LIBRARY_DIR);
+            let missing: Vec<&str> = distribution::CUDA_LIBRARIES
+                .iter()
+                .copied()
+                .filter(|name| !library_dir.join(name).is_file())
+                .collect();
+            if !missing.is_empty() {
+                return Err(refused(format!(
+                    "NVIDIA's CUDA wheels did not provide {}, which the CUDA backend links",
+                    missing.join(", ")
+                )));
+            }
+        }
     }
     VersionInstaller::validate_native_output(stage)?;
     let entry = stage.join(distribution::entry_relative_path());

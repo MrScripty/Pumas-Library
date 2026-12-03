@@ -12,7 +12,7 @@ this GPU first:
 
 | Platform | Builds |
 | --- | --- |
-| Linux x64 | `cuda` (upstream's container image, newest release only), `vulkan`, `rocm`, `cpu` |
+| Linux x64 | `cuda` (upstream's container image server layer plus NVIDIA's CUDA 12 wheels, newest release only), `vulkan`, `rocm`, `cpu` |
 | Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
 | macOS arm64 | `metal` |
 

@@ -1,6 +1,43 @@
 use super::*;
 use std::io::Write;
 
+fn step(created_by: &str, empty_layer: bool) -> HistoryEntry {
+    HistoryEntry {
+        created_by: Some(created_by.into()),
+        empty_layer,
+    }
+}
+
+#[test]
+fn only_the_layer_that_copies_the_server_is_selected() {
+    // The upstream image's history: base system, NVIDIA CUDA packages, an
+    // empty ENV step, OpenMP, then the server.
+    let mut history = vec![
+        step("ADD file:... in /", false),
+        step("apt-get install cuda-libraries-12-6 libnccl2", false),
+        step("ENV NVIDIA_PRODUCT_NAME=CUDA", true),
+        step("apt-get install libgomp1", false),
+        step("COPY /sd.cpp/build/bin /sd.cpp/bin # buildkit", false),
+    ];
+    assert_eq!(bin_layer_index(&history, 4).unwrap(), 3);
+    assert!(bin_layer_index(&history, 5)
+        .unwrap_err()
+        .to_string()
+        .contains("names 4 layers and its manifest 5"));
+    // The license copy into /sd.cpp/bin is a different step.
+    history.push(step(
+        "COPY /sd.cpp/thirdparty/cutlass/LICENSE.txt /sd.cpp/bin/cutlass.txt",
+        false,
+    ));
+    assert_eq!(bin_layer_index(&history, 5).unwrap(), 3);
+    // Two steps copying the server would be ambiguous.
+    history.push(step("COPY /sd.cpp/build/bin /sd.cpp/bin", false));
+    assert!(bin_layer_index(&history, 6)
+        .unwrap_err()
+        .to_string()
+        .contains("more than one step"));
+}
+
 enum Entry<'a> {
     File(&'a str, &'a [u8], u32),
     Link(&'a str, &'a str),
@@ -41,7 +78,7 @@ fn layer(dir: &Path, name: &str, entries: &[Entry<'_>]) -> File {
 }
 
 #[test]
-fn image_layers_keep_the_server_and_runtime_libraries_and_honour_whiteouts() {
+fn image_layers_keep_the_server_and_honour_whiteouts() {
     let layers = tempfile::tempdir().unwrap();
     let stage = tempfile::tempdir().unwrap();
     let base = layer(
@@ -54,16 +91,9 @@ fn image_layers_keep_the_server_and_runtime_libraries_and_honour_whiteouts() {
                 b"cublas",
                 0o644,
             ),
-            Entry::Link(
-                "usr/local/cuda-12.6/targets/x86_64-linux/lib/libcublas.so.12",
-                "libcublas.so.12.6.4.1",
-            ),
-            Entry::File(
-                "usr/local/cuda-12.6/targets/x86_64-linux/lib/libcufft.so.11",
-                b"fft",
-                0o644,
-            ),
-            Entry::File("usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0", b"stale", 0o644),
+            Entry::File("sd.cpp/bin/libggml-base.so.1.0.0", b"base", 0o644),
+            Entry::Link("sd.cpp/bin/libggml-base.so.1", "libggml-base.so.1.0.0"),
+            Entry::File("sd.cpp/bin/libstale.so", b"stale", 0o644),
         ],
     );
     let app = layer(
@@ -71,8 +101,7 @@ fn image_layers_keep_the_server_and_runtime_libraries_and_honour_whiteouts() {
         "1.tar.gz",
         &[
             Entry::File("sd.cpp/bin/sd-server", b"server", 0o4755),
-            Entry::File("sd.cpp/bin/libggml-cuda.so", b"ggml", 0o644),
-            Entry::File("usr/lib/x86_64-linux-gnu/.wh.libgomp.so.1.0.0", b"", 0o644),
+            Entry::File("sd.cpp/bin/.wh.libstale.so", b"", 0o644),
         ],
     );
     extract_image_layers(vec![base, app], stage.path()).unwrap();
@@ -81,18 +110,14 @@ fn image_layers_keep_the_server_and_runtime_libraries_and_honour_whiteouts() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
+    // The image's CUDA libraries and system files stay out.
     assert_eq!(
         names,
-        [
-            "libcublas.so.12",
-            "libcublas.so.12.6.4.1",
-            "libggml-cuda.so",
-            "sd-server"
-        ]
+        ["libggml-base.so.1", "libggml-base.so.1.0.0", "sd-server"]
     );
     assert_eq!(
-        std::fs::read(stage.path().join("libcublas.so.12")).unwrap(),
-        b"cublas"
+        std::fs::read(stage.path().join("libggml-base.so.1")).unwrap(),
+        b"base"
     );
     #[cfg(unix)]
     {
@@ -113,10 +138,7 @@ fn an_image_link_out_of_its_directory_is_refused() {
     let escaping = layer(
         layers.path(),
         "0.tar.gz",
-        &[Entry::Link(
-            "usr/local/cuda-12.6/targets/x86_64-linux/lib/libcudart.so.12",
-            "/etc/shadow",
-        )],
+        &[Entry::Link("sd.cpp/bin/libggml.so.1", "/etc/shadow")],
     );
     let error = extract_image_layers(vec![escaping], stage.path()).unwrap_err();
     assert!(error.to_string().contains("points outside"), "{error}");

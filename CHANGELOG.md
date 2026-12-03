@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
-  current builds (Linux CUDA from upstream's container image, Vulkan, ROCm and
-  CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
+  current builds (Linux CUDA from upstream's container image with NVIDIA's
+  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
   Metal), with a refusal naming the versions when the host's C library or
   NVIDIA driver is too old, and serve one `sd-server` per model.
 - Multi-component models: a model records which file fills each of its

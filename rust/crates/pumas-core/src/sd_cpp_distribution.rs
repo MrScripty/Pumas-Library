@@ -185,6 +185,34 @@ pub const OCI_IMAGE: &str = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda";
 /// The image label that names the commit the image was built from.
 pub const OCI_REVISION_LABEL: &str = "org.opencontainers.image.revision";
 
+/// What the image's build step that copies the server says (`COPY
+/// /sd.cpp/build/bin /sd.cpp/bin`); its layer is the only one Pumas downloads.
+pub const OCI_BIN_STEP: &str = "/sd.cpp/build/bin /sd.cpp/bin";
+
+/// The NVIDIA CUDA library wheels the Linux CUDA build installs, with the
+/// versions the image was built against (CUDA 12.6.3, NCCL 2.23.4) as the
+/// minimum. The newest CUDA 12 release of each is installed: CUDA's
+/// minor-version compatibility lets a newer 12.x runtime serve the build.
+/// `libggml-cuda.so` links cudart, cuBLAS, cuBLASLt and NCCL.
+pub const CUDA_WHEELS: [(&str, &str); 3] = [
+    ("nvidia-cuda-runtime-cu12", "12.6.77"),
+    ("nvidia-cublas-cu12", "12.6.4.1"),
+    ("nvidia-nccl-cu12", "2.23.4"),
+];
+
+/// The libraries the CUDA build must find in its own library directory.
+pub const CUDA_LIBRARIES: [&str; 4] = [
+    "libcudart.so.12",
+    "libcublas.so.12",
+    "libcublasLt.so.12",
+    "libnccl.so.2",
+];
+
+/// Where an installed version keeps its CUDA libraries (the layout ONNX
+/// Runtime's CUDA builds use). The server is launched with only this directory
+/// on its library path, so the host's CUDA libraries are never loaded.
+pub const CUDA_LIBRARY_DIR: &str = "cuda/lib";
+
 /// The commit abbreviation an upstream release tag carries
 /// (`master-1173-95bb623` -> `95bb623`).
 pub fn release_commit(tag: &str) -> Option<&str> {
@@ -200,31 +228,22 @@ pub fn image_matches_release(revision: &str, tag: &str) -> bool {
     })
 }
 
-/// Where a file of the CUDA image lands in an installed version, if Pumas
-/// takes it: the server, its libraries and licenses (`sd.cpp/bin/`), and the
-/// CUDA runtime libraries the CUDA backend links (cudart, cuBLAS, cuBLASLt,
-/// and NCCL, without which `libggml-cuda.so` does not load)
-/// and the OpenMP runtime the CPU backends link, beside them, where the
-/// binaries' `$ORIGIN` run path finds them. The driver (`libcuda`) and the C
-/// library stay the host's.
+/// Where a file of the image's server layer lands in an installed version,
+/// if Pumas takes it: the server, its libraries and licenses (`sd.cpp/bin/`),
+/// at the version root, where the binaries' `$ORIGIN` run path finds them. The
+/// CUDA libraries come from NVIDIA's wheels ([`CUDA_WHEELS`]); the driver
+/// (`libcuda`), the C library and OpenMP stay the host's.
 pub fn oci_install_path(path_in_layer: &str) -> Option<PathBuf> {
     let path = path_in_layer.trim_start_matches("./");
-    if let Some(rest) = path.strip_prefix("sd.cpp/bin/") {
-        return (!rest.is_empty() && !rest.contains('/') && rest != "..").then(|| rest.into());
-    }
-    let name = path.rsplit('/').next()?;
-    let runtime_library = [
-        "libcudart.so",
-        "libcublas.so",
-        "libcublasLt.so",
-        "libnccl.so",
-        "libgomp.so",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix));
-    let in_library_dir =
-        path.starts_with("usr/local/cuda") || path.starts_with("usr/lib/x86_64-linux-gnu/");
-    (runtime_library && in_library_dir).then(|| name.into())
+    let rest = path.strip_prefix("sd.cpp/bin/")?;
+    (!rest.is_empty() && !rest.contains('/') && rest != "..").then(|| rest.into())
+}
+
+/// The library path an installed version's server runs with: its own CUDA
+/// libraries when it has them, so the host's CUDA libraries never load.
+pub fn library_path(version_dir: &Path) -> Option<PathBuf> {
+    let dir = version_dir.join(CUDA_LIBRARY_DIR);
+    dir.is_dir().then_some(dir)
 }
 
 /// The GPU facts that decide which build fits this host.

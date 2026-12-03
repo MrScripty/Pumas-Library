@@ -262,10 +262,18 @@ impl BinaryLaunchConfig {
             tag: tag.into(),
             binary_path: version_dir.join(crate::sd_cpp_distribution::entry_relative_path()),
             pid_file: version_dir.join("sd-server.pid"),
+            // A CUDA build loads only its own CUDA libraries.
+            env_vars: crate::sd_cpp_distribution::library_path(&version_dir)
+                .map(|dir| {
+                    HashMap::from([(
+                        "LD_LIBRARY_PATH".to_string(),
+                        dir.to_string_lossy().into_owned(),
+                    )])
+                })
+                .unwrap_or_default(),
             version_dir,
             command: None,
             extra_args: vec![],
-            env_vars: HashMap::new(),
             log_file: None,
             ready_timeout: Duration::from_secs(60),
             health_check_url: None,

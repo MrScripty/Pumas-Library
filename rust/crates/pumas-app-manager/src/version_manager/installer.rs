@@ -2368,7 +2368,7 @@ impl VersionInstaller {
                     message: "Failed to create the image registry HTTP client".into(),
                     cause: Some(error.to_string()),
                 })?;
-            return sd_cpp::image_download(&client, tag).await;
+            return sd_cpp::image_download(&client, tag, self.cuda.sources()).await;
         }
         let github = self
             .github_client
@@ -2921,6 +2921,9 @@ impl VersionInstaller {
         } else {
             None
         };
+        let sd_cpp_cuda = sd_cpp_download
+            .as_ref()
+            .and_then(|download| download.cuda.clone());
         let sd_cpp_plan = sd_cpp_download.as_ref().map(|download| {
             (
                 download.set,
@@ -3302,7 +3305,13 @@ impl VersionInstaller {
                                         (_, Some((set, build, _))) => {
                                             let mut files = vec![archive];
                                             files.extend(sd_cpp_files);
-                                            sd_cpp::extract(set, build, files, &stage_for_extract)?;
+                                            sd_cpp::extract(
+                                                set,
+                                                build,
+                                                sd_cpp_cuda.as_ref(),
+                                                files,
+                                                &stage_for_extract,
+                                            )?;
                                         }
                                         (Some(wheel), None) => {
                                             let platform = python_index::WheelPlatform::host()

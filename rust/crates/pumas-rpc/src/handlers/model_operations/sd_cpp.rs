@@ -38,7 +38,10 @@ const VIDEO_FILE: &str = "video.webm";
 const VIDEO_MEDIA_TYPE: &str = "video/webm";
 
 /// The facts of a served model whose process still runs at its endpoint.
-pub(super) async fn facts(state: &AppState, served: &ServedModelStatus) -> Option<Arc<ServedFacts>> {
+pub(super) async fn facts(
+    state: &AppState,
+    served: &ServedModelStatus,
+) -> Option<Arc<ServedFacts>> {
     if served.provider != RuntimeProviderId::SdCpp {
         return None;
     }
@@ -140,7 +143,11 @@ pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         size_bound(facts, OptionName::Width, Mode::Image),
         size_bound(facts, OptionName::Height, Mode::Image),
         plain(OptionName::Seed, 0., f64::from(u32::MAX)),
-        plain(OptionName::InputCharacters, 1., MAX_PROMPT_CHARACTERS as f64),
+        plain(
+            OptionName::InputCharacters,
+            1.,
+            MAX_PROMPT_CHARACTERS as f64,
+        ),
     ];
     if accepts_image(facts, Capability::ImageGeneration) {
         bounds.extend(super::parts::image_bounds(1, false));
@@ -161,7 +168,9 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
             maximum: 4096.,
             multiple_of: Some(f64::from(step)),
             offset: (offset > 0).then_some(f64::from(offset)),
-            default: facts.default_u32(Mode::Video, "video_frames").map(f64::from),
+            default: facts
+                .default_u32(Mode::Video, "video_frames")
+                .map(f64::from),
         },
         OptionBound {
             default: facts.default_u32(Mode::Video, "fps").map(f64::from),
@@ -173,7 +182,11 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         },
         plain(OptionName::Guidance, 0., 1000.),
         plain(OptionName::Seed, 0., f64::from(u32::MAX)),
-        plain(OptionName::InputCharacters, 1., MAX_PROMPT_CHARACTERS as f64),
+        plain(
+            OptionName::InputCharacters,
+            1.,
+            MAX_PROMPT_CHARACTERS as f64,
+        ),
     ];
     if accepts_image(facts, Capability::VideoGeneration) {
         bounds.extend(super::parts::image_bounds(1, false));
@@ -265,7 +278,11 @@ fn prepare(
             steps,
             guidance,
         } if mode == Mode::Video => (width, height, seed, Some(frames), fps, steps, guidance),
-        _ => return Err(Rejection::invalid("the options do not match the capability")),
+        _ => {
+            return Err(Rejection::invalid(
+                "the options do not match the capability",
+            ))
+        }
     };
     let step = facts.size_multiple();
     if width == 0 || height == 0 || width % step != 0 || height % step != 0 {
@@ -298,7 +315,9 @@ fn prepare(
     let fps = match mode {
         Mode::Video => Some(
             fps.or_else(|| facts.default_u32(Mode::Video, "fps"))
-                .ok_or_else(|| Rejection::invalid("this model declares no frame rate; supply options.fps"))?,
+                .ok_or_else(|| {
+                    Rejection::invalid("this model declares no frame rate; supply options.fps")
+                })?,
         ),
         Mode::Image => None,
     };
@@ -337,7 +356,10 @@ fn job_body(prepared: &Prepared) -> serde_json::Value {
         sample.insert("sample_steps".into(), steps.into());
     }
     if let Some(guidance) = prepared.guidance {
-        sample.insert("guidance".into(), serde_json::json!({ "txt_cfg": guidance }));
+        sample.insert(
+            "guidance".into(),
+            serde_json::json!({ "txt_cfg": guidance }),
+        );
     }
     if !sample.is_empty() {
         body["sample_params"] = sample.into();
@@ -557,9 +579,12 @@ fn runtime_failure(error: RuntimeError, admitted: bool) -> Failure {
             ),
             false,
         ),
-        RuntimeError::Refused(400, reason) => {
-            Failure::Report(Rejection::invalid(format!("stable-diffusion.cpp refused the request: {reason}")), false)
-        }
+        RuntimeError::Refused(400, reason) => Failure::Report(
+            Rejection::invalid(format!(
+                "stable-diffusion.cpp refused the request: {reason}"
+            )),
+            false,
+        ),
         RuntimeError::Refused(status, reason) => Failure::Report(
             Rejection::new(
                 ErrorCode::ProviderFailure,
@@ -625,7 +650,9 @@ impl Generation {
                 let error = match failure {
                     Failure::CallerLeft => return,
                     Failure::Shutdown => OperationError::new(ErrorCode::TransportLost.into(), true),
-                    Failure::Report(rejection, admitted) => OperationError::new(rejection, admitted),
+                    Failure::Report(rejection, admitted) => {
+                        OperationError::new(rejection, admitted)
+                    }
                 };
                 let _ = self.events.send(StreamEvent::Failed { request_id, error });
             }
@@ -637,7 +664,12 @@ impl Generation {
         let runtimes = &self.state.sd_cpp_runtimes;
         let facts = &self.facts;
         let id = runtimes
-            .submit(&facts.endpoint, &facts.key, self.prepared.mode, &job_body(&self.prepared))
+            .submit(
+                &facts.endpoint,
+                &facts.key,
+                self.prepared.mode,
+                &job_body(&self.prepared),
+            )
             .await
             .map_err(|error| runtime_failure(error, false))?;
         *job_id = Some(id.clone());
@@ -668,9 +700,10 @@ impl Generation {
             match job.status.as_str() {
                 "queued" | "generating" => continue,
                 "completed" => {
-                    return job
-                        .result
-                        .ok_or(Failure::Report(ErrorCode::InvalidProviderResult.into(), true))
+                    return job.result.ok_or(Failure::Report(
+                        ErrorCode::InvalidProviderResult.into(),
+                        true,
+                    ))
                 }
                 "cancelled" => {
                     return Err(Failure::Report(

@@ -49,7 +49,10 @@ fn upstream_asset_names_classify_by_build_and_platform() {
             Some((SdBuild::Vulkan, "windows", "x86_64")),
         ]
     );
-    assert_eq!(classify_asset("sd-master-95bb623-bin-win-avx512-x64.zip"), None);
+    assert_eq!(
+        classify_asset("sd-master-95bb623-bin-win-avx512-x64.zip"),
+        None
+    );
     assert_eq!(classify_asset("source.tar.gz"), None);
 }
 
@@ -134,12 +137,18 @@ fn the_image_is_the_build_of_the_release_with_its_commit() {
     let revision = "95bb623c301d6d7ececcc70c474bec8958afe36f";
     assert!(image_matches_release(revision, "master-1173-95bb623+cuda"));
     assert!(!image_matches_release(revision, "master-1172-d3400ce+cuda"));
-    assert_eq!(SdBuild::from_tag("master-1173-95bb623+cuda"), Some(SdBuild::Cuda));
+    assert_eq!(
+        SdBuild::from_tag("master-1173-95bb623+cuda"),
+        Some(SdBuild::Cuda)
+    );
 }
 
 #[test]
 fn only_the_server_and_its_runtime_libraries_leave_the_image() {
-    assert_eq!(oci_install_path("sd.cpp/bin/sd-server"), Some("sd-server".into()));
+    assert_eq!(
+        oci_install_path("sd.cpp/bin/sd-server"),
+        Some("sd-server".into())
+    );
     assert_eq!(
         oci_install_path("./sd.cpp/bin/libggml-cuda.so"),
         Some("libggml-cuda.so".into())
@@ -154,7 +163,10 @@ fn only_the_server_and_its_runtime_libraries_leave_the_image() {
         Some("libgomp.so.1.0.0".into())
     );
     // The driver library and anything else in the image stay out.
-    assert_eq!(oci_install_path("usr/lib/x86_64-linux-gnu/libcuda.so.1"), None);
+    assert_eq!(
+        oci_install_path("usr/lib/x86_64-linux-gnu/libcuda.so.1"),
+        None
+    );
     assert_eq!(
         oci_install_path("usr/local/cuda-12.6/targets/x86_64-linux/lib/libcufft.so.11"),
         None
@@ -229,7 +241,11 @@ fn elf_needing(versions: &[&str]) -> Vec<u8> {
         verneed.extend_from_slice(&0u16.to_le_bytes()); // vna_flags
         verneed.extend_from_slice(&0u16.to_le_bytes()); // vna_other
         verneed.extend_from_slice(&offset.to_le_bytes()); // vna_name
-        let next: u32 = if index + 1 < name_offsets.len() { 16 } else { 0 };
+        let next: u32 = if index + 1 < name_offsets.len() {
+            16
+        } else {
+            0
+        };
         verneed.extend_from_slice(&next.to_le_bytes());
     }
     let strings_at = 64u64;
@@ -266,13 +282,12 @@ fn the_glibc_requirement_is_read_from_the_version_needs() {
     versions.sort();
     assert_eq!(
         versions,
-        [
-            GlibcVersion(2, 2),
-            GlibcVersion(2, 34),
-            GlibcVersion(2, 43)
-        ]
+        [GlibcVersion(2, 2), GlibcVersion(2, 34), GlibcVersion(2, 43)]
     );
-    assert_eq!(elf_glibc_versions(&mut Cursor::new(b"#!/bin/sh\n".to_vec())), None);
+    assert_eq!(
+        elf_glibc_versions(&mut Cursor::new(b"#!/bin/sh\n".to_vec())),
+        None
+    );
     // A section larger than the bound is refused rather than allocated.
     let mut huge = elf_needing(&["GLIBC_2.34"]);
     let headers_at = u64::from_le_bytes(huge[0x28..0x30].try_into().unwrap()) as usize;
@@ -290,8 +305,14 @@ fn a_directory_requires_its_newest_version_and_an_old_host_is_refused() {
     let required = required_glibc(dir.path()).unwrap();
     assert_eq!(required, Some(GlibcVersion(2, 43)));
     let refusal = glibc_refusal(required, Some(GlibcVersion(2, 39)), "Vulkan").unwrap();
-    assert!(refusal.contains("2.43") && refusal.contains("2.39"), "{refusal}");
-    assert_eq!(glibc_refusal(required, Some(GlibcVersion(2, 43)), "Vulkan"), None);
+    assert!(
+        refusal.contains("2.43") && refusal.contains("2.39"),
+        "{refusal}"
+    );
+    assert_eq!(
+        glibc_refusal(required, Some(GlibcVersion(2, 43)), "Vulkan"),
+        None
+    );
     assert_eq!(glibc_refusal(None, None, "Metal"), None);
 }
 

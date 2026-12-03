@@ -512,7 +512,9 @@ fn extract_image_layers(files: Vec<File>, stage: &Path) -> Result<()> {
         #[cfg(not(unix))]
         {
             let _ = (link, target);
-            return Err(refused("The stable-diffusion.cpp image build exists for Linux only"));
+            return Err(refused(
+                "The stable-diffusion.cpp image build exists for Linux only",
+            ));
         }
     }
     Ok(())

@@ -235,11 +235,7 @@ impl AppId {
     pub fn uses_native_archive_installer(&self) -> bool {
         matches!(
             self,
-            AppId::LlamaCpp
-                | AppId::OnnxRuntime
-                | AppId::Basalt
-                | AppId::TrellisCpp
-                | AppId::SdCpp
+            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp | AppId::SdCpp
         )
     }
 

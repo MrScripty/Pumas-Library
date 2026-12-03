@@ -130,7 +130,11 @@ pub(super) async fn observe(
             Some(facts) => {
                 let (input, output) = super::sd_cpp::modalities(&facts);
                 Observation {
-                    live: input.iter().copied().filter(|m| *m != Modality::Text).collect(),
+                    live: input
+                        .iter()
+                        .copied()
+                        .filter(|m| *m != Modality::Text)
+                        .collect(),
                     declared: ModalitySet {
                         unavailable: Vec::new(),
                         input,

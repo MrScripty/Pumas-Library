@@ -129,7 +129,11 @@ impl ServedFacts {
 
     /// A generation feature both the recipe and the loaded model enable.
     pub fn feature(&self, mode: Mode, name: &str) -> bool {
-        self.recipe.effective_features.get(name).copied().unwrap_or(false)
+        self.recipe
+            .effective_features
+            .get(name)
+            .copied()
+            .unwrap_or(false)
             && self
                 .capabilities
                 .features_by_mode
@@ -252,7 +256,9 @@ impl std::fmt::Display for RuntimeError {
             Self::Refused(status, reason) => {
                 write!(f, "stable-diffusion.cpp answered {status}: {reason}")
             }
-            Self::Malformed(reason) => write!(f, "stable-diffusion.cpp answered malformed: {reason}"),
+            Self::Malformed(reason) => {
+                write!(f, "stable-diffusion.cpp answered malformed: {reason}")
+            }
         }
     }
 }
@@ -335,7 +341,11 @@ impl SdCppRuntimes {
         struct Accepted {
             id: String,
         }
-        let url = format!("{}/sdcpp/v1/{}", endpoint.trim_end_matches('/'), mode.path());
+        let url = format!(
+            "{}/sdcpp/v1/{}",
+            endpoint.trim_end_matches('/'),
+            mode.path()
+        );
         let response = self
             .client(endpoint)
             .post(url)
@@ -347,7 +357,9 @@ impl SdCppRuntimes {
             .map_err(|_| RuntimeError::Transport)?;
         let accepted: Accepted = decode(response, MAX_CONTROL_BYTES).await?;
         if accepted.id.is_empty() || accepted.id.len() > 256 || accepted.id.contains('/') {
-            return Err(RuntimeError::Malformed("the job id is not a plain id".into()));
+            return Err(RuntimeError::Malformed(
+                "the job id is not a plain id".into(),
+            ));
         }
         Ok(accepted.id)
     }
@@ -373,7 +385,10 @@ impl SdCppRuntimes {
 
     /// Ask the runtime to cancel a job; it stops at its next checkpoint.
     pub async fn cancel(&self, endpoint: &str, key: &str, job: &str) -> Result<(), RuntimeError> {
-        let url = format!("{}/sdcpp/v1/jobs/{job}/cancel", endpoint.trim_end_matches('/'));
+        let url = format!(
+            "{}/sdcpp/v1/jobs/{job}/cancel",
+            endpoint.trim_end_matches('/')
+        );
         let response = self
             .client(endpoint)
             .post(url)
@@ -407,11 +422,14 @@ async fn bounded_text(response: reqwest::Response) -> String {
     let reason = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
         .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|error| error.as_str().map(str::to_owned).or_else(|| {
-                    error.get("message").and_then(|m| m.as_str()).map(str::to_owned)
-                }))
+            value.get("error").and_then(|error| {
+                error.as_str().map(str::to_owned).or_else(|| {
+                    error
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_owned)
+                })
+            })
         })
         .unwrap_or_else(|| text.into_owned());
     crate::public_text::public_reason_within(reason.trim(), 512)
@@ -423,11 +441,18 @@ async fn decode<T: for<'de> Deserialize<'de>>(
 ) -> Result<T, RuntimeError> {
     let status = response.status();
     if !status.is_success() {
-        return Err(RuntimeError::Refused(status.as_u16(), bounded_text(response).await));
+        return Err(RuntimeError::Refused(
+            status.as_u16(),
+            bounded_text(response).await,
+        ));
     }
     let mut body = Vec::new();
     let mut response = response;
-    while let Some(chunk) = response.chunk().await.map_err(|_| RuntimeError::Transport)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| RuntimeError::Transport)?
+    {
         if body.len() + chunk.len() > max_bytes {
             return Err(RuntimeError::Malformed(format!(
                 "the answer exceeds {max_bytes} bytes"

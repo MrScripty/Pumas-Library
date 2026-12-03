@@ -40,9 +40,9 @@ mod serving_ollama;
 #[cfg(feature = "inference-plugins")]
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
-mod serving_torch;
-#[cfg(feature = "inference-plugins")]
 mod serving_sd_cpp;
+#[cfg(feature = "inference-plugins")]
+mod serving_torch;
 #[cfg(feature = "inference-plugins")]
 mod serving_trellis;
 mod shared;
@@ -1016,6 +1016,27 @@ async fn dispatch_admitted_command(
             .await
             .map(crate::contract::ModelDeclarationsOutcome::new)
             .map(RpcOutcome::ModelDeclarations),
+        RpcCommand::SetModelComponents {
+            model_id,
+            components,
+        } => state
+            .api
+            .set_model_components(&model_id, components)
+            .await
+            .map(|components| crate::contract::ModelComponentsOutcome::new(Some(components)))
+            .map(RpcOutcome::ModelComponents),
+        RpcCommand::ClearModelComponents { model_id } => state
+            .api
+            .clear_model_components(&model_id)
+            .await
+            .map(crate::contract::ClearedModelComponentsOutcome::new)
+            .map(RpcOutcome::ClearedModelComponents),
+        RpcCommand::GetModelComponents { model_id } => state
+            .api
+            .get_model_components(&model_id)
+            .await
+            .map(crate::contract::ModelComponentsOutcome::new)
+            .map(RpcOutcome::ModelComponents),
         RpcCommand::FinishRetainedImport { model_id } => state
             .api
             .finish_retained_import(&model_id)
@@ -2850,7 +2871,7 @@ mod tests {
             let providers = wire["result"]["providers"].as_array().unwrap();
             assert_eq!(
                 providers.len(),
-                5 + usize::from(pumas_library::basalt_distribution::available()),
+                6 + usize::from(pumas_library::basalt_distribution::available()),
             );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");

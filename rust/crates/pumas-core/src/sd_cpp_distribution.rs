@@ -99,7 +99,9 @@ fn platform_supported(os: &str, arch: &str) -> Result<(), String> {
             "stable-diffusion.cpp publishes macOS builds for Apple silicon (arm64) only; this \
              host is {other}"
         )),
-        (other, _) => Err(format!("stable-diffusion.cpp publishes no build for {other}")),
+        (other, _) => Err(format!(
+            "stable-diffusion.cpp publishes no build for {other}"
+        )),
     }
 }
 
@@ -210,11 +212,16 @@ pub fn oci_install_path(path_in_layer: &str) -> Option<PathBuf> {
         return (!rest.is_empty() && !rest.contains('/') && rest != "..").then(|| rest.into());
     }
     let name = path.rsplit('/').next()?;
-    let runtime_library = ["libcudart.so", "libcublas.so", "libcublasLt.so", "libgomp.so"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
-    let in_library_dir = path.starts_with("usr/local/cuda")
-        || path.starts_with("usr/lib/x86_64-linux-gnu/");
+    let runtime_library = [
+        "libcudart.so",
+        "libcublas.so",
+        "libcublasLt.so",
+        "libgomp.so",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix));
+    let in_library_dir =
+        path.starts_with("usr/local/cuda") || path.starts_with("usr/lib/x86_64-linux-gnu/");
     (runtime_library && in_library_dir).then(|| name.into())
 }
 
@@ -470,7 +477,10 @@ pub fn memory_placement(weights_bytes: u64, free_vram_bytes: Option<u64>) -> Mem
             let budget = free.saturating_sub(OTHER_PROCESSES_RESERVE_GIB * GIB);
             let mut args = vec!["--offload-to-cpu".to_string()];
             if budget >= GIB {
-                args.extend(["--max-vram".to_string(), format!("{:.1}", budget as f64 / GIB as f64)]);
+                args.extend([
+                    "--max-vram".to_string(),
+                    format!("{:.1}", budget as f64 / GIB as f64),
+                ]);
             }
             MemoryPlacement {
                 args,
@@ -587,10 +597,12 @@ pub fn elf_glibc_versions(file: &mut (impl Read + Seek)) -> Option<Vec<GlibcVers
         for _ in 0..info {
             if kind == SHT_GNU_VERNEED {
                 let aux_count = u16_at(&data, cursor + 2)?;
-                let mut aux = cursor.checked_add(usize::try_from(u32_at(&data, cursor + 8)?).ok()?)?;
+                let mut aux =
+                    cursor.checked_add(usize::try_from(u32_at(&data, cursor + 8)?).ok()?)?;
                 for _ in 0..aux_count {
-                    if let Some(version) =
-                        name_at(&strings, u32_at(&data, aux + 8)?).as_deref().and_then(parse_glibc)
+                    if let Some(version) = name_at(&strings, u32_at(&data, aux + 8)?)
+                        .as_deref()
+                        .and_then(parse_glibc)
                     {
                         versions.push(version);
                     }
@@ -608,8 +620,9 @@ pub fn elf_glibc_versions(file: &mut (impl Read + Seek)) -> Option<Vec<GlibcVers
             } else {
                 let aux_offset = usize::try_from(u32_at(&data, cursor + 12)?).ok()?;
                 let aux = cursor.checked_add(aux_offset)?;
-                if let Some(version) =
-                    name_at(&strings, u32_at(&data, aux)?).as_deref().and_then(parse_glibc)
+                if let Some(version) = name_at(&strings, u32_at(&data, aux)?)
+                    .as_deref()
+                    .and_then(parse_glibc)
                 {
                     versions.push(version);
                 }

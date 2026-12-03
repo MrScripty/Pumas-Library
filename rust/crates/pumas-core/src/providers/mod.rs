@@ -694,14 +694,28 @@ mod tests {
         assert!(registry.contains(RuntimeProviderId::OnnxRuntime));
         assert!(registry.contains(RuntimeProviderId::Torch));
         assert!(registry.contains(RuntimeProviderId::TrellisCpp));
+        assert!(registry.contains(RuntimeProviderId::SdCpp));
         assert_eq!(
             registry.contains(RuntimeProviderId::Basalt),
             crate::basalt_distribution::available()
         );
         assert_eq!(
             registry.providers().len(),
-            5 + usize::from(crate::basalt_distribution::available())
+            6 + usize::from(crate::basalt_distribution::available())
         );
+    }
+
+    #[test]
+    fn sd_cpp_behavior_is_a_managed_dedicated_process_for_image_and_video() {
+        let behavior = ProviderBehavior::sd_cpp();
+        assert!(behavior.supports_mode(RuntimeProviderMode::SdServe));
+        assert!(behavior.supports_serving_task(ServingTask::ImageGeneration));
+        assert!(behavior.supports_serving_task(ServingTask::VideoGeneration));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Gguf));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Safetensors));
+        assert!(behavior.openai_endpoints.is_empty());
+        assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::SdServe));
+        assert_eq!(behavior.managed_runtime_app_id, "sd-cpp");
     }
 
     #[test]

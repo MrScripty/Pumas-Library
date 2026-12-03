@@ -48,7 +48,11 @@ fn ltx() -> ServedFacts {
     )
 }
 
-fn request(capability: Capability, input: OperationInput, options: OperationOptions) -> OperationRequest {
+fn request(
+    capability: Capability,
+    input: OperationInput,
+    options: OperationOptions,
+) -> OperationRequest {
     OperationRequest {
         contract_version: CONTRACT_VERSION,
         request_id: "r:1".into(),
@@ -84,10 +88,7 @@ fn edit_prompt() -> OperationInput {
 fn modalities_follow_the_runtime_declaration() {
     assert_eq!(
         modalities(&klein()),
-        (
-            vec![Modality::Text, Modality::Image],
-            vec![Modality::Image]
-        )
+        (vec![Modality::Text, Modality::Image], vec![Modality::Image])
     );
     assert_eq!(
         modalities(&ltx()),
@@ -162,7 +163,9 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
     let video = |width, frames| {
         request(
             Capability::VideoGeneration,
-            OperationInput::Text { text: "a cat".into() },
+            OperationInput::Text {
+                text: "a cat".into(),
+            },
             OperationOptions::VideoGeneration {
                 width,
                 height: 512,
@@ -175,14 +178,25 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
         )
     };
     let wrong_size = prepare(&video(770, 33), &ltx(), || 0).unwrap_err();
-    assert!(wrong_size.message.contains("multiples of 32"), "{}", wrong_size.message);
+    assert!(
+        wrong_size.message.contains("multiples of 32"),
+        "{}",
+        wrong_size.message
+    );
     let wrong_frames = prepare(&video(768, 32), &ltx(), || 0).unwrap_err();
-    assert!(wrong_frames.message.contains("1 more than a multiple of 8"), "{}", wrong_frames.message);
+    assert!(
+        wrong_frames.message.contains("1 more than a multiple of 8"),
+        "{}",
+        wrong_frames.message
+    );
     let too_large = prepare(&video(8192, 33), &ltx(), || 0).unwrap_err();
     assert_eq!(too_large.code, ErrorCode::RequestLimit);
     // A model whose runtime takes no reference image refuses one.
     let mut text_only = klein();
-    text_only.recipe.effective_features.insert("ref_images".into(), false);
+    text_only
+        .recipe
+        .effective_features
+        .insert("ref_images".into(), false);
     let refused = prepare(
         &request(
             Capability::ImageGeneration,

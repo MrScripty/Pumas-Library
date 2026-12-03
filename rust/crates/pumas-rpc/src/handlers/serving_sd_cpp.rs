@@ -165,7 +165,11 @@ pub(super) async fn serve_sd_cpp_model(
             return non_critical_failure_response(state, error).await;
         }
     };
-    let stop = || state.api.stop_runtime_profile(request.config.profile_id.clone());
+    let stop = || {
+        state
+            .api
+            .stop_runtime_profile(request.config.profile_id.clone())
+    };
     let ready = await_readiness(state, &request.config.profile_id, owned.as_ref(), &endpoint).await;
     let (owned, key) = match ready {
         Ok(ready) => ready,
@@ -253,7 +257,11 @@ async fn served_facts(
                 declared.recipe
             )
         })?;
-    let filled: HashSet<&str> = declared.slots.iter().map(|slot| slot.slot.as_str()).collect();
+    let filled: HashSet<&str> = declared
+        .slots
+        .iter()
+        .map(|slot| slot.slot.as_str())
+        .collect();
     let unknown = sd_cpp_runtime::unknown_slots(&recipe, &filled);
     if !unknown.is_empty() {
         return Err(format!(
@@ -342,7 +350,9 @@ async fn await_readiness<'a>(
         let current = state
             .api
             .observe_owned_runtime_profile(profile_id)
-            .map_err(|_| "stable-diffusion.cpp process ownership could not be observed".to_string())?;
+            .map_err(|_| {
+                "stable-diffusion.cpp process ownership could not be observed".to_string()
+            })?;
         if current.as_ref() != Some(owned) {
             let tail = match &log {
                 Some(log) => super::serving_trellis::log_tail(log).await,

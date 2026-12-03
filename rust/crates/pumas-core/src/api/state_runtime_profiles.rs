@@ -402,9 +402,14 @@ async fn prepare_runtime_profile_launch_spec(
             let resolved = resolved.map_err(|message| PumasError::InvalidParams { message })?;
             let mut weights = 0u64;
             for component in &resolved {
-                let flag = crate::sd_cpp_distribution::slot_flag(&component.slot)
-                    .ok_or_else(|| PumasError::InvalidParams {
-                        message: format!("slot {} has no stable-diffusion.cpp option", component.slot),
+                let flag =
+                    crate::sd_cpp_distribution::slot_flag(&component.slot).ok_or_else(|| {
+                        PumasError::InvalidParams {
+                            message: format!(
+                                "slot {} has no stable-diffusion.cpp option",
+                                component.slot
+                            ),
+                        }
                     })?;
                 weights = weights.saturating_add(component.bytes);
                 launch_spec.extra_args.extend([
@@ -413,7 +418,11 @@ async fn prepare_runtime_profile_launch_spec(
                 ]);
             }
             let placement = crate::sd_cpp_distribution::memory_placement(weights, free_vram);
-            tracing::info!(model_id, reason = placement.reason.as_str(), "stable-diffusion.cpp weight placement");
+            tracing::info!(
+                model_id,
+                reason = placement.reason.as_str(),
+                "stable-diffusion.cpp weight placement"
+            );
             launch_spec.extra_args.extend(placement.args);
             // The server's catalog, outputs and scripts go to this profile's
             // own scratch, emptied at every launch; the media view is off.
@@ -431,7 +440,9 @@ async fn prepare_runtime_profile_launch_spec(
             // A per-launch key keeps other local users from driving the
             // server; the serving adapter reads it from the profile's
             // directory. It is kept off the command line.
-            let key_file = launch_spec.runtime_dir.join(crate::sd_cpp_distribution::API_KEY_FILE);
+            let key_file = launch_spec
+                .runtime_dir
+                .join(crate::sd_cpp_distribution::API_KEY_FILE);
             crate::sd_cpp_distribution::write_api_key(&key_file)
                 .map_err(|err| PumasError::io_with_path(err, &key_file))?;
             launch_spec.extra_args.extend([

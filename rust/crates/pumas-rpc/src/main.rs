@@ -24,11 +24,11 @@ mod public_text;
 mod s3_imports;
 #[cfg(feature = "s3")]
 mod s3_sources;
+#[cfg(feature = "inference-plugins")]
+mod sd_cpp_runtime;
 mod server;
 mod startup;
 mod startup_failure;
-#[cfg(feature = "inference-plugins")]
-mod sd_cpp_runtime;
 #[cfg(feature = "inference-plugins")]
 mod trellis_runtime;
 mod wrapper;

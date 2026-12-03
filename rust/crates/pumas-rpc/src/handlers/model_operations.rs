@@ -1169,8 +1169,7 @@ async fn describe(
             && matches!(
                 capability,
                 Capability::ImageGeneration | Capability::VideoGeneration
-            )
-        {
+            ) {
             // The served model's runtime declares which modes it generates.
             match sd_facts.as_deref() {
                 None => Some(AvailabilityReason::RuntimeUnavailable),

@@ -217,7 +217,7 @@ Capability inputs and outputs:
 | `text_generation` | `text` | `text` | `text_generation` |
 | `text_embedding` | `text` or `text_batch` | `embeddings_float32` | `embeddings` |
 | `multimodal_embedding` | `image` or `content_batch` (text, image and declared audio parts) | `embeddings_float32` | `embeddings` |
-| `image_generation` | `text` | `png_base64` | `image_generation` |
+| `image_generation` | `text`, or `prompt` with text and one reference image where declared (editing) | `png_base64` | `image_generation` |
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
@@ -659,3 +659,20 @@ its main process, which streams `GET /v1/artifacts/{id}` to the renderer as
 ## Basalt generation defaults
 
 A loaded Basalt profile advertises chat generation and the modalities its owned session reports. Set per-model defaults through the model inference settings JSON-RPC methods. For a single operation, `options.kind` is `text_generation`. Alongside `temperature`, `top_p`, and `max_tokens`, the optional `sampling` object accepts `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, and `seed`. Pumas rejects sampling objects for providers that have not enabled these settings. Explicit values override saved settings. See [Managed Basalt](../runtimes/basalt.md).
+
+## stable-diffusion.cpp generation
+
+Models served by stable-diffusion.cpp ([ADR 0011](../adr/0011-stable-diffusion-cpp-runtime.md))
+offer `image_generation` or `video_generation` as their runtime's loaded mode
+allows. Their descriptors come from the runtime: `width` and `height` are
+multiples of the recipe's size increment within the runtime's limits, with the
+recipe's defaults; video `frames` follow the recipe's alignment
+(`offset + k * multiple_of`, for LTX `1 + 8k`), and `fps` and `steps` report the
+recipe's defaults. `input_modalities` include `image` only when the runtime
+declares it: reference images for `image_generation` (an edit: send a `prompt`
+with text and one image part), a start frame for `video_generation`
+(image-to-video). A video's `output_modalities` include `audio` when the model
+declares an audio VAE, and its WebM artifact then has a sound track. Both
+capabilities stream `started`, `progress` (`phase` is the runtime's stage, such
+as `conditioning`, `sampling` or `vae_decode`) and a terminal event; a caller
+that disconnects cancels the runtime's job.

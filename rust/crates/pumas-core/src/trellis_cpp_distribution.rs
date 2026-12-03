@@ -507,7 +507,10 @@ mod tests {
         let old = driver_refusal("trellis.cpp", Some(13), Some(12080), url).unwrap();
         assert!(old.contains("supports CUDA 12.8") && old.contains("CUDA 13.0 or newer"));
         // Minor-version compatibility: a CUDA 13.1 runtime runs on a 13.0 driver.
-        assert_eq!(driver_refusal("trellis.cpp", Some(13), Some(13000), url), None);
+        assert_eq!(
+            driver_refusal("trellis.cpp", Some(13), Some(13000), url),
+            None
+        );
         assert_eq!(driver_refusal("trellis.cpp", None, None, url), None);
     }
 

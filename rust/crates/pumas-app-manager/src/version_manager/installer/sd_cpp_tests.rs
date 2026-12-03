@@ -8,10 +8,8 @@ enum Entry<'a> {
 
 fn layer(dir: &Path, name: &str, entries: &[Entry<'_>]) -> File {
     let path = dir.join(name);
-    let encoder = flate2::write::GzEncoder::new(
-        File::create(&path).unwrap(),
-        flate2::Compression::default(),
-    );
+    let encoder =
+        flate2::write::GzEncoder::new(File::create(&path).unwrap(), flate2::Compression::default());
     let mut builder = tar::Builder::new(encoder);
     for entry in entries {
         match entry {
@@ -32,7 +30,13 @@ fn layer(dir: &Path, name: &str, entries: &[Entry<'_>]) -> File {
             }
         }
     }
-    builder.into_inner().unwrap().finish().unwrap().flush().unwrap();
+    builder
+        .into_inner()
+        .unwrap()
+        .finish()
+        .unwrap()
+        .flush()
+        .unwrap();
     File::open(path).unwrap()
 }
 

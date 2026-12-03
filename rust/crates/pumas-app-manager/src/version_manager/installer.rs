@@ -2374,8 +2374,9 @@ impl VersionInstaller {
             .github_client
             .as_ref()
             .ok_or_else(|| PumasError::Config {
-                message: "stable-diffusion.cpp requires the configured shared GitHub asset resolver"
-                    .into(),
+                message:
+                    "stable-diffusion.cpp requires the configured shared GitHub asset resolver"
+                        .into(),
             })?;
         let publisher_tag = tag.rsplit_once('+').map_or(tag, |(publisher, _)| publisher);
         let mut selections = Vec::new();
@@ -2920,84 +2921,87 @@ impl VersionInstaller {
         } else {
             None
         };
-        let sd_cpp_plan = sd_cpp_download
-            .as_ref()
-            .map(|download| (download.set, download.build, download.manifest.files().len()));
+        let sd_cpp_plan = sd_cpp_download.as_ref().map(|download| {
+            (
+                download.set,
+                download.build,
+                download.manifest.files().len(),
+            )
+        });
 
-        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if let Some(download) =
-            &sd_cpp_download
-        {
-            info!(
-                "Selected publisher-verified {runtime_name} {} download set ({} files)",
-                download.build.label(),
-                download.manifest.files().len()
-            );
-            (
-                download.manifest.clone(),
-                download
-                    .sources
-                    .first()
-                    .map(|source| source.url.clone())
-                    .unwrap_or_default(),
-                download.build.label().to_owned(),
-                None,
-            )
-        } else if from_wheel {
-            let wheel = match &cuda {
-                Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
-                None => self.onnx_runtime_cpu_wheel(tag).await?,
+        let (runtime_manifest, download_url, asset_name, runtime_wheel) =
+            if let Some(download) = &sd_cpp_download {
+                info!(
+                    "Selected publisher-verified {runtime_name} {} download set ({} files)",
+                    download.build.label(),
+                    download.manifest.files().len()
+                );
+                (
+                    download.manifest.clone(),
+                    download
+                        .sources
+                        .first()
+                        .map(|source| source.url.clone())
+                        .unwrap_or_default(),
+                    download.build.label().to_owned(),
+                    None,
+                )
+            } else if from_wheel {
+                let wheel = match &cuda {
+                    Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
+                    None => self.onnx_runtime_cpu_wheel(tag).await?,
+                };
+                info!(
+                    "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
+                    wheel.filename,
+                    wheel.size.unwrap_or_default()
+                );
+                (
+                    onnx_runtime_wheels::wheel_manifest(&wheel)?,
+                    wheel.url.clone(),
+                    wheel.filename.clone(),
+                    Some(wheel),
+                )
+            } else {
+                let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+                let asset_name = asset.name.clone();
+                let github = self
+                    .github_client
+                    .as_ref()
+                    .ok_or_else(|| PumasError::Config {
+                        message: format!(
+                            "{runtime_name} requires the configured shared GitHub asset resolver"
+                        ),
+                    })?;
+                // GitHub discovery appends a runtime flavor to the upstream release
+                // tag. Resolve the publisher release, while retaining the full local tag.
+                let publisher_tag = release
+                    .tag_name
+                    .rsplit_once('+')
+                    .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+                let selection = github
+                    .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
+                    .await
+                    .map_err(|error| PumasError::InstallationFailed {
+                        message: format!("Could not verify {runtime_name} release asset: {error}"),
+                    })?;
+                let selected_file = selection.manifest().files().first().ok_or_else(|| {
+                    PumasError::InstallationFailed {
+                        message: format!("Verified {runtime_name} release selection has no file"),
+                    }
+                })?;
+                info!(
+                    "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
+                    asset_name,
+                    selected_file.expected_size().unwrap_or_default()
+                );
+                (
+                    selection.manifest().clone(),
+                    selection.download_url().to_owned(),
+                    asset_name,
+                    None,
+                )
             };
-            info!(
-                "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
-                wheel.filename,
-                wheel.size.unwrap_or_default()
-            );
-            (
-                onnx_runtime_wheels::wheel_manifest(&wheel)?,
-                wheel.url.clone(),
-                wheel.filename.clone(),
-                Some(wheel),
-            )
-        } else {
-            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
-            let asset_name = asset.name.clone();
-            let github = self
-                .github_client
-                .as_ref()
-                .ok_or_else(|| PumasError::Config {
-                    message: format!(
-                        "{runtime_name} requires the configured shared GitHub asset resolver"
-                    ),
-                })?;
-            // GitHub discovery appends a runtime flavor to the upstream release
-            // tag. Resolve the publisher release, while retaining the full local tag.
-            let publisher_tag = release
-                .tag_name
-                .rsplit_once('+')
-                .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
-            let selection = github
-                .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
-                .await
-                .map_err(|error| PumasError::InstallationFailed {
-                    message: format!("Could not verify {runtime_name} release asset: {error}"),
-                })?;
-            let selected_file = selection.manifest().files().first().ok_or_else(|| {
-                PumasError::InstallationFailed {
-                    message: format!("Verified {runtime_name} release selection has no file"),
-                }
-            })?;
-            info!(
-                "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
-                asset_name,
-                selected_file.expected_size().unwrap_or_default()
-            );
-            (
-                selection.manifest().clone(),
-                selection.download_url().to_owned(),
-                asset_name,
-                None,
-            )
-        };
         let plain = |urls: Vec<String>| -> Vec<AcquisitionHttpSource> {
             urls.into_iter()
                 .map(|url| AcquisitionHttpSource {

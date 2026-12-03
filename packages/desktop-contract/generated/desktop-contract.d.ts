@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 6d976869ac7810ed599372087c55382718d651838f03edbfe3e0764fe6b82597. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 33e0758d0294ebfb14ccdcaa7cde9c615b480b185ba53743c72b61d20e87df1a. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -166,8 +166,8 @@ export type RuntimeProfilesSnapshotResponse = { "error"?: string | null; "snapsh
 export type RuntimeProfileStatus = { "endpoint_url"?: string | null; "last_error"?: string | null; "log_path"?: string | null; "pid"?: number | null; "profile_id": string; "runtime_version"?: string | null; "state": RuntimeLifecycleState };
 export type RuntimeProfileUpdateFeed = { "cursor": string; "events": ReadonlyArray<RuntimeProfileEvent>; "snapshot_required": boolean; "stale_cursor": boolean };
 export type RuntimeProviderDescriptor = { "app_id": string; "artifact_formats": ReadonlyArray<ExecutableArtifactFormat>; "device_modes": ReadonlyArray<RuntimeDeviceMode>; "launch_on_serve_modes": ReadonlyArray<RuntimeProviderMode>; "provider": RuntimeProviderId; "provider_modes": ReadonlyArray<RuntimeProviderMode>; "request_controls": ReadonlyArray<ProviderModeRequestControls>; "serving_tasks": ReadonlyArray<ServingTask>; "supports_external_profiles": boolean; "supports_managed_profiles": boolean; "version_managed": boolean };
-export type RuntimeProviderId = "torch" | "ollama" | "llama_cpp" | "onnx_runtime" | "basalt" | "trellis_cpp";
-export type RuntimeProviderMode = "torch_serve" | "ollama_serve" | "llama_cpp_router" | "llama_cpp_dedicated" | "onnx_serve" | "basalt_serve" | "trellis_serve";
+export type RuntimeProviderId = "torch" | "ollama" | "llama_cpp" | "onnx_runtime" | "basalt" | "trellis_cpp" | "sd_cpp";
+export type RuntimeProviderMode = "torch_serve" | "ollama_serve" | "llama_cpp_router" | "llama_cpp_dedicated" | "onnx_serve" | "basalt_serve" | "trellis_serve" | "sd_serve";
 export type RuntimeProvidersOutcome = { "providers": ReadonlyArray<RuntimeProviderDescriptor>; "success": true };
 export type RuntimeRunningOutcome = boolean;
 export type RuntimeSchedulerSettings = { "auto_load": boolean; "keep_alive_seconds"?: number | null; "max_concurrent_models"?: number | null };
@@ -220,7 +220,7 @@ export type ServingStatusEventKind = "model_loaded" | "model_unloaded" | "load_f
 export type ServingStatusResponse = { "error"?: string | null; "snapshot": ServingStatusSnapshot; "success": boolean };
 export type ServingStatusSnapshot = { "cursor": string; "endpoint": ServingEndpointStatus; "last_errors": ReadonlyArray<ModelServeError>; "router_profiles": ReadonlyArray<RouterProfileSyncStatus>; "schema_version": number; "served_models": ReadonlyArray<ServedModelStatus> };
 export type ServingStatusUpdateFeed = { "cursor": string; "events": ReadonlyArray<ServingStatusEvent>; "snapshot_required": boolean; "stale_cursor": boolean };
-export type ServingTask = ("image_generation" | "image_to_text" | "chat" | "completion" | "embedding" | "reranking") | ("decision") | ("mesh_generation");
+export type ServingTask = ("image_generation" | "image_to_text" | "chat" | "completion" | "embedding" | "reranking") | ("decision") | ("mesh_generation") | ("video_generation");
 export type SetDefaultVersionOutcome = { "success": boolean };
 export type SetDefaultVersionParams = ({ "app_id": string; "tag"?: string | null }) | ({ "appId": string; "tag"?: string | null });
 export type SetHfTokenParams = { "token": string };

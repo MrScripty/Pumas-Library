@@ -1,0 +1,30 @@
+{
+  "id": "sd-cpp",
+  "displayName": "stable-diffusion.cpp",
+  "description": "Downloaded stable-diffusion.cpp server, one process per image or video model, loading the components each model declares",
+  "icon": "image",
+  "githubRepo": "leejet/stable-diffusion.cpp",
+  "installationType": "binary",
+
+  "capabilities": {
+    "hasVersionManagement": true,
+    "supportsShortcuts": false,
+    "hasDependencies": false,
+    "hasConnectionUrl": false,
+    "hasModelLibrary": true,
+    "hasStats": false
+  },
+
+  "modelCompatibility": {
+    "supportedFormats": ["gguf", "safetensors"]
+  },
+
+  "panelLayout": [
+    {"type": "version_manager"},
+    {"type": "runtime_profiles", "config": {"provider": "sd_cpp"}},
+    {"type": "model_library", "config": {"filter": "gguf"}}
+  ],
+
+  "sidebarPriority": 24,
+  "enabledByDefault": true
+}

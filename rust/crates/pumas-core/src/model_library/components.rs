@@ -62,7 +62,9 @@ pub struct ResolvedComponent {
 }
 
 fn check_text(field: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty() || value.len() > MAX_TEXT_BYTES || value.chars().any(char::is_control)
+    if value.trim().is_empty()
+        || value.len() > MAX_TEXT_BYTES
+        || value.chars().any(char::is_control)
     {
         return Err(format!(
             "{field} must be 1-{MAX_TEXT_BYTES} bytes without control characters"
@@ -235,8 +237,16 @@ mod tests {
             recipe: "flux3-klein".into(),
             slots: vec![
                 slot("diffusion_model", None, "flux-3-image-klein-Q8_0.gguf"),
-                slot("llm", Some("vlm/qwen3vl/qwen3-vl-4b"), "Qwen3VL-4B-Instruct-Q8_0.gguf"),
-                slot("vae", Some("diffusion/flux2/vae"), "split_files/vae/flux2-vae.safetensors"),
+                slot(
+                    "llm",
+                    Some("vlm/qwen3vl/qwen3-vl-4b"),
+                    "Qwen3VL-4B-Instruct-Q8_0.gguf",
+                ),
+                slot(
+                    "vae",
+                    Some("diffusion/flux2/vae"),
+                    "split_files/vae/flux2-vae.safetensors",
+                ),
             ],
         }
     }
@@ -246,7 +256,10 @@ mod tests {
         for (dir, file) in [
             ("diffusion/flux3/klein", "flux-3-image-klein-Q8_0.gguf"),
             ("vlm/qwen3vl/qwen3-vl-4b", "Qwen3VL-4B-Instruct-Q8_0.gguf"),
-            ("diffusion/flux2/vae", "split_files/vae/flux2-vae.safetensors"),
+            (
+                "diffusion/flux2/vae",
+                "split_files/vae/flux2-vae.safetensors",
+            ),
         ] {
             let path = root.path().join(dir).join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -286,7 +299,10 @@ mod tests {
         assert!(record.validate().unwrap_err().contains("more than once"));
         let mut record = klein();
         record.slots[1].slot = "ip_adapter".into();
-        assert!(record.validate().unwrap_err().contains("not a stable-diffusion.cpp"));
+        assert!(record
+            .validate()
+            .unwrap_err()
+            .contains("not a stable-diffusion.cpp"));
         let mut record = klein();
         record.slots.remove(0);
         assert!(record.validate().unwrap_err().contains("diffusion_model"));
@@ -309,15 +325,27 @@ mod tests {
         let root = library();
         let mut record = klein();
         record.slots[1].model_id = Some("vlm/qwen3vl/absent".into());
-        let error = record.resolve(root.path(), "diffusion/flux3/klein").unwrap_err();
-        assert!(error.contains("llm") && error.contains("not in the library"), "{error}");
+        let error = record
+            .resolve(root.path(), "diffusion/flux3/klein")
+            .unwrap_err();
+        assert!(
+            error.contains("llm") && error.contains("not in the library"),
+            "{error}"
+        );
         let mut record = klein();
         record.slots[2].file = "split_files/vae/missing.safetensors".into();
-        let error = record.resolve(root.path(), "diffusion/flux3/klein").unwrap_err();
-        assert!(error.contains("missing from library model diffusion/flux2/vae"), "{error}");
+        let error = record
+            .resolve(root.path(), "diffusion/flux3/klein")
+            .unwrap_err();
+        assert!(
+            error.contains("missing from library model diffusion/flux2/vae"),
+            "{error}"
+        );
         let mut record = klein();
         record.slots[2].file = "split_files/vae".into();
-        let error = record.resolve(root.path(), "diffusion/flux3/klein").unwrap_err();
+        let error = record
+            .resolve(root.path(), "diffusion/flux3/klein")
+            .unwrap_err();
         assert!(error.contains("not a file"), "{error}");
     }
 

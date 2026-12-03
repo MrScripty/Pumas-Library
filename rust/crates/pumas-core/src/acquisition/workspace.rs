@@ -840,6 +840,13 @@ impl AcquisitionWorkspace {
             }
         }
         let mut hash = Sha256::new();
+        // A file published outside LFS is also hashed as its Git blob, in
+        // the same read: SHA-1 over `blob {len}\0` and the bytes.
+        let mut git_blob = file.expected_git_blob().map(|_| {
+            let mut blob = <sha1::Sha1 as sha1::Digest>::new();
+            sha1::Digest::update(&mut blob, format!("blob {}\0", before.len()).as_bytes());
+            blob
+        });
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let bytes = handle.read(&mut buffer)?;
@@ -847,8 +854,12 @@ impl AcquisitionWorkspace {
                 break;
             }
             hash.update(&buffer[..bytes]);
+            if let Some(blob) = git_blob.as_mut() {
+                sha1::Digest::update(blob, &buffer[..bytes]);
+            }
         }
         let digest = hex::encode(hash.finalize());
+        let git_blob = git_blob.map(|blob| hex::encode(sha1::Digest::finalize(blob)));
         let after = Metadata::from_file(&handle)?;
         let (current_parent, _) = self.parent(file.logical_path(), false)?;
         let current =
@@ -867,6 +878,14 @@ impl AcquisitionWorkspace {
                 return Err(PumasError::HashMismatch {
                     expected: expected.value().into(),
                     actual: digest,
+                });
+            }
+        }
+        if let (Some(expected), Some(actual)) = (file.expected_git_blob(), git_blob) {
+            if expected != actual {
+                return Err(PumasError::HashMismatch {
+                    expected: format!("Git blob {expected}"),
+                    actual: format!("Git blob {actual}"),
                 });
             }
         }

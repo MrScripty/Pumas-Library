@@ -250,9 +250,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   pickle or another format as the primary. They are verified against the
   size the pinned commit publishes, whether the whole repository, a list
   of files or a single file is selected, and when a download is recovered,
-  and after transfer against the Git blob id the pinned commit publishes
-  for them (their content hash); a file of the right size with other bytes
-  is refused with that reason and not imported.
+  and, before they are put in place, against the Git blob id the pinned
+  commit publishes for them (their content hash); a file of the right size
+  with other bytes is refused with that reason and not imported.
+- A downloaded file whose bytes do not match the digest its source publishes
+  (an LFS SHA-256 or a Git blob id) is discarded instead of kept as a
+  partial file, and nothing is recorded for it, so resuming the download
+  fetches it again. Before, the kept bytes failed the same check on every
+  resume and the download could only be cancelled.
 - A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
   recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
   matched the speech-encoder pattern and made it audio. Speech encoders'

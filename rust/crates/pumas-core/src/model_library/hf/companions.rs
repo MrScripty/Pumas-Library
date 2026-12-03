@@ -75,6 +75,7 @@ fn regular(path: &str) -> FileToDownload {
         filename: path.to_string(),
         size: None,
         sha256: None,
+        git_oid: None,
     }
 }
 
@@ -138,6 +139,7 @@ pub(crate) fn select_companion_files(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             });
         }
     }

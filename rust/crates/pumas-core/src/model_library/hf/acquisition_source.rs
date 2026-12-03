@@ -43,14 +43,20 @@ pub(crate) fn manifest_for_download(
             } else {
                 FileVerificationRequirement::CompleteRepresentation
             };
-            ArtifactFile::new(
+            let artifact = ArtifactFile::new(
                 &file.filename,
                 &file.filename,
                 file.size,
                 expected_sha256,
                 verification,
             )
-            .map_err(manifest_error)
+            .map_err(manifest_error)?;
+            match file.git_oid.as_deref() {
+                Some(git_oid) => artifact
+                    .with_expected_git_blob(git_oid)
+                    .map_err(manifest_error),
+                None => Ok(artifact),
+            }
         })
         .collect::<crate::Result<Vec<_>>>()?;
 
@@ -101,6 +107,7 @@ mod tests {
             filename: "weights/model file.safetensors".into(),
             size: Some(5),
             sha256: Some("a".repeat(64)),
+            git_oid: None,
         };
         let manifest = manifest_for_download("org/repo", &revision, &[file]).unwrap();
         assert_eq!(manifest.source().provider(), "huggingface");
@@ -136,6 +143,7 @@ mod tests {
                 filename: "config.json".into(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             }],
         )
         .unwrap();
@@ -160,6 +168,7 @@ mod tests {
                 filename: "weights.bin".into(),
                 size: Some(4),
                 sha256: Some("a".repeat(64)),
+                git_oid: None,
             }],
         )
         .unwrap();

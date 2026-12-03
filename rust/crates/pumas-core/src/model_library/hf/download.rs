@@ -232,6 +232,7 @@ fn resolve_exact_recovery_files(
                     filename: filename.clone(),
                     size: Some(file.size),
                     sha256: Some(file.sha256.clone()),
+                    git_oid: None,
                 });
             }
             tree.regular_files
@@ -245,18 +246,21 @@ fn resolve_exact_recovery_files(
 /// A file the pinned tree publishes outside LFS, as every selection and
 /// recovery selects it. A weight committed as a plain Git file carries the
 /// size the tree publishes for it, so it ranks as a primary file by its size
-/// and is verified by that size and its Git blob id at the pinned commit.
-/// Other plain Git files carry no size.
+/// and is verified by that size and, before its bytes are published, by the
+/// Git blob id the pinned tree publishes for it. Other plain Git files carry
+/// neither.
 fn regular_file_to_download(
     tree: &crate::model_library::RepoFileTree,
     filename: &str,
 ) -> FileToDownload {
+    let weight = crate::model_library::sharding::is_weight_file(filename)
+        .then(|| tree.regular_file_detail(filename))
+        .flatten();
     FileToDownload {
         filename: filename.to_string(),
-        size: crate::model_library::sharding::is_weight_file(filename)
-            .then(|| tree.regular_file_detail(filename).map(|detail| detail.size))
-            .flatten(),
+        size: weight.map(|detail| detail.size),
         sha256: None,
+        git_oid: weight.map(|detail| detail.git_oid.clone()),
     }
 }
 
@@ -357,6 +361,7 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .chain(
                 tree.regular_files
@@ -383,6 +388,7 @@ fn resolve_download_selection(
                 filename: filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             },
             None => regular_file_to_download(&tree, filename),
         }]
@@ -395,6 +401,7 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .collect();
         if matching.is_empty() {
@@ -410,6 +417,7 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .chain(
                 tree.regular_files
@@ -438,6 +446,7 @@ fn resolve_download_selection(
                 filename: file.filename.clone(),
                 size: Some(file.size),
                 sha256: Some(file.sha256.clone()),
+                git_oid: None,
             })
             .chain(regular_weights)
             .collect()
@@ -473,6 +482,7 @@ fn resolve_download_selection(
                 filename: index,
                 size: None,
                 sha256: None,
+                git_oid: None,
             });
         }
     }
@@ -804,9 +814,6 @@ struct PreparedDownloadTask {
     start_setup: Option<DownloadStartSetup>,
     persist_queued_status: bool,
     restore_finalization: Option<DownloadStatus>,
-    /// The Git blob ids the pinned tree publishes for selected weights stored
-    /// outside LFS, filled when the worker revalidates the pinned tree.
-    published_git_blobs: HashMap<String, String>,
 }
 
 fn validate_pinned_execution_tree(
@@ -917,9 +924,12 @@ fn validate_pinned_execution_tree(
                         filename: file.filename.clone(),
                         size: Some(remote.size),
                         sha256: Some(remote.sha256.clone()),
+                        git_oid: None,
                     });
                 } else if matching_regular == 1 {
-                    validated.push(file.clone());
+                    // As every selection selects it: a weight with its
+                    // published size and Git blob id.
+                    validated.push(regular_file_to_download(tree, &file.filename));
                 } else {
                     return Err(PumasError::Validation {
                         field: "download.integrity".into(),
@@ -964,77 +974,29 @@ fn validate_pinned_execution_tree(
                 })
             }
         }
+        // A weight published outside LFS is verified against the Git blob
+        // id the pinned tree publishes now; an admitted id must still be it.
+        if matching_regular == 1 {
+            let published = regular_file_to_download(tree, &file.filename).git_oid;
+            if file
+                .git_oid
+                .as_deref()
+                .is_some_and(|admitted| published.as_deref() != Some(admitted))
+            {
+                return Err(PumasError::Validation {
+                    field: "download.integrity".into(),
+                    message: format!(
+                        "Pinned repository evidence changed for admitted file {}",
+                        file.filename
+                    ),
+                });
+            }
+            if let Some(validated) = validated.last_mut() {
+                validated.git_oid = published;
+            }
+        }
     }
     Ok(validated)
-}
-
-/// The Git blob ids the pinned tree publishes for the selected weights it
-/// stores outside LFS. Such a weight has no LFS SHA-256; its blob id is the
-/// content hash that verifies it after transfer.
-fn published_git_blobs(
-    files: &[FileToDownload],
-    tree: &crate::model_library::RepoFileTree,
-) -> HashMap<String, String> {
-    files
-        .iter()
-        .filter(|file| file.sha256.is_none() && file.size.is_some())
-        .filter_map(|file| {
-            tree.regular_file_detail(&file.filename)
-                .map(|detail| (file.filename.clone(), detail.git_oid.clone()))
-        })
-        .collect()
-}
-
-/// Verify a transferred file against the Git blob id the pinned tree
-/// publishes for it: SHA-1 over `blob {len}\0` and its bytes. A mismatch is
-/// refused with its reason; the file is not imported.
-async fn verify_published_git_blob(
-    context: &TaskContext,
-    workspace: &crate::acquisition::AcquisitionWorkspace,
-    file: &crate::acquisition::ArtifactFile,
-    expected: Option<&String>,
-) -> Result<()> {
-    let Some(expected) = expected.cloned() else {
-        return Ok(());
-    };
-    let workspace = workspace.clone();
-    let file = file.clone();
-    context
-        .run_fallible_blocking_named("verify a plain-Git file's blob id", move || {
-            verify_git_blob_of(&workspace, &file, &expected)
-        })
-        .await
-        .map_err(|error| error.into_pumas_error("Git blob verification failed"))?
-}
-
-fn verify_git_blob_of(
-    workspace: &crate::acquisition::AcquisitionWorkspace,
-    file: &crate::acquisition::ArtifactFile,
-    expected: &str,
-) -> Result<()> {
-    if !crate::model_library::companion_files::is_git_blob_oid(expected) {
-        return Err(PumasError::Validation {
-            field: "download.integrity".into(),
-            message: format!(
-                "The pinned repository publishes an invalid Git blob id for {}",
-                file.logical_path()
-            ),
-        });
-    }
-    let receipt = workspace.verify_file(file, false)?;
-    let handle = workspace.open_verified_readonly(file, &receipt)?;
-    let actual = crate::model_library::companion_files::git_blob_oid(handle)?;
-    if actual.eq_ignore_ascii_case(expected) {
-        return Ok(());
-    }
-    Err(PumasError::Validation {
-        field: "download.integrity".into(),
-        message: format!(
-            "{} does not match the Git blob id the pinned repository publishes for it \
-             (published {expected}, received {actual}); it is not imported",
-            file.logical_path()
-        ),
-    })
 }
 
 enum RestoredFinalizationError {
@@ -1111,7 +1073,7 @@ impl PreparedDownloadTask {
     async fn revalidate_pinned_execution_tree(
         &self,
         context: &TaskContext,
-    ) -> Result<Option<(Vec<FileToDownload>, HashMap<String, String>)>> {
+    ) -> Result<Option<Vec<FileToDownload>>> {
         if self.revision.as_persisted().is_none() {
             return Ok(None);
         }
@@ -1127,9 +1089,7 @@ impl PreparedDownloadTask {
                         let tree = client
                             .get_repo_files_at_revision(&repo_id, &revision)
                             .await?;
-                        let files = validate_pinned_execution_tree(&repo_id, &files, &tree)?;
-                        let blobs = published_git_blobs(&files, &tree);
-                        Ok(Some((files, blobs)))
+                        validate_pinned_execution_tree(&repo_id, &files, &tree).map(Some)
                     }
                     .await;
                     // Rejected evidence is an observed domain result, not a
@@ -1531,7 +1491,7 @@ impl PreparedDownloadTask {
             publish_download_snapshot_from_parts(&self.download_publications).await;
             return Ok(());
         }
-        if let Some((files, _)) = self.revalidate_pinned_execution_tree(context).await? {
+        if let Some(files) = self.revalidate_pinned_execution_tree(context).await? {
             self.install_validated_pinned_files(context, &files).await?;
             self.files = files;
             manifest = super::acquisition_source::manifest_for_download(
@@ -1843,13 +1803,12 @@ impl PreparedDownloadTask {
         // refusals enter the ordinary owned error settlement, preserving custody.
         let evidence_result = if acquired == Some(true) && self.restore_finalization.is_none() {
             match self.revalidate_pinned_execution_tree(&task_context).await {
-                Ok(Some((files, blobs))) => match self
+                Ok(Some(files)) => match self
                     .install_validated_pinned_files(&task_context, &files)
                     .await
                 {
                     Ok(()) => {
                         self.files = files;
-                        self.published_git_blobs = blobs;
                         Ok(())
                     }
                     Err(error) => Err(error),
@@ -1900,7 +1859,6 @@ impl PreparedDownloadTask {
                 self.destination_lock,
                 self.start_setup,
                 self.persist_queued_status,
-                &self.published_git_blobs,
                 #[cfg(any(test, feature = "test-support"))]
                 self.download_base_url,
             ))
@@ -4340,7 +4298,6 @@ impl HuggingFaceClient {
                 start_setup: Some(DownloadStartSetup { marker_contents }),
                 persist_queued_status: false,
                 restore_finalization: None,
-                published_git_blobs: HashMap::new(),
             };
             let state = DownloadState {
                 download_id: download_id.clone(),
@@ -4673,7 +4630,6 @@ impl HuggingFaceClient {
             start_setup: None,
             persist_queued_status: false,
             restore_finalization: None,
-            published_git_blobs: HashMap::new(),
         }
     }
 
@@ -4892,7 +4848,6 @@ impl HuggingFaceClient {
         destination_lock: Arc<TokioMutex<()>>,
         start_setup: Option<DownloadStartSetup>,
         persist_queued_status: bool,
-        published_git_blobs: &HashMap<String, String>,
         #[cfg(any(test, feature = "test-support"))] download_base_url: Option<String>,
     ) -> Result<()> {
         use crate::config::NetworkConfig;
@@ -5143,13 +5098,6 @@ impl HuggingFaceClient {
                 .verified_existing_file(&task_context, &operation, &workspace, file_idx)
                 .await?
             {
-                verify_published_git_blob(
-                    &task_context,
-                    &workspace,
-                    artifact_file,
-                    published_git_blobs.get(filename),
-                )
-                .await?;
                 #[cfg(test)]
                 task_context.observe_worker_projection("before-existing-file-projection");
                 bytes_offset += size;
@@ -5378,13 +5326,6 @@ impl HuggingFaceClient {
                 }
                 Err(error) => return Err(error),
             };
-            verify_published_git_blob(
-                &task_context,
-                &workspace,
-                artifact_file,
-                published_git_blobs.get(filename),
-            )
-            .await?;
 
             // File completed -- use actual file size for accurate offset
             bytes_offset += actual_size;
@@ -9955,6 +9896,7 @@ mod tests {
                     filename: format!("file-{index}"),
                     size: *size,
                     sha256: None,
+                    git_oid: None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -10320,6 +10262,7 @@ mod tests {
                 filename: filename.clone(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             })
             .collect::<Vec<_>>();
         DownloadState {
@@ -10516,6 +10459,7 @@ mod tests {
                 filename: "weights.gguf".into(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             }],
         )
         .unwrap();
@@ -14502,6 +14446,7 @@ mod tests {
             filename: "model.onnx".into(),
             size: Some(4),
             sha256: Some(SHA256.into()),
+            git_oid: None,
         }];
         let mut request = recovery_test_request("acme/model", &["model.onnx".into()]);
         request.model_type = Some("vision".into());
@@ -14763,6 +14708,7 @@ mod tests {
             filename: "model.onnx".into(),
             size: Some(4),
             sha256: Some(SHA256.into()),
+            git_oid: None,
         }];
         let mut request = recovery_test_request("acme/model", &["model.onnx".into()]);
         request.model_type = Some("vision".into());
@@ -15978,11 +15924,13 @@ mod tests {
                 filename: "config.json".to_string(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             },
             FileToDownload {
                 filename: "weights.gguf".to_string(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             },
         ];
         set_test_file_digest(&mut state, "config.json", b"{}");
@@ -16090,11 +16038,13 @@ mod tests {
                 filename: "config.json".to_string(),
                 size: None,
                 sha256: None,
+                git_oid: None,
             },
             FileToDownload {
                 filename: "weights.gguf".to_string(),
                 size: Some(4),
                 sha256: None,
+                git_oid: None,
             },
         ];
         set_test_file_digest(&mut state, "config.json", b"{}");
@@ -16557,6 +16507,7 @@ mod tests {
                     filename: "weights.gguf".to_string(),
                     size: Some(4),
                     sha256: None,
+                    git_oid: None,
                 }],
                 DownloadDestination::Recovery(verified.destination.clone()),
                 cancel_flag,
@@ -19639,6 +19590,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -19757,6 +19709,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -19877,6 +19830,7 @@ mod tests {
                         filename: "nested/weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -20130,6 +20084,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -20513,6 +20468,7 @@ mod tests {
                         filename: "weights.gguf".to_string(),
                         size: Some(4),
                         sha256: None,
+                        git_oid: None,
                     }],
                     DownloadDestination::Recovery(verified.destination.clone()),
                     cancel_flag,
@@ -20627,6 +20583,7 @@ mod tests {
                     filename: "weights-1.gguf".to_string(),
                     size: Some(2),
                     sha256: None,
+                    git_oid: None,
                 }],
                 files_completed: 0,
                 download_request: Some(request),
@@ -20716,6 +20673,7 @@ mod tests {
                     filename: "other.gguf".to_string(),
                     size: Some(1),
                     sha256: None,
+                    git_oid: None,
                 }],
                 files_completed: 0,
                 download_request: Some(unrelated_request),
@@ -21737,6 +21695,7 @@ mod tests {
                         filename: "model.safetensors".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: Some(request),
@@ -21820,11 +21779,13 @@ mod tests {
                             filename: "config.json".to_string(),
                             size: Some(128),
                             sha256: None,
+                            git_oid: None,
                         },
                         FileToDownload {
                             filename: "model.safetensors".to_string(),
                             size: Some(896),
                             sha256: None,
+                            git_oid: None,
                         },
                     ],
                     files_completed: 0,
@@ -21906,11 +21867,13 @@ mod tests {
                             filename: "config.json".to_string(),
                             size: Some(128),
                             sha256: None,
+                            git_oid: None,
                         },
                         FileToDownload {
                             filename: "model.safetensors".to_string(),
                             size: Some(896),
                             sha256: None,
+                            git_oid: None,
                         },
                     ],
                     files_completed: 0,
@@ -22023,6 +21986,7 @@ mod tests {
                         filename: "model.Q4_K_M.gguf".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: Some(request),
@@ -22670,6 +22634,7 @@ mod tests {
                         filename: "model.safetensors".to_string(),
                         size: Some(1024),
                         sha256: None,
+                        git_oid: None,
                     }],
                     files_completed: 0,
                     download_request: None,
@@ -24136,16 +24101,15 @@ mod tests {
         let error = await_pinned_integrity_error(&client, &download_id).await;
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
-        assert_eq!(
-            std::fs::read(destination.join("weights.gguf.part")).unwrap(),
-            b"bad!"
-        );
+        // Bytes that are not the published ones are discarded, never
+        // promoted, so a resume fetches the file again.
+        assert!(!destination.join("weights.gguf.part").exists());
         assert!(!destination.join("weights.gguf").exists());
         assert!(destination.join(".pumas_download").exists());
     }
 
     #[tokio::test]
-    async fn pinned_worker_keeps_downloaded_hash_mismatch_without_retry_or_publish() {
+    async fn pinned_worker_discards_downloaded_hash_mismatch_without_retry_or_publish() {
         use tokio::io::AsyncWriteExt;
 
         const COMMIT: &str = "6666666666666666666666666666666666666666";
@@ -24185,22 +24149,31 @@ mod tests {
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
         assert!(server.await.unwrap(), "hash mismatch must not retry");
-        assert_eq!(
-            std::fs::read(destination.join("weights.gguf.part")).unwrap(),
-            b"bad!"
-        );
+        // Discarded, not published, so a resume fetches the file again
+        // (a_refused_body_is_fetched_again_on_resume).
+        assert!(!destination.join("weights.gguf.part").exists());
         assert!(!destination.join("weights.gguf").exists());
         assert!(destination.join(".pumas_download").exists());
     }
 
-    /// Download `model.safetensors`, a weight the pinned tree publishes as a
-    /// plain Git file whose blob id is that of `published`, while the server
-    /// sends `served`. Returns the download's error, if any.
-    async fn download_plain_git_weight(
+    /// How the pinned tree publishes `model.safetensors` (4 bytes, the
+    /// digest of `good`): through LFS with its SHA-256, or as a plain Git
+    /// file with its Git blob id.
+    #[derive(Clone, Copy)]
+    enum PublishedAs {
+        Lfs,
+        PlainGit,
+    }
+
+    /// Download `model.safetensors` at `commit` while a local server answers
+    /// each request with the next body of `served`; then, after a refusal,
+    /// resume it once per remaining body. Returns each attempt's outcome
+    /// (`None` on completion) and the destination.
+    async fn download_published_weight(
         commit: &'static str,
-        published: &'static [u8; 4],
-        served: &'static [u8; 4],
-    ) -> (TempDir, Option<String>) {
+        published_as: PublishedAs,
+        served: &'static [&'static [u8; 4]],
+    ) -> (TempDir, std::path::PathBuf, Vec<Option<String>>) {
         use sha1::Digest as _;
         use tokio::io::AsyncWriteExt;
 
@@ -24208,33 +24181,55 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_pinned_test_request(&mut socket).await;
-            assert!(request.starts_with(&format!(
-                "GET /acme/model/resolve/{commit}/model.safetensors HTTP/1.1"
-            )));
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-            socket.write_all(served).await.unwrap();
+            for body in served {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_pinned_test_request(&mut socket).await;
+                assert!(
+                    request.starts_with(&format!(
+                        "GET /acme/model/resolve/{commit}/model.safetensors HTTP/1.1"
+                    )),
+                    "{request}"
+                );
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                socket.write_all(*body).await.unwrap();
+            }
         });
         let mut client = configured_download_client(temp.path().join("cache")).unwrap();
         client.set_test_download_base_url(base_url);
         *client.auth_token.write().await = None;
         let revision = DownloadRevision::from_commit(commit).unwrap();
-        let mut blob = sha1::Sha1::new();
-        blob.update(b"blob 4\0");
-        blob.update(published);
+        let (lfs_files, regular_files, regular_file_details) = match published_as {
+            PublishedAs::Lfs => (
+                vec![LfsFileInfo {
+                    filename: "model.safetensors".into(),
+                    size: 4,
+                    sha256: hex::encode(sha2::Sha256::digest(b"good")),
+                }],
+                Vec::new(),
+                None,
+            ),
+            PublishedAs::PlainGit => {
+                let mut blob = sha1::Sha1::new();
+                blob.update(b"blob 4\0good");
+                (
+                    Vec::new(),
+                    vec!["model.safetensors".to_string()],
+                    Some(vec![crate::model_library::types::RegularFileInfo {
+                        filename: "model.safetensors".into(),
+                        size: 4,
+                        git_oid: hex::encode(blob.finalize()),
+                    }]),
+                )
+            }
+        };
         let tree = RepoFileTree {
             repo_id: "acme/model".into(),
-            lfs_files: Vec::new(),
-            regular_files: vec!["model.safetensors".into()],
-            regular_file_details: Some(vec![crate::model_library::types::RegularFileInfo {
-                filename: "model.safetensors".into(),
-                size: 4,
-                git_oid: hex::encode(blob.finalize()),
-            }]),
+            lfs_files,
+            regular_files,
+            regular_file_details,
             cached_at: chrono::Utc::now().to_rfc3339(),
             last_modified: None,
             cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
@@ -24250,59 +24245,103 @@ mod tests {
             .start_download_at_revision(&request, &destination, None, revision)
             .await
             .unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                client.observe_finished_download_tasks().await;
-                let settled = client
-                    .downloads
-                    .read()
-                    .await
-                    .get(&download_id)
-                    .filter(|state| {
-                        matches!(
-                            state.status,
-                            DownloadStatus::Completed | DownloadStatus::Error
-                        )
-                    })
-                    .map(|state| state.error.clone());
-                if let Some(error) =
-                    settled.filter(|_| !client.download_tasks.contains(&download_id))
-                {
-                    break error;
-                }
-                tokio::task::yield_now().await;
+        let mut outcomes = Vec::new();
+        for attempt in 0..served.len() {
+            if attempt > 0 {
+                assert!(
+                    client.resume_download(&download_id).await.unwrap(),
+                    "a refused download can be resumed"
+                );
             }
-        })
-        .await
-        .expect("the plain-Git weight download should settle");
-        server.await.unwrap();
-        (temp, outcome)
+            let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    client.observe_finished_download_tasks().await;
+                    let settled = client
+                        .downloads
+                        .read()
+                        .await
+                        .get(&download_id)
+                        .filter(|state| {
+                            matches!(
+                                state.status,
+                                DownloadStatus::Completed | DownloadStatus::Error
+                            )
+                        })
+                        .map(|state| state.error.clone());
+                    if let Some(error) =
+                        settled.filter(|_| !client.download_tasks.contains(&download_id))
+                    {
+                        break error;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the download should settle");
+            let done = outcome.is_none();
+            outcomes.push(outcome);
+            if done {
+                break;
+            }
+        }
+        if outcomes.len() < served.len() || outcomes.last().is_some_and(Option::is_some) {
+            server.abort();
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("the server answers every request")
+                .unwrap();
+        }
+        (temp, destination, outcomes)
     }
 
     #[tokio::test]
     async fn plain_git_weight_matching_its_published_blob_id_completes() {
-        let (temp, error) =
-            download_plain_git_weight("abababababababababababababababababababab", b"good", b"good")
-                .await;
-        assert_eq!(error, None);
+        let (_temp, destination, outcomes) = download_published_weight(
+            "abababababababababababababababababababab",
+            PublishedAs::PlainGit,
+            &[b"good"],
+        )
+        .await;
+        assert_eq!(outcomes, vec![None]);
         assert_eq!(
-            std::fs::read(temp.path().join("library/model/model.safetensors")).unwrap(),
+            std::fs::read(destination.join("model.safetensors")).unwrap(),
             b"good"
         );
     }
 
+    /// A body of the published size with other bytes is refused before it is
+    /// published or recorded, whether the tree publishes the file through
+    /// LFS or as a plain Git file; a resume fetches it again and completes
+    /// once the server sends the published bytes.
     #[tokio::test]
-    async fn plain_git_weight_of_the_published_size_but_other_bytes_is_refused() {
-        let (temp, error) =
-            download_plain_git_weight("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", b"good", b"bad!")
-                .await;
-        let error = error.expect("a body that is not the published blob is refused");
-        assert!(
-            error.contains("model.safetensors does not match the Git blob id"),
-            "{error}"
-        );
-        // The download is not finalized, so nothing is imported.
-        assert!(temp.path().join("library/model/.pumas_download").exists());
+    async fn a_refused_body_is_fetched_again_on_resume() {
+        for (commit, published_as, kind) in [
+            (
+                "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                PublishedAs::PlainGit,
+                "Git blob",
+            ),
+            (
+                "efefefefefefefefefefefefefefefefefefefef",
+                PublishedAs::Lfs,
+                "Hash mismatch",
+            ),
+        ] {
+            let (_temp, destination, outcomes) =
+                download_published_weight(commit, published_as, &[b"bad!", b"good"]).await;
+            let refused = outcomes[0]
+                .as_deref()
+                .expect("a body that is not the published one is refused");
+            assert!(refused.contains(kind), "{refused}");
+            assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+            assert_eq!(outcomes[1], None, "the resume completes: {outcomes:?}");
+            assert_eq!(
+                std::fs::read(destination.join("model.safetensors")).unwrap(),
+                b"good"
+            );
+            assert!(!destination.join("model.safetensors.part").exists());
+        }
     }
 
     #[tokio::test]
@@ -24617,6 +24656,7 @@ mod tests {
             filename: "weights.gguf".into(),
             size: None,
             sha256: None,
+            git_oid: None,
         }];
         let malformed = RepoFileTree {
             repo_id: "acme/model".into(),

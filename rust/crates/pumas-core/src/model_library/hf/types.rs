@@ -113,6 +113,9 @@ pub(crate) struct FileToDownload {
     pub filename: String,
     pub size: Option<u64>,
     pub sha256: Option<String>,
+    /// The Git blob id the pinned tree publishes for a weight stored outside
+    /// LFS; its bytes are verified against it before they are published.
+    pub git_oid: Option<String>,
 }
 
 /// Internal state for an active download.
@@ -312,6 +315,7 @@ impl DownloadState {
                     filename: filename.clone(),
                     size: evidence.and_then(|(_, size, _)| size),
                     sha256: evidence.and_then(|(_, _, sha256)| sha256.map(str::to_owned)),
+                    git_oid: None,
                 }
             })
             .collect();

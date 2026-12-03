@@ -646,9 +646,10 @@ async fn build_pack(
         .stderr(log);
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    let status = command.status().await.map_err(|error| {
-        crate::PumasError::io_with_path(error, version_dir.join(SERVER_PYTHON))
-    })?;
+    let status = command
+        .status()
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, version_dir.join(SERVER_PYTHON)))?;
     if !status.success() || !pack_is_complete(&partial) {
         return Err(crate::PumasError::InvalidParams {
             message: format!(

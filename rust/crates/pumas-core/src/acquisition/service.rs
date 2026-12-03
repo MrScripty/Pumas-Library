@@ -1760,20 +1760,30 @@ impl AcquisitionService {
                 stage.verify_file(&selected, true)
             })
             .await;
-            if let Err(PumasError::HashMismatch { .. }) = &staged {
+            if let Err(PumasError::HashMismatch { expected, actual }) = &staged {
                 // The staged bytes are not the ones the source publishes
                 // (its SHA-256 or Git blob id). Nothing was published or
                 // recorded; discard them so a retry or resume fetches the
-                // file again instead of meeting the same bytes forever.
+                // file again instead of meeting the same bytes forever. If
+                // the discard fails, the refusal keeps its reason and says
+                // so.
                 let discard = workspace.clone();
                 let path = file.logical_path().to_owned();
-                owned(
+                let discarded = owned(
                     context,
                     "discard mismatched staged acquisition file",
                     move || discard.remove_part(&path),
                 )
-                .await?;
-                self.forget_checkpoint((operation.record.id, file_index))?;
+                .await
+                .and_then(|()| self.forget_checkpoint((operation.record.id, file_index)));
+                if let Err(error) = discarded {
+                    return Err(PumasError::HashMismatch {
+                        expected: expected.clone(),
+                        actual: format!(
+                            "{actual}; the mismatched bytes were not discarded: {error}"
+                        ),
+                    });
+                }
             }
             let staged = staged?;
             self.record_published(context, operation, file_index, staged)

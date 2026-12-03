@@ -253,11 +253,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and, before they are put in place, against the Git blob id the pinned
   commit publishes for them (their content hash); a file of the right size
   with other bytes is refused with that reason and not imported.
-- A downloaded file whose bytes do not match the digest its source publishes
-  (an LFS SHA-256 or a Git blob id) is discarded instead of kept as a
-  partial file, and nothing is recorded for it, so resuming the download
-  fetches it again. Before, the kept bytes failed the same check on every
-  resume and the download could only be cancelled.
+- A file whose transferred bytes do not match the digest its source
+  publishes (an LFS SHA-256 or a Git blob id) is refused with a reason that
+  names the file. Its bytes are discarded instead of kept as a partial
+  file, and nothing is recorded for it, so resuming the download fetches it
+  again. Before, the kept bytes failed the same check on every resume and
+  the download could only be cancelled. (Where a final file of an older
+  download is being matched against a new transfer, the mismatched part is
+  kept and the next attempt fetches the file afresh.)
+- A download of a repository with a weight stored outside LFS that was in
+  progress under an earlier release does not resume after the upgrade: the
+  weight is now selected with its size and Git blob id, so the resume is
+  refused with "Exact acquisition demand changed selection or workspace"
+  and nothing is lost. Cancel it and start the download again.
 - A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
   recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
   matched the speech-encoder pattern and made it audio. Speech encoders'

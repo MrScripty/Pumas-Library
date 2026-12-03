@@ -873,18 +873,20 @@ impl AcquisitionWorkspace {
         {
             return Err(changed());
         }
+        // The refusal names the file, so a multi-file download says which
+        // one was refused.
         if let Some(expected) = file.expected_sha256() {
             if expected.value() != digest {
                 return Err(PumasError::HashMismatch {
-                    expected: expected.value().into(),
-                    actual: digest,
+                    expected: format!("SHA-256 {} of {}", expected.value(), file.logical_path()),
+                    actual: format!("SHA-256 {digest}"),
                 });
             }
         }
         if let (Some(expected), Some(actual)) = (file.expected_git_blob(), git_blob) {
             if expected != actual {
                 return Err(PumasError::HashMismatch {
-                    expected: format!("Git blob {expected}"),
+                    expected: format!("Git blob {expected} of {}", file.logical_path()),
                     actual: format!("Git blob {actual}"),
                 });
             }
@@ -1552,7 +1554,8 @@ mod tests {
         drop(part);
         assert!(
             matches!(workspace.publish_part(selected, false), Err(PumasError::HashMismatch { expected, actual })
-            if expected == hex::encode(Sha256::digest(b"DATA")) && actual == hex::encode(Sha256::digest(b"EVIL")))
+            if expected == format!("SHA-256 {} of payload.bin", hex::encode(Sha256::digest(b"DATA")))
+                && actual == format!("SHA-256 {}", hex::encode(Sha256::digest(b"EVIL"))))
         );
         assert!(!temp.path().join("payload.bin").exists());
     }

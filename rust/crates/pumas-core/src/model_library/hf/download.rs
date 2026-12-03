@@ -24325,7 +24325,7 @@ mod tests {
             (
                 "efefefefefefefefefefefefefefefefefefefef",
                 PublishedAs::Lfs,
-                "Hash mismatch",
+                "SHA-256",
             ),
         ] {
             let (_temp, destination, outcomes) =
@@ -24333,7 +24333,12 @@ mod tests {
             let refused = outcomes[0]
                 .as_deref()
                 .expect("a body that is not the published one is refused");
-            assert!(refused.contains(kind), "{refused}");
+            // The refusal names the digest and the file it refused.
+            assert!(refused.starts_with("Hash mismatch"), "{refused}");
+            assert!(
+                refused.contains(&format!("{kind} ")) && refused.contains(" of model.safetensors"),
+                "{refused}"
+            );
             assert_eq!(outcomes.len(), 2, "{outcomes:?}");
             assert_eq!(outcomes[1], None, "the resume completes: {outcomes:?}");
             assert_eq!(

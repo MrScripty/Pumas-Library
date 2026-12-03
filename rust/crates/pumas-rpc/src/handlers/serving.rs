@@ -130,7 +130,11 @@ pub(super) async fn serve_validated(
             .await
         }
         Some(ProviderServingAdapterKind::StrataRuntime) => {
-            super::serving_strata::serve_strata_model(state, request, operation).await
+            // Boxed: its future would otherwise grow every serve's stack frame.
+            Box::pin(super::serving_strata::serve_strata_model(
+                state, request, operation,
+            ))
+            .await
         }
         None => {
             let error = serving_error(

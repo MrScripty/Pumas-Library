@@ -619,12 +619,16 @@ fn trellis_cpp_windows_zips_install_the_server_beside_its_dlls() {
 }
 
 /// Live: the current trellis.cpp releases as GitHub lists them now (no tag is
-/// pinned). For Windows and Linux, the newest release offers exactly the
-/// builds it publishes an archive for, each by its upstream archive name; a
-/// release that publishes fewer builds is listed with fewer, not refused. This
+/// pinned). For Windows and Linux, every server archive the newest published
+/// release carries is offered, each under the build its name says; a release
+/// that publishes fewer builds is listed with fewer, not refused, and a
+/// renamed or unrecognized server archive fails. The expected set comes from
+/// the raw release and upstream's naming (`trellis-*-<os>-*.zip|.tar.gz`,
+/// not the `trellis-studio-*` desktop app), not from Pumas's own filter. This
 /// host's smallest published archive downloads with the publisher's SHA-256
-/// and installs with the server and its ggml libraries at the version root.
-/// Run with `--ignored`; set `PUMAS_GITHUB_TOKEN` on shared runners.
+/// and installs with the server and its build's ggml backend library at the
+/// version root. Run with `--ignored`; set `PUMAS_GITHUB_TOKEN` on shared
+/// runners.
 #[tokio::test]
 #[ignore = "live: reads the GitHub release listing and downloads an archive"]
 async fn trellis_cpp_current_release_installs_from_the_real_listing() {
@@ -633,37 +637,52 @@ async fn trellis_cpp_current_release_installs_from_the_real_listing() {
     let github = GitHubClient::new(cache.path().to_path_buf()).unwrap();
     let repo = AppId::TrellisCpp.github_repo();
     let releases = github.get_releases(repo, true).await.unwrap();
+    // The newest release as GitHub publishes it, before Pumas filters the
+    // listing: a release whose archives Pumas no longer recognizes would
+    // otherwise drop out and leave an older release to check.
+    let newest = releases
+        .iter()
+        .max_by(|a, b| a.published_at.cmp(&b.published_at))
+        .expect("trellis.cpp publishes a release");
     for os in ["windows", "linux"] {
         let listed = distribution::installable_releases(releases.clone(), os, "x86_64", None);
-        let newest = listed[0].tag_name.split('+').next().unwrap().to_string();
-        let published = &releases
+        let mut offered: Vec<&str> = listed
             .iter()
-            .find(|release| release.tag_name == newest)
-            .unwrap()
-            .assets;
-        let mut offered: Vec<_> = listed
-            .iter()
-            .filter(|entry| entry.tag_name.starts_with(&format!("{newest}+")))
+            .filter(|entry| {
+                entry.tag_name.rsplit_once('+').map(|(tag, _)| tag)
+                    == Some(newest.tag_name.as_str())
+            })
             .map(|entry| {
                 let build = distribution::TrellisBuild::from_tag(&entry.tag_name).unwrap();
-                let name = distribution::asset_name(build, os, "x86_64").unwrap();
-                assert_eq!(entry.assets[0].name, name, "{os}: {}", entry.tag_name);
+                let name = entry.assets[0].name.as_str();
+                assert!(
+                    name.starts_with(&format!("trellis-{}-{os}-", build.id())),
+                    "{os}: {} offers {name}",
+                    entry.tag_name
+                );
                 name
             })
             .collect();
-        offered.sort();
-        let mut expected: Vec<_> = distribution::TrellisBuild::ALL
+        offered.sort_unstable();
+        // Upstream's server-archive naming, independent of `asset_name`.
+        let mut published: Vec<&str> = newest
+            .assets
             .iter()
-            .filter_map(|build| distribution::asset_name(*build, os, "x86_64"))
-            .filter(|name| published.iter().any(|asset| &asset.name == name))
+            .map(|asset| asset.name.as_str())
+            .filter(|name| {
+                name.starts_with("trellis-")
+                    && !name.starts_with("trellis-studio-")
+                    && name.contains(&format!("-{os}-"))
+                    && (name.ends_with(".zip") || name.ends_with(".tar.gz"))
+            })
             .collect();
-        expected.sort();
-        assert!(
-            !offered.is_empty(),
-            "{os}: {newest} publishes no server archive"
+        published.sort_unstable();
+        assert_eq!(
+            offered, published,
+            "{os}: {} publishes server archives Pumas does not offer",
+            newest.tag_name
         );
-        assert_eq!(offered, expected, "{os}");
-        println!("{newest} for {os}: {offered:?}");
+        println!("{} for {os}: {offered:?}", newest.tag_name);
     }
 
     let host = distribution::installable_releases(
@@ -721,7 +740,20 @@ async fn trellis_cpp_current_release_installs_from_the_real_listing() {
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name.contains("ggml"))
         .collect();
-    assert!(!ggml.is_empty(), "no ggml library beside the server");
+    // The GPU backend the build is named for, not just any ggml library.
+    let backend = match build {
+        distribution::TrellisBuild::Cuda | distribution::TrellisBuild::Cuda12 => "ggml-cuda",
+        distribution::TrellisBuild::Vulkan => "ggml-vulkan",
+        distribution::TrellisBuild::Rocm => "ggml-hip",
+    };
+    assert!(
+        ggml.iter().any(|name| name
+            .strip_prefix("lib")
+            .unwrap_or(name)
+            .starts_with(&format!("{backend}."))),
+        "{}: no {backend} library beside the server: {ggml:?}",
+        asset.name
+    );
     // Only a CUDA build bundles a CUDA runtime.
     assert_eq!(
         distribution::installed_cuda_major(&stage).is_some(),

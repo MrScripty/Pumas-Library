@@ -619,16 +619,18 @@ fn trellis_cpp_windows_zips_install_the_server_beside_its_dlls() {
 }
 
 /// Live: the current trellis.cpp releases as GitHub lists them now (no tag is
-/// pinned). For Windows and Linux, every server archive the newest published
-/// release carries is offered, each under the build its name says; a release
-/// that publishes fewer builds is listed with fewer, not refused, and a
-/// renamed or unrecognized server archive fails. The expected set comes from
-/// the raw release and upstream's naming (`trellis-*-<os>-*.zip|.tar.gz`,
-/// not the `trellis-studio-*` desktop app), not from Pumas's own filter. This
-/// host's smallest published archive downloads with the publisher's SHA-256
-/// and installs with the server and its build's ggml backend library at the
-/// version root. Run with `--ignored`; set `PUMAS_GITHUB_TOKEN` on shared
-/// runners.
+/// pinned). Every asset of the newest published release other than the
+/// `trellis-studio-*` desktop app (and any listed sidecar) must be offered for
+/// a supported OS on x64, each under the build its name says; a renamed or
+/// unrecognized archive fails with its name, and an archive for another
+/// architecture fails as a sign that `asset_platform`'s x64-only refusal is
+/// out of date. The expected set comes from the raw release, not from Pumas's
+/// own filter, and only assets that exist are checked, so a release published
+/// in stages passes. That same release's smallest archive for this host (or,
+/// while it has none yet, the newest release that has one) downloads with the
+/// publisher's SHA-256 and installs with the server and its build's ggml
+/// backend library at the version root. Run with `--ignored`; set
+/// `PUMAS_GITHUB_TOKEN` on shared runners.
 #[tokio::test]
 #[ignore = "live: reads the GitHub release listing and downloads an archive"]
 async fn trellis_cpp_current_release_installs_from_the_real_listing() {
@@ -644,7 +646,36 @@ async fn trellis_cpp_current_release_installs_from_the_real_listing() {
         .iter()
         .max_by(|a, b| a.published_at.cmp(&b.published_at))
         .expect("trellis.cpp publishes a release");
-    for os in ["windows", "linux"] {
+    // Non-archive files upstream ships beside its server archives (checksum
+    // lists, signatures). No release carries one yet; name a file here only
+    // once one does, so nothing else is skipped silently.
+    const SIDECARS: &[&str] = &[];
+    // The operating systems `asset_platform` serves, all on x64 only.
+    const PLATFORMS: [&str; 2] = ["windows", "linux"];
+    let server_assets: Vec<&str> = newest
+        .assets
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .filter(|name| !name.starts_with("trellis-studio-") && !SIDECARS.contains(name))
+        .collect();
+    let other_arch: Vec<&str> = server_assets
+        .iter()
+        .copied()
+        .filter(|name| {
+            PLATFORMS.iter().any(|os| {
+                name.contains(&format!("-{os}-")) && !name.contains(&format!("-{os}-x64."))
+            })
+        })
+        .collect();
+    assert!(
+        other_arch.is_empty(),
+        "{} publishes {other_arch:?}, not x64 archives: if these are builds for \
+         another architecture, the \"trellis.cpp publishes x64 builds only\" \
+         refusal in asset_platform needs updating",
+        newest.tag_name
+    );
+    let mut offered_anywhere: Vec<&str> = Vec::new();
+    for os in PLATFORMS {
         let listed = distribution::installable_releases(releases.clone(), os, "x86_64", None);
         let mut offered: Vec<&str> = listed
             .iter()
@@ -664,37 +695,55 @@ async fn trellis_cpp_current_release_installs_from_the_real_listing() {
             })
             .collect();
         offered.sort_unstable();
-        // Upstream's server-archive naming, independent of `asset_name`.
-        let mut published: Vec<&str> = newest
-            .assets
+        let mut published: Vec<&str> = server_assets
             .iter()
-            .map(|asset| asset.name.as_str())
-            .filter(|name| {
-                name.starts_with("trellis-")
-                    && !name.starts_with("trellis-studio-")
-                    && name.contains(&format!("-{os}-"))
-                    && (name.ends_with(".zip") || name.ends_with(".tar.gz"))
-            })
+            .copied()
+            .filter(|name| name.contains(&format!("-{os}-x64.")))
             .collect();
         published.sort_unstable();
         assert_eq!(
             offered, published,
-            "{os}: {} publishes server archives Pumas does not offer",
+            "{os}: {} publishes x64 archives Pumas does not offer",
             newest.tag_name
         );
         println!("{} for {os}: {offered:?}", newest.tag_name);
+        offered_anywhere.extend(published);
     }
+    // Catches archives renamed out of the `-<os>-x64.` shape too, which the
+    // per-OS comparison above cannot see.
+    let unoffered: Vec<&str> = server_assets
+        .iter()
+        .copied()
+        .filter(|name| !offered_anywhere.contains(name))
+        .collect();
+    assert!(
+        unoffered.is_empty(),
+        "{} publishes {unoffered:?}, which Pumas offers for no supported OS/arch: \
+         update asset_name/asset_platform, or list a non-archive sidecar in SIDECARS",
+        newest.tag_name
+    );
 
+    // Install from the release the listing half checked. A release published
+    // in stages may not carry this host's archive yet; then the newest release
+    // that does (the host listing's first entry) installs instead.
+    let newest_tag = newest.tag_name.clone();
     let host = distribution::installable_releases(
         releases,
         std::env::consts::OS,
         std::env::consts::ARCH,
         None,
     );
-    let newest = host[0].tag_name.split('+').next().unwrap().to_string();
+    let install_tag = if host
+        .iter()
+        .any(|entry| entry.tag_name.starts_with(&format!("{newest_tag}+")))
+    {
+        newest_tag
+    } else {
+        host[0].tag_name.split('+').next().unwrap().to_string()
+    };
     let entry = host
         .iter()
-        .filter(|entry| entry.tag_name.starts_with(&format!("{newest}+")))
+        .filter(|entry| entry.tag_name.starts_with(&format!("{install_tag}+")))
         .min_by_key(|entry| entry.assets[0].size)
         .unwrap();
     let build = distribution::TrellisBuild::from_tag(&entry.tag_name).unwrap();

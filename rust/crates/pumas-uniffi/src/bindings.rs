@@ -76,14 +76,8 @@ impl From<pumas_library::PumasError> for FfiError {
             PumasError::Timeout(duration) => FfiError::Timeout {
                 message: format!("Request timed out after {:?}", duration),
             },
-            PumasError::RateLimited {
-                service,
-                retry_after_secs,
-            } => FfiError::RateLimited {
-                message: format!(
-                    "Rate limited by {}, retry after {:?} seconds",
-                    service, retry_after_secs
-                ),
+            error @ PumasError::RateLimited { .. } => FfiError::RateLimited {
+                message: error.to_string(),
             },
             PumasError::CircuitBreakerOpen { domain } => FfiError::Network {
                 message: format!("Circuit breaker open for {}", domain),

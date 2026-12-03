@@ -480,6 +480,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
                 age_seconds: Some(MAX_JS_SAFE_INTEGER),
                 last_fetched: Some(" 2026-09-08T00:00:00Z λ ".into()),
                 releases_count: Some(u32::MAX),
+                refresh_error: None,
             },
         ),
         (
@@ -491,6 +492,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
                 age_seconds: None,
                 last_fetched: None,
                 releases_count: None,
+                refresh_error: None,
             },
         ),
         (
@@ -502,6 +504,19 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
                 age_seconds: Some(42),
                 last_fetched: Some("2026-09-08T00:00:00Z".into()),
                 releases_count: Some(3),
+                refresh_error: None,
+            },
+        ),
+        (
+            "github_cache_status_refresh_failed",
+            pumas_library::models::CacheStatus {
+                has_cache: true,
+                is_valid: false,
+                is_fetching: false,
+                age_seconds: Some(7200),
+                last_fetched: Some("2026-09-08T00:00:00Z".into()),
+                releases_count: Some(3),
+                refresh_error: Some(" GitHub stopped sending the list λ ".into()),
             },
         ),
     ] {
@@ -735,6 +750,31 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     )?)?;
     fixtures["available_versions_empty"] =
         serde_json::to_value(AvailableVersionsOutcome::available(vec![])?)?;
+    fixtures["available_versions_cached"] =
+        serde_json::to_value(AvailableVersionsOutcome::listing(
+            available_versions_fixture(),
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: " GitHub stopped sending the list λ ".into(),
+                cached_at: Some("2026-09-08T00:00:00Z".into()),
+                rate_limited: false,
+                retry_after_secs: None,
+            }),
+            false,
+        )?)?;
+    fixtures["available_versions_cached_rate_limited"] =
+        serde_json::to_value(AvailableVersionsOutcome::listing(
+            available_versions_fixture(),
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: "Rate limited by GitHub, retry after 60 seconds".into(),
+                cached_at: Some("2026-09-08T00:00:00Z".into()),
+                rate_limited: true,
+                retry_after_secs: Some(60),
+            }),
+            false,
+        )?)?;
+    fixtures["available_versions_refreshing"] = serde_json::to_value(
+        AvailableVersionsOutcome::listing(available_versions_fixture(), None, true)?,
+    )?;
     fixtures["available_versions_rate_limited"] = serde_json::to_value(
         AvailableVersionsOutcome::rate_limited(Some(MAX_JS_SAFE_INTEGER))?,
     )?;
@@ -1542,7 +1582,8 @@ fn refine_named(name: &str, schema: &mut Value) {
                 "is_fetching",
                 "age_seconds",
                 "last_fetched",
-                "releases_count"
+                "releases_count",
+                "refresh_error"
             ]),
         );
     }

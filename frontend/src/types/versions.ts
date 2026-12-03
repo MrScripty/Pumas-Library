@@ -60,3 +60,10 @@ export interface InstallationProgress {
 export type InstallNetworkStatus = 'idle' | 'downloading' | 'stalled' | 'failed';
 
 export type CacheStatus = import('@pumas/desktop-contract').GithubCacheStatusOutcome;
+
+/** Why the version list shown is the cached one: refreshing it failed. */
+export interface ListingRefreshFailure {
+  reason: string;
+  /** When the cached list was fetched (RFC 3339), if known. */
+  cachedAt: string | null;
+}

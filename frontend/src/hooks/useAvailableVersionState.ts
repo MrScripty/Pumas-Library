@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, isAPIAvailable } from '../api/adapter';
 import { APIError } from '../errors';
-import type { CacheStatus, VersionRelease } from '../types/versions';
+import type { CacheStatus, ListingRefreshFailure, VersionRelease } from '../types/versions';
 import { getLogger } from '../utils/logger';
 import { useCurrentAppGuard } from './useCurrentAppGuard';
 
@@ -26,11 +26,15 @@ export function useAvailableVersionState({
   });
   const [isRateLimited, setIsRateLimited] = useState(false);
   const [rateLimitRetryAfter, setRateLimitRetryAfter] = useState<number | null>(null);
+  // The backend lists the cached versions, with the reason, when refreshing
+  // them failed; and gives a reason when there is no list at all.
+  const [listingRefreshFailure, setListingRefreshFailure] = useState<ListingRefreshFailure | null>(null);
+  const [listingError, setListingError] = useState<string | null>(null);
   const isCurrentApp = useCurrentAppGuard(resolvedAppId);
 
   const followupRefreshRef = useRef<NodeJS.Timeout | null>(null);
-  // Set when the listing was served from an expired cache, which the backend
-  // refreshes in the background; cleared once the refreshed listing loads.
+  // Set while the backend says the listing is an expired cache it is
+  // refreshing in the background; cleared once the refresh's end is seen.
   const listingMayBeStaleRef = useRef(false);
   const fetchAvailableVersionsRef = useRef<(forceRefresh?: boolean) => Promise<void>>(
     () => Promise.resolve()
@@ -48,6 +52,8 @@ export function useAvailableVersionState({
     });
     setIsRateLimited(false);
     setRateLimitRetryAfter(null);
+    setListingRefreshFailure(null);
+    setListingError(null);
   }, [resolvedAppId, isEnabled, trackAvailableVersions]);
 
   const fetchAvailableVersions = useCallback(async (forceRefresh: boolean = false) => {
@@ -61,24 +67,28 @@ export function useAvailableVersionState({
     listingsInFlightRef.current += 1;
     try {
       logger.debug('Fetching available versions', { forceRefresh });
-      // Read before listing: an expired cache here means the listing may be
-      // the stale one the backend serves while it refreshes.
-      const before = forceRefresh
-        ? null
-        : await api.get_github_cache_status(resolvedAppId).catch(() => null);
       const result = await api.get_available_versions(forceRefresh, resolvedAppId);
       // A listing for a previously selected app never replaces this one.
       if (!isCurrentApp(resolvedAppId)) return;
       if (result.success) {
-        listingMayBeStaleRef.current = before !== null && !before.is_valid;
+        const refreshFailure = result.refresh_failure;
+        // The backend says whether it is still refreshing this listing; the
+        // cache status poll reloads it when that refresh ends.
+        listingMayBeStaleRef.current = result.refresh_pending;
+        setListingRefreshFailure(refreshFailure === null
+          ? null
+          : { reason: refreshFailure.reason, cachedAt: refreshFailure.cached_at });
+        setListingError(null);
         const mapped = result.versions.map((version) => ({
           ...version,
           body: version.body ?? undefined,
           installing: version.installing ?? false,
         }));
         setAvailableVersions(mapped);
-        setIsRateLimited(false);
-        setRateLimitRetryAfter(null);
+        // A refresh GitHub refused for its rate limit lists the cached
+        // versions, with when the limit lifts.
+        setIsRateLimited(refreshFailure?.rate_limited ?? false);
+        setRateLimitRetryAfter(refreshFailure?.retry_after_secs ?? null);
         logger.debug('Set available versions', { count: mapped.length });
 
         // The backend says some builds are still being checked: ask again.
@@ -103,6 +113,9 @@ export function useAvailableVersionState({
         setRateLimitRetryAfter(result.retry_after_secs);
       }
     } catch (error) {
+      if (isCurrentApp(resolvedAppId)) {
+        setListingError(error instanceof Error ? error.message : String(error));
+      }
       if (error instanceof APIError) {
         logger.error('API error fetching available versions', {
           error: error.message,
@@ -139,8 +152,10 @@ export function useAvailableVersionState({
         if (stopped) return;
         setCacheStatus(status);
         // Reload a stale listing once its background refresh has completed,
-        // however briefly the refresh was visible to this poll.
-        if (listingMayBeStaleRef.current && status.is_valid && !status.is_fetching) {
+        // however briefly the refresh was visible to this poll: with the new
+        // versions, or with the reason the refresh failed.
+        const refreshFailed = 'refresh_error' in status && status.refresh_error !== null;
+        if (listingMayBeStaleRef.current && (status.is_valid || refreshFailed) && !status.is_fetching) {
           listingMayBeStaleRef.current = false;
           void fetchAvailableVersionsRef.current(false).catch(() => {
             // fetchAvailableVersions logs its own failures.
@@ -193,6 +208,8 @@ export function useAvailableVersionState({
     cacheStatus,
     fetchAvailableVersions,
     isRateLimited,
+    listingError,
+    listingRefreshFailure,
     rateLimitRetryAfter,
   };
 }

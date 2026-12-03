@@ -4,6 +4,7 @@ import type { InstallationProgress, VersionRelease } from '../hooks/useVersions'
 import { ProgressDetailsView } from './ProgressDetailsView';
 import { VersionListItem } from './VersionListItem';
 import type { TorchInstalledConfig, TorchVerifiedRuntime } from '../types/torch-install';
+import type { ListingRefreshFailure } from '../types/versions';
 import { getInstallActivityPresentation } from '../utils/installActivityPresentation';
 import { getInstallationDownloadPresentation } from '../utils/installationDownloadPresentation';
 
@@ -24,6 +25,8 @@ interface InstallDialogContentProps {
   isRateLimited: boolean;
   progress: InstallationProgress | null;
   rateLimitRetryAfter?: number | null;
+  listingRefreshFailure?: ListingRefreshFailure | null;
+  listingError?: string | null;
   showCompletedItems: boolean;
   showProgressDetails: boolean;
   stickyFailedLogPath: string | null;
@@ -58,6 +61,8 @@ export function InstallDialogContent({
   isRateLimited,
   progress,
   rateLimitRetryAfter,
+  listingRefreshFailure = null,
+  listingError = null,
   showCompletedItems,
   showProgressDetails,
   stickyFailedLogPath,
@@ -136,6 +141,21 @@ export function InstallDialogContent({
         )}
       </AnimatePresence>
 
+      {listingRefreshFailure && !isRateLimited && (
+        <div
+          role="status"
+          className="mb-3 mx-4 rounded border border-[hsl(var(--accent-warning))]/30 bg-[hsl(var(--accent-warning))]/10 px-3 py-2 text-sm text-[hsl(var(--accent-warning))]"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <AlertCircle size={14} aria-hidden="true" />
+            <span>{describeCachedListing(listingRefreshFailure.cachedAt)}</span>
+          </div>
+          <p className="ml-5 text-xs opacity-80 break-words">
+            Refreshing it from GitHub failed: {listingRefreshFailure.reason}
+          </p>
+        </div>
+      )}
+
       {showProgressDetails && progress ? (
         <ProgressDetailsView
           appId={appId}
@@ -153,8 +173,17 @@ export function InstallDialogContent({
       ) : filteredVersions.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-12 px-4 text-[hsl(var(--text-muted))]">
           <AlertCircle size={48} className="mb-3" />
-          <p>No versions available</p>
-          <p className="text-sm mt-1">Try adjusting the filters above</p>
+          {listingError ? (
+            <>
+              <p>Could not list the versions</p>
+              <p className="text-sm mt-1 max-w-xl text-center break-words">{listingError}</p>
+            </>
+          ) : (
+            <>
+              <p>No versions available</p>
+              <p className="text-sm mt-1">Try adjusting the filters above</p>
+            </>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -199,4 +228,13 @@ export function InstallDialogContent({
       )}
     </div>
   );
+}
+
+/** The heading of a version list that is the cached one. */
+function describeCachedListing(cachedAt: string | null): string {
+  const fetched = cachedAt === null ? null : new Date(cachedAt);
+  if (fetched === null || Number.isNaN(fetched.getTime())) {
+    return 'Showing the saved version list';
+  }
+  return `Showing the version list saved ${fetched.toLocaleString()}`;
 }

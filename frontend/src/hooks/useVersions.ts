@@ -20,6 +20,7 @@ import type {
   InstallationProgress,
   InstallNetworkStatus,
   CacheStatus,
+  ListingRefreshFailure,
 } from '../types/versions';
 
 export interface UseVersionsResult {
@@ -34,6 +35,10 @@ export interface UseVersionsResult {
   isRateLimited: boolean;
   /** Seconds until rate limit resets (if known) */
   rateLimitRetryAfter: number | null;
+  /** Why the listed versions are the cached ones, when refreshing them failed */
+  listingRefreshFailure: ListingRefreshFailure | null;
+  /** Why no versions could be listed */
+  listingError: string | null;
   installingTag: string | null;
   installationProgress: InstallationProgress | null;
   defaultVersion: string | null;
@@ -78,6 +83,8 @@ export function useVersions({
     error,
     isRateLimited,
     rateLimitRetryAfter,
+    listingRefreshFailure,
+    listingError,
     fetchInstalledVersions,
     fetchActiveVersion,
     fetchVersionStatus,
@@ -147,6 +154,8 @@ export function useVersions({
     error,
     isRateLimited,
     rateLimitRetryAfter,
+    listingRefreshFailure,
+    listingError,
     installingTag: installManagerTag,
     installationProgress,
     defaultVersion,

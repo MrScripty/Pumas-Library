@@ -10,9 +10,9 @@ External clients must target this gateway contract. Compatibility with any
 provider-internal endpoint is established inside Pumas (gateway adaptation
 plus provider handshake), never by clients addressing the provider directly.
 
-This contract is implemented behind `inference-plugins`. Nunchaku and FLUX.2 Klein with a locally converted FP8 Qwen3-8B encoder have
-passed the real GPU and Tuldok display/save workflow.
-Only the concrete adapters below are supported.
+This contract is implemented behind `inference-plugins`. Torch serves image
+models through one generic Diffusers adapter described below; Pumas holds no
+per-model image code.
 
 Use the Pumas gateway address reported by the running RPC server. The llama.cpp
 router and the internal Torch listener are different endpoints.
@@ -57,19 +57,20 @@ The response contains one PNG:
   "data": [{"b64_json": "<base64-encoded PNG>"}],
   "metadata": {
     "seed": 12345,
-    "steps": 8,
-    "guidance": 0.0,
-    "memory_policy": "sequential_cpu_offload",
+    "steps": 50,
+    "guidance": 7.5,
+    "memory_policy": "model_cpu_offload",
     "duration_seconds": 12.3
   }
 }
 ```
 
 The example duration is illustrative, not a performance measurement. PNG output
-is limited to 8 MiB and the gateway JSON response to 12 MiB. Nunchaku uses eight
-steps and guidance zero. Klein 9B KV uses four steps and guidance one, reporting
-`scaled_fp8_to_bf16_sequential_cpu_offload`: checkpoint scales are applied before
-BF16 execution with CPU offload. Seed and settings aid reproducibility but do not promise
+is limited to 8 MiB and the gateway JSON response to 12 MiB. Torch serves any
+Diffusers image package through one generic adapter: `steps` and `guidance` are
+the pipeline call's own defaults (`guidance` is 0.0 for a pipeline that takes no
+guidance scale), and `memory_policy` is `model_cpu_offload` on a GPU preset and
+`cpu` on a CPU preset. Seed and settings aid reproducibility but do not promise
 bitwise deterministic GPU output.
 
 The runtime admits one image operation per device and rejects additional work as
@@ -95,18 +96,19 @@ are not forwarded. Private additive result fields are never projected publicly;
 the public shape owns exactly `data[].b64_json` plus `metadata` with `seed`,
 `steps`, `guidance`, `memory_policy`, and `duration_seconds`.
 
-The initial adapter resolves the Nunchaku FP4 rank-128 checkpoint and exactly one
-library-managed `Tongyi-MAI/Z-Image-Turbo` bundle. Missing or ambiguous components
-prevent loading. Runtime loading runs offline; acquisition belongs to the Pumas
-library API. The managed profile owns process readiness and the serving operation
-owns publication of the loaded model.
-
-The Klein adapter uses the local `flux-2-klein-9b-kv-fp8.safetensors` checkpoint,
-one library-managed `Qwen/Qwen3-8B` package and the standalone
-`split_files/vae/flux2-vae.safetensors` from `Comfy-Org/flux2-dev`. It requires
-38 GiB available system RAM according to Pumas telemetry when the selected
-library artifact is FP8 and its Qwen3 config declares matching 128×128 block
-FP8 weights. BF16 or unrecognized encoder artifacts require 42 GiB. These are
-admission checks; generation still depends on available host and GPU memory.
-Acquire these components through Pumas; the adapter neither downloads them nor
-upgrades its dependencies.
+The adapter loads any library Diffusers package whose `model_index.json`
+declares a text-to-image pipeline, or an image-to-image pipeline that diffusers
+maps to text-to-image, from the pipeline and component classes the index names
+(each must be a class the installed `diffusers` or `transformers` exports;
+repository code is never run). Quantization comes from each component's own
+`quantization_config`. A package of single-file transformers (for example a
+Nunchaku SVDQuant package) loads over the one base pipeline its record declares
+as `base_model`, resolved from the library, from what each file's header
+declares; a device that cannot run any of them is refused with the declared
+format's requirement ("FP4 SVDQ kernels need a CUDA sm_120 GPU"). Placement
+follows the preset: model CPU offload on a GPU, system memory on the CPU. No
+flat memory floor is applied. Missing or ambiguous packages prevent loading.
+Runtime loading runs offline; acquisition belongs to the Pumas library API. The
+managed profile owns process readiness and the serving operation owns
+publication of the loaded model. FLUX.2 Klein 9B KV FP8, a ComfyUI checkpoint
+that declares no architecture or base pipeline, is not served by Torch.

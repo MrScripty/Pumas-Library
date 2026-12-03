@@ -6,7 +6,7 @@ use super::serving::{
 };
 use crate::server::AppState;
 use pumas_app_manager::torch_client::{
-    ComputeDevice, ImageModelComponents, SlotState, TorchClient, TorchCompatibilityError,
+    ComputeDevice, SlotState, TorchClient, TorchCompatibilityError,
     TORCH_AUDIO_TRANSCRIPTION_CAPABILITY, TORCH_IMAGE_GENERATION_CAPABILITY,
     TORCH_SPEECH_GENERATION_CAPABILITY, TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
     TORCH_VIDEO_GENERATION_CAPABILITY,
@@ -19,21 +19,6 @@ use pumas_library::models::{
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-
-const NUNCHAKU_REPOSITORIES: &[&str] = &[
-    "nunchaku-ai/nunchaku-z-image-turbo",
-    "nunchaku-tech/nunchaku-z-image-turbo",
-];
-const Z_IMAGE_COMPONENTS_REPO: &str = "Tongyi-MAI/Z-Image-Turbo";
-const FLUX_REPOSITORY: &str = "black-forest-labs/FLUX.2-klein-9b-kv-fp8";
-const FLUX_CHECKPOINT: &str = "flux-2-klein-9b-kv-fp8.safetensors";
-const NUNCHAKU_CHECKPOINT: &str = "svdq-fp4_r128-z-image-turbo.safetensors";
-const GIB: u64 = 1024 * 1024 * 1024;
-
-struct ResolvedComponents {
-    path: String,
-    selected_fp8: bool,
-}
 
 pub(super) async fn serve_torch_model(
     state: &AppState,
@@ -70,121 +55,66 @@ pub(super) async fn serve_torch_model(
             .cloned();
         return serve_torch_text_model(state, request, operation, kind, declarations).await;
     }
-    let repository = record
-        .as_ref()
-        .and_then(|record| record.metadata.get("repo_id").and_then(Value::as_str));
-    let is_flux = repository == Some(FLUX_REPOSITORY);
-    if !is_flux && !repository.is_some_and(|repository| NUNCHAKU_REPOSITORIES.contains(&repository))
-    {
+    let Some(record) = record else {
         return non_critical_failure_response(
             state,
             fail(
-                ModelServeErrorCode::InvalidFormat,
-                "Select a supported Nunchaku Z-Image or Klein 9B KV FP8 library package",
+                ModelServeErrorCode::ModelNotFound,
+                "The model is not in the library",
             ),
         )
         .await;
-    }
-    let assets = async {
-        let model = state
-            .api
-            .resolve_model_execution_descriptor(&request.model_id)
-            .await?;
-        let components = resolve_components(
-            state,
-            if is_flux {
-                "Qwen/Qwen3-8B"
-            } else {
-                Z_IMAGE_COMPONENTS_REPO
-            },
-        )
-        .await?;
-        let vae = if is_flux {
-            Some(resolve_components(state, "Comfy-Org/flux2-dev").await?.path)
-        } else {
-            None
-        };
-        if model.validation_state != AssetValidationState::Valid {
-            return Err(pumas_library::PumasError::InvalidParams {
-                message: "Image checkpoint is not validated".into(),
-            });
-        }
-        let entry = PathBuf::from(model.entry_path);
-        let root = if tokio::fs::metadata(&entry).await?.is_dir() {
-            entry
-        } else {
-            entry
-                .parent()
-                .ok_or_else(|| pumas_library::PumasError::InvalidParams {
-                    message: "Image checkpoint has no directory".into(),
-                })?
-                .to_path_buf()
-        };
-        let checkpoint = root.join(if is_flux {
-            FLUX_CHECKPOINT
-        } else {
-            NUNCHAKU_CHECKPOINT
-        });
-        if !tokio::fs::metadata(&checkpoint).await?.is_file() {
-            return Err(pumas_library::PumasError::InvalidParams {
-                message: "Qualified image checkpoint is missing".into(),
-            });
-        }
-        Ok::<_, pumas_library::PumasError>((checkpoint, components, vae))
-    }
-    .await;
-    let (checkpoint, components, vae) = match assets {
-        Ok(assets) => assets,
-        Err(error) => {
-            tracing::warn!(%error, "Torch pipeline asset resolution failed");
-            return non_critical_failure_response(state, fail(ModelServeErrorCode::ModelNotExecutable, if is_flux { "Acquire Qwen/Qwen3-8B and the standalone Comfy-Org/flux2-dev FLUX.2 VAE in Pumas first" } else { "Acquire the complete Tongyi-MAI/Z-Image-Turbo pipeline and Nunchaku FP4 rank-128 checkpoint in Pumas first" })).await;
+    };
+    serve_torch_image_model(state, request, operation, &record).await
+}
+
+/// Serve a library Diffusers image package through the managed Torch
+/// runtime. Pumas holds no per-model code (ADR 0007): the sidecar loads what
+/// the package declares (its pipeline and component classes, and their
+/// quantization) and refuses with the missing declaration or requirement.
+/// A package of single-file transformers loads over the base pipeline its
+/// record declares (`base_model`), resolved from the library. Placement
+/// follows the preset; no flat memory floor is applied.
+async fn serve_torch_image_model(
+    state: &AppState,
+    request: ServeModelRequest,
+    operation: &pumas_library::serving::ServingLoadOperation,
+    record: &pumas_library::index::ModelRecord,
+) -> pumas_library::Result<Value> {
+    let fail = |code, message: &str| serving_error(code, message, &request);
+    let package = match library_package(state, record).await {
+        Ok(package) => package,
+        Err(reason) => {
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::ModelNotExecutable, &reason),
+            )
+            .await;
         }
     };
-    // The model's own files come first; then the device, before any
-    // memory check, so no memory figure is quoted for a device the
-    // adapter cannot use.
-    let mode = match load_device_mode(state, &request).await {
-        Ok(mode) => mode,
+    let base = if tokio::fs::metadata(package.join("model_index.json"))
+        .await
+        .is_ok()
+    {
+        None
+    } else {
+        match base_pipeline(state, &record.metadata).await {
+            Ok(base) => Some(base),
+            Err(reason) => {
+                return non_critical_failure_response(
+                    state,
+                    fail(ModelServeErrorCode::ModelNotExecutable, &reason),
+                )
+                .await;
+            }
+        }
+    };
+    let device = match load_device_mode(state, &request).await {
+        Ok(mode) => profile_device(mode),
         Err((code, reason)) => {
             return non_critical_failure_response(state, fail(code, &reason)).await;
         }
     };
-    let resources = state.api.get_system_resources().await?;
-    let cuda_gpu_seen = resources.success && resources.resources.gpu.memory_total > 0;
-    let device = match image_load_device(profile_device(mode), cuda_gpu_seen, is_flux) {
-        Ok(device) => device,
-        Err(reason) => {
-            return non_critical_failure_response(
-                state,
-                fail(ModelServeErrorCode::UnsupportedPlacement, &reason),
-            )
-            .await;
-        }
-    };
-    if is_flux {
-        let fp8_encoder = is_validated_fp8_qwen3_encoder(&components).await;
-        if !flux_ram_sufficient(
-            resources.success,
-            resources.resources.ram.total,
-            resources.resources.ram.usage,
-            fp8_encoder,
-        ) {
-            let message = if fp8_encoder {
-                "Klein's FP8 CPU-offload policy requires 38 GiB available system RAM in Pumas telemetry"
-            } else {
-                "Klein's CPU-offload policy requires 42 GiB available system RAM in Pumas telemetry"
-            };
-            return non_critical_failure_response(
-                state,
-                fail(ModelServeErrorCode::InsufficientMemory, message),
-            )
-            .await;
-        }
-    }
-    let gpu = resources.resources.gpu;
-    if !resources.success || gpu.memory_total.saturating_sub(gpu.memory) < 4 * 1024 * 1024 * 1024 {
-        return non_critical_failure_response(state, fail(ModelServeErrorCode::InsufficientMemory, "Pumas telemetry reports less than 4 GiB free GPU memory for the offloaded image pipeline")).await;
-    }
     let (owned, client) = match start_torch_runtime(state, &request).await? {
         Ok(started) => started,
         Err(refusal) => return Ok(refusal),
@@ -217,34 +147,33 @@ pub(super) async fn serve_torch_model(
     }
     let slot = match client
         .load_image_model(
-            &checkpoint.to_string_lossy(),
+            &package.to_string_lossy(),
             &request.model_id,
             &device,
-            if is_flux {
-                "flux2-klein-9b-kv-fp8"
-            } else {
-                "nunchaku-z-image-turbo"
-            },
-            &ImageModelComponents {
-                pipeline_path: &components.path,
-                vae_path: vae.as_deref(),
-            },
+            base.as_ref().map(|base| base.to_string_lossy()).as_deref(),
         )
         .await
     {
         Ok(slot) if slot.state == SlotState::Ready => slot,
-        result => {
-            tracing::warn!(?result, "Torch image load did not become ready");
+        Ok(slot) => {
+            tracing::warn!(?slot, "Torch image load did not become ready");
             return non_critical_failure_response(
                 state,
                 fail(
                     ModelServeErrorCode::ProviderLoadFailed,
-                    if is_flux {
-                        "FLUX.2 image adapter could not load in this Torch runtime; inspect its runtime log. Other Torch uses remain available"
-                    } else {
-                        "Nunchaku image adapter could not load in this Torch runtime; inspect its runtime log. Other Torch uses remain available"
-                    },
+                    "The image pipeline did not become ready in this Torch runtime; inspect its runtime log",
                 ),
+            )
+            .await;
+        }
+        Err(error) => {
+            // The sidecar's reason names the refused declaration or the
+            // requirement the device does not meet.
+            let reason =
+                format!("The image pipeline could not load in this Torch runtime: {error}");
+            return non_critical_failure_response(
+                state,
+                fail(ModelServeErrorCode::ProviderLoadFailed, &reason),
             )
             .await;
         }
@@ -261,32 +190,101 @@ pub(super) async fn serve_torch_model(
     .await
 }
 
-/// The CUDA device an image adapter loads on, or why it cannot load. Both
-/// adapters Torch serves compute on a CUDA GPU (they offload weights to
-/// system memory, not the computation), so only a CUDA device is admitted.
-/// An `Auto` preset leaves the device to the runtime, which takes the first
-/// CUDA GPU when one is visible; `cuda_gpu_seen` is Pumas' GPU telemetry.
-fn image_load_device(
-    device: ComputeDevice,
-    cuda_gpu_seen: bool,
-    is_flux: bool,
-) -> Result<ComputeDevice, String> {
-    let needs = if is_flux {
-        "The FLUX.2 Klein 9B KV FP8 recipe computes on a CUDA GPU and only offloads its weights to system memory"
-    } else {
-        "Nunchaku Z-Image runs FP4 kernels that exist only for CUDA GPUs"
+/// A library model's package directory, validated and inside the library.
+/// A Diffusers package keeps components in subdirectories, so the package is
+/// the record's own directory, not the parent of its execution entry.
+async fn library_package(
+    state: &AppState,
+    record: &pumas_library::index::ModelRecord,
+) -> Result<PathBuf, String> {
+    let descriptor = state
+        .api
+        .resolve_model_execution_descriptor(&record.id)
+        .await
+        .map_err(|error| format!("The model's files could not be resolved: {error}"))?;
+    if descriptor.validation_state != AssetValidationState::Valid {
+        return Err("The model's files are not validated; repair it in Pumas first".into());
+    }
+    let library = state.api.model_library();
+    let missing = |_| "The model's files are missing from the library".to_string();
+    let root = tokio::fs::canonicalize(library.library_root())
+        .await
+        .map_err(missing)?;
+    let package = tokio::fs::canonicalize(library.library_root().join(&record.path))
+        .await
+        .map_err(missing)?;
+    if !package.starts_with(&root)
+        || !tokio::fs::metadata(&package)
+            .await
+            .map_err(missing)?
+            .is_dir()
+    {
+        return Err("The model's package is outside its library".into());
+    }
+    Ok(package)
+}
+
+/// The one base model a record declares: its recorded `base_model`, else its
+/// model card's (a string or a one-entry list).
+fn declared_base_model(metadata: &Value) -> Option<String> {
+    let single = |value: &Value| match value {
+        Value::String(base) => Some(base.clone()),
+        Value::Array(bases) => match bases.as_slice() {
+            [Value::String(base)] => Some(base.clone()),
+            _ => None,
+        },
+        _ => None,
     };
-    match device {
-        ComputeDevice::Cuda(index) => Ok(ComputeDevice::Cuda(index)),
-        ComputeDevice::Auto if cuda_gpu_seen => Ok(ComputeDevice::Cuda(0)),
-        ComputeDevice::Auto => Err(format!(
-            "{needs}; this preset leaves the device to the runtime and Pumas sees no CUDA GPU on this host"
+    metadata
+        .get("base_model")
+        .filter(|value| !value.is_null())
+        .and_then(single)
+        .or_else(|| {
+            metadata
+                .get("model_card")
+                .and_then(|card| card.get("base_model"))
+                .and_then(single)
+        })
+}
+
+/// The library package of the base pipeline a single-file transformer
+/// package declares, or why there is none to load it over.
+async fn base_pipeline(state: &AppState, metadata: &Value) -> Result<PathBuf, String> {
+    let Some(base) = declared_base_model(metadata) else {
+        return Err(
+            "This package has no model_index.json and declares no single base model \
+                    (base_model) to load its transformer over"
+                .into(),
+        );
+    };
+    let records = state
+        .api
+        .model_library()
+        .list_models()
+        .await
+        .map_err(|error| format!("The library could not be read: {error}"))?;
+    let mut pipelines = Vec::new();
+    for candidate in records.iter().filter(|model| {
+        model.metadata.get("repo_id").and_then(Value::as_str) == Some(base.as_str())
+    }) {
+        if let Ok(package) = library_package(state, candidate).await {
+            if tokio::fs::metadata(package.join("model_index.json"))
+                .await
+                .is_ok()
+            {
+                pipelines.push(package);
+            }
+        }
+    }
+    match pipelines.as_slice() {
+        [package] => Ok(package.clone()),
+        [] => Err(format!(
+            "This package's transformer loads over its base model {base}; acquire that \
+             Diffusers pipeline in Pumas first"
         )),
-        ComputeDevice::Cpu => Err(format!(
-            "{needs}; this preset runs on the CPU, so choose a GPU preset"
-        )),
-        ComputeDevice::Mps => Err(format!(
-            "{needs}; this Mac's GPU is Metal, which these kernels do not support"
+        _ => Err(format!(
+            "The library holds several {base} pipeline packages; keep one to load this \
+             package's transformer over"
         )),
     }
 }
@@ -1020,128 +1018,6 @@ async fn publish_torch_slot(
     })?)
 }
 
-fn flux_ram_sufficient(telemetry_success: bool, total: u64, usage: f32, fp8_encoder: bool) -> bool {
-    if !telemetry_success || total == 0 || !usage.is_finite() || !(0.0..=100.0).contains(&usage) {
-        return false;
-    }
-    let required_gib = if fp8_encoder { 38 } else { 42 };
-    let available = total as f64 * (1.0 - f64::from(usage) / 100.0);
-    available >= (required_gib * GIB) as f64
-}
-
-fn is_fp8_qwen3_config(config: &Value) -> bool {
-    config.get("model_type").and_then(Value::as_str) == Some("qwen3")
-        && config.get("hidden_size").and_then(Value::as_u64) == Some(4096)
-        && config
-            .pointer("/quantization_config/quant_method")
-            .and_then(Value::as_str)
-            == Some("fp8")
-        && config
-            .pointer("/quantization_config/weight_block_size")
-            .and_then(Value::as_array)
-            .is_some_and(|block| {
-                block.len() == 2 && block.iter().all(|size| size.as_u64() == Some(128))
-            })
-}
-
-async fn is_validated_fp8_qwen3_encoder(components: &ResolvedComponents) -> bool {
-    if !components.selected_fp8 {
-        return false;
-    }
-    let package = Path::new(&components.path);
-    // The component resolver already validated and canonicalized this package.
-    // Canonicalize the config as well so a symlink cannot escape the package.
-    let Ok(config_path) = tokio::fs::canonicalize(package.join("config.json")).await else {
-        return false;
-    };
-    if !config_path.starts_with(package) {
-        return false;
-    }
-    let Ok(contents) = tokio::fs::read(config_path).await else {
-        return false;
-    };
-    serde_json::from_slice::<Value>(&contents).is_ok_and(|config| is_fp8_qwen3_config(&config))
-}
-
-fn selected_artifact_is_fp8(metadata: &Value) -> bool {
-    metadata
-        .get("selected_artifact_quant")
-        .and_then(Value::as_str)
-        == Some("FP8")
-}
-
-/// Resolve a single validated package through the existing library authority.
-async fn resolve_components(
-    state: &AppState,
-    repository: &str,
-) -> pumas_library::Result<ResolvedComponents> {
-    let mut candidates: Vec<_> = state
-        .api
-        .model_library()
-        .list_models()
-        .await?
-        .into_iter()
-        .filter(|model| model.metadata.get("repo_id").and_then(Value::as_str) == Some(repository))
-        .collect();
-    // Retain the BF16 source while preferring the library's converted encoder.
-    // Ambiguous variants still require an explicit library correction below.
-    if repository == "Qwen/Qwen3-8B"
-        && candidates
-            .iter()
-            .any(|model| selected_artifact_is_fp8(&model.metadata))
-    {
-        candidates.retain(|model| selected_artifact_is_fp8(&model.metadata));
-    }
-    let [model] = candidates.as_slice() else {
-        return Err(pumas_library::PumasError::InvalidParams {
-            message: format!(
-                "Exactly one library-managed {repository} component package is required"
-            ),
-        });
-    };
-    let descriptor = state
-        .api
-        .resolve_model_execution_descriptor(&model.id)
-        .await?;
-    if descriptor.validation_state != AssetValidationState::Valid {
-        return Err(pumas_library::PumasError::InvalidParams {
-            message: format!("Components for {repository} are not validated"),
-        });
-    }
-    // A generic execution descriptor can select a transformer shard. Diffusion
-    // adapters need the indexed package directory containing all components.
-    let library = state.api.model_library();
-    let library_root = tokio::fs::canonicalize(library.library_root()).await?;
-    let package = tokio::fs::canonicalize(library.library_root().join(&model.path)).await?;
-    let entry = tokio::fs::canonicalize(&descriptor.entry_path).await?;
-    if !package.starts_with(&library_root) || !entry.starts_with(&package) {
-        return Err(pumas_library::PumasError::InvalidParams {
-            message: "Image component package is outside its validated library root".into(),
-        });
-    }
-    if repository == "Comfy-Org/flux2-dev" {
-        // A standalone component download can still have a directory descriptor.
-        let vae = if tokio::fs::metadata(&entry).await?.is_file() {
-            entry
-        } else {
-            tokio::fs::canonicalize(package.join("split_files/vae/flux2-vae.safetensors")).await?
-        };
-        if !vae.starts_with(&package) || !tokio::fs::metadata(&vae).await?.is_file() {
-            return Err(pumas_library::PumasError::InvalidParams {
-                message: "FLUX.2 VAE is outside its validated component package".into(),
-            });
-        }
-        return Ok(ResolvedComponents {
-            path: vae.to_string_lossy().into_owned(),
-            selected_fp8: false,
-        });
-    }
-    Ok(ResolvedComponents {
-        path: package.to_string_lossy().into_owned(),
-        selected_fp8: repository == "Qwen/Qwen3-8B" && selected_artifact_is_fp8(&model.metadata),
-    })
-}
-
 pub(super) async fn unserve_torch_model(
     state: &AppState,
     request: UnserveModelRequest,
@@ -1347,33 +1223,27 @@ mod tests {
     }
 
     #[test]
-    fn image_adapters_load_only_on_a_cuda_device() {
-        for is_flux in [false, true] {
-            assert_eq!(
-                image_load_device(ComputeDevice::Cuda(1), false, is_flux),
-                Ok(ComputeDevice::Cuda(1))
-            );
-            // An Auto preset takes the first CUDA GPU when telemetry sees one.
-            assert_eq!(
-                image_load_device(ComputeDevice::Auto, true, is_flux),
-                Ok(ComputeDevice::Cuda(0))
-            );
-            for (device, cuda_gpu_seen, names) in [
-                (ComputeDevice::Cpu, true, "this preset runs on the CPU"),
-                (
-                    ComputeDevice::Auto,
-                    false,
-                    "Pumas sees no CUDA GPU on this host",
-                ),
-                (ComputeDevice::Mps, true, "this Mac's GPU is Metal"),
-            ] {
-                let reason = image_load_device(device.clone(), cuda_gpu_seen, is_flux)
-                    .expect_err("only a CUDA device is admitted");
-                assert!(reason.contains("CUDA GPU"), "{reason}");
-                assert!(reason.contains(names), "{device:?}: {reason}");
-                assert!(!reason.contains("GiB"), "{reason}");
-            }
-        }
+    fn a_single_file_transformer_package_declares_one_base_model() {
+        // Recorded on the record, as a string or a one-entry list.
+        assert_eq!(
+            declared_base_model(&json!({"base_model": ["Tongyi-MAI/Z-Image-Turbo"]})).as_deref(),
+            Some("Tongyi-MAI/Z-Image-Turbo")
+        );
+        // Otherwise read from the model card.
+        assert_eq!(
+            declared_base_model(&json!({
+                "base_model": null,
+                "model_card": {"base_model": "Tongyi-MAI/Z-Image-Turbo"}
+            }))
+            .as_deref(),
+            Some("Tongyi-MAI/Z-Image-Turbo")
+        );
+        // Several bases, or none, name no single pipeline to load over.
+        assert_eq!(
+            declared_base_model(&json!({"base_model": ["a/b", "c/d"]})),
+            None
+        );
+        assert_eq!(declared_base_model(&json!({})), None);
     }
 
     #[tokio::test]
@@ -1444,136 +1314,5 @@ mod tests {
         assert!(detailed_declarations(json!({"modules": 3}))
             .unwrap_err()
             .contains("resolve them again"));
-    }
-
-    #[tokio::test]
-    async fn fp8_requires_matching_config_in_resolved_package() {
-        let package = tempfile::tempdir().unwrap();
-        let config_path = package.path().join("config.json");
-        let components = ResolvedComponents {
-            // The resolver hands over a canonical package path.
-            path: package
-                .path()
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            selected_fp8: true,
-        };
-        let fp8 = json!({
-            "model_type": "qwen3",
-            "hidden_size": 4096,
-            "quantization_config": {
-                "quant_method": "fp8",
-                "weight_block_size": [128, 128]
-            }
-        });
-        tokio::fs::write(&config_path, fp8.to_string())
-            .await
-            .unwrap();
-        assert!(is_validated_fp8_qwen3_encoder(&components).await);
-
-        for changed in [
-            json!({"model_type": "qwen2"}),
-            json!({"hidden_size": 8192}),
-            json!({"quantization_config": null}),
-            json!({"quantization_config": {"quant_method": "bitsandbytes", "weight_block_size": [128, 128]}}),
-            json!({"quantization_config": {"quant_method": "fp8", "weight_block_size": [64, 128]}}),
-            json!({"quantization_config": {"quant_method": "fp8"}}),
-        ] {
-            let mut config = fp8.clone();
-            for (key, value) in changed.as_object().unwrap() {
-                config[key] = value.clone();
-            }
-            tokio::fs::write(&config_path, config.to_string())
-                .await
-                .unwrap();
-            assert!(!is_validated_fp8_qwen3_encoder(&components).await);
-        }
-        tokio::fs::write(&config_path, "invalid json")
-            .await
-            .unwrap();
-        assert!(!is_validated_fp8_qwen3_encoder(&components).await);
-        tokio::fs::remove_file(&config_path).await.unwrap();
-        assert!(!is_validated_fp8_qwen3_encoder(&components).await);
-    }
-
-    #[tokio::test]
-    async fn fp8_looking_config_with_bf16_or_unknown_catalog_selection_keeps_42_gib() {
-        let package = tempfile::tempdir().unwrap();
-        let config = json!({
-            "model_type": "qwen3", "hidden_size": 4096,
-            "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128]}
-        });
-        tokio::fs::write(package.path().join("config.json"), config.to_string())
-            .await
-            .unwrap();
-        for metadata in [
-            json!({"selected_artifact_quant": "BF16"}),
-            json!({"selected_artifact_quant": "UNKNOWN"}),
-            json!({}),
-        ] {
-            let components = ResolvedComponents {
-                // The resolver hands over a canonical package path.
-                path: package
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-                selected_fp8: selected_artifact_is_fp8(&metadata),
-            };
-            let fp8_encoder = is_validated_fp8_qwen3_encoder(&components).await;
-            assert!(!fp8_encoder);
-            assert!(!flux_ram_sufficient(true, 100 * GIB, 62.0, fp8_encoder));
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn fp8_config_symlink_cannot_escape_package() {
-        let package = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let components = ResolvedComponents {
-            // The resolver hands over a canonical package path.
-            path: package
-                .path()
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-            selected_fp8: true,
-        };
-        let config = json!({
-            "model_type": "qwen3", "hidden_size": 4096,
-            "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128]}
-        });
-        std::fs::write(outside.path().join("config.json"), config.to_string()).unwrap();
-        std::os::unix::fs::symlink(
-            outside.path().join("config.json"),
-            package.path().join("config.json"),
-        )
-        .unwrap();
-        assert!(!is_validated_fp8_qwen3_encoder(&components).await);
-    }
-
-    #[test]
-    fn flux_ram_threshold_depends_on_verified_fp8_encoder() {
-        let total = 100 * GIB;
-        assert!(flux_ram_sufficient(true, total, 62.0, true));
-        assert!(!flux_ram_sufficient(true, total, 62.01, true));
-        assert!(!flux_ram_sufficient(true, total, 62.0, false));
-        assert!(flux_ram_sufficient(true, total, 58.0, false));
-        assert!(!flux_ram_sufficient(true, total, 58.01, false));
-    }
-
-    #[test]
-    fn flux_ram_rejects_failed_or_invalid_telemetry() {
-        let total = 100 * GIB;
-        assert!(!flux_ram_sufficient(false, total, 0.0, true));
-        assert!(!flux_ram_sufficient(true, 0, 0.0, true));
-        assert!(!flux_ram_sufficient(true, total, f32::NAN, true));
-        assert!(!flux_ram_sufficient(true, total, -1.0, true));
-        assert!(!flux_ram_sufficient(true, total, 101.0, true));
     }
 }

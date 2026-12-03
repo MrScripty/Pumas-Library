@@ -65,6 +65,15 @@ class _TestModelManager(ModelManager):
             model_type=model_type,
         )
 
+    @staticmethod
+    def _load_image(model_path, pipeline_path, device):
+        return LoadedModel(
+            model=_FakeModel(),
+            tokenizer=None,
+            device=device,
+            model_type="diffusers-image",
+        )
+
 
 class ModelManagerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_loads_reserve_slots_before_expensive_load(self):

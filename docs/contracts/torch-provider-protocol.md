@@ -110,19 +110,34 @@ A successful result is:
 {
   "png_base64": "<base64-encoded PNG>",
   "seed": 12345,
-  "steps": 8,
-  "guidance": 0.0,
-  "memory_policy": "sequential_cpu_offload",
+  "steps": 50,
+  "guidance": 7.5,
+  "memory_policy": "model_cpu_offload",
   "duration_seconds": 12.3
 }
 ```
 
-Dimensions are admitted before any generation, under the device lease. A
-request above the adapter's supported maximum is refused with
-`dimensions_exceed_limit`, whose detail also carries `max_pixels`. A request
-whose pixels exceed the budget derived from free GPU memory
-(`torch.cuda.mem_get_info`) and the adapter's per-pixel memory estimate is
-refused with `out_of_memory`.
+The model is any Diffusers package loaded with `model_type`
+`diffusers-image`: the adapter is generic and reads the package's own
+declarations (its pipeline and component classes in `model_index.json`, and
+each component's `quantization_config`), as the video adapter does. A
+package whose pipeline needs an input image generates through the
+text-to-image pipeline diffusers maps it to. A package of single-file
+transformers loads over the base pipeline passed as `pipeline_path`, from
+what each file's safetensors header declares (`quantization_config.method`,
+`model_class`, `config._class_name`); a device that cannot run any of them
+refuses with the declared format's requirement (for example "FP4 SVDQ kernels
+need a CUDA sm_120 GPU"). `steps` and `guidance` are the pipeline call's own
+defaults (`guidance` is 0.0 for a pipeline that takes no guidance scale).
+`memory_policy` is `model_cpu_offload` on a GPU and `cpu` on the CPU.
+
+Dimensions are rounded up to the pipeline's declared multiple for
+generation and the result is center-cropped to the request. An adapter that
+declares a supported maximum refuses a larger request with
+`dimensions_exceed_limit`, whose detail also carries `max_pixels`, and one
+that declares a per-pixel memory estimate refuses a request beyond the
+budget derived from free GPU memory with `out_of_memory`; the generic
+adapter declares neither.
 
 The PNG must match the requested dimensions and is limited to 8 MiB.
 `steps`, `guidance`, and `memory_policy` are adapter-reported values the

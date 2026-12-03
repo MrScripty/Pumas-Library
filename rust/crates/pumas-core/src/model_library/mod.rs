@@ -42,6 +42,8 @@ pub mod download_store;
 mod external_assets;
 mod hashing;
 mod hf;
+#[cfg(test)]
+pub(crate) use hf::download_transport_builder;
 pub(crate) use hf::DownloadInvocationContext;
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;

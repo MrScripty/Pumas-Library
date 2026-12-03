@@ -65,6 +65,18 @@ use tracing::{debug, info, warn};
 /// sending finishes. Torch wheels use the same bound.
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The transport for model file downloads. There is no total timeout, which
+/// would kill multi-gigabyte downloads; a read that delivers no bytes for
+/// `stall` fails the attempt instead, so a connection left dead by a suspend
+/// or a network change is retried from the bytes received rather than waited
+/// on forever.
+pub(crate) fn download_transport_builder(stall: Duration) -> reqwest::ClientBuilder {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(stall)
+        .user_agent("pumas-library/1.0")
+}
+
 /// An observation of this live owner's downloads, without reconciliation or I/O.
 /// Absence here does not establish the absence of persisted acquisition custody.
 #[derive(Debug, Clone)]
@@ -342,6 +354,15 @@ impl HuggingFaceClient {
     ///
     /// * `cache_dir` - Directory for caching API responses
     pub fn new(cache_dir: impl Into<PathBuf>) -> Result<Self> {
+        Self::new_with_download_stall(cache_dir, DOWNLOAD_STALL_TIMEOUT)
+    }
+
+    /// [`Self::new`] with the longest silence a download connection may show
+    /// before its attempt fails and is retried.
+    pub(crate) fn new_with_download_stall(
+        cache_dir: impl Into<PathBuf>,
+        stall: Duration,
+    ) -> Result<Self> {
         let cache_dir = cache_dir.into();
         std::fs::create_dir_all(&cache_dir)?;
 
@@ -354,31 +375,19 @@ impl HuggingFaceClient {
                 cause: None,
             })?;
 
-        // Separate client for downloads: no total timeout, which would kill
-        // multi-gigabyte downloads that take longer than 30 seconds. A read
-        // that delivers no bytes for `DOWNLOAD_STALL_TIMEOUT` fails the attempt
-        // instead, so a connection left dead (by a suspend or a network change)
-        // is retried from the bytes received rather than waited on forever.
-        let download_client = crate::acquisition::AcquisitionHttpClient::https(
-            Client::builder()
-                .connect_timeout(Duration::from_secs(30))
-                .read_timeout(DOWNLOAD_STALL_TIMEOUT)
-                .user_agent("pumas-library/1.0"),
-        )
-        .map_err(|e| PumasError::Network {
-            message: format!("Failed to create download HTTP client: {}", e),
-            cause: None,
-        })?;
+        // Separate client for downloads; see `download_transport_builder`.
+        let download_client =
+            crate::acquisition::AcquisitionHttpClient::https(download_transport_builder(stall))
+                .map_err(|e| PumasError::Network {
+                    message: format!("Failed to create download HTTP client: {}", e),
+                    cause: None,
+                })?;
 
         #[cfg(test)]
         let download_client = download_client.with_loopback_fixture(
-            Client::builder()
-                .connect_timeout(Duration::from_secs(30))
-                .user_agent("pumas-library/1.0")
-                .build()
-                .map_err(|error| {
-                    PumasError::Other(format!("Fixture HTTP client failed: {error}"))
-                })?,
+            download_transport_builder(stall).build().map_err(|error| {
+                PumasError::Other(format!("Fixture HTTP client failed: {error}"))
+            })?,
         );
 
         let initial_token = auth::resolve_token_from_disk().map(|(token, source)| {
@@ -823,6 +832,50 @@ mod tests {
         owner_cleanup
             .expect("fixture download owner must drain")
             .unwrap();
+    }
+
+    /// The client's download transport carries the injected stall bound: a
+    /// body that goes silent fails instead of waiting forever.
+    #[tokio::test]
+    async fn download_connections_fail_after_the_injected_silence() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = TempDir::new().unwrap();
+        let client =
+            HuggingFaceClient::new_with_download_stall(root.path(), Duration::from_millis(300))
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/payload", listener.local_addr().unwrap());
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nA")
+                .await
+                .unwrap();
+            let _ = release_rx.await;
+        });
+        let transfer = async {
+            client
+                .download_client
+                .for_request(&url, false)
+                .unwrap()
+                .get(&url)
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), transfer)
+            .await
+            .expect("a silent download connection must not wait forever");
+        assert!(result.is_err(), "{result:?}");
+        let _ = release_tx.send(());
+        server.await.unwrap();
     }
 
     #[tokio::test]

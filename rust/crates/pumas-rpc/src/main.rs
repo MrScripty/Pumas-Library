@@ -53,6 +53,7 @@ const VERSION_MANAGED_APPS: &[AppId] = &[
     AppId::OnnxRuntime,
     AppId::TrellisCpp,
     AppId::SdCpp,
+    AppId::Strata,
     #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
     AppId::Basalt,
 ];
@@ -567,6 +568,7 @@ mod tests {
                 AppId::OnnxRuntime,
                 AppId::TrellisCpp,
                 AppId::SdCpp,
+                AppId::Strata,
                 #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
                 AppId::Basalt,
             ]

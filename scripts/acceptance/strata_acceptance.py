@@ -174,6 +174,7 @@ def declare(root, base_id, native, adapter_id, ple=None):
         catalog = models.get("models", models)
         emit("adapter_flag", adapter=catalog.get(adapter_id, {}).get("adapter"))
         options = rpc(base, "get_model_run_options", {"model_id": adapter_id})
+        options = options.get("options", options)
         refusals = {p["provider"]: (p.get("refusal") or {}).get("message") for p in options["providers"]}
         emit("adapter_run_options", runnable=[p["provider"] for p in options["providers"] if p["runnable"]],
              refusal=next(iter(refusals.values())))

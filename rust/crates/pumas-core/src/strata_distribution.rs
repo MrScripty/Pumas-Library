@@ -651,10 +651,18 @@ async fn build_pack(
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, version_dir.join(SERVER_PYTHON)))?;
     if !status.success() || !pack_is_complete(&partial) {
+        // The partial pack is disposable; the tool's last line says why.
+        let _ = tokio::fs::remove_dir_all(&partial).await;
+        let reason = tokio::fs::read(log_path)
+            .await
+            .ok()
+            .and_then(|log| last_line(&log))
+            .map(|line| format!(": {line}"))
+            .unwrap_or_default();
         return Err(crate::PumasError::InvalidParams {
             message: format!(
-                "Strata could not prepare this model's pack from {} ({status}); its output is in \
-                 {}",
+                "Strata could not prepare this model's pack from {} ({status}){reason}. The \
+                 tool's output is in {}",
                 native.display(),
                 log_path.display()
             ),
@@ -663,6 +671,18 @@ async fn build_pack(
     tokio::fs::rename(&partial, pack)
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, pack))
+}
+
+/// The last non-empty line of a tool's output, bounded for a refusal.
+fn last_line(output: &[u8]) -> Option<String> {
+    const MAX_CHARS: usize = 400;
+    let text = String::from_utf8_lossy(output);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(MAX_CHARS).collect())
 }
 
 #[cfg(test)]
@@ -806,6 +826,16 @@ mod tests {
         assert_eq!(on[at + 1], "/lib/a/ckpt_final.safetensors");
         assert_eq!(on[at + 2..at + 4], ["--loop-passes", "3"]);
         assert!(on.contains(&"/v/terminal/data/expert-profile.bin".to_string()));
+    }
+
+    #[test]
+    fn a_tool_failure_is_reported_by_its_last_line() {
+        assert_eq!(
+            last_line(b"reading\nthe model has no expert tensors\n\n").as_deref(),
+            Some("the model has no expert tensors")
+        );
+        assert_eq!(last_line(b"\n \n"), None);
+        assert_eq!(last_line(&[b'x'; 1000]).unwrap().len(), 400);
     }
 
     #[test]

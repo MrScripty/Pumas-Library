@@ -147,6 +147,9 @@ pub enum ProviderServingPlacementPolicy {
     ProfileOnly,
     LlamaCppRuntime,
     BasaltDedicated,
+    /// The profile's placement, plus a per-model context size that the
+    /// runtime itself checks (Strata).
+    ContextOnly,
 }
 
 /// A field of a serve request that may differ from the selected runtime
@@ -182,6 +185,7 @@ impl ProviderServingPlacementPolicy {
             // Basalt serves one model per process; only the context size may
             // differ from the profile (serving::placement checks its range).
             (Self::BasaltDedicated, _) => vec![ServingRequestControl::ContextSize],
+            (Self::ContextOnly, _) => vec![ServingRequestControl::ContextSize],
             (Self::ProfileOnly, _) => Vec::new(),
         }
     }
@@ -600,7 +604,7 @@ impl ProviderBehavior {
             provider_model_id_policy: ProviderModelIdPolicy::LibraryModelId,
             gateway_alias_policy: ProviderGatewayAliasPolicy::LibraryModelId,
             serving_adapter_kind: ProviderServingAdapterKind::StrataRuntime,
-            serving_placement_policy: ProviderServingPlacementPolicy::ProfileOnly,
+            serving_placement_policy: ProviderServingPlacementPolicy::ContextOnly,
             unload_behavior: ProviderUnloadBehavior::DedicatedProcess,
             supports_managed_profiles: true,
             supports_external_profiles: false,

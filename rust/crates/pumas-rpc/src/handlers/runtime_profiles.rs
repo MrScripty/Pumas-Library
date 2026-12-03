@@ -519,6 +519,7 @@ mod tests {
             ("torch", "torch"),
             ("trellis_cpp", "trellis-cpp"),
             ("sd_cpp", "sd-cpp"),
+            ("strata", "strata"),
         ];
         if pumas_library::basalt_distribution::available() {
             expected.push(("basalt", "basalt"));

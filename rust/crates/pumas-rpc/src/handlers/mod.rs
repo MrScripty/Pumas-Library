@@ -2905,7 +2905,7 @@ mod tests {
             let providers = wire["result"]["providers"].as_array().unwrap();
             assert_eq!(
                 providers.len(),
-                6 + usize::from(pumas_library::basalt_distribution::available()),
+                7 + usize::from(pumas_library::basalt_distribution::available()),
             );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");

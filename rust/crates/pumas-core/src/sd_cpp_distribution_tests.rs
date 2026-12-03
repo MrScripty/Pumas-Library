@@ -162,6 +162,11 @@ fn only_the_server_and_its_runtime_libraries_leave_the_image() {
         oci_install_path("usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0"),
         Some("libgomp.so.1.0.0".into())
     );
+    // The CUDA backend does not load without NCCL.
+    assert_eq!(
+        oci_install_path("usr/lib/x86_64-linux-gnu/libnccl.so.2.23.4"),
+        Some("libnccl.so.2.23.4".into())
+    );
     // The driver library and anything else in the image stay out.
     assert_eq!(
         oci_install_path("usr/lib/x86_64-linux-gnu/libcuda.so.1"),

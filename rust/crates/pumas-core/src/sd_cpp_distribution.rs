@@ -202,7 +202,8 @@ pub fn image_matches_release(revision: &str, tag: &str) -> bool {
 
 /// Where a file of the CUDA image lands in an installed version, if Pumas
 /// takes it: the server, its libraries and licenses (`sd.cpp/bin/`), and the
-/// CUDA runtime libraries the CUDA backend links (cudart, cuBLAS, cuBLASLt)
+/// CUDA runtime libraries the CUDA backend links (cudart, cuBLAS, cuBLASLt,
+/// and NCCL, without which `libggml-cuda.so` does not load)
 /// and the OpenMP runtime the CPU backends link, beside them, where the
 /// binaries' `$ORIGIN` run path finds them. The driver (`libcuda`) and the C
 /// library stay the host's.
@@ -216,6 +217,7 @@ pub fn oci_install_path(path_in_layer: &str) -> Option<PathBuf> {
         "libcudart.so",
         "libcublas.so",
         "libcublasLt.so",
+        "libnccl.so",
         "libgomp.so",
     ]
     .iter()

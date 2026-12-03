@@ -59,6 +59,12 @@ use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, RwLock};
 use tracing::{debug, info, warn};
 
+/// A model download connection that delivers no bytes for this long is
+/// treated as lost: the attempt fails and is retried from the bytes already
+/// received. It bounds silence, not transfer time; a slow link that keeps
+/// sending finishes. Torch wheels use the same bound.
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// An observation of this live owner's downloads, without reconciliation or I/O.
 /// Absence here does not establish the absence of persisted acquisition custody.
 #[derive(Debug, Clone)]
@@ -348,12 +354,15 @@ impl HuggingFaceClient {
                 cause: None,
             })?;
 
-        // Separate client for downloads: connect timeout only, no total timeout.
-        // The total timeout would kill multi-gigabyte downloads that take longer
-        // than 30 seconds. The stream loop handles progress and cancellation.
+        // Separate client for downloads: no total timeout, which would kill
+        // multi-gigabyte downloads that take longer than 30 seconds. A read
+        // that delivers no bytes for `DOWNLOAD_STALL_TIMEOUT` fails the attempt
+        // instead, so a connection left dead (by a suspend or a network change)
+        // is retried from the bytes received rather than waited on forever.
         let download_client = crate::acquisition::AcquisitionHttpClient::https(
             Client::builder()
                 .connect_timeout(Duration::from_secs(30))
+                .read_timeout(DOWNLOAD_STALL_TIMEOUT)
                 .user_agent("pumas-library/1.0"),
         )
         .map_err(|e| PumasError::Network {

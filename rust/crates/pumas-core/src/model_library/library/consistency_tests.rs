@@ -303,6 +303,11 @@ async fn a_stale_index_row_at_the_target_refuses_the_move_and_keeps_references()
 
     let report = library.repair_consistency(false).await.unwrap();
     let finding = &report.misfiled_models[0];
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::StaleTargetRow)
+    );
+    assert!(!finding.needs_confirmation);
     assert!(finding
         .blocked_reason
         .as_deref()
@@ -375,7 +380,9 @@ async fn a_repair_refuses_a_model_that_changed_since_its_check() {
         .await
         .unwrap();
     let refused = library.apply_checked_finding(&checked).await.unwrap_err();
+    assert_eq!(refused.code, ConsistencyBlockCode::ChangedSinceCheck);
     assert!(refused
+        .error
         .to_string()
         .contains("changed since the consistency check"));
     assert!(dir.is_dir());
@@ -407,15 +414,18 @@ async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
         .find(|finding| finding.model_id == id)
         .unwrap();
     assert_eq!(finding.category, "audio");
-    assert!(finding
-        .blocked_reason
-        .as_deref()
-        .is_some_and(|reason| reason.contains("weak evidence")));
+    assert!(finding.needs_confirmation);
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::NeedsConfirmation)
+    );
     assert!(report
         .repairs
         .iter()
         .filter(|repair| repair.subject == id)
-        .all(|repair| repair.outcome == ConsistencyRepairOutcome::Refused));
+        .all(|repair| repair.outcome == ConsistencyRepairOutcome::Refused
+            && repair.needs_confirmation
+            && repair.reason_code == Some(ConsistencyBlockCode::NeedsConfirmation)));
     assert!(dir.is_dir(), "the model stays where it is");
 
     // Ordinary re-detection records the fallback's category in place; the
@@ -430,10 +440,7 @@ async fn a_fallback_guess_never_restates_a_recorded_category_in_a_repair() {
         .find(|finding| finding.model_id == id)
         .unwrap();
     assert_eq!(finding.recorded_category, "audio");
-    assert!(finding
-        .blocked_reason
-        .as_deref()
-        .is_some_and(|reason| reason.contains("needs confirmation")));
+    assert!(finding.needs_confirmation, "{finding:#?}");
     assert!(library.library_root().join(&id).is_dir());
 }
 
@@ -466,10 +473,20 @@ async fn a_move_on_a_task_tag_alone_waits_for_a_persons_category() {
         finding.category_source.as_deref(),
         Some("model-type-resolver-medium-hints")
     );
+    assert!(finding.needs_confirmation, "{finding:#?}");
+    assert_eq!(
+        finding.blocked_code,
+        Some(ConsistencyBlockCode::NeedsConfirmation)
+    );
+    let wire = serde_json::to_value(finding).unwrap();
+    assert_eq!(wire["needs_confirmation"], true);
+    assert_eq!(wire["blocked_code"], "needs_confirmation");
+    // The reason stays readable for people.
     assert!(finding
         .blocked_reason
         .as_deref()
-        .is_some_and(|reason| reason.starts_with("needs confirmation")));
+        .is_some_and(|reason| reason.starts_with("needs confirmation")
+            && reason.contains("set_model_category")));
     assert!(dir.is_dir(), "the model stays until a person confirms it");
 
     // A person's choice is strong evidence: the next repair places it.

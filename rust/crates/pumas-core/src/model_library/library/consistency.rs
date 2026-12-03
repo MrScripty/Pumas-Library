@@ -71,8 +71,44 @@ pub struct MisfiledModel {
     pub target_model_id: Option<String>,
     /// Why this model is listed.
     pub reason: String,
-    /// Why the repair cannot place it, when it cannot.
+    /// Why the repair cannot place it, when it cannot. Text for people;
+    /// callers key off `blocked_code` and `needs_confirmation`.
     pub blocked_reason: Option<String>,
+    /// What blocks the repair, as a code; absent when nothing does.
+    #[serde(default)]
+    pub blocked_code: Option<ConsistencyBlockCode>,
+    /// `true` when only a person's choice of category
+    /// (`set_model_category`) can settle this model.
+    #[serde(default)]
+    pub needs_confirmation: bool,
+}
+
+/// Why a repair cannot act on a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsistencyBlockCode {
+    /// Only weak evidence gives the category; a person must choose it.
+    NeedsConfirmation,
+    /// Application links point into the model's directory.
+    ApplicationLinks,
+    /// A model already exists at the target ID.
+    TargetExists,
+    /// An index row already holds the target ID without its directory.
+    StaleTargetRow,
+    /// The model cannot be reclassified now (an unfinished import, an
+    /// unreadable record).
+    NotPlannable,
+    /// The model changed between the check and the repair.
+    ChangedSinceCheck,
+    /// The repair itself failed; the reason says how.
+    RepairFailed,
+}
+
+impl ConsistencyBlockCode {
+    /// Whether a person's choice of category settles it.
+    pub fn needs_confirmation(self) -> bool {
+        self == Self::NeedsConfirmation
+    }
 }
 
 /// A completed download whose record names no library model.
@@ -111,8 +147,31 @@ pub struct ConsistencyRepair {
     /// The model ID after a relocation.
     pub target: Option<String>,
     pub outcome: ConsistencyRepairOutcome,
-    /// Why it was refused.
+    /// Why it was refused. Text for people; callers key off `reason_code`
+    /// and `needs_confirmation`.
     pub reason: Option<String>,
+    /// Why it was refused, as a code.
+    #[serde(default)]
+    pub reason_code: Option<ConsistencyBlockCode>,
+    /// `true` when it was refused until a person chooses the category.
+    #[serde(default)]
+    pub needs_confirmation: bool,
+}
+
+impl ConsistencyRepair {
+    fn refuse(&mut self, code: ConsistencyBlockCode, reason: String) {
+        self.outcome = ConsistencyRepairOutcome::Refused;
+        self.reason = Some(reason);
+        self.reason_code = Some(code);
+        self.needs_confirmation = code.needs_confirmation();
+    }
+}
+
+/// A refusal of [`ModelLibrary::apply_checked_finding`]: its code and reason.
+#[derive(Debug)]
+pub(super) struct CheckedFindingRefusal {
+    pub code: ConsistencyBlockCode,
+    pub error: PumasError,
 }
 
 impl ModelLibrary {
@@ -173,10 +232,16 @@ impl ModelLibrary {
                 target: finding.target_model_id.clone(),
                 outcome: ConsistencyRepairOutcome::Planned,
                 reason: None,
+                reason_code: None,
+                needs_confirmation: false,
             };
             if let Some(blocked) = finding.blocked_reason.clone() {
-                repair.outcome = ConsistencyRepairOutcome::Refused;
-                repair.reason = Some(blocked);
+                repair.refuse(
+                    finding
+                        .blocked_code
+                        .unwrap_or(ConsistencyBlockCode::NotPlannable),
+                    blocked,
+                );
             } else if !dry_run {
                 match self.apply_checked_finding(&finding).await {
                     Ok(placed) => {
@@ -185,10 +250,7 @@ impl ModelLibrary {
                             repair.target = placed.or(repair.target);
                         }
                     }
-                    Err(error) => {
-                        repair.outcome = ConsistencyRepairOutcome::Refused;
-                        repair.reason = Some(error.to_string());
-                    }
+                    Err(refusal) => repair.refuse(refusal.code, refusal.error.to_string()),
                 }
             }
             report.repairs.push(repair);
@@ -206,13 +268,14 @@ impl ModelLibrary {
                 target: None,
                 outcome: ConsistencyRepairOutcome::Planned,
                 reason: None,
+                reason_code: None,
+                needs_confirmation: false,
             };
             if !dry_run {
                 match self.remove_empty_library_directory(&directory).await {
                     Ok(()) => repair.outcome = ConsistencyRepairOutcome::Applied,
                     Err(error) => {
-                        repair.outcome = ConsistencyRepairOutcome::Refused;
-                        repair.reason = Some(error.to_string());
+                        repair.refuse(ConsistencyBlockCode::RepairFailed, error.to_string())
                     }
                 }
             }
@@ -229,13 +292,16 @@ impl ModelLibrary {
     pub(super) async fn apply_checked_finding(
         &self,
         checked: &MisfiledModel,
-    ) -> Result<Option<String>> {
-        let changed = || PumasError::Validation {
-            field: "model_library.mutation".into(),
-            message: format!(
-                "{} changed since the consistency check; check again before repairing it",
-                checked.model_id
-            ),
+    ) -> std::result::Result<Option<String>, CheckedFindingRefusal> {
+        let changed = || CheckedFindingRefusal {
+            code: ConsistencyBlockCode::ChangedSinceCheck,
+            error: PumasError::Validation {
+                field: "model_library.mutation".into(),
+                message: format!(
+                    "{} changed since the consistency check; check again before repairing it",
+                    checked.model_id
+                ),
+            },
         };
         let Some((finding, Some(plan))) = self.placement_finding(&checked.model_id).await else {
             return Err(changed());
@@ -244,12 +310,22 @@ impl ModelLibrary {
             return Err(changed());
         }
         if let Some(blocked) = finding.blocked_reason {
-            return Err(PumasError::Validation {
-                field: "model_library.mutation".into(),
-                message: blocked,
+            return Err(CheckedFindingRefusal {
+                code: finding
+                    .blocked_code
+                    .unwrap_or(ConsistencyBlockCode::NotPlannable),
+                error: PumasError::Validation {
+                    field: "model_library.mutation".into(),
+                    message: blocked,
+                },
             });
         }
-        Box::pin(self.apply_reclassification(plan)).await
+        Box::pin(self.apply_reclassification(plan))
+            .await
+            .map_err(|error| CheckedFindingRefusal {
+                code: ConsistencyBlockCode::RepairFailed,
+                error,
+            })
     }
 
     /// The finding for one model, when its placement or record would change,
@@ -289,6 +365,8 @@ impl ModelLibrary {
                     category_source: None,
                     target_model_id: None,
                     blocked_reason: Some(error.to_string()),
+                    blocked_code: Some(ConsistencyBlockCode::NotPlannable),
+                    needs_confirmation: false,
                 };
                 return Some((finding, None));
             }
@@ -348,35 +426,55 @@ impl ModelLibrary {
         } else {
             0
         };
-        let blocked_reason = match &plan.action {
-            ReclassificationAction::Relocate { .. } if linked > 0 => Some(format!(
-                "{linked} application link(s) point into this model; remove them \
-                 (get_links_for_model, delete or re-map) before it moves, or they would dangle"
+        let blocked = match &plan.action {
+            ReclassificationAction::Relocate { .. } if linked > 0 => Some((
+                ConsistencyBlockCode::ApplicationLinks,
+                format!(
+                    "{linked} application link(s) point into this model; remove them \
+                     (get_links_for_model, delete or re-map) before it moves, or they would \
+                     dangle"
+                ),
             )),
-            ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some(format!(
-                "{} already exists; the two models need a person to decide which to keep",
-                target.as_deref().unwrap_or_default()
+            ReclassificationAction::Relocate { new_dir, .. } if new_dir.exists() => Some((
+                ConsistencyBlockCode::TargetExists,
+                format!(
+                    "{} already exists; the two models need a person to decide which to keep",
+                    target.as_deref().unwrap_or_default()
+                ),
             )),
-            ReclassificationAction::Relocate { .. } if target_row_is_stale => Some(format!(
-                "an index row already holds {} without its directory; refresh the model index \
-                 first",
-                target.as_deref().unwrap_or_default()
+            ReclassificationAction::Relocate { .. } if target_row_is_stale => Some((
+                ConsistencyBlockCode::StaleTargetRow,
+                format!(
+                    "an index row already holds {} without its directory; refresh the model \
+                     index first",
+                    target.as_deref().unwrap_or_default()
+                ),
             )),
             // Weak evidence never overrules a recorded category on its own.
-            _ if restated && weak_evidence => Some(format!(
-                "needs confirmation: only weak evidence{evidence} says {category}; the record \
-                 keeps {recorded} until a person chooses the category (set_model_category)"
+            _ if restated && weak_evidence => Some((
+                ConsistencyBlockCode::NeedsConfirmation,
+                format!(
+                    "needs confirmation: only weak evidence{evidence} says {category}; the \
+                     record keeps {recorded} until a person chooses the category \
+                     (set_model_category)"
+                ),
             )),
             // Nor does it move a model to another category: that ID change
             // waits for a person. Weak evidence speaks only to the category,
             // so a move that changes only the family directory (bucket,
             // record and category agree) goes ahead.
-            _ if weak_evidence && misplaced && target.is_some() => Some(format!(
-                "needs confirmation: only weak evidence{evidence} says {category}; the model \
-                 stays at {model_id} until a person chooses the category (set_model_category)"
+            _ if weak_evidence && misplaced && target.is_some() => Some((
+                ConsistencyBlockCode::NeedsConfirmation,
+                format!(
+                    "needs confirmation: only weak evidence{evidence} says {category}; the \
+                     model stays at {model_id} until a person chooses the category \
+                     (set_model_category)"
+                ),
             )),
             _ => None,
         };
+        let blocked_code = blocked.as_ref().map(|(code, _)| *code);
+        let blocked_reason = blocked.map(|(_, reason)| reason);
         let finding = MisfiledModel {
             model_id: model_id.to_string(),
             storage_bucket,
@@ -386,6 +484,8 @@ impl ModelLibrary {
             target_model_id: target,
             reason,
             blocked_reason,
+            needs_confirmation: blocked_code.is_some_and(ConsistencyBlockCode::needs_confirmation),
+            blocked_code,
         };
         Some((finding, Some(plan)))
     }

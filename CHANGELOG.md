@@ -249,7 +249,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   example). They were left out, so such a package was recorded with its
   pickle or another format as the primary. They are verified against the
   size the pinned commit publishes, whether the whole repository, a list
-  of files or a single file is selected, and when a download is recovered.
+  of files or a single file is selected, and when a download is recovered,
+  and after transfer against the Git blob id the pinned commit publishes
+  for them (their content hash); a file of the right size with other bytes
+  is refused with that reason and not imported.
 - A bare VAE checkpoint (FLUX.2's `flux2-vae.safetensors`, for example) is
   recognised as image generation. Its `encoder.conv_in`/`conv_out` tensors
   matched the speech-encoder pattern and made it audio. Speech encoders'
@@ -257,7 +260,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   count as audio.
 - The library consistency repair acts only on strong evidence: a category
   resting on a fallback (format signature, names, folder) or a lone task
-  tag is reported with a reason starting `needs confirmation`, and neither
+  tag is reported with `needs_confirmation: true` and the code
+  `needs_confirmation` (`blocked_code` on a finding, `reason_code` on a
+  repair; every refusal carries a code beside its reason), and neither
   restated nor moved to another category until a person chooses it. A
   move within the category bucket to the recorded family goes ahead.
 - A model placed from a staged download (an S3 prefix, for example) is filed

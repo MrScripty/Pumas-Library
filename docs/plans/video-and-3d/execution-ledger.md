@@ -142,3 +142,28 @@
   Serving is Linux-only for now (the process owner launches only Torch and
   ONNX Runtime elsewhere); the GUI projection is pending the GUI agent.
 - **S6:** plan moved to `Verifying`; A9 needs the stack merged with CI green.
+
+## 2026-12-02
+
+- **S5b, trellis.cpp on Windows, #229:**
+  - Upstream's Windows zips are flat: `trellis-server.exe` sits beside the
+    ggml DLLs and, in a CUDA build, the bundled `cudart64_<N>.dll` and cuBLAS.
+    The installer already handled them.
+  - The process owner now qualifies trellis.cpp on Windows, using the same
+    kill-on-close Job Torch and ONNX Runtime use. Every refusal lists the
+    runtimes a platform qualifies. macOS stays refused.
+  - `--models` and the scratch temp directory are passed in plain form.
+  - The restart policy reads memory through one platform-neutral reader.
+  - Windows CI ran a live install of today's listing and the stub lifecycle
+    (start, listener, `/health`, restart, stop of the whole tree).
+  - Linux live on this machine:
+    - a 1024 GLB in 320 s;
+    - the memory restart at 1.23 GB;
+    - cancel restarted the server in 1.0 s and published nothing.
+  - Report: [s5b-trellis-windows.md](reports/s5b-trellis-windows.md).
+  - Blocked: a real generation on a Windows GPU (no machine).
+  - Finding (library owner, not fixed): a copy import of the TRELLIS.2 files
+    with `repo_id` recorded no task. `refetch_model_metadata_from_hf` set
+    `model_type` to `diffusion` but left the task `unknown`, although Hugging
+    Face reports `pipeline_tag: image-to-3d`. Such an import cannot be served
+    as image-to-3D.

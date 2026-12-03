@@ -212,6 +212,9 @@ pub enum AppId {
     /// stable-diffusion.cpp (`sd-server`), the managed native runtime that
     /// serves multi-component image and video models (ADR 0011).
     SdCpp,
+    /// Strata's looped-adapter fork, a managed source build of a declared
+    /// git ref (ADR 0012).
+    Strata,
 }
 
 impl AppId {
@@ -225,6 +228,7 @@ impl AppId {
             AppId::Basalt => "basalt",
             AppId::TrellisCpp => "trellis-cpp",
             AppId::SdCpp => "sd-cpp",
+            AppId::Strata => "strata",
         }
     }
 
@@ -241,7 +245,12 @@ impl AppId {
     pub fn uses_native_archive_installer(&self) -> bool {
         matches!(
             self,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp | AppId::SdCpp
+            AppId::LlamaCpp
+                | AppId::OnnxRuntime
+                | AppId::Basalt
+                | AppId::TrellisCpp
+                | AppId::SdCpp
+                | AppId::Strata
         )
     }
 
@@ -255,6 +264,7 @@ impl AppId {
             AppId::Basalt => "jesdga95/basalt",
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
             AppId::SdCpp => "leejet/stable-diffusion.cpp",
+            AppId::Strata => crate::strata_distribution::SOURCE_REPO,
         }
     }
 
@@ -268,6 +278,7 @@ impl AppId {
             AppId::Basalt => "basalt-versions",
             AppId::TrellisCpp => "trellis-cpp-versions",
             AppId::SdCpp => "sd-cpp-versions",
+            AppId::Strata => "strata-versions",
         }
     }
 
@@ -278,7 +289,7 @@ impl AppId {
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => 0,
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => 0,
             AppId::Basalt => 18091,
         }
     }
@@ -289,7 +300,7 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => "",
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => "",
             AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
@@ -305,6 +316,7 @@ impl AppId {
             "basalt" => Some(AppId::Basalt),
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
             "sd-cpp" | "sdcpp" | "sd.cpp" | "sd_cpp" | "stable-diffusion.cpp" => Some(AppId::SdCpp),
+            "strata" => Some(AppId::Strata),
             _ => None,
         }
     }
@@ -329,6 +341,7 @@ mod tests {
             AppId::OnnxRuntime,
             AppId::TrellisCpp,
             AppId::SdCpp,
+            AppId::Strata,
         ] {
             let s = app_id.as_str();
             let parsed = AppId::from_str(s).expect("Should parse");
@@ -372,6 +385,16 @@ mod tests {
         assert_eq!(AppId::SdCpp.versions_dir_name(), "sd-cpp-versions");
         assert_eq!(AppId::from_str("stable-diffusion.cpp"), Some(AppId::SdCpp));
         assert_eq!(AppId::SdCpp.default_port(), 0);
+    }
+
+    #[test]
+    fn strata_is_a_managed_source_build() {
+        assert!(AppId::Strata.has_version_manager());
+        assert!(AppId::Strata.uses_native_archive_installer());
+        assert_eq!(AppId::Strata.github_repo(), "alesha-pro/Strata");
+        assert_eq!(AppId::Strata.versions_dir_name(), "strata-versions");
+        assert_eq!(AppId::from_str("Strata"), Some(AppId::Strata));
+        assert_eq!(AppId::Strata.default_port(), 0);
     }
 
     #[test]

@@ -1067,6 +1067,10 @@ impl VersionState {
                 let entry = pumas_library::sd_cpp_distribution::entry_relative_path();
                 vec![version_path.join(entry)]
             }
+            AppId::Strata => pumas_library::strata_distribution::REQUIRED_FILES
+                .iter()
+                .map(|file| version_path.join(file))
+                .collect(),
             // The sidecar comes from the running Pumas; a runtime is its
             // environment and records. Copies left by earlier installs are unused.
             AppId::Torch => vec![

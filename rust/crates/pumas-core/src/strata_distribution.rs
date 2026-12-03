@@ -1,0 +1,563 @@
+//! Strata as a managed source build (ADR 0012).
+//!
+//! The Strata fork that runs recurrent-depth loop adapters
+//! (`alesha-pro/Strata`, branch `feat/looped-qwen4exp`, MIT) publishes no
+//! binaries. Pumas builds it on the user's machine from the declared git ref:
+//! the ref's current head is listed as the installable version (nothing is
+//! pinned), the source is fetched at that exact commit, and the engine is
+//! compiled with a CUDA toolkit assembled from NVIDIA's wheels inside the
+//! version directory. The installed version keeps the engine, Strata's own
+//! API server (`terminal/`), a Python environment for it, the CUDA libraries
+//! the engine loads, and a build record naming every input.
+//!
+//! The facts in this module are shared by the installer (what to build and
+//! check), the version listing (whether this host can build it) and the
+//! launcher (how to start a model). Nothing here is specific to one model:
+//! a model's files come from its component declaration.
+
+use std::path::{Path, PathBuf};
+
+use crate::models::GitHubRelease;
+
+/// The repository whose ref is built.
+pub const SOURCE_REPO: &str = "alesha-pro/Strata";
+/// The declared ref. Its head at listing time is the installable version.
+pub const SOURCE_REF: &str = "feat/looped-qwen4exp";
+/// The CUDA major version builds target. CUDA 13 generates code for compute
+/// capability 7.5 and newer.
+pub const CUDA_MAJOR: u32 = 13;
+pub const MIN_COMPUTE_CAPABILITY: (i32, i32) = (7, 5);
+/// The oldest CMake the engine's build files accept (`cmake_minimum_required`).
+pub const MIN_CMAKE: (u32, u32) = (3, 24);
+/// The oldest Python Strata's server runs on.
+pub const MIN_PYTHON: (u32, u32) = (3, 10);
+
+/// Paths inside an installed version.
+pub const ENGINE: &str = "engine/strata";
+pub const TERMINAL_DIR: &str = "terminal";
+pub const SERVER: &str = "terminal/serve/server.py";
+pub const SERVER_REQUIREMENTS: &str = "terminal/requirements.txt";
+pub const SERVER_PYTHON: &str = ".venv/bin/python";
+pub const PACK_TOOL: &str = "terminal/tools/iq_pack.py";
+pub const EXPERT_PROFILE: &str = "terminal/data/expert-profile.bin";
+pub const CUDA_LIBRARY_DIR: &str = "cuda/lib";
+pub const BUILD_RECORD: &str = "BUILD.json";
+
+/// Files an installed version needs before it can serve. A version missing one
+/// is reported as incomplete instead of failing at launch.
+pub const REQUIRED_FILES: [&str; 6] = [
+    ENGINE,
+    SERVER,
+    SERVER_PYTHON,
+    PACK_TOOL,
+    EXPERT_PROFILE,
+    BUILD_RECORD,
+];
+
+/// NVIDIA's wheels that make up the build toolkit: the compiler and its
+/// front ends, the CUDA runtime and cuBLAS (headers and libraries the engine
+/// links), and the C++ core libraries CUDA code includes. The newest release
+/// of each for [`CUDA_MAJOR`] is taken; the choice is recorded in the build
+/// record.
+pub const TOOLKIT_WHEELS: [&str; 6] = [
+    "nvidia-cuda-nvcc",
+    "nvidia-nvvm",
+    "nvidia-cuda-crt",
+    "nvidia-cuda-runtime",
+    "nvidia-cublas",
+    "nvidia-cuda-cccl",
+];
+
+/// The shared libraries the engine loads at run time, kept in
+/// [`CUDA_LIBRARY_DIR`] after the build (the rest of the toolkit is removed).
+pub const RUNTIME_LIBRARY_PREFIXES: [&str; 3] = ["libcudart.so", "libcublas.so", "libcublasLt.so"];
+
+/// Recurrent passes a loop adapter supports (`--loop-passes`). One pass is the
+/// base model, which is served by omitting the adapter.
+pub const LOOP_PASSES: std::ops::RangeInclusive<u8> = 2..=8;
+
+/// The installable version for a commit of the declared ref:
+/// `<ref>-<12 hex digits>+cuda<major>`, with the ref's `/` written as `-`.
+pub fn version_tag(commit: &str) -> Option<String> {
+    is_commit(commit).then(|| {
+        format!(
+            "{}-{}+cuda{CUDA_MAJOR}",
+            SOURCE_REF.replace('/', "-"),
+            &commit[..12]
+        )
+    })
+}
+
+/// The commit prefix a version tag names.
+pub fn commit_prefix(tag: &str) -> Option<&str> {
+    let rest = tag
+        .strip_prefix(SOURCE_REF.replace('/', "-").as_str())?
+        .strip_prefix('-')?;
+    let (prefix, build) = rest.split_once('+')?;
+    (build == format!("cuda{CUDA_MAJOR}")
+        && prefix.len() == 12
+        && prefix.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(prefix)
+}
+
+fn is_commit(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The ref's head as the source listing reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceHead {
+    pub commit: String,
+    pub committed_at: String,
+    pub subject: String,
+}
+
+/// The listing entry for a source head. The full commit is kept in the
+/// release body, so an install builds exactly the commit that was listed.
+pub fn source_release(head: &SourceHead) -> Option<GitHubRelease> {
+    let tag = version_tag(&head.commit)?;
+    Some(GitHubRelease {
+        name: format!("{SOURCE_REF} @ {}", &head.commit[..12]),
+        body: Some(format!("commit {}\n\n{}", head.commit, head.subject)),
+        published_at: head.committed_at.clone(),
+        tarball_url: None,
+        zipball_url: None,
+        prerelease: false,
+        assets: Vec::new(),
+        html_url: format!("https://github.com/{SOURCE_REPO}/commit/{}", head.commit),
+        total_size: None,
+        archive_size: None,
+        dependencies_size: None,
+        unavailable_reason: None,
+        install_availability: None,
+        tag_name: tag,
+    })
+}
+
+/// The full commit a listed release names in its body.
+pub fn listed_commit(release: &GitHubRelease) -> Option<&str> {
+    let commit = release
+        .body
+        .as_deref()?
+        .lines()
+        .next()?
+        .strip_prefix("commit ")?
+        .trim();
+    (is_commit(commit) && commit_prefix(&release.tag_name) == Some(&commit[..12]))
+        .then_some(commit)
+}
+
+/// The host facts that decide whether this host can build and run Strata.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostFacts {
+    pub os: &'static str,
+    pub arch: &'static str,
+    /// Compute capabilities of the NVIDIA devices; `None` without a driver.
+    pub gpus: Option<Vec<(i32, i32)>>,
+    /// The newest CUDA `(major, minor)` the driver supports.
+    pub driver_cuda: Option<(u32, u32)>,
+}
+
+impl HostFacts {
+    pub fn probe() -> Self {
+        Self {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            gpus: crate::trellis_cpp_distribution::HostGpu::probe()
+                .nvidia_compute_capabilities
+                .clone(),
+            driver_cuda: driver_cuda(),
+        }
+    }
+}
+
+#[cfg(feature = "onnx-runtime")]
+fn driver_cuda() -> Option<(u32, u32)> {
+    crate::platform::nvidia_driver::probe().supported_cuda()
+}
+
+#[cfg(not(feature = "onnx-runtime"))]
+fn driver_cuda() -> Option<(u32, u32)> {
+    None
+}
+
+const DRIVER_DOWNLOAD_URL: &str = "https://www.nvidia.com/en-us/drivers/";
+
+/// Why this host cannot build or run Strata, if it cannot. Every refusal
+/// names what is missing.
+pub fn host_refusal(host: &HostFacts) -> Option<String> {
+    if host.os != "linux" || host.arch != "x86_64" {
+        return Some(format!(
+            "Strata's looped-adapter build runs on Linux x86-64 with an NVIDIA GPU; this host is \
+             {} {}",
+            host.os, host.arch
+        ));
+    }
+    let gpus = match host.gpus.as_deref() {
+        Some(gpus) if !gpus.is_empty() => gpus,
+        _ => {
+            return Some(
+                "Strata's CUDA engine needs an NVIDIA GPU, and the NVIDIA driver reports none"
+                    .into(),
+            )
+        }
+    };
+    if let Some((major, minor)) = gpus
+        .iter()
+        .copied()
+        .find(|capability| *capability < MIN_COMPUTE_CAPABILITY)
+    {
+        return Some(format!(
+            "a GPU of compute capability {major}.{minor} is present; CUDA {CUDA_MAJOR} builds \
+             need {}.{} or newer on every visible GPU",
+            MIN_COMPUTE_CAPABILITY.0, MIN_COMPUTE_CAPABILITY.1
+        ));
+    }
+    match host.driver_cuda {
+        None => Some(format!(
+            "the NVIDIA driver did not report its CUDA version; Strata needs a driver that \
+             supports CUDA {CUDA_MAJOR}. The driver is part of the operating system and Pumas \
+             does not install it: {DRIVER_DOWNLOAD_URL}"
+        )),
+        Some((major, minor)) if major < CUDA_MAJOR => Some(format!(
+            "the NVIDIA driver supports CUDA {major}.{minor}; Strata is built with CUDA \
+             {CUDA_MAJOR} and needs a driver that supports it. The driver is part of the \
+             operating system and Pumas does not install it: update it from \
+             {DRIVER_DOWNLOAD_URL}"
+        )),
+        Some(_) => None,
+    }
+}
+
+/// The CUDA architectures to compile for: real code for each distinct GPU on
+/// this host (`120-real;89-real`), so no code is compiled at run time.
+pub fn cuda_architectures(gpus: &[(i32, i32)]) -> Option<String> {
+    let mut archs: Vec<i32> = gpus
+        .iter()
+        .filter(|capability| **capability >= MIN_COMPUTE_CAPABILITY)
+        .map(|(major, minor)| major * 10 + minor)
+        .collect();
+    archs.sort_unstable();
+    archs.dedup();
+    (!archs.is_empty()).then(|| {
+        archs
+            .iter()
+            .rev()
+            .map(|arch| format!("{arch}-real"))
+            .collect::<Vec<_>>()
+            .join(";")
+    })
+}
+
+/// Parallel compile jobs: one per CPU, bounded by the memory available now so
+/// the build does not push the machine into swap. `per_job_bytes` is the
+/// measured peak of one CUDA compile job.
+pub fn build_jobs(available_memory: u64, cpus: usize, per_job_bytes: u64) -> usize {
+    let by_memory = usize::try_from(available_memory / per_job_bytes.max(1)).unwrap_or(usize::MAX);
+    cpus.min(by_memory).max(1)
+}
+
+/// The memory available to new work now, in bytes.
+pub fn available_memory() -> u64 {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    system.available_memory()
+}
+
+/// The files of one served model, resolved from its component declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFiles {
+    /// The model's first GGUF shard; the engine opens the other shards beside it.
+    pub native: PathBuf,
+    /// The shard holding the n-gram (PLE) table, when the model declares it.
+    /// Without it the engine finds the table among the native shards.
+    pub ple: Option<PathBuf>,
+    /// The loop adapter's weights. Its sibling `.json` is read by the engine.
+    pub loop_adapter: Option<PathBuf>,
+}
+
+/// The loop setting of one launch: the base model, or the adapter's recurrent
+/// core run `passes` times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopSetting {
+    Off,
+    Passes(u8),
+}
+
+impl LoopSetting {
+    /// The setting a serve request asks for. `None` or `1` serve the base
+    /// model; a count needs a declared adapter and must be one the adapter
+    /// supports.
+    pub fn from_request(passes: Option<u32>, adapter_declared: bool) -> Result<Self, String> {
+        match passes {
+            None | Some(0) | Some(1) => Ok(Self::Off),
+            Some(passes) => {
+                let passes = u8::try_from(passes)
+                    .ok()
+                    .filter(|passes| LOOP_PASSES.contains(passes))
+                    .ok_or_else(|| {
+                        format!(
+                            "loop_passes {passes} is outside what a loop adapter runs ({}..={}); \
+                             1 serves the base model",
+                            LOOP_PASSES.start(),
+                            LOOP_PASSES.end()
+                        )
+                    })?;
+                if !adapter_declared {
+                    return Err(format!(
+                        "loop_passes {passes} needs a loop adapter, and the model declares none: \
+                         fill its loop_adapter component slot first"
+                    ));
+                }
+                Ok(Self::Passes(passes))
+            }
+        }
+    }
+}
+
+/// The engine arguments of one served model. The engine decides its own VRAM
+/// expert cache and prompt chunking (`auto`) and keeps as many experts in RAM
+/// as the memory available at its start allows (`--resident-experts`),
+/// reading the rest from the model files on the SSD.
+pub fn engine_args(
+    version_dir: &Path,
+    pack_dir: &Path,
+    files: &ModelFiles,
+    looping: LoopSetting,
+    max_context: u32,
+) -> Vec<String> {
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    let mut args = vec![
+        "--pack".into(),
+        path(pack_dir),
+        "--native".into(),
+        path(&files.native),
+    ];
+    if let Some(ple) = &files.ple {
+        args.extend(["--ple-gguf".into(), path(ple)]);
+    }
+    args.extend([
+        "--expert-profile".into(),
+        path(&version_dir.join(EXPERT_PROFILE)),
+        "--expert-cache".into(),
+        "auto".into(),
+        "--prefill".into(),
+        "auto".into(),
+        "--max-context".into(),
+        max_context.to_string(),
+        "--resident-experts".into(),
+    ]);
+    if let (LoopSetting::Passes(passes), Some(adapter)) = (looping, &files.loop_adapter) {
+        args.extend([
+            "--loop-adapter".into(),
+            path(adapter),
+            "--loop-passes".into(),
+            passes.to_string(),
+        ]);
+    }
+    args
+}
+
+/// The run configuration Strata's API server reads (`--config`): the engine,
+/// its arguments, the tokenizer of the prepared pack and the served name.
+pub fn server_config(
+    version_dir: &Path,
+    pack_dir: &Path,
+    engine_args: Vec<String>,
+    model_name: &str,
+    engine_log: &Path,
+) -> serde_json::Value {
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    serde_json::json!({
+        "exe": path(&version_dir.join(ENGINE)),
+        "args": engine_args,
+        "cwd": path(&version_dir.join(TERMINAL_DIR)),
+        "tokenizer": path(&pack_dir.join("tokenizer")),
+        "model_name": model_name,
+        "log": path(engine_log),
+        "lib_dirs": [path(&version_dir.join(CUDA_LIBRARY_DIR))],
+        "prevent_sleep": false,
+    })
+}
+
+/// Where a model's prepared pack is kept: a cache entry derived from the
+/// native shard's identity (path, size, modification time) and the runtime
+/// version that prepared it. The pack is derived data, rebuilt when missing.
+pub fn pack_dir(cache_root: &Path, tag: &str, native: &Path) -> std::io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let metadata = std::fs::metadata(native)?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_nanos());
+    let mut hash = Sha256::new();
+    hash.update(tag.as_bytes());
+    hash.update([0]);
+    hash.update(native.to_string_lossy().as_bytes());
+    hash.update([0]);
+    hash.update(metadata.len().to_le_bytes());
+    hash.update(modified.to_le_bytes());
+    let digest = hex::encode(hash.finalize());
+    Ok(cache_root.join(&digest[..32]))
+}
+
+/// A pack is complete when its expert table and tokenizer exist; the pack
+/// tool writes the expert table last.
+pub fn pack_is_complete(pack: &Path) -> bool {
+    pack.join("native_experts.txt").is_file() && pack.join("tokenizer/vocab.json").is_file()
+}
+
+/// The pack tool's arguments. `--compat-bf16` converts small projections the
+/// engine reads as BF16 when a file stores them quantized; tensors already in
+/// a float form are kept as they are.
+pub fn pack_tool_args(version_dir: &Path, native: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-B".into(),
+        version_dir.join(PACK_TOOL).to_string_lossy().into_owned(),
+        "--gguf".into(),
+        native.to_string_lossy().into_owned(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+        "--compat-bf16".into(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "aebf1cfa9b408e11e967a2c99fe2da5440665908";
+
+    fn host() -> HostFacts {
+        HostFacts {
+            os: "linux",
+            arch: "x86_64",
+            gpus: Some(vec![(12, 0)]),
+            driver_cuda: Some((13, 2)),
+        }
+    }
+
+    #[test]
+    fn a_listed_head_names_its_exact_commit() {
+        let tag = version_tag(COMMIT).unwrap();
+        assert_eq!(tag, "feat-looped-qwen4exp-aebf1cfa9b40+cuda13");
+        assert_eq!(commit_prefix(&tag), Some("aebf1cfa9b40"));
+        let release = source_release(&SourceHead {
+            commit: COMMIT.into(),
+            committed_at: "2026-12-01T18:06:21Z".into(),
+            subject: "docs: rewrite README".into(),
+        })
+        .unwrap();
+        assert_eq!(release.tag_name, tag);
+        assert_eq!(listed_commit(&release), Some(COMMIT));
+        assert!(release.html_url.ends_with(COMMIT));
+    }
+
+    #[test]
+    fn malformed_commits_and_tags_are_not_versions() {
+        assert_eq!(version_tag("AEBF1CFA9B408E11E967A2C99FE2DA5440665908"), None);
+        assert_eq!(version_tag("aebf1cfa"), None);
+        assert_eq!(commit_prefix("feat-looped-qwen4exp-aebf1cfa9b40+cuda12"), None);
+        assert_eq!(commit_prefix("feat-looped-qwen4exp-aebf1cfa9b4+cuda13"), None);
+        assert_eq!(commit_prefix("main-aebf1cfa9b40+cuda13"), None);
+        let mut release = source_release(&SourceHead {
+            commit: COMMIT.into(),
+            committed_at: String::new(),
+            subject: String::new(),
+        })
+        .unwrap();
+        release.body = Some("commit 0000000000000000000000000000000000000000".into());
+        assert_eq!(listed_commit(&release), None, "the body must match the tag");
+    }
+
+    #[test]
+    fn hosts_that_cannot_build_say_why() {
+        assert_eq!(host_refusal(&host()), None);
+        let mut mac = host();
+        mac.os = "macos";
+        mac.arch = "aarch64";
+        assert!(host_refusal(&mac).unwrap().contains("Linux x86-64"));
+        let mut no_gpu = host();
+        no_gpu.gpus = None;
+        assert!(host_refusal(&no_gpu).unwrap().contains("NVIDIA GPU"));
+        let mut old_gpu = host();
+        old_gpu.gpus = Some(vec![(12, 0), (6, 1)]);
+        assert!(host_refusal(&old_gpu).unwrap().contains("6.1"));
+        let mut old_driver = host();
+        old_driver.driver_cuda = Some((12, 8));
+        let reason = host_refusal(&old_driver).unwrap();
+        assert!(reason.contains("CUDA 12.8") && reason.contains("nvidia.com"), "{reason}");
+    }
+
+    #[test]
+    fn compiled_architectures_are_the_hosts_own() {
+        assert_eq!(cuda_architectures(&[(12, 0)]).as_deref(), Some("120-real"));
+        assert_eq!(
+            cuda_architectures(&[(8, 9), (12, 0), (8, 9)]).as_deref(),
+            Some("120-real;89-real")
+        );
+        assert_eq!(cuda_architectures(&[(6, 1)]), None);
+    }
+
+    #[test]
+    fn build_jobs_follow_cpus_and_free_memory() {
+        let gib = 1 << 30;
+        assert_eq!(build_jobs(64 * gib, 24, 2 * gib), 24);
+        assert_eq!(build_jobs(10 * gib, 24, 2 * gib), 5);
+        assert_eq!(build_jobs(gib, 24, 2 * gib), 1);
+    }
+
+    #[test]
+    fn loop_passes_need_an_adapter_and_a_supported_count() {
+        assert_eq!(LoopSetting::from_request(None, false), Ok(LoopSetting::Off));
+        assert_eq!(LoopSetting::from_request(Some(1), true), Ok(LoopSetting::Off));
+        assert_eq!(
+            LoopSetting::from_request(Some(2), true),
+            Ok(LoopSetting::Passes(2))
+        );
+        assert!(LoopSetting::from_request(Some(2), false)
+            .unwrap_err()
+            .contains("loop_adapter"));
+        assert!(LoopSetting::from_request(Some(9), true)
+            .unwrap_err()
+            .contains("2..=8"));
+    }
+
+    #[test]
+    fn engine_arguments_carry_the_declared_files_and_the_loop() {
+        let version = Path::new("/v");
+        let files = ModelFiles {
+            native: PathBuf::from("/lib/m-00001-of-00004.gguf"),
+            ple: None,
+            loop_adapter: Some(PathBuf::from("/lib/a/ckpt_final.safetensors")),
+        };
+        let off = engine_args(version, Path::new("/p"), &files, LoopSetting::Off, 32768);
+        assert!(!off.iter().any(|arg| arg.starts_with("--loop")));
+        assert!(!off.contains(&"--ple-gguf".to_string()));
+        let on = engine_args(
+            version,
+            Path::new("/p"),
+            &files,
+            LoopSetting::Passes(3),
+            32768,
+        );
+        let at = on.iter().position(|arg| arg == "--loop-adapter").unwrap();
+        assert_eq!(on[at + 1], "/lib/a/ckpt_final.safetensors");
+        assert_eq!(on[at + 2..at + 4], ["--loop-passes", "3"]);
+        assert!(on.contains(&"/v/terminal/data/expert-profile.bin".to_string()));
+    }
+
+    #[test]
+    fn the_pack_entry_follows_the_native_file_and_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("m.gguf");
+        std::fs::write(&native, b"gguf").unwrap();
+        let first = pack_dir(dir.path(), "t1", &native).unwrap();
+        assert_eq!(first, pack_dir(dir.path(), "t1", &native).unwrap());
+        assert_ne!(first, pack_dir(dir.path(), "t2", &native).unwrap());
+        std::fs::write(&native, b"gguf2").unwrap();
+        assert_ne!(first, pack_dir(dir.path(), "t1", &native).unwrap());
+        assert!(!pack_is_complete(&first));
+    }
+}

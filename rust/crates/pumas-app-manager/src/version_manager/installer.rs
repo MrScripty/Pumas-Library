@@ -11,6 +11,7 @@ mod onnx_cuda_tests;
 mod onnx_runtime_wheels;
 mod python_index;
 mod sd_cpp;
+mod strata;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod torch_tests;
@@ -604,6 +605,7 @@ pub(crate) enum NativeRuntime {
     Basalt,
     TrellisCpp,
     SdCpp,
+    Strata,
 }
 
 impl NativeRuntime {
@@ -614,6 +616,7 @@ impl NativeRuntime {
             AppId::Basalt if pumas_library::basalt_distribution::available() => Ok(Self::Basalt),
             AppId::TrellisCpp => Ok(Self::TrellisCpp),
             AppId::SdCpp => Ok(Self::SdCpp),
+            AppId::Strata => Ok(Self::Strata),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -627,6 +630,7 @@ impl NativeRuntime {
             Self::Basalt => "Basalt",
             Self::TrellisCpp => "trellis.cpp",
             Self::SdCpp => "stable-diffusion.cpp",
+            Self::Strata => "Strata",
         }
     }
 
@@ -639,6 +643,7 @@ impl NativeRuntime {
             Self::Basalt => "runtime.basalt",
             Self::TrellisCpp => "runtime.trellis-cpp",
             Self::SdCpp => "runtime.sd-cpp",
+            Self::Strata => "runtime.strata",
         }
     }
 
@@ -649,6 +654,7 @@ impl NativeRuntime {
             Self::Basalt => "basalt",
             Self::TrellisCpp => "trellis-cpp",
             Self::SdCpp => "sd-cpp",
+            Self::Strata => "strata",
         }
     }
 
@@ -663,6 +669,7 @@ impl NativeRuntime {
             Self::Basalt => pumas_library::basalt_distribution::ENTRY,
             Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
             Self::SdCpp => pumas_library::sd_cpp_distribution::entry_relative_path(),
+            Self::Strata => pumas_library::strata_distribution::ENGINE,
         }
     }
 }
@@ -2172,7 +2179,8 @@ impl VersionInstaller {
             | AppId::OnnxRuntime
             | AppId::Basalt
             | AppId::TrellisCpp
-            | AppId::SdCpp => self.install_native_archive(tag, release, progress_tx).await,
+            | AppId::SdCpp
+            | AppId::Strata => self.install_native_archive(tag, release, progress_tx).await,
             AppId::Torch => {
                 self.install_torch_runtime(tag, release, progress_tx, torch_selection)
                     .await
@@ -2348,6 +2356,10 @@ impl VersionInstaller {
             // `sd_cpp_download`.
             NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
                 message: "stable-diffusion.cpp builds are selected as a download set".into(),
+            }),
+            // Strata is built here from its toolkit download set.
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata is built from source, not selected as a release asset".into(),
             }),
         }
     }
@@ -2843,6 +2855,9 @@ impl VersionInstaller {
             NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
                 message: "stable-diffusion.cpp builds are extracted as a download set".into(),
             }),
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata is built from source, not extracted from an archive".into(),
+            }),
         }
     }
 
@@ -2925,6 +2940,20 @@ impl VersionInstaller {
         let sd_cpp_cuda = sd_cpp_download
             .as_ref()
             .and_then(|download| download.cuda.clone());
+        // Strata is built on this host: its download set is the CUDA toolkit,
+        // resolved after the host's own build tools are checked.
+        let strata_download = if runtime == NativeRuntime::Strata {
+            Some(strata::download_set(release, self.cuda.sources()).await?)
+        } else {
+            None
+        };
+        let strata_plan = strata_download.as_ref().map(|download| {
+            (
+                download.commit.clone(),
+                download.tools.clone(),
+                download.wheels.clone(),
+            )
+        });
         let sd_cpp_plan = sd_cpp_download.as_ref().map(|download| {
             (
                 download.set,
@@ -2934,7 +2963,23 @@ impl VersionInstaller {
         });
 
         let (runtime_manifest, download_url, asset_name, runtime_wheel) =
-            if let Some(download) = &sd_cpp_download {
+            if let Some(download) = &strata_download {
+                info!(
+                    "Selected index-verified {runtime_name} toolkit for commit {} ({} wheels)",
+                    download.commit,
+                    download.wheels.len()
+                );
+                (
+                    download.manifest.clone(),
+                    download
+                        .sources
+                        .first()
+                        .map(|source| source.url.clone())
+                        .unwrap_or_default(),
+                    "toolkit".to_owned(),
+                    None,
+                )
+            } else if let Some(download) = &sd_cpp_download {
                 info!(
                     "Selected publisher-verified {runtime_name} {} download set ({} files)",
                     download.build.label(),
@@ -3015,6 +3060,12 @@ impl VersionInstaller {
                 .collect()
         };
         let (manifest, sources) = match (&cuda, sd_cpp_download) {
+            _ if strata_download.is_some() => (
+                runtime_manifest,
+                strata_download
+                    .map(|download| download.sources)
+                    .unwrap_or_default(),
+            ),
             (_, Some(download)) => (runtime_manifest, download.sources),
             (None, None) => (runtime_manifest, plain(vec![download_url.clone()])),
             (Some(cuda), None) => (
@@ -3228,7 +3279,7 @@ impl VersionInstaller {
                     installed_date: Utc::now().to_rfc3339(),
                     release_tag: tag.to_owned(),
                     python_version: None,
-                    git_commit: None,
+                    git_commit: strata_plan.as_ref().map(|(commit, _, _)| commit.clone()),
                     release_date,
                     release_notes,
                     // Retrieval URLs are ephemeral source access, not durable
@@ -3275,6 +3326,13 @@ impl VersionInstaller {
                         Box::new(host),
                         move |use_set| async move {
                             let archive = use_set.open_file(0).await?;
+                            let mut strata_files = Vec::new();
+                            if let Some((_, _, wheels)) = &strata_plan {
+                                for index in 1..wheels.len() {
+                                    strata_files.push(use_set.open_file(index).await?);
+                                }
+                            }
+                            let strata_for_build = strata_plan.clone();
                             let mut sd_cpp_files = Vec::new();
                             if let Some((_, _, count)) = sd_cpp_plan {
                                 for index in 1..count {
@@ -3291,6 +3349,13 @@ impl VersionInstaller {
                             let custody_for_extract = custody_for_prepare.clone();
                             let asset_name = asset_for_prepare.clone();
                             let cancel_for_extract = cancel_for_prepare.clone();
+                            if runtime == NativeRuntime::Strata {
+                                progress_for_prepare.write().await.update_stage(
+                                    InstallationStage::Setup,
+                                    0.0,
+                                    Some("Building the Strata engine on this computer"),
+                                );
+                            }
                             if runtime == NativeRuntime::Basalt {
                                 progress_for_prepare.write().await.update_stage(
                                     InstallationStage::Setup,
@@ -3309,6 +3374,26 @@ impl VersionInstaller {
                                     std::fs::create_dir(&stage_for_extract)
                                         .map_err(|error| PumasError::io_with_path(error, &stage_for_extract))?;
                                     match (&runtime_wheel_for_prepare, sd_cpp_plan) {
+                                        _ if strata_for_build.is_some() => {
+                                            let (commit, tools, wheels) = strata_for_build
+                                                .as_ref()
+                                                .ok_or_else(|| PumasError::Other("Strata build plan absent".into()))?;
+                                            let mut files = vec![archive];
+                                            files.extend(strata_files);
+                                            strata::build(
+                                                &stage_for_extract,
+                                                commit,
+                                                tools,
+                                                wheels,
+                                                files,
+                                                &strata::BuildContext {
+                                                    cleanup: &cleanup_for_prepare,
+                                                    log_path: &log_for_prepare,
+                                                    cancel: &cancel_for_extract,
+                                                    shutdown: &shutdown_for_prepare,
+                                                },
+                                            )?;
+                                        }
                                         (_, Some((set, build, _))) => {
                                             let mut files = vec![archive];
                                             files.extend(sd_cpp_files);
@@ -4189,8 +4274,16 @@ impl VersionInstaller {
     }
 
     /// Create an archive-private environment before the native receipt is issued.
-    fn prepare_basalt_python(
-        stage: &Path,
+    /// Run one install step as an owned child process: its output goes to the
+    /// install log, cancellation and shutdown stop it, and it is drained
+    /// before the step returns. `budget` bounds a step that must not hang
+    /// (`None` for work whose length depends on the host, such as a compile).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_owned_install_child(
+        mut command: std::process::Command,
+        cwd: &Path,
+        label: &str,
+        budget: Option<std::time::Duration>,
         cleanup: &Arc<TorchCleanupTasks>,
         log_path: &Path,
         cancel: &AtomicBool,
@@ -4198,67 +4291,109 @@ impl VersionInstaller {
     ) -> Result<()> {
         use pumas_library::platform::managed_child::ManagedChild;
         use std::{
-            process::{Command, Stdio},
+            process::Stdio,
             time::{Duration, Instant},
         };
 
         let failure = |message: String| PumasError::InstallationFailed { message };
-        let run = |mut command: Command, label: &str, budget: Duration| -> Result<()> {
-            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
-                return Err(Self::cancellation_error());
+        if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+            return Err(Self::cancellation_error());
+        }
+        pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| PumasError::io_with_path(error, parent))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(log_path)
+            .map_err(|error| PumasError::io_with_path(error, log_path))?;
+        command
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(
+                log.try_clone()
+                    .map_err(|error| PumasError::io_with_path(error, log_path))?,
+            )
+            .stderr(log)
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        let custody = cleanup.new_child_slot()?;
+        let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
+            .map_err(|error| failure(format!("{label}: {error}")))?;
+        let deadline = budget.map(|budget| Instant::now() + budget);
+        let status = loop {
+            if cancel.load(Ordering::SeqCst)
+                || shutdown.load(Ordering::SeqCst)
+                || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                break None;
             }
-            pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
-            if let Some(parent) = log_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| PumasError::io_with_path(error, parent))?;
+            if let Some(status) = child
+                .observe_exit()
+                .map_err(|error| failure(format!("{label}: {error}")))?
+            {
+                break Some(status);
             }
-            let log = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(log_path)
-                .map_err(|error| PumasError::io_with_path(error, log_path))?;
-            command
-                .current_dir(stage)
-                .stdin(Stdio::null())
-                .stdout(
-                    log.try_clone()
-                        .map_err(|error| PumasError::io_with_path(error, log_path))?,
-                )
-                .stderr(log)
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1");
-            let custody = cleanup.new_child_slot()?;
-            let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
-                .map_err(|error| failure(format!("{label}: {error}")))?;
-            let deadline = Instant::now() + budget;
-            let status = loop {
-                if cancel.load(Ordering::SeqCst)
-                    || shutdown.load(Ordering::SeqCst)
-                    || Instant::now() >= deadline
-                {
-                    break None;
-                }
-                if let Some(status) = child
-                    .observe_exit()
-                    .map_err(|error| failure(format!("{label}: {error}")))?
-                {
-                    break Some(status);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            };
-            child
-                .terminate_and_drain(Duration::from_secs(5))
-                .map_err(|error| {
-                    failure(format!("{label}: child cleanup did not finish: {error}"))
-                })?;
-            match status {
-                Some(status) if status.success() => Ok(()),
-                Some(status) => Err(failure(format!("{label} failed ({status})"))),
-                None if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) => {
-                    Err(Self::cancellation_error())
-                }
-                None => Err(failure(format!("{label} timed out"))),
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        child
+            .terminate_and_drain(Duration::from_secs(5))
+            .map_err(|error| failure(format!("{label}: child cleanup did not finish: {error}")))?;
+        match status {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => Err(failure(format!("{label} failed ({status})"))),
+            None if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) => {
+                Err(Self::cancellation_error())
             }
+            None => Err(failure(format!("{label} timed out"))),
+        }
+    }
+
+    fn prepare_basalt_python(
+        stage: &Path,
+        cleanup: &Arc<TorchCleanupTasks>,
+        log_path: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        Self::prepare_server_python(
+            stage,
+            &stage.join("requirements.txt"),
+            "Basalt",
+            cleanup,
+            log_path,
+            cancel,
+            shutdown,
+        )
+    }
+
+    /// Create `stage/.venv` from the host's Python 3 and install a server's
+    /// pinned requirements into it, binary wheels only.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_server_python(
+        stage: &Path,
+        requirements: &Path,
+        runtime_name: &str,
+        cleanup: &Arc<TorchCleanupTasks>,
+        log_path: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        use std::{process::Command, time::Duration};
+
+        let run = |command: Command, label: &str, budget: Duration| -> Result<()> {
+            Self::run_owned_install_child(
+                command,
+                stage,
+                label,
+                Some(budget),
+                cleanup,
+                log_path,
+                cancel,
+                shutdown,
+            )
         };
         let environment = stage.join(".venv");
         let mut create = Command::new("python3");
@@ -4267,7 +4402,7 @@ impl VersionInstaller {
             .arg(&environment);
         run(
             create,
-            "Creating the Basalt environment (requires Python 3 with venv)",
+            &format!("Creating the {runtime_name} environment (requires Python 3 with venv)"),
             Duration::from_secs(60),
         )?;
         // CPython creates lib64 -> lib on 64-bit Linux. Its directory alias
@@ -4293,10 +4428,10 @@ impl VersionInstaller {
                 "--only-binary=:all:",
                 "-r",
             ])
-            .arg(stage.join("requirements.txt"));
+            .arg(requirements);
         run(
             install,
-            "Installing Basalt server dependencies",
+            &format!("Installing {runtime_name} server dependencies"),
             Duration::from_secs(600),
         )
     }

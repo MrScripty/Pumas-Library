@@ -57,6 +57,7 @@ pub mod providers;
 pub mod registry;
 pub mod runtime_profiles;
 pub mod sd_cpp_distribution;
+pub mod strata_distribution;
 pub mod serving;
 pub mod system;
 pub mod trellis_cpp_distribution;

@@ -267,19 +267,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
   the largest.
 - A copied import that names its Hugging Face repository (`import_model`
-  with `repo_id`) is classified and recorded as a download of that
-  repository: Pumas reads the repository's task tag and evidence and
+  or `import_models_batch` with `repo_id`, over the API or IPC) is
+  classified and recorded as a download of that repository: Pumas reads the
+  repository's task tag and evidence (once per repository in a batch) and
   classifies the files with them, so placement, category, `pipeline_tag`,
   task and modalities agree with the download. `ilintar/trellis2-gguf` was
   recorded as an `llm` with an unknown task; it is now an image-to-3D
-  `diffusion` model. An in-place import that names its repository without
-  its declarations takes them from the Hub the same way. A copied directory
-  is classified by the same rules as a staged download.
+  `diffusion` model. The repository's card, license, date and URL are
+  recorded too, a copied diffusers folder included. An in-place import that
+  names its repository without its declarations takes them from the Hub the
+  same way, over the API and IPC. A copied folder is classified by the same
+  rules as a staged download, after it has been vetted (links and anything
+  but regular files are refused before any of it is read). When the Hub
+  cannot be read, the import is classified from its files, stays marked for
+  the online lookup, and records the reason as the review reason
+  `source-declarations-unavailable: …`.
 - `refetch_model_metadata_from_hf` records the repository's task tag and
-  evidence and re-detects the model from its files with them, so the task
-  follows (it left `image-to-3d` models with an unknown task), and a
-  person's chosen category is kept. Before, the listing's kind alone set the
-  category.
+  evidence and re-detects the model from its files with them, in one write,
+  so the task follows (it left `image-to-3d` models with an unknown task).
+  A refetch is not a confirmation: a person's chosen category is kept, and
+  when only weak evidence (a fallback or a lone task tag) gives another
+  category, the record keeps its category and asks for a person's choice
+  with a `needs-confirmation: …` review reason (`set_model_category`). Only
+  strong evidence changes the category. Before, the listing's kind alone
+  set it.
 - A full-repository download includes weights the repository commits as
   plain Git files instead of LFS (a small model's `model.safetensors`, for
   example). They were left out, so such a package was recorded with its

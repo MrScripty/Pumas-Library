@@ -103,6 +103,19 @@ pub(crate) struct SourceDeclarations {
     pub license: Option<String>,
     pub release_date: Option<String>,
     pub download_url: Option<String>,
+    /// Why the repository could not be read, when it could not. The import
+    /// is then classified from its files alone and carries this reason.
+    pub unavailable: Option<String>,
+}
+
+impl SourceDeclarations {
+    /// A lookup that could not read the repository, with its reason.
+    pub(crate) fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            unavailable: Some(reason.into()),
+            ..Self::default()
+        }
+    }
 }
 
 /// Record a package's category and task from one classification: the
@@ -3990,6 +4003,7 @@ mod tests {
             license: Some("mit".into()),
             release_date: None,
             download_url: Some("https://huggingface.co/ilintar/trellis2-gguf".into()),
+            unavailable: None,
         }
     }
 
@@ -4102,42 +4116,95 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refetched_declarations_set_the_category_and_the_task() {
+    async fn a_copied_diffusers_folder_keeps_what_its_repository_lookup_returned() {
         let (temp_dir, library) = setup().await;
         let importer = ModelImporter::new(library.clone());
-        // Copied before its repository was read: recorded from its files.
-        let folder = temp_dir.path().join("source/trellis2-gguf");
-        write_trellis_ggufs(&folder);
+        let bundle = create_wan_bundle(&temp_dir.path().join("wan"), "WanPipeline");
         let result = importer
-            .import(&ModelImportSpec {
-                path: folder.display().to_string(),
-                family: "trellis2".into(),
-                official_name: "trellis2".into(),
-                repo_id: Some("ilintar/trellis2-gguf".into()),
-                model_type: None,
-                subtype: None,
-                tags: None,
-                security_acknowledged: Some(true),
-            })
-            .await
-            .unwrap();
-        let model_id = result.model_id.unwrap();
-        let source = trellis_source();
-        library
-            .record_source_declarations(
-                &model_id,
-                source.pipeline_tag.clone(),
-                source.evidence.clone().unwrap(),
+            .import_with_source(
+                &ModelImportSpec {
+                    path: bundle.display().to_string(),
+                    family: "wan".into(),
+                    official_name: "wan-copy".into(),
+                    repo_id: Some("acme/wan".into()),
+                    model_type: None,
+                    subtype: None,
+                    tags: None,
+                    security_acknowledged: Some(true),
+                },
+                Some(SourceDeclarations {
+                    license: Some("apache-2.0".into()),
+                    release_date: Some("2026-01-02".into()),
+                    download_url: Some("https://huggingface.co/acme/wan".into()),
+                    model_card_json: Some(r#"{"license": "apache-2.0"}"#.into()),
+                    ..trellis_source()
+                }),
             )
             .await
             .unwrap();
+        assert!(result.success, "{result:?}");
+        let model_id = result.model_id.unwrap();
+        // Its category stays the pipeline's.
+        assert!(model_id.starts_with("video/"), "{model_id}");
         let record = library
             .load_metadata(&library.library_root().join(&model_id))
             .unwrap()
             .unwrap();
-        assert_eq!(record.model_type.as_deref(), Some("diffusion"));
-        assert_eq!(record.task_type_primary.as_deref(), Some("image-to-3d"));
-        assert_eq!(record.output_modalities, Some(vec!["3d".to_string()]));
+        assert_eq!(record.license_status.as_deref(), Some("apache-2.0"));
+        assert_eq!(record.release_date.as_deref(), Some("2026-01-02"));
+        assert_eq!(
+            record.download_url.as_deref(),
+            Some("https://huggingface.co/acme/wan")
+        );
+        assert!(record.model_card.is_some());
+        assert_eq!(record.pending_online_lookup, Some(false));
+    }
+
+    /// A copied folder is vetted before any of it is read for its
+    /// declarations: a linked or special `config.json` is refused, and a FIFO
+    /// never blocks the import.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copied_folder_is_vetted_before_its_declarations_are_read() {
+        let (temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        for (name, make) in [("linked", "symlink"), ("fifo", "fifo")] {
+            let folder = temp_dir.path().join("sources").join(name);
+            write_trellis_ggufs(&folder);
+            let config = folder.join("config.json");
+            if make == "symlink" {
+                let outside = temp_dir.path().join("outside.json");
+                std::fs::write(&outside, br#"{"architectures": ["LlamaForCausalLM"]}"#).unwrap();
+                std::os::unix::fs::symlink(&outside, &config).unwrap();
+            } else {
+                let status = std::process::Command::new("mkfifo")
+                    .arg(&config)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                importer.import_with_source(
+                    &ModelImportSpec {
+                        path: folder.display().to_string(),
+                        family: "trellis2".into(),
+                        official_name: name.into(),
+                        repo_id: Some("ilintar/trellis2-gguf".into()),
+                        model_type: None,
+                        subtype: None,
+                        tags: None,
+                        security_acknowledged: Some(true),
+                    },
+                    Some(trellis_source()),
+                ),
+            )
+            .await
+            .expect("the import never blocks on the folder's contents")
+            .unwrap();
+            assert!(!result.success, "{name}: {result:?}");
+            assert!(result.error.is_some(), "{name}: refused with a reason");
+        }
     }
 
     #[tokio::test]

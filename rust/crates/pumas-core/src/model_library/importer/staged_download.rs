@@ -354,7 +354,13 @@ const DECLARATION_LIMIT: u64 = 1024 * 1024;
 
 fn read_declaration(dir: &Path, name: &str) -> Option<String> {
     use std::io::Read;
-    let file = std::fs::File::open(dir.join(name)).ok()?;
+    let path = dir.join(name);
+    // Only a regular file is read: never through a link, never a FIFO or
+    // a device, which could block the reader.
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
     let mut text = String::new();
     file.take(DECLARATION_LIMIT)
         .read_to_string(&mut text)

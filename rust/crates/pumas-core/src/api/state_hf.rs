@@ -337,8 +337,9 @@ pub(super) async fn refetch_metadata_from_hf(
         }
     };
 
-    Box::pin(library.update_metadata_from_hf(model_id, &hf_result, true)).await?;
-    Box::pin(library.record_source_declarations(model_id, pipeline_tag, evidence)).await?;
+    // One write: the record is marked looked up only together with the
+    // declarations it was looked up for.
+    Box::pin(library.record_source_refetch(model_id, hf_result, pipeline_tag, evidence)).await?;
 
     let updated = load_model_metadata_or_default(primary.model_library.clone(), model_dir).await?;
     Ok(updated)

@@ -167,6 +167,11 @@ Python sidecar. The sidecar code ships inside Pumas and runs against the
 interpreter and packages of an installed Torch runtime, so every runtime runs
 the sidecar of the running Pumas
 ([layout](../torch-server/README.md#sidecar-and-runtime-layout)).
+Runtimes come from publisher release archives, package-index wheels or
+container image layers. Strata's looped-adapter fork, which publishes no
+binaries, is a managed source build of a declared git ref, compiled on the
+host with recorded inputs
+([ADR 0012](adr/0012-strata-source-build-runtime.md)).
 
 A managed runtime profile may pin an installed runtime version
 (`RuntimeProfileConfig.runtime_version`); without one it follows the runtime's

@@ -48,6 +48,34 @@ could not target compute capability 12.0; NVIDIA's CUDA 13 wheels could.
 
 ## Decision
 
+### A managed source build is a runtime source kind
+
+Runtimes are managed downloads, never bundled and never pinned. Until now
+every source delivered upstream's binaries: publisher-verified release
+archives (llama.cpp, trellis.cpp, Basalt), package-index wheels (ONNX
+Runtime, Torch and NVIDIA's CUDA libraries, ADR 0009) and container image
+layers (stable-diffusion.cpp, ADR 0011). This ADR adds a fourth kind, the
+**managed source build of a declared git ref**, and states when it applies:
+
+- **Only when upstream publishes no binary for the needed capability.** Here
+  the owner chose the fork for loop adapters, and the fork has no releases.
+  A runtime with usable binaries keeps using them; ADR 0011's rejection of a
+  stable-diffusion.cpp source build stands.
+- **The source is a declared repository and ref**, listed at its current head
+  (no pin) and fetched at the exact listed commit, content-addressed.
+- **Every download goes through the verified, resumable acquisition** where
+  the publisher states a digest (the toolkit wheels). The source itself is
+  checked by git against its commit hash.
+- **Host-owned build tools are checked before any download**, and a missing
+  or old tool is refused with its name, like the GPU driver. Pumas installs no
+  compiler, CMake or system Python.
+- **The build is recorded** (`BUILD.json`): source, commit, every downloaded
+  input and digest, tool versions and build options. A verified combination
+  is evidence, not a pin.
+- **The installed version contains only what runs**: build trees and
+  toolchains are removed, and nothing built is published or redistributed by
+  Pumas, so no notices are added.
+
 ### The runtime is built on the user's machine from a declared ref
 
 - **The declared source is `alesha-pro/Strata` at `feat/looped-qwen4exp`.**

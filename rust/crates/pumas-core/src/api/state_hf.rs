@@ -253,6 +253,8 @@ pub(super) async fn refetch_metadata_from_hf(
         )
         .await?;
         return Ok(models::ModelMetadata {
+            pipeline_tag: crate::api::hf::normalized_download_hint(Some(model.kind.as_str()))
+                .map(str::to_string),
             repo_id: Some(model.repo_id),
             official_name: Some(model.name),
             model_type,
@@ -298,18 +300,20 @@ pub(super) async fn refetch_metadata_from_hf(
         }
     };
 
+    // The repository is read as a download of it reads it: its listing and
+    // the Hugging Face evidence. The category and task are then re-detected
+    // from the model's files with that evidence, exactly as at download; the
+    // listing's kind alone never sets them.
+    let (model, evidence) = hf_client.get_model_snapshot(&repo_id).await?;
+    let pipeline_tag = crate::api::hf::normalized_download_hint(evidence.pipeline_tag.as_deref())
+        .or_else(|| crate::api::hf::normalized_download_hint(Some(model.kind.as_str())))
+        .map(str::to_string);
     let hf_result = {
-        let model = hf_client.get_model_info(&repo_id).await?;
-        let translated_model_type = crate::api::hf::resolve_model_type_from_hints_async(
-            library.index().clone(),
-            vec![Some(model.kind.clone()), None, None],
-        )
-        .await?;
         model_library::HfMetadataResult {
             repo_id: model.repo_id,
             official_name: Some(model.name),
             family: None,
-            model_type: translated_model_type,
+            model_type: None,
             subtype: None,
             variant: None,
             precision: None,
@@ -333,9 +337,8 @@ pub(super) async fn refetch_metadata_from_hf(
         }
     };
 
-    library
-        .update_metadata_from_hf(model_id, &hf_result, true)
-        .await?;
+    Box::pin(library.update_metadata_from_hf(model_id, &hf_result, true)).await?;
+    Box::pin(library.record_source_declarations(model_id, pipeline_tag, evidence)).await?;
 
     let updated = load_model_metadata_or_default(primary.model_library.clone(), model_dir).await?;
     Ok(updated)

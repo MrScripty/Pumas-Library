@@ -56,6 +56,7 @@ impl ModelImporter {
         &self,
         spec: &ModelImportSpec,
         progress: Option<mpsc::Sender<ImportProgress>>,
+        source: Option<SourceDeclarations>,
     ) -> Result<ModelImportResult> {
         // No per-call runtime: this is deliberately unavailable on standalone
         // ModelLibrary instances, before any workspace or other effect exists.
@@ -69,7 +70,12 @@ impl ModelImporter {
             .run_owned("copied model import", move |context| async move {
                 let result = context
                     .run_blocking("prepare and settle copied import", move || {
-                        importer.import_staged(&spec, &authority, progress.as_ref())
+                        importer.import_staged(
+                            &spec,
+                            &authority,
+                            progress.as_ref(),
+                            source.as_ref(),
+                        )
                     })
                     .await?;
                 // Ordinary input/collision refusals are results, not owner failures.
@@ -90,6 +96,7 @@ impl ModelImporter {
         spec: &ModelImportSpec,
         authority: &LibraryMutationAuthority,
         progress: Option<&mpsc::Sender<ImportProgress>>,
+        source: Option<&SourceDeclarations>,
     ) -> Result<ModelImportResult> {
         report(
             progress,
@@ -119,6 +126,14 @@ impl ModelImporter {
             .then(|| validate_diffusers_directory_for_import(&source_path))
             .filter(|value| value.validation_state == crate::models::AssetValidationState::Valid);
         let diffusers = validation.is_some();
+        // Any other package is classified the way a download is: from its
+        // files, its source repository's declarations and the requester's
+        // hint. Placement and record use this one classification.
+        let classification = if diffusers {
+            None
+        } else {
+            Some(self.classify_copy_source(&source_path, spec, source, &type_info)?)
+        };
         // A diffusers package is filed under what its declared pipeline
         // generates; its record states the same category.
         let model_type = if let Some(class) = validation
@@ -126,11 +141,8 @@ impl ModelImporter {
             .and_then(|validation| validation.classification.as_ref())
         {
             class.model_type.as_str().to_string()
-        } else if let Some(hint) = spec.model_type.as_deref() {
-            self.library
-                .index()
-                .resolve_model_type_hint(hint)?
-                .unwrap_or_else(|| type_info.model_type.as_str().to_string())
+        } else if let Some((resolution, _)) = classification.as_ref() {
+            resolution.model_type.as_str().to_string()
         } else {
             type_info.model_type.as_str().to_string()
         };
@@ -235,7 +247,29 @@ impl ModelImporter {
                     sha256: file.sha256.clone().expect("copy-time SHA256"),
                     blake3: file.blake3.clone().expect("copy-time BLAKE3"),
                 });
-                self.create_metadata(spec, &type_info, &files, hashes)?
+                let mut metadata = self.create_metadata(spec, &type_info, &files, hashes)?;
+                if let Some((resolution, declarations)) = classification.as_ref() {
+                    apply_source_classification(
+                        self.library.index(),
+                        &mut metadata,
+                        declarations.pipeline_tag.clone(),
+                        declarations.evidence.clone(),
+                        resolution,
+                    )?;
+                }
+                if let Some(source) = source {
+                    // The repository was looked up: its card, license, date
+                    // and URL are recorded as a download records them.
+                    metadata.model_card = parse_model_card_json(source.model_card_json.as_deref())
+                        .or(metadata.model_card.take());
+                    if let Some(license) = source.license.clone() {
+                        metadata.license_status = Some(license);
+                    }
+                    metadata.release_date = source.release_date.clone().or(metadata.release_date);
+                    metadata.download_url = source.download_url.clone().or(metadata.download_url);
+                    metadata.pending_online_lookup = Some(false);
+                }
+                metadata
             };
             record_copied_custom_code(&stage, &files, &mut metadata);
             // save_metadata would derive the ID from the stage pathname. Keep

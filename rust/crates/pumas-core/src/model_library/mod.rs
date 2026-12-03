@@ -115,7 +115,7 @@ pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
 pub(crate) use importer::DownloadHints;
 #[cfg(feature = "s3")]
 pub(crate) use importer::StagedDownloadSpec;
-pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
+pub(crate) use importer::{apply_pipeline_task_semantics, SourceDeclarations, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
     InterruptedDownload, MissingShardRange, ModelImporter, OrphanScanResult, ShardIndexDiscovery,

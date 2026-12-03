@@ -144,6 +144,7 @@ impl ModelImporter {
                 &name,
                 &DownloadHints::new(spec.model_type.clone(), None),
                 Some(&stage_dir.join(&primary_name)),
+                None,
             )?;
             // A primary whose own format header cannot be read is refused with
             // the reason, as the download finalization would fail on it.

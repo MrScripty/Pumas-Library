@@ -399,7 +399,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import spec: {e}"),
                         }
                     })?;
-                let result = self.model_importer.import(&spec).await?;
+                let result = super::models::import_copy(self, &spec).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "import_models_batch" => {
@@ -409,7 +409,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import specs: {e}"),
                         }
                     })?;
-                let result = self.model_importer.batch_import(specs, None).await;
+                let result = super::models::import_copies(self, specs).await;
                 Ok(serde_json::to_value(result)?)
             }
             "rebuild_model_index" => {

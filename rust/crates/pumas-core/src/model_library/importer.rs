@@ -89,6 +89,54 @@ mod recovery;
 mod staged_download;
 mod staging;
 pub(crate) use staged_download::DownloadHints;
+
+/// What the source repository of a copied import declares about it, fetched
+/// the way a download of that repository fetches it: its task tag, the
+/// Hugging Face evidence, and its card, license, date and URL. A copy that
+/// names its repository is classified and recorded from these exactly as a
+/// download of the repository is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SourceDeclarations {
+    pub pipeline_tag: Option<String>,
+    pub evidence: Option<HuggingFaceEvidence>,
+    pub model_card_json: Option<String>,
+    pub license: Option<String>,
+    pub release_date: Option<String>,
+    pub download_url: Option<String>,
+}
+
+/// Record a package's category and task from one classification: the
+/// resolved category and its evidence, the source task tag and Hugging Face
+/// evidence, and the task those imply. Downloads, in-place and copied
+/// imports all record through here, so they agree on every classification
+/// field.
+pub(super) fn apply_source_classification(
+    index: &crate::index::ModelIndex,
+    metadata: &mut ModelMetadata,
+    pipeline_tag: Option<String>,
+    evidence: Option<HuggingFaceEvidence>,
+    resolution: &ModelTypeResolution,
+) -> Result<()> {
+    metadata.model_type = Some(resolution.model_type.as_str().to_string());
+    metadata.pipeline_tag = pipeline_tag;
+    metadata.huggingface_evidence = evidence;
+    metadata.model_type_resolution_source = Some(resolution.source.clone());
+    metadata.model_type_resolution_confidence = Some(resolution.confidence);
+    metadata.metadata_needs_review = Some(false);
+    metadata.review_reasons = Some(Vec::new());
+    metadata.review_status = Some("not_required".to_string());
+
+    apply_pipeline_task_semantics(index, metadata, true)?;
+
+    for reason in &resolution.review_reasons {
+        push_review_reason(metadata, reason);
+    }
+    if !resolution.review_reasons.is_empty() {
+        metadata.metadata_needs_review = Some(true);
+        metadata.review_status = Some("pending".to_string());
+    }
+    Ok(())
+}
 #[cfg(feature = "s3")]
 pub(crate) use staged_download::StagedDownloadSpec;
 
@@ -315,8 +363,6 @@ fn apply_in_place_facts(
         metadata.family = Some(spec.family.clone());
     }
     metadata.expected_files = spec.expected_files.clone();
-    metadata.pipeline_tag = spec.pipeline_tag.clone();
-    metadata.huggingface_evidence = spec.huggingface_evidence.clone();
     if let Some(download_request) = spec.download_request.as_ref() {
         apply_download_artifact_metadata_at_revision(
             metadata,
@@ -342,22 +388,13 @@ fn apply_in_place_facts(
         .license_status
         .clone()
         .or_else(|| Some("license_unknown".to_string()));
-    metadata.model_type_resolution_source = Some(resolved_model_type.source.clone());
-    metadata.model_type_resolution_confidence = Some(resolved_model_type.confidence);
-    metadata.metadata_needs_review = Some(false);
-    metadata.review_reasons = Some(Vec::new());
-    metadata.review_status = Some("not_required".to_string());
-
-    apply_pipeline_task_semantics(index, metadata, true)?;
-
-    for reason in &resolved_model_type.review_reasons {
-        push_review_reason(metadata, reason);
-    }
-    if !resolved_model_type.review_reasons.is_empty() {
-        metadata.metadata_needs_review = Some(true);
-        metadata.review_status = Some("pending".to_string());
-    }
-    Ok(())
+    apply_source_classification(
+        index,
+        metadata,
+        spec.pipeline_tag.clone(),
+        spec.huggingface_evidence.clone(),
+        resolved_model_type,
+    )
 }
 
 impl ModelImporter {
@@ -389,7 +426,18 @@ impl ModelImporter {
     ///
     /// * `spec` - Import specification with path and metadata hints
     pub async fn import(&self, spec: &ModelImportSpec) -> Result<ModelImportResult> {
-        self.import_owned(spec, None).await
+        self.import_owned(spec, None, None).await
+    }
+
+    /// [`Self::import`] for a copy whose source repository's declarations
+    /// were fetched: it is classified and recorded from them as a download of
+    /// that repository is.
+    pub(crate) async fn import_with_source(
+        &self,
+        spec: &ModelImportSpec,
+        source: Option<SourceDeclarations>,
+    ) -> Result<ModelImportResult> {
+        self.import_owned(spec, None, source).await
     }
 
     /// Copy one verified GGUF input into the model library under the current
@@ -976,7 +1024,7 @@ impl ModelImporter {
         spec: &ModelImportSpec,
         progress_tx: mpsc::Sender<ImportProgress>,
     ) -> Result<ModelImportResult> {
-        self.import_owned(spec, Some(progress_tx)).await
+        self.import_owned(spec, Some(progress_tx), None).await
     }
 
     /// Batch import multiple models.
@@ -3926,6 +3974,170 @@ mod tests {
         )
         .unwrap();
         bundle_root
+    }
+
+    /// What `ilintar/trellis2-gguf` declares on the Hub: an image-to-3D task.
+    fn trellis_source() -> SourceDeclarations {
+        SourceDeclarations {
+            pipeline_tag: Some("image-to-3d".into()),
+            evidence: Some(HuggingFaceEvidence {
+                repo_id: Some("ilintar/trellis2-gguf".into()),
+                pipeline_tag: Some("image-to-3d".into()),
+                remote_kind: Some("image-to-3d".into()),
+                ..Default::default()
+            }),
+            model_card_json: None,
+            license: Some("mit".into()),
+            release_date: None,
+            download_url: Some("https://huggingface.co/ilintar/trellis2-gguf".into()),
+        }
+    }
+
+    fn write_trellis_ggufs(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for name in ["trellis2-slat-flow-Q8_0.gguf", "trellis2-ss-flow-Q8_0.gguf"] {
+            std::fs::write(
+                dir.join(name),
+                crate::model_library::test_gguf_with_string_keys(
+                    &[
+                        ("general.architecture", "trellis2"),
+                        ("general.type", "model"),
+                    ],
+                    64,
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    /// The classification fields a record carries.
+    fn classification(metadata: &ModelMetadata) -> serde_json::Value {
+        serde_json::json!({
+            "model_type": metadata.model_type,
+            "pipeline_tag": metadata.pipeline_tag,
+            "task_type_primary": metadata.task_type_primary,
+            "input_modalities": metadata.input_modalities,
+            "output_modalities": metadata.output_modalities,
+            "evidence_pipeline_tag": metadata
+                .huggingface_evidence
+                .as_ref()
+                .and_then(|evidence| evidence.pipeline_tag.clone()),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_names_its_repository_is_classified_as_its_download() {
+        let (temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+
+        // As a download of the repository: placed by its declarations, then
+        // finalized in place from its files with them.
+        let downloaded = library.build_model_path("diffusion", "trellis2", "downloaded");
+        write_trellis_ggufs(&downloaded);
+        let source = trellis_source();
+        let finalized = importer
+            .import_in_place(&InPlaceImportSpec {
+                model_dir: downloaded.clone(),
+                official_name: "downloaded".into(),
+                family: "trellis2".into(),
+                model_type: Some("diffusion".into()),
+                repo_id: Some("ilintar/trellis2-gguf".into()),
+                download_request: None,
+                known_sha256: None,
+                compute_hashes: false,
+                expected_files: None,
+                pipeline_tag: source.pipeline_tag.clone(),
+                huggingface_evidence: source.evidence.clone(),
+                release_date: None,
+                download_url: source.download_url.clone(),
+                model_card_json: None,
+                license_status: source.license.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(finalized.success, "{finalized:?}");
+        let download_record = library.load_metadata(&downloaded).unwrap().unwrap();
+
+        // The same files copied from a folder, and one copied alone.
+        let folder = temp_dir.path().join("source/trellis2-gguf");
+        write_trellis_ggufs(&folder);
+        for (path, name) in [
+            (folder.clone(), "copied-folder"),
+            (folder.join("trellis2-slat-flow-Q8_0.gguf"), "copied-file"),
+        ] {
+            let result = importer
+                .import_with_source(
+                    &ModelImportSpec {
+                        path: path.display().to_string(),
+                        family: "trellis2".into(),
+                        official_name: name.into(),
+                        repo_id: Some("ilintar/trellis2-gguf".into()),
+                        model_type: None,
+                        subtype: None,
+                        tags: None,
+                        security_acknowledged: Some(true),
+                    },
+                    Some(trellis_source()),
+                )
+                .await
+                .unwrap();
+            assert!(result.success, "{result:?}");
+            let model_id = result.model_id.unwrap();
+            assert!(model_id.starts_with("diffusion/"), "{model_id}");
+            let record = library
+                .load_metadata(&library.library_root().join(&model_id))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                classification(&record),
+                classification(&download_record),
+                "{name} agrees with the download on every classification field"
+            );
+            assert_eq!(record.task_type_primary.as_deref(), Some("image-to-3d"));
+            assert_eq!(record.input_modalities, Some(vec!["image".to_string()]));
+            assert_eq!(record.output_modalities, Some(vec!["3d".to_string()]));
+            assert_eq!(record.license_status.as_deref(), Some("mit"));
+            assert_eq!(record.pending_online_lookup, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn refetched_declarations_set_the_category_and_the_task() {
+        let (temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        // Copied before its repository was read: recorded from its files.
+        let folder = temp_dir.path().join("source/trellis2-gguf");
+        write_trellis_ggufs(&folder);
+        let result = importer
+            .import(&ModelImportSpec {
+                path: folder.display().to_string(),
+                family: "trellis2".into(),
+                official_name: "trellis2".into(),
+                repo_id: Some("ilintar/trellis2-gguf".into()),
+                model_type: None,
+                subtype: None,
+                tags: None,
+                security_acknowledged: Some(true),
+            })
+            .await
+            .unwrap();
+        let model_id = result.model_id.unwrap();
+        let source = trellis_source();
+        library
+            .record_source_declarations(
+                &model_id,
+                source.pipeline_tag.clone(),
+                source.evidence.clone().unwrap(),
+            )
+            .await
+            .unwrap();
+        let record = library
+            .load_metadata(&library.library_root().join(&model_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.model_type.as_deref(), Some("diffusion"));
+        assert_eq!(record.task_type_primary.as_deref(), Some("image-to-3d"));
+        assert_eq!(record.output_modalities, Some(vec!["3d".to_string()]));
     }
 
     #[tokio::test]

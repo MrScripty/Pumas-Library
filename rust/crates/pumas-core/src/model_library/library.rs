@@ -2999,6 +2999,42 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Record what a model's source repository declares (its task tag and
+    /// the Hugging Face evidence) and re-detect the model from its files with
+    /// them, as a download of the repository is classified. A person's chosen
+    /// category survives; indexing re-projects the task from the tag.
+    pub(crate) async fn record_source_declarations(
+        &self,
+        model_id: &str,
+        pipeline_tag: Option<String>,
+        evidence: crate::model_library::types::HuggingFaceEvidence,
+    ) -> Result<()> {
+        // An owned task of its own: re-detection and indexing then run from
+        // the root of a task's stack instead of below an RPC call's (debug
+        // builds overflowed it), and shutdown drains them.
+        let tasks = self.mutation_authority()?.tasks();
+        let library = self.clone();
+        let model_id = model_id.to_string();
+        tasks
+            .run_owned("record source declarations", move |_context| async move {
+                owned_mutation_outcome(
+                    async move {
+                        let model_dir = library.library_root.join(&model_id);
+                        library
+                            .update_metadata_reporting(&model_dir, move |metadata| {
+                                metadata.pipeline_tag = pipeline_tag;
+                                metadata.huggingface_evidence = Some(evidence);
+                            })
+                            .await?;
+                        library.redetect_model_type(&model_id).await?;
+                        library.index_model_dir(&model_dir).await
+                    }
+                    .await,
+                )
+            })
+            .await?
+    }
+
     // ========================================
     // Model Management
     // ========================================

@@ -19,6 +19,9 @@ pub struct RunOptionFacts {
     pub model_id: String,
     pub primary_artifact_format: Option<ExecutableArtifactFormat>,
     pub reranker_without_ranking_head: bool,
+    /// The models that use this package as an adapter; an adapter is offered
+    /// by no provider.
+    pub adapter_of: Vec<String>,
     /// Bytes of the model package, when the library recorded them.
     pub package_bytes: Option<u64>,
     /// Trained context from the model's own header, when it declares one.
@@ -116,16 +119,20 @@ pub fn plan_model_run_options(
         .providers()
         .into_iter()
         .map(|behavior| {
-            let refusal = provider_artifact_refusal(
-                facts.primary_artifact_format,
-                facts.reranker_without_ranking_head,
-                behavior,
-            )
-            .map(|refusal| {
-                ModelServeError::non_critical(refusal.code, refusal.message)
-                    .for_model(&facts.model_id)
-                    .for_provider(behavior.provider)
-            });
+            let refusal = super::adapter_refusal(&facts.model_id, &facts.adapter_of)
+                .map(|error| error.for_provider(behavior.provider))
+                .or_else(|| {
+                    provider_artifact_refusal(
+                        facts.primary_artifact_format,
+                        facts.reranker_without_ranking_head,
+                        behavior,
+                    )
+                    .map(|refusal| {
+                        ModelServeError::non_critical(refusal.code, refusal.message)
+                            .for_model(&facts.model_id)
+                            .for_provider(behavior.provider)
+                    })
+                });
             ProviderRunOption {
                 provider: behavior.provider,
                 runnable: refusal.is_none(),
@@ -219,6 +226,7 @@ mod tests {
             model_id: "llm/qwen".into(),
             primary_artifact_format: format,
             reranker_without_ranking_head: false,
+            adapter_of: Vec::new(),
             package_bytes: bytes,
             trained_context_tokens: Some(32_768),
             memory: FreeMemoryObservation {
@@ -267,6 +275,20 @@ mod tests {
             !p.runnable
                 && p.refusal.as_ref().map(|r| r.code)
                     == Some(ModelServeErrorCode::ModelNotExecutable)
+        }));
+    }
+
+    #[test]
+    fn an_adapter_package_is_offered_by_no_provider() {
+        let mut facts = facts(Some(ExecutableArtifactFormat::Safetensors), Some(GIB));
+        facts.adapter_of = vec!["llm/qwen/looped-base".into()];
+        let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
+        assert!(options.providers.iter().all(|p| {
+            !p.runnable
+                && p.refusal.as_ref().is_some_and(|r| {
+                    r.code == ModelServeErrorCode::ModelNotExecutable
+                        && r.message.contains("llm/qwen/looped-base")
+                })
         }));
     }
 

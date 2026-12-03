@@ -41,6 +41,7 @@ mod serving_ollama;
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_sd_cpp;
+mod serving_strata;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
 #[cfg(feature = "inference-plugins")]

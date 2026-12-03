@@ -84,10 +84,16 @@ impl PumasApi {
                 }
             });
 
+        let adapter_of = if model.is_some() {
+            self.adapter_bases_of(model_id).await?
+        } else {
+            Vec::new()
+        };
         let context = ServingValidationContext {
             model_exists: model.is_some(),
             primary_artifact_format,
             reranker_without_ranking_head,
+            adapter_of,
             profile,
             served_models: primary
                 .serving_service
@@ -157,10 +163,12 @@ impl PumasApi {
                 vram_total_bytes: None,
             },
         };
+        let adapter_of = self.adapter_bases_of(model_id).await?;
         let facts = RunOptionFacts {
             model_id: model_id.to_string(),
             primary_artifact_format: artifact.format,
             reranker_without_ranking_head: artifact.reranker_without_ranking_head,
+            adapter_of,
             package_bytes,
             trained_context_tokens,
             memory,
@@ -169,6 +177,27 @@ impl PumasApi {
             &facts,
             primary.serving_service.provider_registry(),
         ))
+    }
+
+    /// The models whose component declarations use `model_id` as an
+    /// adapter (ADR 0012). The declarations are the authority; the package
+    /// itself need not say that it is an adapter.
+    pub async fn adapter_bases_of(&self, model_id: &str) -> Result<Vec<String>> {
+        let records = self.primary().model_library.list_models().await?;
+        let declared: Vec<(String, crate::model_library::components::ModelComponents)> = records
+            .iter()
+            .filter_map(|record| {
+                crate::model_library::components::declared_in(&record.metadata)
+                    .map(|components| (record.id.clone(), components))
+            })
+            .collect();
+        Ok(crate::model_library::components::adapter_packages(
+            declared
+                .iter()
+                .map(|(id, components)| (id.as_str(), components)),
+        )
+        .remove(model_id)
+        .unwrap_or_default())
     }
 
     fn model_artifact_facts(

@@ -1056,6 +1056,17 @@ impl GitHubClient {
                 sd::HostGpu::probe().recommended_build(os),
             );
         }
+        if app_id == AppId::Strata {
+            // A build of the listed head says before installing when this
+            // host cannot build or run it.
+            let reason = crate::strata_distribution::host_refusal(
+                &crate::strata_distribution::HostFacts::probe(),
+            );
+            for release in &mut releases {
+                release.unavailable_reason = reason.clone();
+            }
+            return releases;
+        }
         if app_id == AppId::OnnxRuntime {
             return Self::onnx_runtime_installable_releases(
                 releases,
@@ -1494,6 +1505,11 @@ impl GitHubClient {
     }
 
     async fn do_fetch_releases(&self, repo: &str) -> Result<Vec<GitHubRelease>> {
+        // Strata is a source build: its one installable version is the
+        // declared ref's current head (ADR 0012).
+        if repo == crate::strata_distribution::SOURCE_REPO {
+            return self.fetch_strata_source_head().await;
+        }
         let all_releases = collect_release_pages(
             NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize,
             page_policy(repo),
@@ -1506,6 +1522,83 @@ impl GitHubClient {
             repo
         );
         Ok(all_releases)
+    }
+
+    /// The head of Strata's declared ref, as its listed version.
+    async fn fetch_strata_source_head(&self) -> Result<Vec<GitHubRelease>> {
+        use crate::strata_distribution as strata;
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            sha: String,
+            commit: CommitDetail,
+        }
+        #[derive(serde::Deserialize)]
+        struct CommitDetail {
+            message: String,
+            committer: Committer,
+        }
+        #[derive(serde::Deserialize)]
+        struct Committer {
+            date: String,
+        }
+        let url = format!(
+            "{}/repos/{}/commits/{}",
+            self.api_base,
+            strata::SOURCE_REPO,
+            strata::SOURCE_REF
+        );
+        let retry_config = RetryConfig::new()
+            .with_max_attempts(3)
+            .with_base_delay(Duration::from_secs(2));
+        let http = self.http.clone();
+        let headers = self.api_headers();
+        let (result, _) = retry_async(
+            &retry_config,
+            || {
+                let http = http.clone();
+                let url = url.clone();
+                let headers = headers.clone();
+                async move { http.get_with_headers(&url, &headers).await }
+            },
+            |e| e.is_retryable(),
+        )
+        .await;
+        let response = result?;
+        if let Some(error) = github_rate_limit_error(&response) {
+            return Err(error);
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(PumasError::GitHubApi {
+                message: format!(
+                    "GitHub API returned {status} for {} {}",
+                    strata::SOURCE_REPO,
+                    strata::SOURCE_REF
+                ),
+                status_code: Some(status.as_u16()),
+            });
+        }
+        let head: Commit = response.json().await.map_err(|e| PumasError::Json {
+            message: format!("Failed to parse the head of {}: {e}", strata::SOURCE_REF),
+            source: None,
+        })?;
+        let release = strata::source_release(&strata::SourceHead {
+            subject: head
+                .commit
+                .message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            committed_at: head.commit.committer.date,
+            commit: head.sha,
+        })
+        .ok_or_else(|| PumasError::GitHubApi {
+            message: format!("GitHub named no full commit for {}", strata::SOURCE_REF),
+            status_code: None,
+        })?;
+        info!("Listed {} for {}", release.tag_name, strata::SOURCE_REPO);
+        Ok(vec![release])
     }
 
     async fn fetch_release_page(&self, repo: &str, page: u32) -> Result<Vec<GitHubRelease>> {
@@ -2433,5 +2526,56 @@ mod loopback_artifact_fixture_tests {
             .loopback_fixture_http_client("https://example.com/archive")
             .unwrap()
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod strata_source_listing_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn the_strata_listing_is_the_declared_refs_head() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let body = r#"{"sha":"aebf1cfa9b408e11e967a2c99fe2da5440665908","commit":{"message":"docs: rewrite README\n\nbody","committer":{"date":"2026-12-01T18:06:21Z"}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let client = GitHubClient::with_loopback_api(
+            temp.path().into(),
+            Duration::from_secs(60),
+            format!("http://{address}"),
+        )
+        .unwrap();
+        let releases = client
+            .get_releases(crate::strata_distribution::SOURCE_REPO, true)
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("GET /repos/alesha-pro/Strata/commits/feat/looped-qwen4exp "),
+            "{request}"
+        );
+        assert_eq!(releases.len(), 1);
+        assert_eq!(
+            releases[0].tag_name,
+            "feat-looped-qwen4exp-aebf1cfa9b40+cuda13"
+        );
+        assert_eq!(
+            crate::strata_distribution::listed_commit(&releases[0]),
+            Some("aebf1cfa9b408e11e967a2c99fe2da5440665908")
+        );
+        assert_eq!(releases[0].published_at, "2026-12-01T18:06:21Z");
     }
 }

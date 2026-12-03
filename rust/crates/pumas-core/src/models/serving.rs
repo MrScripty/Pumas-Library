@@ -123,6 +123,10 @@ pub struct ModelServingConfig {
     pub keep_loaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_alias: Option<String>,
+    /// Recurrent passes of the model's declared loop adapter (Strata, ADR
+    /// 0012). Absent or 1 serves the base model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_passes: Option<u32>,
 }
 
 impl ModelServingConfig {
@@ -201,6 +205,33 @@ impl ModelServingConfig {
                 .for_profile(self.profile_id.clone())
                 .for_provider(self.provider),
             );
+        }
+
+        if let Some(passes) = self.loop_passes {
+            let message = if self.provider != super::RuntimeProviderId::Strata {
+                Some(format!(
+                    "loop_passes runs a declared loop adapter, which only Strata profiles \
+                     serve; the selected provider is {:?}",
+                    self.provider
+                ))
+            } else if passes > u32::from(*crate::strata_distribution::LOOP_PASSES.end()) {
+                Some(format!(
+                    "loop_passes {passes} is more than a loop adapter runs ({}..={}); 1 serves \
+                     the base model",
+                    crate::strata_distribution::LOOP_PASSES.start(),
+                    crate::strata_distribution::LOOP_PASSES.end()
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                errors.push(
+                    ModelServeError::non_critical(ModelServeErrorCode::InvalidRequest, message)
+                        .for_model(model_id)
+                        .for_profile(self.profile_id.clone())
+                        .for_provider(self.provider),
+                );
+            }
         }
 
         errors
@@ -497,6 +528,7 @@ mod tests {
 
     fn serving_config() -> ModelServingConfig {
         ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse("llama-router").unwrap(),
             device_mode: RuntimeDeviceMode::Hybrid,
@@ -579,6 +611,7 @@ mod tests {
     #[test]
     fn serving_config_numeric_validation_returns_non_critical_errors() {
         let config = ModelServingConfig {
+            loop_passes: None,
             gpu_layers: Some(-2),
             tensor_split: Some(vec![1.0, 0.0]),
             context_size: Some(0),

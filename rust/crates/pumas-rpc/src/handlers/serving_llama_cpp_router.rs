@@ -789,6 +789,7 @@ fn llama_cpp_router_launch_overrides(
     profile: &RuntimeProfileConfig,
 ) -> RuntimeProfileLaunchOverrides {
     RuntimeProfileLaunchOverrides {
+        loop_passes: None,
         device: Some(profile.device.clone()),
         context_size: None,
     }

@@ -36,6 +36,7 @@ async fn router_endpoint_after_launch_waits_for_delayed_readiness() {
     let request = ServeModelRequest {
         model_id: "models/example.gguf".to_string(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse("llama-router").unwrap(),
             device_mode: RuntimeDeviceMode::Cpu,
@@ -92,6 +93,7 @@ fn llama_cpp_router_launch_overrides_leave_context_to_model_preset() {
     let request = ServeModelRequest {
         model_id: "models/example.gguf".to_string(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse("llama-router").unwrap(),
             device_mode: RuntimeDeviceMode::Gpu,
@@ -117,6 +119,7 @@ fn request() -> ServeModelRequest {
     ServeModelRequest {
         model_id: "models/example.gguf".into(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse("llama-router").unwrap(),
             device_mode: RuntimeDeviceMode::Cpu,

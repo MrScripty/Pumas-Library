@@ -56,6 +56,9 @@ pub struct ServingValidationContext {
     /// (`cls.output.weight`), so a reranking runtime would score it with
     /// meaningless values.
     pub reranker_without_ranking_head: bool,
+    /// The models whose component declarations use this package as an
+    /// adapter. An adapter is applied to those models; it is not served alone.
+    pub adapter_of: Vec<String>,
     pub profile: Option<ServingValidationProfile>,
     pub served_models: Vec<ServedModelStatus>,
 }
@@ -554,6 +557,11 @@ fn validate_provider_artifact_compatibility(
     context: &ServingValidationContext,
     provider_registry: &ProviderRegistry,
 ) -> Vec<ModelServeError> {
+    if let Some(error) = adapter_refusal(model_id, &context.adapter_of) {
+        return vec![error
+            .for_profile(request.config.profile_id.clone())
+            .for_provider(request.config.provider)];
+    }
     // A missing artifact is reported before the registry lookup.
     let refusal = if context.primary_artifact_format.is_none() {
         Some(MISSING_ARTIFACT)
@@ -578,6 +586,23 @@ fn validate_provider_artifact_compatibility(
         })
         .into_iter()
         .collect()
+}
+
+/// The refusal for serving an adapter package on its own: it names the
+/// models it is applied to, which are what to serve instead.
+pub(crate) fn adapter_refusal(model_id: &str, adapter_of: &[String]) -> Option<ModelServeError> {
+    (!adapter_of.is_empty()).then(|| {
+        ModelServeError::non_critical(
+            ModelServeErrorCode::ModelNotExecutable,
+            format!(
+                "this package is an adapter that {} applies to its own weights; it is not a \
+                 model on its own. Serve {} instead",
+                adapter_of.join(", "),
+                if adapter_of.len() == 1 { "that model" } else { "one of those models" }
+            ),
+        )
+        .for_model(model_id)
+    })
 }
 
 /// Why a provider cannot execute a model's primary artifact.
@@ -693,6 +718,7 @@ mod tests {
         ServeModelRequest {
             model_id: "models/example".to_string(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::Ollama,
                 profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
                 device_mode: RuntimeDeviceMode::Auto,
@@ -711,6 +737,7 @@ mod tests {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
             reranker_without_ranking_head: false,
+            adapter_of: Vec::new(),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::Ollama,
                 provider_mode: RuntimeProviderMode::OllamaServe,
@@ -790,6 +817,7 @@ mod tests {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Onnx),
             reranker_without_ranking_head: false,
+            adapter_of: Vec::new(),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::OnnxRuntime,
                 provider_mode: RuntimeProviderMode::OnnxServe,
@@ -1173,6 +1201,23 @@ mod tests {
                     .contains("no ranking head (cls.output.weight)")
         }));
         context.reranker_without_ranking_head = false;
+        assert!(service.validate_request(&request(), &context).valid);
+    }
+
+    #[test]
+    fn an_adapter_package_is_refused_with_the_models_it_belongs_to() {
+        let service = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
+            ProviderBehavior::ollama(),
+        ]));
+        let mut context = valid_context();
+        context.adapter_of = vec!["llm/qwen/looped-base".into()];
+        let response = service.validate_request(&request(), &context);
+        assert!(!response.valid);
+        let error = &response.errors[0];
+        assert_eq!(error.code, ModelServeErrorCode::ModelNotExecutable);
+        assert!(error.message.contains("llm/qwen/looped-base"), "{}", error.message);
+        assert!(error.message.contains("Serve that model instead"), "{}", error.message);
+        context.adapter_of.clear();
         assert!(service.validate_request(&request(), &context).valid);
     }
 

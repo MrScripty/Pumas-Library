@@ -2492,6 +2492,7 @@ mod tests {
         let request = ServeModelRequest {
             model_id: "synthetic/pending".into(),
             config: ModelServingConfig {
+                loop_passes: None,
                 provider: RuntimeProviderId::LlamaCpp,
                 profile_id: id.clone(),
                 device_mode: RuntimeDeviceMode::Cpu,

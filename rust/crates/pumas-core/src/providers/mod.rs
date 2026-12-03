@@ -90,6 +90,8 @@ pub enum ProviderBinaryLaunchTarget {
     TrellisServe,
     /// stable-diffusion.cpp's `sd-server` for one model's components.
     SdServe,
+    /// Strata's API server and engine for one model's components.
+    StrataServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -136,6 +138,7 @@ pub enum ProviderServingAdapterKind {
     BasaltRuntime,
     TrellisCppRuntime,
     SdCppRuntime,
+    StrataRuntime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -565,6 +568,49 @@ impl ProviderBehavior {
         }
     }
 
+    /// Strata: one managed API server and engine per model, from a version
+    /// built on this host. The engine streams the experts it cannot keep in
+    /// VRAM or RAM from the model files (ADR 0012).
+    pub fn strata() -> Self {
+        Self {
+            provider: RuntimeProviderId::Strata,
+            provider_modes: vec![RuntimeProviderMode::StrataServe],
+            device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::SpecificDevice],
+            local_artifact_formats: vec![ExecutableArtifactFormat::Gguf],
+            serving_tasks: vec![ServingTask::Chat],
+            openai_endpoints: vec![
+                OpenAiGatewayEndpoint::Models,
+                OpenAiGatewayEndpoint::ChatCompletions,
+            ],
+            launch_kinds: vec![ProviderLaunchKind::BinaryProcess],
+            managed_launch_strategies: vec![ProviderManagedLaunchStrategy {
+                provider_mode: RuntimeProviderMode::StrataServe,
+                target: ProviderManagedLaunchTarget::BinaryProcess(
+                    ProviderBinaryLaunchTarget::StrataServe,
+                ),
+            }],
+            managed_runtime_app_id: "strata".to_string(),
+            managed_runtime_uninitialized_message: "Version manager not initialized for Strata"
+                .to_string(),
+            managed_runtime_no_active_version_message:
+                "No Strata version is installed and active; build one from the Strata versions"
+                    .to_string(),
+            managed_runtime_path_segment: "strata".to_string(),
+            managed_runtime_base_port: 20_280,
+            provider_model_id_policy: ProviderModelIdPolicy::LibraryModelId,
+            gateway_alias_policy: ProviderGatewayAliasPolicy::LibraryModelId,
+            serving_adapter_kind: ProviderServingAdapterKind::StrataRuntime,
+            serving_placement_policy: ProviderServingPlacementPolicy::ProfileOnly,
+            unload_behavior: ProviderUnloadBehavior::DedicatedProcess,
+            supports_managed_profiles: true,
+            supports_external_profiles: false,
+            supports_model_catalog: false,
+            supports_dedicated_model_processes: true,
+            supports_launch_on_serve: true,
+            supports_default_profile_fallback: false,
+        }
+    }
+
     pub fn supports_mode(&self, mode: RuntimeProviderMode) -> bool {
         self.provider_modes.contains(&mode)
     }
@@ -639,6 +685,7 @@ impl ProviderRegistry {
             ProviderBehavior::torch(),
             ProviderBehavior::trellis_cpp(),
             ProviderBehavior::sd_cpp(),
+            ProviderBehavior::strata(),
         ];
         if crate::basalt_distribution::available() {
             behaviors.push(ProviderBehavior::basalt());
@@ -671,6 +718,7 @@ impl ProviderRegistry {
             RuntimeProviderId::Torch,
             RuntimeProviderId::TrellisCpp,
             RuntimeProviderId::SdCpp,
+            RuntimeProviderId::Strata,
             RuntimeProviderId::Basalt,
         ] {
             if let Some(behavior) = self.providers.get(&provider) {
@@ -701,14 +749,27 @@ mod tests {
         assert!(registry.contains(RuntimeProviderId::Torch));
         assert!(registry.contains(RuntimeProviderId::TrellisCpp));
         assert!(registry.contains(RuntimeProviderId::SdCpp));
+        assert!(registry.contains(RuntimeProviderId::Strata));
         assert_eq!(
             registry.contains(RuntimeProviderId::Basalt),
             crate::basalt_distribution::available()
         );
         assert_eq!(
             registry.providers().len(),
-            6 + usize::from(crate::basalt_distribution::available())
+            7 + usize::from(crate::basalt_distribution::available())
         );
+    }
+
+    #[test]
+    fn strata_behavior_is_a_managed_dedicated_chat_process_for_gguf_models() {
+        let behavior = ProviderBehavior::strata();
+        assert!(behavior.supports_mode(RuntimeProviderMode::StrataServe));
+        assert!(behavior.supports_serving_task(ServingTask::Chat));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Gguf));
+        assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::ChatCompletions));
+        assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::StrataServe));
+        assert_eq!(behavior.managed_runtime_app_id, "strata");
+        assert_eq!(behavior.unload_behavior, ProviderUnloadBehavior::DedicatedProcess);
     }
 
     #[test]

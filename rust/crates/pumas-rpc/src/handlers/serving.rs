@@ -129,6 +129,9 @@ pub(super) async fn serve_validated(
             ))
             .await
         }
+        Some(ProviderServingAdapterKind::StrataRuntime) => {
+            super::serving_strata::serve_strata_model(state, request, operation).await
+        }
         None => {
             let error = serving_error(
                 ModelServeErrorCode::UnsupportedProvider,

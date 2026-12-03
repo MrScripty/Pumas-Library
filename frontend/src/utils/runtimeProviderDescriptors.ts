@@ -18,6 +18,7 @@ const providerLabels: Partial<Record<RuntimeProviderId, string>> = {
   onnx_runtime: 'ONNX Runtime',
   trellis_cpp: 'trellis.cpp',
   sd_cpp: 'stable-diffusion.cpp',
+  strata: 'Strata',
   basalt: 'Basalt',
 };
 
@@ -29,6 +30,7 @@ const modeLabels: Partial<Record<RuntimeProviderMode, string>> = {
   torch_serve: 'Serve',
   trellis_serve: 'Serve',
   sd_serve: 'Serve',
+  strata_serve: 'Serve',
   basalt_serve: 'Serve',
 };
 

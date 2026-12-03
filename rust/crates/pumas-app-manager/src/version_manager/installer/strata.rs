@@ -41,9 +41,10 @@ use std::sync::Arc;
 /// The wheels that form the compiler: they are released together and must be
 /// the same version.
 const COMPILER_WHEELS: [&str; 3] = ["nvidia-cuda-nvcc", "nvidia-nvvm", "nvidia-cuda-crt"];
-/// The peak memory of one CUDA compile job of the engine, measured on the
-/// fork's largest translation units (see ADR 0012); compile jobs are bounded
-/// by the memory available when the build starts.
+/// Memory allowed per compile job. One job of the engine build peaked at
+/// 2.1 GiB (commit aebf1cfa, CUDA 13.4, sm_120; ADR 0012); the margin covers
+/// translation units that grow. Jobs are bounded by the memory available
+/// when the build starts.
 const COMPILE_JOB_BYTES: u64 = 3 << 30;
 /// The toolkit's root inside the extracted wheels.
 const TOOLKIT_ROOT: &str = "nvidia/cu13";
@@ -528,6 +529,13 @@ pub(super) fn build(
         "-DSTRATA_ENABLE_CUDA=ON".to_owned(),
         "-DSTRATA_BUILD_TESTS=OFF".to_owned(),
         format!("-DCMAKE_CUDA_ARCHITECTURES={archs}"),
+        // The engine finds the CUDA libraries kept beside it, not the build
+        // toolkit, which is removed after the build.
+        "-DCMAKE_SKIP_BUILD_RPATH=ON".to_owned(),
+        format!(
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,$ORIGIN/../{}",
+            strata::CUDA_LIBRARY_DIR
+        ),
     ];
     let cmake = |args: Vec<String>| {
         let mut command = Command::new("cmake");

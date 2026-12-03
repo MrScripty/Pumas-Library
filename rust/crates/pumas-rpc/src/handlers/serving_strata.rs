@@ -1,0 +1,281 @@
+//! Managed Strata serving and model readiness (ADR 0012).
+//!
+//! One Strata API server and engine run per served model, launched from the
+//! model's component declaration with or without its loop adapter. Chat goes
+//! through the gateway to the server's OpenAI-compatible endpoint.
+
+use std::time::Duration;
+
+use pumas_library::{
+    models::{
+        ModelServeErrorCode, RuntimeDeviceSettings, RuntimeLifecycleState, RuntimeProviderId,
+        ServeModelRequest, ServeModelResponse, ServedModelLoadState, ServedModelStatus,
+    },
+    runtime_profiles::{OwnedRuntimeProfileObservation, RuntimeProfileLaunchOverrides},
+    serving::ServingLoadOperation,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::serving::{
+    decorate_serving_snapshot, effective_gateway_alias_from_config, non_critical_failure_response,
+    serving_error,
+};
+use crate::{provider_clients::read_bounded, server::AppState};
+
+/// What Strata's server reports on `/health`.
+#[derive(Deserialize)]
+pub(super) struct StrataHealth {
+    service: String,
+    status: String,
+    model: String,
+    loaded: bool,
+    pub(super) max_context: u32,
+}
+
+impl StrataHealth {
+    fn serves(&self, model: &str) -> bool {
+        self.service == "strata"
+            && self.status == "ok"
+            && self.model == model
+            && self.loaded
+            && self.max_context > 0
+    }
+}
+
+async fn read_health(
+    state: &AppState,
+    owned: &OwnedRuntimeProfileObservation,
+) -> Option<StrataHealth> {
+    let url = format!(
+        "{}/health",
+        owned.endpoint_url.as_str().trim_end_matches('/')
+    );
+    let response = state
+        .gateway_http_client
+        .for_url(&url)
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let bytes = read_bounded(response, 16 * 1024).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(super) async fn serve_strata_model(
+    state: &AppState,
+    request: ServeModelRequest,
+    operation: &ServingLoadOperation,
+) -> pumas_library::Result<Value> {
+    let profile = &request.config.profile_id;
+    let refusal = |code, message: String| serving_error(code, message, &request);
+    let Some(manager) = super::get_version_manager(state, "strata").await else {
+        return non_critical_failure_response(
+            state,
+            refusal(
+                ModelServeErrorCode::MissingRuntime,
+                "Strata version manager is unavailable".into(),
+            ),
+        )
+        .await;
+    };
+    let lease = manager.lifecycle_lease().await;
+    let (tag, version_dir) =
+        match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
+            Ok(version) => version,
+            Err(reason) => {
+                let message = match reason {
+                    super::ProfileRuntimeVersionRefusal::NoActiveVersion => {
+                        "Build and activate a Strata version first".into()
+                    }
+                    super::ProfileRuntimeVersionRefusal::NotInstalled(message) => message,
+                };
+                return non_critical_failure_response(
+                    state,
+                    refusal(ModelServeErrorCode::MissingRuntime, message),
+                )
+                .await;
+            }
+        };
+    let launch = state
+        .api
+        .launch_runtime_profile_for_model_with_receipt(
+            profile.clone(),
+            &tag,
+            &version_dir,
+            Some(&request.model_id),
+            Some(RuntimeProfileLaunchOverrides {
+                device: Some(RuntimeDeviceSettings {
+                    mode: request.config.device_mode,
+                    device_id: request.config.device_id.clone(),
+                    gpu_layers: None,
+                    tensor_split: None,
+                }),
+                context_size: request.config.context_size,
+                loop_passes: request.config.loop_passes,
+            }),
+        )
+        .await;
+    drop(lease);
+
+    let owned = match launch {
+        Ok(receipt) if receipt.response.success => receipt.observation,
+        Ok(receipt) => {
+            let message = receipt
+                .response
+                .error
+                .unwrap_or_else(|| "Could not start the Strata profile".into());
+            return non_critical_failure_response(
+                state,
+                refusal(ModelServeErrorCode::ProviderLoadFailed, message),
+            )
+            .await;
+        }
+        Err(pumas_library::PumasError::DeviceNotAvailable { device }) => {
+            return non_critical_failure_response(
+                state,
+                refusal(ModelServeErrorCode::DeviceUnavailable, device),
+            )
+            .await;
+        }
+        Err(pumas_library::PumasError::InvalidParams { message }) => {
+            return non_critical_failure_response(
+                state,
+                refusal(ModelServeErrorCode::ProviderLoadFailed, message),
+            )
+            .await;
+        }
+        Err(error) => return Err(error),
+    };
+    let Some(owned) = owned else {
+        return non_critical_failure_response(
+            state,
+            refusal(
+                ModelServeErrorCode::ProviderLoadFailed,
+                "Strata launch did not establish process ownership".into(),
+            ),
+        )
+        .await;
+    };
+
+    // Loading streams the model's experts from disk, which takes as long as
+    // the disk and the model's size make it: readiness is waited for while
+    // the owned process runs, and ends when it stops.
+    let ready = async {
+        loop {
+            let current = state.api.observe_owned_runtime_profile(profile)?;
+            if current.as_ref() != Some(&owned) || owned.state != RuntimeLifecycleState::Running {
+                return Ok::<_, pumas_library::PumasError>(None);
+            }
+            if state
+                .api
+                .owned_runtime_profile_has_listener(profile, &owned)?
+            {
+                if let Some(health) = read_health(state, &owned)
+                    .await
+                    .filter(|health| health.serves(&request.model_id))
+                {
+                    return Ok(Some(health));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    .await;
+
+    let health = match ready {
+        Ok(Some(health)) => health,
+        failure => {
+            let stopped = state
+                .api
+                .stop_runtime_profile_if_generation(profile.clone(), owned.generation)
+                .await;
+            if let Err(error) = stopped {
+                tracing::warn!(%error, "Could not finish cleanup after Strata readiness failure");
+            }
+            failure?;
+            return non_critical_failure_response(
+                state,
+                refusal(
+                    ModelServeErrorCode::ProviderLoadFailed,
+                    "The owned Strata server stopped before it loaded the model. Its log and \
+                     the engine log in the profile's runtime directory say why."
+                        .into(),
+                ),
+            )
+            .await;
+        }
+    };
+    let status = ServedModelStatus {
+        model_id: request.model_id.clone(),
+        model_alias: Some(effective_gateway_alias_from_config(&request)),
+        provider: RuntimeProviderId::Strata,
+        profile_id: profile.clone(),
+        load_state: ServedModelLoadState::Loaded,
+        device_mode: request.config.device_mode,
+        device_id: request.config.device_id.clone(),
+        gpu_layers: None,
+        tensor_split: None,
+        context_size: Some(health.max_context),
+        keep_loaded: request.config.keep_loaded,
+        endpoint_url: Some(owned.endpoint_url.clone()),
+        memory_bytes: None,
+        loaded_at: None,
+        last_error: None,
+    };
+    let mut snapshot = match state
+        .api
+        .record_served_model_for_operation_and_owned_profile(operation, status.clone(), &owned)
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            state
+                .api
+                .stop_runtime_profile_if_generation(profile.clone(), owned.generation)
+                .await?;
+            return Err(error);
+        }
+    };
+    decorate_serving_snapshot(state, &mut snapshot);
+    Ok(serde_json::to_value(ServeModelResponse {
+        success: true,
+        error: None,
+        loaded: true,
+        loaded_models_unchanged: false,
+        status: Some(status),
+        load_error: None,
+        snapshot: Some(snapshot),
+    })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_needs_the_strata_service_with_this_model_loaded() {
+        let health = |service: &str, model: &str, loaded: bool, max_context: u32| StrataHealth {
+            service: service.into(),
+            status: "ok".into(),
+            model: model.into(),
+            loaded,
+            max_context,
+        };
+        assert!(health("strata", "llm/q/base", true, 32768).serves("llm/q/base"));
+        assert!(!health("strata", "llm/q/base", false, 32768).serves("llm/q/base"));
+        assert!(!health("strata", "llm/q/other", true, 32768).serves("llm/q/base"));
+        assert!(!health("basalt", "llm/q/base", true, 32768).serves("llm/q/base"));
+        assert!(!health("strata", "llm/q/base", true, 0).serves("llm/q/base"));
+        let parsed: StrataHealth = serde_json::from_value(serde_json::json!({
+            "status": "ok", "max_context": 32768, "model": "llm/q/base", "family": "qwen",
+            "images": false, "api_key": false, "image_generation": false, "loaded": true,
+            "service": "strata"
+        }))
+        .unwrap();
+        assert!(parsed.serves("llm/q/base"));
+    }
+}

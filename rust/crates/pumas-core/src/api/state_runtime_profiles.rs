@@ -56,7 +56,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         .runtime_profile_service
         .process_owner
         .ensure_inactive(&profile_id)?;
-    let (spec, model_path) =
+    let (spec, mut model_path) =
         prepare_runtime_profile_launch_spec(primary, spec, model_id.as_deref(), overrides.as_ref())
             .await?;
 
@@ -85,6 +85,41 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::BasaltServe)
     ) {
         crate::basalt_distribution::prepare_launch(&mut config).await?;
+    }
+    if matches!(
+        spec.launch_strategy,
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::StrataServe)
+    ) {
+        let model_id = model_id.as_deref().ok_or_else(|| PumasError::InvalidParams {
+            message: "model_id is required to launch a Strata profile".into(),
+        })?;
+        let library = &primary.model_library;
+        if library.get_model(model_id).await?.is_none() {
+            return Err(PumasError::ModelNotFound {
+                model_id: model_id.to_string(),
+            });
+        }
+        // Resolved from the library at every launch: a package may have
+        // moved or been removed since the declaration was recorded.
+        let components = library
+            .load_metadata(&library.library_root().join(model_id))?
+            .and_then(|metadata| metadata.components);
+        let pack_cache = launcher_root
+            .join("launcher-data")
+            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
+            .join("strata-packs");
+        model_path = Some(
+            crate::strata_distribution::prepare_launch(
+                &mut config,
+                library.library_root(),
+                model_id,
+                components,
+                &pack_cache,
+                &spec.runtime_dir,
+                overrides.as_ref(),
+            )
+            .await?,
+        );
     }
     primary
         .runtime_profile_service
@@ -208,6 +243,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
             BinaryLaunchConfig::sd_server(tag, version_dir)
         }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => BinaryLaunchConfig::strata_server(tag, version_dir),
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => {
             return Err(PumasError::InvalidParams {
                 message: "in-process runtime profiles are not launched as binary processes"
@@ -369,6 +407,11 @@ async fn prepare_runtime_profile_launch_spec(
             }
             selected_model_path = Some(models_dir);
         }
+        // Strata prepares its launch from the installed version once the
+        // launch configuration exists (`strata_distribution::prepare_launch`).
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {}
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
             let model_id = model_id.ok_or_else(|| PumasError::InvalidParams {
                 message: "model_id is required to launch a stable-diffusion.cpp profile".into(),
@@ -904,6 +947,7 @@ mod tests {
         apply_llama_cpp_launch_overrides(
             &mut launch_spec,
             &RuntimeProfileLaunchOverrides {
+                loop_passes: None,
                 device: Some(RuntimeDeviceSettings {
                     mode: RuntimeDeviceMode::SpecificDevice,
                     device_id: Some("1".to_string()),
@@ -965,6 +1009,7 @@ mod tests {
         apply_llama_cpp_launch_overrides(
             &mut launch_spec,
             &RuntimeProfileLaunchOverrides {
+                loop_passes: None,
                 device: Some(RuntimeDeviceSettings {
                     mode: RuntimeDeviceMode::Gpu,
                     device_id: None,
@@ -1013,6 +1058,7 @@ mod tests {
         apply_llama_cpp_launch_overrides(
             &mut launch_spec,
             &RuntimeProfileLaunchOverrides {
+                loop_passes: None,
                 device: Some(RuntimeDeviceSettings {
                     mode: RuntimeDeviceMode::Gpu,
                     device_id: None,

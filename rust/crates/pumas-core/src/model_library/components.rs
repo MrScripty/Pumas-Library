@@ -212,6 +212,12 @@ pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[RuntimeSlots {
     recipe: RecipeRule::Required,
     slots: SD_CPP_SLOTS,
     extra: Some(sd_cpp_extra),
+}, RuntimeSlots {
+    runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
+    label: "Strata",
+    recipe: RecipeRule::Absent,
+    slots: crate::strata_distribution::COMPONENT_SLOTS,
+    extra: None,
 }];
 
 /// The vocabulary of `runtime`, when a plugin registered one.
@@ -358,6 +364,42 @@ impl ModelComponents {
     }
 }
 
+/// The packages that declarations use in an adapter slot, each with the
+/// models whose declarations use it. An adapter is applied to those models'
+/// weights; it is not a model a runtime serves alone. Declarations whose
+/// runtime has no registered vocabulary are skipped.
+pub fn adapter_packages<'a>(
+    declarations: impl IntoIterator<Item = (&'a str, &'a ModelComponents)>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut adapters: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (declaring_model, components) in declarations {
+        let Some(vocabulary) = runtime_slots(&components.runtime) else {
+            continue;
+        };
+        for slot in &components.slots {
+            let is_adapter = vocabulary
+                .slot(&slot.slot)
+                .is_some_and(|spec| spec.role == SlotRole::Adapter);
+            if let (true, Some(package)) = (is_adapter, slot.model_id.as_deref()) {
+                let bases = adapters.entry(package.to_owned()).or_default();
+                if !bases.iter().any(|base| base == declaring_model) {
+                    bases.push(declaring_model.to_owned());
+                }
+            }
+        }
+    }
+    adapters
+}
+
+/// The component declaration recorded in a model's index metadata, when it
+/// has a readable one.
+pub fn declared_in(metadata: &serde_json::Value) -> Option<ModelComponents> {
+    metadata
+        .get("components")
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +447,49 @@ mod tests {
             std::fs::write(&path, b"weights").unwrap();
         }
         root
+    }
+
+    #[test]
+    fn adapter_slots_mark_the_referenced_package_as_an_adapter_of_its_bases() {
+        let looped = ModelComponents {
+            runtime: "strata".into(),
+            recipe: None,
+            slots: vec![
+                slot("native", None, "m-00001-of-00004.gguf"),
+                slot(
+                    "loop_adapter",
+                    Some("unknown/looped/adapter"),
+                    "ckpt_final.safetensors",
+                ),
+            ],
+        };
+        looped.validate().unwrap();
+        let other = ModelComponents {
+            runtime: "strata".into(),
+            recipe: None,
+            slots: vec![
+                slot("native", None, "x.gguf"),
+                slot(
+                    "loop_adapter",
+                    Some("unknown/looped/adapter"),
+                    "ckpt_final.safetensors",
+                ),
+            ],
+        };
+        let adapters = adapter_packages([
+            ("llm/qwen/base", &looped),
+            ("llm/qwen/other", &other),
+            ("diffusion/flux3/klein", &klein()),
+        ]);
+        // The VAE a FLUX declaration shares is weights, not an adapter.
+        assert_eq!(adapters.len(), 1);
+        assert_eq!(
+            adapters["unknown/looped/adapter"],
+            ["llm/qwen/base", "llm/qwen/other"]
+        );
+        let metadata = serde_json::json!({ "components": looped });
+        assert_eq!(declared_in(&metadata), Some(looped));
+        assert_eq!(declared_in(&serde_json::json!({ "components": null })), None);
     }
 
     #[test]

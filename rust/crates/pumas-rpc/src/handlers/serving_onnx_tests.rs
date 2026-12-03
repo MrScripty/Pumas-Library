@@ -55,6 +55,7 @@ fn onnx_serving_request() -> ServeModelRequest {
     ServeModelRequest {
         model_id: "embeddings/nomic/model".to_string(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::OnnxRuntime,
             profile_id: RuntimeProfileId::parse("onnx-cpu").unwrap(),
             device_mode: RuntimeDeviceMode::Cpu,

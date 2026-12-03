@@ -420,6 +420,7 @@ pub(crate) async fn restart(
     let request = ServeModelRequest {
         model_id: served.model_id.clone(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::TrellisCpp,
             profile_id: served.profile_id.clone(),
             device_mode: served.device_mode,

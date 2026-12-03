@@ -266,7 +266,8 @@ fn profile_runtime_env_vars(
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
             | RuntimeProfileBinaryLaunchKind::TrellisServe
-            | RuntimeProfileBinaryLaunchKind::SdServe,
+            | RuntimeProfileBinaryLaunchKind::SdServe
+            | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -357,6 +358,22 @@ fn profile_runtime_extra_args(
                 "--listen-port".to_string(),
                 port.value().to_string(),
             ])
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {
+            // Strata's own API server, from the installed version (the
+            // process's working directory). The run configuration and the
+            // ready file are added per model at launch.
+            let mut args = vec![
+                "-B".to_string(),
+                crate::strata_distribution::SERVER.to_string(),
+                "--engine".to_string(),
+                "strata".to_string(),
+                "--offline".to_string(),
+            ];
+            args.extend(runtime_listener_args(endpoint_url, port)?);
+            Ok(args)
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::ExternalOnly => Ok(Vec::new()),

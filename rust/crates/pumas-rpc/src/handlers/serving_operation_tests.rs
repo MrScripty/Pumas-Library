@@ -8,6 +8,7 @@ fn request() -> ServeModelRequest {
     ServeModelRequest {
         model_id: "models/example".into(),
         config: ModelServingConfig {
+            loop_passes: None,
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse("test-profile").unwrap(),
             device_mode: RuntimeDeviceMode::Cpu,

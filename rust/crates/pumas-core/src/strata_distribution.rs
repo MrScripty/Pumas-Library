@@ -72,6 +72,39 @@ pub const TOOLKIT_WHEELS: [&str; 6] = [
 /// [`CUDA_LIBRARY_DIR`] after the build (the rest of the toolkit is removed).
 pub const RUNTIME_LIBRARY_PREFIXES: [&str; 3] = ["libcudart.so", "libcublas.so", "libcublasLt.so"];
 
+/// The `runtime` value of a Strata component declaration.
+pub const COMPONENTS_RUNTIME: &str = "strata";
+pub const SLOT_NATIVE: &str = "native";
+pub const SLOT_PLE: &str = "ple";
+pub const SLOT_LOOP_ADAPTER: &str = "loop_adapter";
+
+/// Strata's component slots, named after the engine options they fill:
+/// `native` is the model's first GGUF shard (`--native`), `ple` the shard
+/// holding the n-gram table when the engine cannot find it beside the first
+/// (`--ple-gguf`), and `loop_adapter` a recurrent-depth adapter
+/// (`--loop-adapter`), usually in another library model's package. An
+/// adapter's package is not a model Strata serves alone.
+pub const COMPONENT_SLOTS: &[crate::model_library::components::SlotSpec] = {
+    use crate::model_library::components::{SlotRole, SlotSpec};
+    &[
+        SlotSpec {
+            id: SLOT_NATIVE,
+            required: true,
+            role: SlotRole::Weights,
+        },
+        SlotSpec {
+            id: SLOT_PLE,
+            required: false,
+            role: SlotRole::Weights,
+        },
+        SlotSpec {
+            id: SLOT_LOOP_ADAPTER,
+            required: false,
+            role: SlotRole::Adapter,
+        },
+    ]
+};
+
 /// Recurrent passes a loop adapter supports (`--loop-passes`). One pass is the
 /// base model, which is served by omitting the adapter.
 pub const LOOP_PASSES: std::ops::RangeInclusive<u8> = 2..=8;
@@ -324,7 +357,7 @@ pub fn engine_args(
     pack_dir: &Path,
     files: &ModelFiles,
     looping: LoopSetting,
-    max_context: u32,
+    max_context: Option<u32>,
 ) -> Vec<String> {
     let path = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = vec![
@@ -343,10 +376,12 @@ pub fn engine_args(
         "auto".into(),
         "--prefill".into(),
         "auto".into(),
-        "--max-context".into(),
-        max_context.to_string(),
         "--resident-experts".into(),
     ]);
+    // Without a requested context the engine sizes its own and reports it.
+    if let Some(context) = max_context {
+        args.extend(["--max-context".into(), context.to_string()]);
+    }
     if let (LoopSetting::Passes(passes), Some(adapter)) = (looping, &files.loop_adapter) {
         args.extend([
             "--loop-adapter".into(),
@@ -421,6 +456,198 @@ pub fn pack_tool_args(version_dir: &Path, native: &Path, out: &Path) -> Vec<Stri
         out.to_string_lossy().into_owned(),
         "--compat-bf16".into(),
     ]
+}
+
+/// The files a Strata declaration names, by slot.
+pub fn model_files(
+    resolved: &[crate::model_library::components::ResolvedComponent],
+) -> Result<ModelFiles, String> {
+    let find = |slot: &str| {
+        resolved
+            .iter()
+            .find(|component| component.slot == slot)
+            .map(|component| component.path.clone())
+    };
+    Ok(ModelFiles {
+        native: find(SLOT_NATIVE)
+            .ok_or_else(|| format!("the declaration fills no {SLOT_NATIVE} slot"))?,
+        ple: find(SLOT_PLE),
+        loop_adapter: find(SLOT_LOOP_ADAPTER),
+    })
+}
+
+/// Files Strata's server writes in a profile's runtime directory.
+pub const RUN_CONFIG_FILE: &str = "strata-run.json";
+pub const READY_FILE: &str = "strata-ready.json";
+pub const ENGINE_LOG_FILE: &str = "strata-engine.log";
+pub const PACK_LOG_FILE: &str = "strata-pack.log";
+pub const STATE_DIR: &str = "strata-state";
+
+/// Prepare the launch of one model: resolve its declared files, choose the
+/// loop setting, prepare its pack when the cache has none, and write the run
+/// configuration the server reads. Returns the native shard, the model's
+/// primary file.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_launch(
+    config: &mut crate::process::BinaryLaunchConfig,
+    library_root: &Path,
+    model_id: &str,
+    components: Option<crate::model_library::components::ModelComponents>,
+    pack_cache: &Path,
+    runtime_dir: &Path,
+    overrides: Option<&crate::runtime_profiles::RuntimeProfileLaunchOverrides>,
+) -> crate::Result<PathBuf> {
+    let invalid = |message: String| crate::PumasError::InvalidParams { message };
+    let components = components.ok_or_else(|| {
+        invalid(format!(
+            "{model_id} declares no Strata components: record its {SLOT_NATIVE} file (and \
+             {SLOT_LOOP_ADAPTER}, to loop) with set_model_components before serving it"
+        ))
+    })?;
+    if components.runtime != COMPONENTS_RUNTIME {
+        return Err(invalid(format!(
+            "{model_id} declares components for {}, not Strata",
+            components.runtime
+        )));
+    }
+    let root = library_root.to_path_buf();
+    let own = model_id.to_owned();
+    let resolved = tokio::task::spawn_blocking(move || components.resolve(&root, &own))
+        .await
+        .map_err(|error| crate::PumasError::Other(format!("component check failed: {error}")))?
+        .map_err(invalid)?;
+    let files = model_files(&resolved).map_err(invalid)?;
+    let looping = LoopSetting::from_request(
+        overrides.and_then(|overrides| overrides.loop_passes),
+        files.loop_adapter.is_some(),
+    )
+    .map_err(invalid)?;
+
+    let version_dir = config.version_dir.clone();
+    let pack = pack_dir(pack_cache, &config.tag, &files.native)
+        .map_err(|error| crate::PumasError::io_with_path(error, &files.native))?;
+    if !pack_is_complete(&pack) {
+        build_pack(&version_dir, &files.native, &pack, &runtime_dir.join(PACK_LOG_FILE)).await?;
+    }
+
+    tokio::fs::create_dir_all(runtime_dir)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, runtime_dir))?;
+    let state = runtime_dir.join(STATE_DIR);
+    tokio::fs::create_dir_all(&state)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &state))?;
+    let run_config = runtime_dir.join(RUN_CONFIG_FILE);
+    let engine = engine_args(
+        &version_dir,
+        &pack,
+        &files,
+        looping,
+        overrides.and_then(|overrides| overrides.context_size),
+    );
+    let body = server_config(
+        &version_dir,
+        &pack,
+        engine,
+        model_id,
+        &runtime_dir.join(ENGINE_LOG_FILE),
+    );
+    tokio::fs::write(&run_config, serde_json::to_vec_pretty(&body)?)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &run_config))?;
+    // The server refuses a ready file that already exists; one left by an
+    // earlier process of this profile is stale.
+    let ready = runtime_dir.join(READY_FILE);
+    match tokio::fs::remove_file(&ready).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(crate::PumasError::io_with_path(error, &ready)),
+    }
+    let path = |path: &Path| path.to_string_lossy().into_owned();
+    config.extra_args.extend([
+        "--config".into(),
+        path(&run_config),
+        "--ready-file".into(),
+        path(&ready),
+    ]);
+    let state = path(&state);
+    for (key, value) in [
+        ("PYTHONNOUSERSITE", "1".to_string()),
+        ("PYTHONDONTWRITEBYTECODE", "1".to_string()),
+        // Tuning saved by another Strata install must not change this launch.
+        ("STRATA_NO_PRESET", "1".to_string()),
+        ("STRATA_HOME", state.clone()),
+        ("STRATA_STATE_DIR", state.clone()),
+        ("STRATA_RUNTIME_DIR", state),
+    ] {
+        config.env_vars.insert(key.into(), value);
+    }
+    if let Some(device_id) = overrides
+        .and_then(|overrides| overrides.device.as_ref())
+        .and_then(|device| device.device_id.as_ref())
+    {
+        config
+            .env_vars
+            .insert("CUDA_VISIBLE_DEVICES".into(), device_id.clone());
+    }
+    Ok(files.native)
+}
+
+/// Prepare a model's pack with the installed version's pack tool. It reads
+/// the model's GGUF files and writes only the pack; nothing is downloaded.
+/// The pack is written beside its final place and renamed when complete.
+async fn build_pack(
+    version_dir: &Path,
+    native: &Path,
+    pack: &Path,
+    log_path: &Path,
+) -> crate::Result<()> {
+    let partial = pack.with_extension("partial");
+    if tokio::fs::try_exists(&partial).await.map_err(|error| crate::PumasError::io_with_path(error, &partial))? {
+        tokio::fs::remove_dir_all(&partial)
+            .await
+            .map_err(|error| crate::PumasError::io_with_path(error, &partial))?;
+    }
+    if let Some(parent) = pack.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| crate::PumasError::io_with_path(error, parent))?;
+    }
+    if let Some(parent) = log_path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| crate::PumasError::io_with_path(error, parent))?;
+    }
+    let log = std::fs::File::create(log_path).map_err(|error| crate::PumasError::io_with_path(error, log_path))?;
+    let mut command = std::process::Command::new(version_dir.join(SERVER_PYTHON));
+    crate::platform::child_environment::apply_owned_child_environment(&mut command);
+    command
+        .args(pack_tool_args(version_dir, native, &partial))
+        .current_dir(version_dir.join(TERMINAL_DIR))
+        .env("PYTHONNOUSERSITE", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|error| crate::PumasError::io_with_path(error, log_path))?)
+        .stderr(log);
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let status = command
+        .status()
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &version_dir.join(SERVER_PYTHON)))?;
+    if !status.success() || !pack_is_complete(&partial) {
+        return Err(crate::PumasError::InvalidParams {
+            message: format!(
+                "Strata could not prepare this model's pack from {} ({status}); its output is in \
+                 {}",
+                native.display(),
+                log_path.display()
+            ),
+        });
+    }
+    tokio::fs::rename(&partial, pack)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, pack))
 }
 
 #[cfg(test)]
@@ -532,16 +759,19 @@ mod tests {
             ple: None,
             loop_adapter: Some(PathBuf::from("/lib/a/ckpt_final.safetensors")),
         };
-        let off = engine_args(version, Path::new("/p"), &files, LoopSetting::Off, 32768);
+        let off = engine_args(version, Path::new("/p"), &files, LoopSetting::Off, None);
         assert!(!off.iter().any(|arg| arg.starts_with("--loop")));
+        assert!(!off.contains(&"--max-context".to_string()));
         assert!(!off.contains(&"--ple-gguf".to_string()));
         let on = engine_args(
             version,
             Path::new("/p"),
             &files,
             LoopSetting::Passes(3),
-            32768,
+            Some(32768),
         );
+        let at_context = on.iter().position(|arg| arg == "--max-context").unwrap();
+        assert_eq!(on[at_context + 1], "32768");
         let at = on.iter().position(|arg| arg == "--loop-adapter").unwrap();
         assert_eq!(on[at + 1], "/lib/a/ckpt_final.safetensors");
         assert_eq!(on[at + 2..at + 4], ["--loop-passes", "3"]);

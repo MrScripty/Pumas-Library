@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c91ec626465936f766fdf8d6d7eb53b194ba2207253ad554b5820beed2777ade. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e4a40b817bbbff1345df24327bded7bb2441a5e332a8c0336bfa39be1f654c86. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -83,7 +83,7 @@ var require_equal = __commonJS({
 // electron/desktop-contract.validators.js
 var validateAvailableVersionsOutcome = validate10;
 var schema17 = { "additionalProperties": false, "properties": { "error": { "type": "string" }, "rate_limited": { "const": true, "type": "boolean" }, "retry_after_secs": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "success": { "const": false, "type": "boolean" } }, "required": ["success", "error", "rate_limited", "retry_after_secs"], "type": "object" };
-var schema13 = { "additionalProperties": false, "description": "Why a version listing is the cached one.", "properties": { "cached_at": { "description": "When the cached listing was fetched (RFC 3339), if known.", "type": ["string", "null"] }, "reason": { "description": "Why refreshing from GitHub failed.", "type": "string" } }, "required": ["reason", "cached_at"], "type": "object" };
+var schema13 = { "additionalProperties": false, "description": "Why a version listing is the cached one.", "properties": { "cached_at": { "description": "When the cached listing was fetched (RFC 3339), if known.", "type": ["string", "null"] }, "rate_limited": { "description": "GitHub refused the refresh because of its rate limit.", "type": "boolean" }, "reason": { "description": "Why refreshing from GitHub failed.", "type": "string" }, "retry_after_secs": { "description": "Seconds until GitHub's rate limit lifts, when GitHub said.", "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["reason", "cached_at", "rate_limited", "retry_after_secs"], "type": "object" };
 var schema14 = { "additionalProperties": false, "description": "Version release info as returned to frontend.", "properties": { "archiveSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "assets": { "default": [], "items": { "$ref": "#/definitions/VersionReleaseAsset" }, "type": "array" }, "body": { "default": null, "type": ["string", "null"] }, "dependenciesSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "htmlUrl": { "type": "string" }, "installAvailability": { "anyOf": [{ "$ref": "#/definitions/InstallAvailability" }, { "type": "null" }], "default": null, "description": "Whether this build installs, for builds the backend checks before an\ninstall (ONNX Runtime CUDA builds); `null` for every other build." }, "installing": { "default": null, "type": ["boolean", "null"] }, "name": { "type": "string" }, "prerelease": { "default": false, "type": "boolean" }, "publishedAt": { "type": "string" }, "tagName": { "type": "string" }, "totalSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "unavailableReason": { "default": null, "description": "Why this build cannot be installed on this host, or `null` when it can\n(or the backend cannot tell yet). An unavailable build is listed so the\nuser sees the reason and the builds that install instead.", "type": ["string", "null"] } }, "required": ["tagName", "name", "publishedAt", "prerelease", "body", "htmlUrl", "assets", "totalSize", "archiveSize", "dependenciesSize", "installing", "unavailableReason", "installAvailability"], "type": "object" };
 var func2 = Object.prototype.hasOwnProperty;
 function validate12(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -574,13 +574,13 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.success === void 0 && (missing0 = "success") || data.versions === void 0 && (missing0 = "versions") || data.availability_pending === void 0 && (missing0 = "availability_pending") || data.refresh_failure === void 0 && (missing0 = "refresh_failure")) {
+      if (data.success === void 0 && (missing0 = "success") || data.versions === void 0 && (missing0 = "versions") || data.availability_pending === void 0 && (missing0 = "availability_pending") || data.refresh_failure === void 0 && (missing0 = "refresh_failure") || data.refresh_pending === void 0 && (missing0 = "refresh_pending")) {
         validate11.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "availability_pending" || key0 === "refresh_failure" || key0 === "success" || key0 === "versions")) {
+          if (!(key0 === "availability_pending" || key0 === "refresh_failure" || key0 === "refresh_pending" || key0 === "success" || key0 === "versions")) {
             validate11.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
@@ -608,7 +608,7 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
               if (errors === _errs7) {
                 if (data1 && typeof data1 == "object" && !Array.isArray(data1)) {
                   let missing1;
-                  if (data1.reason === void 0 && (missing1 = "reason") || data1.cached_at === void 0 && (missing1 = "cached_at")) {
+                  if (data1.reason === void 0 && (missing1 = "reason") || data1.cached_at === void 0 && (missing1 = "cached_at") || data1.rate_limited === void 0 && (missing1 = "rate_limited") || data1.retry_after_secs === void 0 && (missing1 = "retry_after_secs")) {
                     const err0 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" };
                     if (vErrors === null) {
                       vErrors = [err0];
@@ -619,7 +619,7 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
                   } else {
                     const _errs9 = errors;
                     for (const key1 in data1) {
-                      if (!(key1 === "cached_at" || key1 === "reason")) {
+                      if (!(key1 === "cached_at" || key1 === "rate_limited" || key1 === "reason" || key1 === "retry_after_secs")) {
                         const err1 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key1 }, message: "must NOT have additional properties" };
                         if (vErrors === null) {
                           vErrors = [err1];
@@ -648,10 +648,10 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
                         var valid3 = true;
                       }
                       if (valid3) {
-                        if (data1.reason !== void 0) {
+                        if (data1.rate_limited !== void 0) {
                           const _errs12 = errors;
-                          if (typeof data1.reason !== "string") {
-                            const err3 = { instancePath: instancePath + "/refresh_failure/reason", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                          if (typeof data1.rate_limited !== "boolean") {
+                            const err3 = { instancePath: instancePath + "/refresh_failure/rate_limited", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/rate_limited/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" };
                             if (vErrors === null) {
                               vErrors = [err3];
                             } else {
@@ -663,15 +663,73 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
                         } else {
                           var valid3 = true;
                         }
+                        if (valid3) {
+                          if (data1.reason !== void 0) {
+                            const _errs14 = errors;
+                            if (typeof data1.reason !== "string") {
+                              const err4 = { instancePath: instancePath + "/refresh_failure/reason", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                              if (vErrors === null) {
+                                vErrors = [err4];
+                              } else {
+                                vErrors.push(err4);
+                              }
+                              errors++;
+                            }
+                            var valid3 = _errs14 === errors;
+                          } else {
+                            var valid3 = true;
+                          }
+                          if (valid3) {
+                            if (data1.retry_after_secs !== void 0) {
+                              let data5 = data1.retry_after_secs;
+                              const _errs16 = errors;
+                              if (!(typeof data5 == "number" && (!(data5 % 1) && !isNaN(data5)) && isFinite(data5)) && data5 !== null) {
+                                const err5 = { instancePath: instancePath + "/refresh_failure/retry_after_secs", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/retry_after_secs/type", keyword: "type", params: { type: schema13.properties.retry_after_secs.type }, message: "must be integer,null" };
+                                if (vErrors === null) {
+                                  vErrors = [err5];
+                                } else {
+                                  vErrors.push(err5);
+                                }
+                                errors++;
+                              }
+                              if (errors === _errs16) {
+                                if (typeof data5 == "number" && isFinite(data5)) {
+                                  if (data5 > 9007199254740991 || isNaN(data5)) {
+                                    const err6 = { instancePath: instancePath + "/refresh_failure/retry_after_secs", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/retry_after_secs/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" };
+                                    if (vErrors === null) {
+                                      vErrors = [err6];
+                                    } else {
+                                      vErrors.push(err6);
+                                    }
+                                    errors++;
+                                  } else {
+                                    if (data5 < 0 || isNaN(data5)) {
+                                      const err7 = { instancePath: instancePath + "/refresh_failure/retry_after_secs", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/properties/retry_after_secs/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" };
+                                      if (vErrors === null) {
+                                        vErrors = [err7];
+                                      } else {
+                                        vErrors.push(err7);
+                                      }
+                                      errors++;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid3 = _errs16 === errors;
+                            } else {
+                              var valid3 = true;
+                            }
+                          }
+                        }
                       }
                     }
                   }
                 } else {
-                  const err4 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+                  const err8 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/definitions/AvailableVersionsRefreshFailure/type", keyword: "type", params: { type: "object" }, message: "must be object" };
                   if (vErrors === null) {
-                    vErrors = [err4];
+                    vErrors = [err8];
                   } else {
-                    vErrors.push(err4);
+                    vErrors.push(err8);
                   }
                   errors++;
                 }
@@ -679,25 +737,25 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
               var _valid0 = _errs6 === errors;
               valid1 = valid1 || _valid0;
               if (!valid1) {
-                const _errs14 = errors;
+                const _errs18 = errors;
                 if (data1 !== null) {
-                  const err5 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/properties/refresh_failure/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                  const err9 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/properties/refresh_failure/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
                   if (vErrors === null) {
-                    vErrors = [err5];
+                    vErrors = [err9];
                   } else {
-                    vErrors.push(err5);
+                    vErrors.push(err9);
                   }
                   errors++;
                 }
-                var _valid0 = _errs14 === errors;
+                var _valid0 = _errs18 === errors;
                 valid1 = valid1 || _valid0;
               }
               if (!valid1) {
-                const err6 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/properties/refresh_failure/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                const err10 = { instancePath: instancePath + "/refresh_failure", schemaPath: "#/properties/refresh_failure/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
                 if (vErrors === null) {
-                  vErrors = [err6];
+                  vErrors = [err10];
                 } else {
-                  vErrors.push(err6);
+                  vErrors.push(err10);
                 }
                 errors++;
                 validate11.errors = vErrors;
@@ -717,48 +775,60 @@ function validate11(data, { instancePath = "", parentData, parentDataProperty, r
               var valid0 = true;
             }
             if (valid0) {
-              if (data.success !== void 0) {
-                let data4 = data.success;
-                const _errs16 = errors;
-                if (typeof data4 !== "boolean") {
-                  validate11.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+              if (data.refresh_pending !== void 0) {
+                const _errs20 = errors;
+                if (typeof data.refresh_pending !== "boolean") {
+                  validate11.errors = [{ instancePath: instancePath + "/refresh_pending", schemaPath: "#/properties/refresh_pending/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                   return false;
                 }
-                if (true !== data4) {
-                  validate11.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
-                  return false;
-                }
-                var valid0 = _errs16 === errors;
+                var valid0 = _errs20 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.versions !== void 0) {
-                  let data5 = data.versions;
-                  const _errs18 = errors;
-                  if (errors === _errs18) {
-                    if (Array.isArray(data5)) {
-                      var valid4 = true;
-                      const len0 = data5.length;
-                      for (let i0 = 0; i0 < len0; i0++) {
-                        const _errs20 = errors;
-                        if (!validate12(data5[i0], { instancePath: instancePath + "/versions/" + i0, parentData: data5, parentDataProperty: i0, rootData })) {
-                          vErrors = vErrors === null ? validate12.errors : vErrors.concat(validate12.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid4 = _errs20 === errors;
-                        if (!valid4) {
-                          break;
-                        }
-                      }
-                    } else {
-                      validate11.errors = [{ instancePath: instancePath + "/versions", schemaPath: "#/properties/versions/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
-                      return false;
-                    }
+                if (data.success !== void 0) {
+                  let data7 = data.success;
+                  const _errs22 = errors;
+                  if (typeof data7 !== "boolean") {
+                    validate11.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                    return false;
                   }
-                  var valid0 = _errs18 === errors;
+                  if (true !== data7) {
+                    validate11.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                    return false;
+                  }
+                  var valid0 = _errs22 === errors;
                 } else {
                   var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.versions !== void 0) {
+                    let data8 = data.versions;
+                    const _errs24 = errors;
+                    if (errors === _errs24) {
+                      if (Array.isArray(data8)) {
+                        var valid4 = true;
+                        const len0 = data8.length;
+                        for (let i0 = 0; i0 < len0; i0++) {
+                          const _errs26 = errors;
+                          if (!validate12(data8[i0], { instancePath: instancePath + "/versions/" + i0, parentData: data8, parentDataProperty: i0, rootData })) {
+                            vErrors = vErrors === null ? validate12.errors : vErrors.concat(validate12.errors);
+                            errors = vErrors.length;
+                          }
+                          var valid4 = _errs26 === errors;
+                          if (!valid4) {
+                            break;
+                          }
+                        }
+                      } else {
+                        validate11.errors = [{ instancePath: instancePath + "/versions", schemaPath: "#/properties/versions/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                        return false;
+                      }
+                    }
+                    var valid0 = _errs24 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
                 }
               }
             }
@@ -8941,7 +9011,7 @@ function validate63(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateGithubCacheStatusOutcome = validate64;
-var schema80 = { "additionalProperties": false, "properties": { "age_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "has_cache": { "type": "boolean" }, "is_fetching": { "type": "boolean" }, "is_valid": { "type": "boolean" }, "last_fetched": { "type": ["string", "null"] }, "refresh_error": { "description": "Why the latest refresh from GitHub failed; null once one succeeds.\nA listing after a failed refresh is the cached one, with this reason.", "type": ["string", "null"] }, "releases_count": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] } }, "required": ["has_cache", "is_valid", "is_fetching", "age_seconds", "last_fetched", "releases_count", "refresh_error"], "type": "object" };
+var schema80 = { "additionalProperties": false, "properties": { "age_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "has_cache": { "type": "boolean" }, "is_fetching": { "type": "boolean" }, "is_valid": { "type": "boolean" }, "last_fetched": { "type": ["string", "null"] }, "refresh_error": { "description": "Why the latest refresh from GitHub failed; null while another refresh\nruns and once one succeeds.\nA listing after a failed refresh is the cached one, with this reason.", "type": ["string", "null"] }, "releases_count": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] } }, "required": ["has_cache", "is_valid", "is_fetching", "age_seconds", "last_fetched", "releases_count", "refresh_error"], "type": "object" };
 function validate64(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;

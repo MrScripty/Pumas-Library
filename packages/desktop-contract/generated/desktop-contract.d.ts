@@ -1,10 +1,10 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c91ec626465936f766fdf8d6d7eb53b194ba2207253ad554b5820beed2777ade. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e4a40b817bbbff1345df24327bded7bb2441a5e332a8c0336bfa39be1f654c86. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
 export type AvailableVersionsRateLimited = { "error": string; "rate_limited": true; "retry_after_secs": number | null; "success": false };
-export type AvailableVersionsRefreshFailure = { "cached_at": string | null; "reason": string };
-export type AvailableVersionsSuccess = { "availability_pending": boolean; "refresh_failure": (AvailableVersionsRefreshFailure) | (null); "success": true; "versions": ReadonlyArray<VersionReleaseInfo> };
+export type AvailableVersionsRefreshFailure = { "cached_at": string | null; "rate_limited": boolean; "reason": string; "retry_after_secs": number | null };
+export type AvailableVersionsSuccess = { "availability_pending": boolean; "refresh_failure": (AvailableVersionsRefreshFailure) | (null); "refresh_pending": boolean; "success": true; "versions": ReadonlyArray<VersionReleaseInfo> };
 export type BackendStatus = { "backend": (QuantBackend); "name": string; "ready": boolean };
 export type BackendStatusOutcome = { "backends": ReadonlyArray<BackendStatus>; "success": true };
 export type BundleComponentManifestEntry = { "class_name": string | null; "name": string; "relative_path": string; "source_library": string | null; "state": BundleComponentState };

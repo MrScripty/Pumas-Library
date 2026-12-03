@@ -2792,7 +2792,8 @@ pub(crate) struct GithubCacheStatusSnapshot {
     age_seconds: Option<u64>,
     last_fetched: Option<String>,
     releases_count: Option<u32>,
-    /// Why the latest refresh from GitHub failed; null once one succeeds.
+    /// Why the latest refresh from GitHub failed; null while another refresh
+    /// runs and once one succeeds.
     /// A listing after a failed refresh is the cached one, with this reason.
     refresh_error: Option<String>,
 }
@@ -2903,6 +2904,11 @@ pub(crate) struct AvailableVersionsSuccess {
     /// Set when refreshing the listing from GitHub failed: `versions` is
     /// then the cached listing. Null when the listing is current.
     refresh_failure: Option<AvailableVersionsRefreshFailure>,
+    /// `versions` is an expired cached listing that is being refreshed from
+    /// GitHub in the background. `get_github_cache_status` reports when the
+    /// refresh ends: `is_valid` once it succeeded, or `refresh_error` with
+    /// the reason it failed. List the versions again then.
+    refresh_pending: bool,
 }
 
 /// Why a version listing is the cached one.
@@ -2914,6 +2920,10 @@ pub(crate) struct AvailableVersionsRefreshFailure {
     reason: String,
     /// When the cached listing was fetched (RFC 3339), if known.
     cached_at: Option<String>,
+    /// GitHub refused the refresh because of its rate limit.
+    rate_limited: bool,
+    /// Seconds until GitHub's rate limit lifts, when GitHub said.
+    retry_after_secs: Option<u64>,
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -2931,13 +2941,22 @@ impl AvailableVersionsOutcome {
     pub(crate) fn available(
         versions: Vec<pumas_library::models::VersionReleaseInfo>,
     ) -> Result<Self, PumasError> {
-        Self::listing(versions, None)
+        Self::listing(versions, None, false)
     }
-    /// A listing, and why it is the cached one when its refresh failed.
+    /// A listing, why it is the cached one when its refresh failed, and
+    /// whether it is an expired cache being refreshed in the background.
     pub(crate) fn listing(
         versions: Vec<pumas_library::models::VersionReleaseInfo>,
         refresh_failure: Option<pumas_library::network::ReleaseRefreshFailure>,
+        refresh_pending: bool,
     ) -> Result<Self, PumasError> {
+        if refresh_failure
+            .as_ref()
+            .and_then(|failure| failure.retry_after_secs)
+            .is_some_and(|seconds| seconds > MAX_JS_SAFE_INTEGER)
+        {
+            return Err(invalid_domain_outcome("available versions rate limit"));
+        }
         if versions.iter().any(|version| {
             [
                 version.total_size,
@@ -2965,7 +2984,10 @@ impl AvailableVersionsOutcome {
             refresh_failure: refresh_failure.map(|failure| AvailableVersionsRefreshFailure {
                 reason: failure.reason,
                 cached_at: failure.cached_at,
+                rate_limited: failure.rate_limited,
+                retry_after_secs: failure.retry_after_secs,
             }),
+            refresh_pending,
         }))
     }
     pub(crate) fn rate_limited(retry_after_secs: Option<u64>) -> Result<Self, PumasError> {
@@ -3030,27 +3052,61 @@ mod available_versions_tests {
     #[test]
     fn available_versions_preserve_core_fields_nulls_and_rate_limit_shape() {
         let versions = available_versions_fixture();
-        let expected = serde_json::json!({"success":true,"versions":versions,"availability_pending":false,"refresh_failure":null});
+        let expected = serde_json::json!({"success":true,"versions":versions,"availability_pending":false,"refresh_failure":null,"refresh_pending":false});
         assert_eq!(
             serde_json::to_value(AvailableVersionsOutcome::available(versions).unwrap()).unwrap(),
             expected
         );
         assert_eq!(
             serde_json::to_value(AvailableVersionsOutcome::available(vec![]).unwrap()).unwrap(),
-            serde_json::json!({"success":true,"versions":[],"availability_pending":false,"refresh_failure":null})
+            serde_json::json!({"success":true,"versions":[],"availability_pending":false,"refresh_failure":null,"refresh_pending":false})
         );
         let cached = AvailableVersionsOutcome::listing(
             vec![],
             Some(pumas_library::network::ReleaseRefreshFailure {
                 reason: " Exact reason λ ".into(),
                 cached_at: Some("2026-09-08T00:00:00Z".into()),
+                rate_limited: false,
+                retry_after_secs: None,
             }),
+            false,
         )
         .unwrap();
         assert_eq!(
             serde_json::to_value(cached).unwrap()["refresh_failure"],
-            serde_json::json!({"reason":" Exact reason λ ","cached_at":"2026-09-08T00:00:00Z"})
+            serde_json::json!({"reason":" Exact reason λ ","cached_at":"2026-09-08T00:00:00Z","rate_limited":false,"retry_after_secs":null})
         );
+        // A refresh GitHub rate-limited keeps the structured retry-after.
+        let rate_limited = AvailableVersionsOutcome::listing(
+            vec![],
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: "Rate limited by GitHub, retry after 60 seconds".into(),
+                cached_at: None,
+                rate_limited: true,
+                retry_after_secs: Some(60),
+            }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(rate_limited).unwrap()["refresh_failure"],
+            serde_json::json!({"reason":"Rate limited by GitHub, retry after 60 seconds","cached_at":null,"rate_limited":true,"retry_after_secs":60})
+        );
+        assert!(AvailableVersionsOutcome::listing(
+            vec![],
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: String::new(),
+                cached_at: None,
+                rate_limited: true,
+                retry_after_secs: Some(MAX_JS_SAFE_INTEGER + 1),
+            }),
+            false,
+        )
+        .is_err());
+        let refreshing = AvailableVersionsOutcome::listing(vec![], None, true).unwrap();
+        let refreshing = serde_json::to_value(refreshing).unwrap();
+        assert_eq!(refreshing["refresh_pending"], true);
+        assert_eq!(refreshing["refresh_failure"], serde_json::Value::Null);
         for retry in [None, Some(0), Some(MAX_JS_SAFE_INTEGER)] {
             assert_eq!(
                 serde_json::to_value(AvailableVersionsOutcome::rate_limited(retry).unwrap())

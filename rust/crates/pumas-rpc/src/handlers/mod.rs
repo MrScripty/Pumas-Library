@@ -2922,7 +2922,7 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         assert_eq!(
             wire,
-            json!({"jsonrpc":"2.0","id":"available-runtime-fixture","result":{"success":true,"versions":[],"availability_pending":false,"refresh_failure":null}})
+            json!({"jsonrpc":"2.0","id":"available-runtime-fixture","result":{"success":true,"versions":[],"availability_pending":false,"refresh_failure":null,"refresh_pending":false}})
         );
         #[cfg(not(feature = "inference-plugins"))]
         assert_eq!(

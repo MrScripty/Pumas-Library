@@ -387,7 +387,7 @@ test('cache-status decoding preserves actual full and compact snapshots without 
 });
 
 test('available-version decoding preserves actual camelCase/null facts and rejects invented or unsafe shapes', () => {
-  for (const key of ['available_versions', 'available_versions_empty', 'available_versions_cached', 'available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
+  for (const key of ['available_versions', 'available_versions_empty', 'available_versions_cached', 'available_versions_cached_rate_limited', 'available_versions_refreshing', 'available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
     const result = contract.decodeAvailableVersionsOutcome(fixtures[key]);
     assert.equal(result.status, 'valid', key);
     assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);
@@ -401,6 +401,15 @@ test('available-version decoding preserves actual camelCase/null facts and rejec
   for (const patch of [{ versions: [] }, { retry_after_secs: undefined }, { retry_after_secs: 9007199254740992 },
     { retry_after_secs: -1 }, { rate_limited: false }, { success: true }]) {
     assert.equal(contract.decodeAvailableVersionsOutcome({ ...fixtures.available_versions_rate_limited, ...patch }).status, 'invalid');
+  }
+  for (const patch of [{ refresh_pending: undefined }, { refresh_pending: 'false' }]) {
+    assert.equal(contract.decodeAvailableVersionsOutcome({ ...fixtures.available_versions_cached, ...patch }).status, 'invalid', JSON.stringify(patch));
+  }
+  const failure = fixtures.available_versions_cached_rate_limited.refresh_failure;
+  for (const patch of [{ rate_limited: undefined }, { rate_limited: 'true' }, { retry_after_secs: undefined },
+    { retry_after_secs: -1 }, { retry_after_secs: 9007199254740992 }]) {
+    const refreshFailure = { ...failure, ...patch };
+    assert.equal(contract.decodeAvailableVersionsOutcome({ ...fixtures.available_versions_cached_rate_limited, refresh_failure: refreshFailure }).status, 'invalid', JSON.stringify(patch));
   }
 });
 

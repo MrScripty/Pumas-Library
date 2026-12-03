@@ -234,15 +234,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   however much of it had arrived, so the 3 MB Torch list showed "No versions
   available". Now a request gives up only when GitHub stops sending for 30
   seconds (or a connection takes 15 seconds), and a page that stalls is
-  requested again. Pages are fetched gzip-compressed, about a third of their
-  size. When a refresh fails, the saved list stays on screen with the reason;
-  `get_available_versions` reports it in `refresh_failure` (with `cached_at`)
-  and `get_github_cache_status` in `refresh_error`. After a failed
-  background refresh, listings show the saved list without asking GitHub
-  again until the cache's hour is up or the user refreshes. With no saved
-  list, the page says why the list could not be fetched instead of suggesting
-  filters. The Torch list's two-minute
-  limit is gone, and the desktop waits as long as GitHub keeps sending.
+  requested again, as is a release's asset metadata. Pages are fetched
+  gzip-compressed, about a third of their size. When a refresh fails, the
+  saved list stays on screen with the reason, which names its cause (such as
+  a connection closed partway through, or damaged gzip);
+  `get_available_versions` reports it in `refresh_failure` (with `cached_at`,
+  and `rate_limited` and `retry_after_secs` when GitHub's rate limit refused
+  it, so the rate-limit notice shows) and `get_github_cache_status` in
+  `refresh_error`. After a failed background refresh, listings show the
+  saved list without asking GitHub again until the cache's hour is up or the
+  user refreshes. A listing served while its expired cache is refreshed says
+  so in `refresh_pending`, and the desktop reloads it when that refresh ends,
+  instead of showing an earlier refresh's failure. With no saved list, the
+  page says why the list could not be fetched instead of suggesting filters.
+  The Torch list's two-minute limit is gone, and the desktop waits as long as
+  GitHub keeps sending. A rate limit's reason reads "retry after 60 seconds"
+  rather than "retry after Some(60) seconds".
 - A diffusers package is classified from its own `model_index.json`: what
   its pipeline and component classes generate (video, images or audio)
   outranks its repository's task tag. LTX-2.3 packages tagged `text-to-audio`

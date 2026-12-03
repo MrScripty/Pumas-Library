@@ -24,6 +24,7 @@ pub async fn get_available_versions(
                 crate::contract::AvailableVersionsOutcome::listing(
                     versions,
                     listing.refresh_failure,
+                    listing.refresh_pending,
                 )
             }
             Err(pumas_library::PumasError::RateLimited {

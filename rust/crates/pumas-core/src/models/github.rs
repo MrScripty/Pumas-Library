@@ -173,7 +173,8 @@ pub struct CacheStatus {
     pub last_fetched: Option<String>,
     #[serde(default)]
     pub releases_count: Option<u32>,
-    /// Why the latest refresh from GitHub failed, until one succeeds.
+    /// Why the latest refresh from GitHub failed; null while another refresh
+    /// runs and once one succeeds.
     #[serde(default)]
     pub refresh_error: Option<String>,
 }

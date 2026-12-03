@@ -745,6 +745,18 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       reason: response['refresh_failure']['reason'],
       cachedAt: response['refresh_failure']['cached_at'],
     });
+    expect(result.current.isRateLimited).toBe(false);
+    response = fixture['available_versions_cached_rate_limited'];
+    await act(async () => { await result.current.fetchAvailableVersions(false); });
+    if (!isFixtureRecord(response) || !isFixtureRecord(response['refresh_failure'])) throw new ValidationError('Missing rate-limited cached listing', 'producer-fixtures');
+    expect(result.current.availableVersions).toEqual(initial);
+    expect(result.current.isRateLimited).toBe(true);
+    expect(result.current.rateLimitRetryAfter).toBe(response['refresh_failure']['retry_after_secs']);
+    response = fixture['available_versions_refreshing'];
+    await act(async () => { await result.current.fetchAvailableVersions(false); });
+    expect(result.current.availableVersions).toEqual(initial);
+    expect(result.current.listingRefreshFailure).toBeNull();
+    expect(result.current.isRateLimited).toBe(false);
     for (const key of ['available_versions_rate_limited', 'available_versions_rate_limited_unknown']) {
       response = fixture[key];
       await act(async () => { await result.current.fetchAvailableVersions(false); });
@@ -761,7 +773,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(result.current.availableVersions).toEqual([]);
     expect(result.current.isRateLimited).toBe(false);
     expect(result.current.rateLimitRetryAfter).toBeNull();
-    expect(requests.filter(request => request.method === 'get_available_versions')).toHaveLength(6);
+    expect(requests.filter(request => request.method === 'get_available_versions')).toHaveLength(8);
   });
 
   it.each(['malformed', 'wrong-model', 'transport', 'missing'] as const)('preserves notes draft on %s save response without retry', async (kind) => {

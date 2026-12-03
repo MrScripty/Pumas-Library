@@ -21,8 +21,16 @@ enum Reply {
     },
     /// Send the headers and part of the body, then nothing more.
     Stall,
+    /// Send the headers and part of the body, then close the connection.
+    CutShort,
     /// Send nothing at all.
     Silent,
+    /// Send a whole response: the status, extra header lines and the body.
+    Complete {
+        status: &'static str,
+        headers: &'static str,
+        body: Vec<u8>,
+    },
 }
 
 struct SlowServer {
@@ -63,7 +71,7 @@ impl SlowServer {
             format!("http://{}/api", self.address),
         );
         client.stall_timeout = STALL;
-        client.page_retry = RetryConfig::new()
+        client.api_retry = RetryConfig::new()
             .with_max_attempts(2)
             .with_base_delay(Duration::from_millis(10));
         Arc::new(client)
@@ -133,9 +141,31 @@ async fn serve(mut stream: TcpStream, reply: Reply, seen: Arc<StdMutex<Vec<Strin
             // Hold the connection open without sending the rest.
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
+        Reply::CutShort => {
+            let body = listing_json(&["v9.9.9"]);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&body[..body.len() / 2]).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
         Reply::Silent => {
             tokio::time::sleep(Duration::from_secs(3600)).await;
             drop(stream);
+        }
+        Reply::Complete {
+            status,
+            headers,
+            body,
+        } => {
+            let head = format!(
+                "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
         }
     }
 }
@@ -303,17 +333,7 @@ async fn a_failed_background_refresh_keeps_the_stale_listing_with_the_reason() {
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
     let repo = AppId::Ollama.github_repo();
-    // A listing fetched two hours ago, past its one-hour lifetime.
-    let stale = GitHubReleasesCache {
-        last_fetched: (Utc::now() - chrono::Duration::hours(2)).to_rfc3339(),
-        ttl: 3600,
-        releases: vec![cached_release("v0.1.0")],
-    };
-    std::fs::write(
-        client.cache.disk_cache_path(repo),
-        serde_json::to_vec(&stale).unwrap(),
-    )
-    .unwrap();
+    let stale = write_stale_cache(&client, repo);
 
     let listing = client
         .release_listing_for_app(AppId::Ollama, false)
@@ -324,20 +344,9 @@ async fn a_failed_background_refresh_keeps_the_stale_listing_with_the_reason() {
         listing.refresh_failure.is_none(),
         "the refresh is still running"
     );
+    assert!(listing.refresh_pending);
 
-    let reason = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let status = client.get_cache_status(repo).await;
-            if client.cache.get_memory(repo).is_some() {
-                if let Some(reason) = status.refresh_error {
-                    return reason;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the background refresh fails with a reason");
+    let reason = background_refresh_failure(&client, repo).await;
     assert!(reason.contains("stopped sending"), "{reason}");
     let connections = server.connections();
 
@@ -352,7 +361,230 @@ async fn a_failed_background_refresh_keeps_the_stale_listing_with_the_reason() {
         let failure = listing.refresh_failure.expect("the reason");
         assert_eq!(failure.reason, reason);
         assert_eq!(failure.cached_at, Some(stale.last_fetched.clone()));
+        assert!(!listing.refresh_pending);
     }
     tokio::time::sleep(STALL).await;
     assert_eq!(server.connections(), connections);
+}
+
+/// Write a listing fetched two hours ago, past its one-hour lifetime.
+fn write_stale_cache(client: &GitHubClient, repo: &str) -> GitHubReleasesCache {
+    let stale = GitHubReleasesCache {
+        last_fetched: (Utc::now() - chrono::Duration::hours(2)).to_rfc3339(),
+        ttl: 3600,
+        releases: vec![cached_release("v0.1.0")],
+    };
+    std::fs::write(
+        client.cache.disk_cache_path(repo),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    stale
+}
+
+/// Wait until a background refresh has failed and its reason is recorded.
+async fn background_refresh_failure(client: &GitHubClient, repo: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = client.get_cache_status(repo).await;
+            if client.cache.get_memory(repo).is_some() {
+                if let Some(reason) = status.refresh_error {
+                    return reason;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the background refresh fails with a reason")
+}
+
+#[tokio::test]
+async fn a_refresh_after_a_failed_one_says_it_is_running_and_its_success_replaces_the_listing() {
+    let server = SlowServer::start(vec![
+        Reply::Stall,
+        Reply::Stall,
+        Reply::Trickle {
+            tags: vec!["v0.2.0"],
+            chunk: 4096,
+            gap: Duration::ZERO,
+        },
+    ])
+    .await;
+    let root = TempDir::new().unwrap();
+    let client = server.client(&root);
+    let repo = AppId::Ollama.github_repo();
+    write_stale_cache(&client, repo);
+    client
+        .release_listing_for_app(AppId::Ollama, false)
+        .await
+        .unwrap();
+    background_refresh_failure(&client, repo).await;
+    let listing = client
+        .release_listing_for_app(AppId::Ollama, false)
+        .await
+        .unwrap();
+    assert!(listing.refresh_failure.is_some());
+
+    // The cached listing the failure left in memory expires, so the next
+    // listing starts another refresh. It says so, instead of repeating the
+    // earlier failure as if it were this refresh's outcome.
+    client.cache.memory_cache.invalidate(&repo.to_string());
+    let listing = client
+        .release_listing_for_app(AppId::Ollama, false)
+        .await
+        .unwrap();
+    assert_eq!(listing.releases[0].tag_name, "v0.1.0");
+    assert!(listing.refresh_pending);
+    assert!(listing.refresh_failure.is_none(), "{listing:?}");
+    assert!(client.get_cache_status(repo).await.refresh_error.is_none());
+
+    // The cache status reports the refresh's success, and the next listing
+    // is GitHub's current one.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = client.get_cache_status(repo).await;
+            if status.is_valid && !status.is_fetching {
+                assert!(status.refresh_error.is_none());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the background refresh succeeds");
+    let listing = client
+        .release_listing_for_app(AppId::Ollama, false)
+        .await
+        .unwrap();
+    assert_eq!(listing.releases[0].tag_name, "v0.2.0");
+    assert!(listing.refresh_failure.is_none());
+    assert!(!listing.refresh_pending);
+    assert_eq!(server.connections(), 3);
+}
+
+#[tokio::test]
+async fn a_body_cut_short_fails_with_its_cause_in_the_reason() {
+    let server = SlowServer::start(vec![Reply::CutShort]).await;
+    let root = TempDir::new().unwrap();
+    let client = server.client(&root);
+    let repo = AppId::Ollama.github_repo();
+
+    let error = client.get_releases(repo, true).await.unwrap_err();
+
+    let reason = error.to_string();
+    let failed =
+        "Network error: Reading the ollama/ollama release list (page 1) from GitHub failed: ";
+    assert!(reason.starts_with(failed), "{reason}");
+    assert!(reason.len() > failed.len(), "{reason}");
+    assert_eq!(server.connections(), 2, "a cut-short body is retried");
+    assert_eq!(
+        client.get_cache_status(repo).await.refresh_error,
+        Some(reason)
+    );
+}
+
+#[tokio::test]
+async fn damaged_gzip_fails_with_the_decoder_error_in_the_reason() {
+    let server = SlowServer::start(vec![Reply::Complete {
+        status: "200 OK",
+        headers: "content-type: application/json\r\ncontent-encoding: gzip\r\n",
+        body: listing_json(&["v0.2.0"]),
+    }])
+    .await;
+    let root = TempDir::new().unwrap();
+    let client = server.client(&root);
+    let repo = AppId::Ollama.github_repo();
+
+    let error = client.get_releases(repo, true).await.unwrap_err();
+
+    let reason = error.to_string();
+    assert!(
+        reason.contains("GitHub sent the ollama/ollama release list (page 1) as damaged gzip: invalid gzip header"),
+        "{reason}"
+    );
+    assert_eq!(
+        client.get_cache_status(repo).await.refresh_error,
+        Some(reason)
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
+    let server = SlowServer::start(vec![Reply::Complete {
+        status: "429 Too Many Requests",
+        headers: "content-type: application/json\r\nretry-after: 60\r\n",
+        body: br#"{"message":"API rate limit exceeded"}"#.to_vec(),
+    }])
+    .await;
+    let root = TempDir::new().unwrap();
+    let client = server.client(&root);
+    let repo = AppId::Ollama.github_repo();
+    client
+        .cache
+        .set_disk(repo, &[cached_release("v0.1.0")])
+        .unwrap();
+    let cached_at = client.cache.get_disk(repo).unwrap().last_fetched;
+    let expected = ReleaseRefreshFailure {
+        // The HTTP client names the rate-limited host: api.github.com in use.
+        reason: "Rate limited by 127.0.0.1, retry after 60 seconds".into(),
+        cached_at: Some(cached_at),
+        rate_limited: true,
+        retry_after_secs: Some(60),
+    };
+
+    let listing = client
+        .release_listing_for_app(AppId::Ollama, true)
+        .await
+        .expect("a cached listing outlives a rate-limited refresh");
+
+    assert_eq!(listing.releases[0].tag_name, "v0.1.0");
+    assert_eq!(listing.refresh_failure, Some(expected.clone()));
+    assert!(!listing.refresh_pending);
+    // A rate limit is not retried.
+    assert_eq!(server.connections(), 1);
+    assert_eq!(
+        client.get_cache_status(repo).await.refresh_error,
+        Some(expected.reason.clone())
+    );
+    // A later listing from the cache keeps the rate limit's details.
+    let listing = client
+        .release_listing_for_app(AppId::Ollama, false)
+        .await
+        .unwrap();
+    assert_eq!(listing.refresh_failure, Some(expected));
+}
+
+#[tokio::test]
+async fn release_asset_metadata_whose_body_stalls_is_requested_again() {
+    let metadata = format!(
+        r#"{{"tag_name":"v1.2","assets":[{{"id":42,"name":"server.tar.gz","size":17,"browser_download_url":"https://github.com/org/repo/releases/download/v1.2/server.tar.gz","digest":"sha256:{}"}}]}}"#,
+        "a".repeat(64)
+    );
+    let server = SlowServer::start(vec![
+        Reply::Stall,
+        Reply::Complete {
+            status: "200 OK",
+            headers: "content-type: application/json\r\ncontent-encoding: gzip\r\n",
+            body: gzip(metadata.as_bytes()),
+        },
+    ])
+    .await;
+    let root = TempDir::new().unwrap();
+    let client = server.client(&root);
+
+    let selection = client
+        .resolve_release_asset("org/repo", "v1.2", "server.tar.gz")
+        .await
+        .expect("the second attempt reads the gzip metadata");
+
+    assert_eq!(selection.manifest().files()[0].source_key(), "42");
+    assert_eq!(selection.manifest().files()[0].expected_size(), Some(17));
+    assert_eq!(server.connections(), 2);
+    let request = server.requests.lock().unwrap()[1].clone();
+    assert!(
+        request.starts_with("get /api/repos/org/repo/releases/tags/v1.2 http/1.1"),
+        "{request}"
+    );
+    assert!(request.contains("accept-encoding: gzip"), "{request}");
 }

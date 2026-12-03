@@ -756,8 +756,25 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
             Some(pumas_library::network::ReleaseRefreshFailure {
                 reason: " GitHub stopped sending the list λ ".into(),
                 cached_at: Some("2026-09-08T00:00:00Z".into()),
+                rate_limited: false,
+                retry_after_secs: None,
             }),
+            false,
         )?)?;
+    fixtures["available_versions_cached_rate_limited"] =
+        serde_json::to_value(AvailableVersionsOutcome::listing(
+            available_versions_fixture(),
+            Some(pumas_library::network::ReleaseRefreshFailure {
+                reason: "Rate limited by GitHub, retry after 60 seconds".into(),
+                cached_at: Some("2026-09-08T00:00:00Z".into()),
+                rate_limited: true,
+                retry_after_secs: Some(60),
+            }),
+            false,
+        )?)?;
+    fixtures["available_versions_refreshing"] = serde_json::to_value(
+        AvailableVersionsOutcome::listing(available_versions_fixture(), None, true)?,
+    )?;
     fixtures["available_versions_rate_limited"] = serde_json::to_value(
         AvailableVersionsOutcome::rate_limited(Some(MAX_JS_SAFE_INTEGER))?,
     )?;

@@ -1716,6 +1716,17 @@ impl TorchClient {
 
     /// Unload a model from a slot.
     pub async fn unload_model(&self, slot_id: &str) -> Result<()> {
+        self.unload(slot_id, false).await.map(|_| ())
+    }
+
+    /// Unload a slot that may already be gone. Returns `false` when the
+    /// sidecar answers that no such slot exists (another caller released
+    /// it first), which leaves nothing held.
+    pub async fn unload_slot_if_present(&self, slot_id: &str) -> Result<bool> {
+        self.unload(slot_id, true).await
+    }
+
+    async fn unload(&self, slot_id: &str, absent_is_released: bool) -> Result<bool> {
         let url = format!("{}/api/unload", self.base_url);
         info!("Unloading Torch model slot '{}'", slot_id);
 
@@ -1734,6 +1745,10 @@ impl TorchClient {
                 ))
             })?;
 
+        if absent_is_released && response.status() == reqwest::StatusCode::NOT_FOUND {
+            info!("Slot '{}' was already released", slot_id);
+            return Ok(false);
+        }
         if !response.status().is_success() {
             let status = response.status();
             let body: String = response.text().await.unwrap_or_default();
@@ -1743,7 +1758,7 @@ impl TorchClient {
         }
 
         info!("Slot '{}' unloaded", slot_id);
-        Ok(())
+        Ok(true)
     }
 
     /// Get full server status including all slots and device info.

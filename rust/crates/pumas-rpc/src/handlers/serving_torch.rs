@@ -85,6 +85,17 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
+    let device = profile_device(load_device_mode(state, &request).await);
+    if device == ComputeDevice::Cpu {
+        return non_critical_failure_response(
+            state,
+            fail(
+                ModelServeErrorCode::UnsupportedPlacement,
+                image_cpu_refusal(is_flux),
+            ),
+        )
+        .await;
+    }
     let assets = async {
         let model = state
             .api
@@ -195,13 +206,11 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     }
-    // The managed profile owns device visibility; CUDA device zero is its first
-    // visible device, even if the host's physical device ID differs.
     let slot = match client
         .load_image_model(
             &checkpoint.to_string_lossy(),
             &request.model_id,
-            &ComputeDevice::Cuda(0),
+            &device,
             if is_flux {
                 "flux2-klein-9b-kv-fp8"
             } else {
@@ -243,6 +252,17 @@ pub(super) async fn serve_torch_model(
     .await
 }
 
+/// Why an image adapter cannot load on a CPU preset. Both adapters Torch
+/// serves compute on a CUDA GPU; they offload weights to system memory, not
+/// the computation.
+fn image_cpu_refusal(is_flux: bool) -> &'static str {
+    if is_flux {
+        "The FLUX.2 Klein 9B KV FP8 recipe computes on a CUDA GPU and only offloads its weights to system memory; this preset runs on the CPU, so choose a GPU preset"
+    } else {
+        "Nunchaku Z-Image runs FP4 kernels that exist only for CUDA GPUs; this preset runs on the CPU, so choose a GPU preset"
+    }
+}
+
 /// The speech task a library audio model's record declares, as the Torch
 /// sidecar names it. A record that states no speech task leaves the choice to
 /// the runtime, which takes the one task the package's architecture
@@ -265,10 +285,10 @@ fn torch_speech_task(metadata: &Value) -> &'static str {
 /// The sidecar load type that asks it to choose the speech task.
 const TORCH_SPEECH_ANY_MODEL_TYPE: &str = "speech";
 
-/// The device a managed Torch profile loads an audio or text model on. The
-/// profile owns device visibility, so CUDA device zero is its first visible
-/// device. On Apple silicon the GPU is Metal (MPS); there is no CUDA.
-fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
+/// The device a managed Torch profile loads a model on. The profile owns
+/// device visibility, so CUDA device zero is its first visible device. On
+/// Apple silicon the GPU is Metal (MPS); there is no CUDA.
+fn profile_device(mode: RuntimeDeviceMode) -> ComputeDevice {
     match mode {
         RuntimeDeviceMode::Cpu => ComputeDevice::Cpu,
         RuntimeDeviceMode::Auto => ComputeDevice::Auto,
@@ -279,6 +299,24 @@ fn audio_device(mode: RuntimeDeviceMode) -> ComputeDevice {
                 ComputeDevice::Cuda(0)
             }
         }
+    }
+}
+
+/// The device mode a Torch load runs with. Torch places models by profile,
+/// so a request either repeats the profile's mode or asks for `Auto`, which
+/// takes the profile's.
+async fn load_device_mode(state: &AppState, request: &ServeModelRequest) -> RuntimeDeviceMode {
+    if request.config.device_mode != RuntimeDeviceMode::Auto {
+        return request.config.device_mode;
+    }
+    match state.api.get_runtime_profiles_snapshot().await {
+        Ok(response) => response
+            .snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.profile_id == request.config.profile_id)
+            .map_or(RuntimeDeviceMode::Auto, |profile| profile.device.mode),
+        Err(_) => RuntimeDeviceMode::Auto,
     }
 }
 
@@ -341,7 +379,7 @@ async fn serve_torch_audio_model(
         .load_model(
             &package.to_string_lossy(),
             &request.model_id,
-            &audio_device(request.config.device_mode),
+            &profile_device(request.config.device_mode),
             Some(task),
         )
         .await
@@ -446,14 +484,11 @@ async fn serve_torch_video_model(
         )
         .await;
     }
-    // The managed profile owns device visibility; CUDA device zero is its
-    // first visible device.
+    // On the CPU the sidecar keeps the pipeline in system memory and runs it
+    // there; on a GPU it uses model CPU offload.
+    let device = profile_device(load_device_mode(state, &request).await);
     let slot = match client
-        .load_video_model(
-            &package.to_string_lossy(),
-            &request.model_id,
-            &ComputeDevice::Cuda(0),
-        )
+        .load_video_model(&package.to_string_lossy(), &request.model_id, &device)
         .await
     {
         Ok(slot) if slot.state == SlotState::Ready && slot.generation.is_some() => slot,
@@ -535,7 +570,7 @@ async fn slot_refusal(
         }
         if slot.state != SlotState::Error {
             refusal = Some(occupied.to_string());
-        } else if let Err(error) = client.unload_model(&slot.slot_id).await {
+        } else if let Err(error) = client.unload_slot_if_present(&slot.slot_id).await {
             return Ok(Some(format!(
                 "This model's failed Torch slot could not be released: {error}"
             )));
@@ -645,7 +680,7 @@ async fn serve_torch_text_model(
         .load_text_encoder(
             &package.to_string_lossy(),
             &request.model_id,
-            &audio_device(request.config.device_mode),
+            &profile_device(request.config.device_mode),
             kind.slot_type,
             declarations.as_ref(),
         )
@@ -1237,6 +1272,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_slot_another_load_released_first_is_not_a_refusal() {
+        // Two loads of one model saw the same failed slot; the other released
+        // it, so this one's unload finds no such slot. Nothing is held.
+        let (endpoint, _) = spawn_slot_stub(
+            FAILED_SLOT,
+            (
+                404,
+                r#"{"detail":{"code":"slot_not_found","message":"Slot not found: failed"}}"#,
+            ),
+        )
+        .await;
+        let client = TorchClient::new(Some(&endpoint));
+
+        assert_eq!(
+            slot_refusal(&client, "audio/whisper-tiny", "occupied")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cpu_preset_is_refused_with_the_image_adapters_own_requirement() {
+        for is_flux in [false, true] {
+            let reason = image_cpu_refusal(is_flux);
+            assert!(reason.contains("CUDA GPU"), "{reason}");
+            assert!(reason.contains("this preset runs on the CPU"), "{reason}");
+            assert!(reason.contains("choose a GPU preset"), "{reason}");
+            assert!(!reason.contains("GiB"), "{reason}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_loading_or_ready_slot_still_occupies_the_model() {
         for state in ["loading", "ready"] {
             let slots: &'static str = Box::leak(
@@ -1271,9 +1339,9 @@ mod tests {
         } else {
             ComputeDevice::Cuda(0)
         };
-        assert_eq!(audio_device(RuntimeDeviceMode::Gpu), expected);
-        assert_eq!(audio_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
-        assert_eq!(audio_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
+        assert_eq!(profile_device(RuntimeDeviceMode::Gpu), expected);
+        assert_eq!(profile_device(RuntimeDeviceMode::Cpu), ComputeDevice::Cpu);
+        assert_eq!(profile_device(RuntimeDeviceMode::Auto), ComputeDevice::Auto);
     }
 
     #[test]

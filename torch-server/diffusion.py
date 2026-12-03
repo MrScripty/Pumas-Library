@@ -67,6 +67,9 @@ def finish_device_work(device, failure: BaseException | None) -> None:
     """
     if not torch.cuda.is_available():
         return
+    kind = getattr(device, "type", None) or str(device).split(":", 1)[0]
+    if device is not None and kind != "cuda":
+        return
     try:
         if device is None:
             torch.cuda.synchronize()

@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 DIFFUSERS_VIDEO = "diffusers-video"
 MEMORY_POLICY = "model_cpu_offload"
+# On a CPU device the pipeline lives in system memory; there is nothing to offload.
+CPU_MEMORY_POLICY = "cpu"
 COMPONENT_LIBRARIES = ("diffusers", "transformers")
 # Weight formats a component directory may carry. Only safetensors is loaded.
 WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".pkl"})
@@ -819,6 +821,8 @@ class VideoPipelineAdapter:
         return check_request(facts, width, height, frames, fps, has_image, steps, guidance)
 
     def _arm_offload(self, pipeline: Any) -> None:
+        if getattr(self.device, "type", None) == "cpu":
+            return
         if self._offloaded is not pipeline:
             pipeline.enable_model_cpu_offload(device=self.device)
             self._offloaded = pipeline
@@ -916,9 +920,12 @@ def _image_variant(pipeline_class: type, pipeline: Any) -> tuple[Any, Generation
 
 
 def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
-    """Load a declared Diffusers video package with model CPU offload, or refuse."""
-    if getattr(device, "type", None) == "cpu":
-        raise ModelLoadRefusal("Video generation offloads to CPU and needs a GPU device")
+    """Load a declared Diffusers video package, or refuse.
+
+    On a GPU the pipeline uses model CPU offload. On the CPU it lives in
+    system memory and runs there, slowly.
+    """
+    on_cpu = getattr(device, "type", None) == "cpu"
     if not model_dir.is_dir():
         raise ModelLoadRefusal("A video model must be a diffusers package directory")
     index = read_pipeline_index(model_dir)
@@ -939,6 +946,19 @@ def load_video_pipeline(model_dir: Path, device: Any) -> VideoPipelineAdapter:
     # arms offload once here, so a sibling that cannot offload is dropped at
     # load; the declared pipeline then installs the hooks the slot starts with.
     image_pipeline, image_facts = _image_variant(pipeline_class, pipeline)
+    if on_cpu:
+        # The sibling shares the declared pipeline's modules, so moving the
+        # declared pipeline places both.
+        pipeline.to(device)
+        facts = replace(facts, memory_policy=CPU_MEMORY_POLICY)
+        if image_facts is not None:
+            image_facts = replace(image_facts, memory_policy=CPU_MEMORY_POLICY)
+        vae = getattr(pipeline, "vae", None)
+        if callable(getattr(vae, "enable_tiling", None)):
+            vae.enable_tiling()
+        adapter = VideoPipelineAdapter(pipeline, facts, device, image_pipeline, image_facts)
+        adapter.memory_policy = CPU_MEMORY_POLICY
+        return adapter
     if image_pipeline is not None:
         try:
             image_pipeline.enable_model_cpu_offload(device=device)

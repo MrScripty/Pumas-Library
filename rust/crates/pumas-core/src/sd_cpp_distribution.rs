@@ -11,20 +11,23 @@
 //!   as the container image [`OCI_IMAGE`], whose `org.opencontainers.image.revision`
 //!   label names the commit it was built from. That image is listed as the
 //!   `+cuda` build of the release built from the same commit. None is pinned.
-//! - **Host C library.** Upstream builds the Linux zips on a recent Ubuntu, so
-//!   they need the GNU C library versions it had. The installer reads the
-//!   versions the extracted binaries require ([`required_glibc`]) and refuses a
-//!   host whose C library is older, with both versions in the reason.
+//! - **Host libraries.** Upstream builds the Linux zips on a recent Ubuntu, so
+//!   they need the C and C++ runtime versions it had. After extraction the
+//!   installer follows every library the build loads ([`link_refusal`]): each
+//!   must be in the version itself or be a host-owned system library
+//!   ([`HOST_RUNTIME_LIBRARIES`], the GPU driver's own library), and the host's
+//!   copy must define every symbol version the build needs (`GLIBC_*`,
+//!   `GLIBCXX_*`, `CXXABI_*`). Otherwise the install is refused with the names
+//!   and versions, instead of the loader failing at launch.
 //! - **Host driver.** The GPU driver belongs to the operating system. A CUDA
 //!   build carries its CUDA runtime; it runs on a driver that supports that CUDA
 //!   major version (the check trellis.cpp uses, [`crate::trellis_cpp_distribution::driver_refusal`]).
 //! - **Components.** `sd-server` loads a model from component files, one per
-//!   recipe slot (`diffusion_model`, `llm`, `vae`, ...). [`slot_flag`] maps a
-//!   slot to the command-line option that loads it; which file fills which
-//!   slot is the model's declaration (`model_library::components`), not a rule
-//!   here.
+//!   recipe slot (`diffusion_model`, `llm`, `vae`, ...). The slot vocabulary
+//!   and each slot's command-line option are one table in
+//!   `model_library::components`; which file fills which slot is the model's
+//!   declaration, not a rule here.
 
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::models::{GitHubAsset, GitHubRelease};
@@ -189,24 +192,60 @@ pub const OCI_REVISION_LABEL: &str = "org.opencontainers.image.revision";
 /// /sd.cpp/build/bin /sd.cpp/bin`); its layer is the only one Pumas downloads.
 pub const OCI_BIN_STEP: &str = "/sd.cpp/build/bin /sd.cpp/bin";
 
-/// The NVIDIA CUDA library wheels the Linux CUDA build installs, with the
-/// versions the image was built against (CUDA 12.6.3, NCCL 2.23.4) as the
-/// minimum. The newest CUDA 12 release of each is installed: CUDA's
-/// minor-version compatibility lets a newer 12.x runtime serve the build.
-/// `libggml-cuda.so` links cudart, cuBLAS, cuBLASLt and NCCL.
-pub const CUDA_WHEELS: [(&str, &str); 3] = [
-    ("nvidia-cuda-runtime-cu12", "12.6.77"),
-    ("nvidia-cublas-cu12", "12.6.4.1"),
-    ("nvidia-nccl-cu12", "2.23.4"),
+/// The image environment variables that name the version of each CUDA
+/// library the image was built against, with the NVIDIA wheel family that
+/// ships that library. NVIDIA's CUDA base images set them.
+pub const CUDA_WHEEL_FAMILIES: [(&str, &str); 3] = [
+    ("NV_CUDA_CUDART_VERSION", "nvidia-cuda-runtime"),
+    ("NV_LIBCUBLAS_VERSION", "nvidia-cublas"),
+    ("NCCL_VERSION", "nvidia-nccl"),
 ];
 
-/// The libraries the CUDA build must find in its own library directory.
-pub const CUDA_LIBRARIES: [&str; 4] = [
-    "libcudart.so.12",
-    "libcublas.so.12",
-    "libcublasLt.so.12",
-    "libnccl.so.2",
-];
+/// The CUDA libraries the image build needs, from its configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaRequirement {
+    /// The CUDA major version the image was built with (`CUDA_VERSION`).
+    pub cuda_major: u32,
+    /// Each wheel project and the version the image was built against, the
+    /// minimum Pumas installs. The newest release of the same major version
+    /// is installed: CUDA's minor-version compatibility lets a newer runtime
+    /// serve the build.
+    pub wheels: Vec<(String, String)>,
+}
+
+/// A package version without its distribution revision (`12.6.77-1` ->
+/// `12.6.77`, `2.23.4-1+cuda12.6` -> `2.23.4`).
+fn upstream_version(value: &str) -> &str {
+    value.split(['-', '+']).next().unwrap_or(value)
+}
+
+/// Read the CUDA libraries the image was built against from its environment
+/// (`KEY=value` entries). Refused, naming the variable, when one is absent.
+pub fn cuda_requirement(env: &[String]) -> Result<CudaRequirement, String> {
+    let value = |key: &str| {
+        env.iter()
+            .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+            .map(upstream_version)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "the stable-diffusion.cpp CUDA image does not declare {key}, so the CUDA \
+                     libraries it was built against are unknown"
+                )
+            })
+    };
+    let cuda = value("CUDA_VERSION")?;
+    let cuda_major = cuda
+        .split('.')
+        .next()
+        .and_then(|major| major.parse().ok())
+        .ok_or_else(|| format!("the image's CUDA_VERSION {cuda} is not a version"))?;
+    let wheels = CUDA_WHEEL_FAMILIES
+        .iter()
+        .map(|(key, family)| Ok((format!("{family}-cu{cuda_major}"), value(key)?.to_owned())))
+        .collect::<Result<_, String>>()?;
+    Ok(CudaRequirement { cuda_major, wheels })
+}
 
 /// Where an installed version keeps its CUDA libraries (the layout ONNX
 /// Runtime's CUDA builds use). The server is launched with only this directory
@@ -236,7 +275,7 @@ pub fn image_matches_release(revision: &str, tag: &str) -> bool {
 pub fn oci_install_path(path_in_layer: &str) -> Option<PathBuf> {
     let path = path_in_layer.trim_start_matches("./");
     let rest = path.strip_prefix("sd.cpp/bin/")?;
-    (!rest.is_empty() && !rest.contains('/') && rest != "..").then(|| rest.into())
+    (!rest.is_empty() && !rest.contains('/') && rest != ".." && rest != ".").then(|| rest.into())
 }
 
 /// The library path an installed version's server runs with: its own CUDA
@@ -391,32 +430,6 @@ pub fn entry_relative_path() -> &'static str {
     }
 }
 
-/// The command-line option that loads a recipe slot's file. These are
-/// `sd-server`'s component options; the recipe slot ids are upstream's names
-/// for the same components (its server documents the correspondence).
-pub fn slot_flag(slot: &str) -> Option<&'static str> {
-    Some(match slot {
-        "model" => "--model",
-        "diffusion_model" => "--diffusion-model",
-        "high_noise_diffusion_model" => "--high-noise-diffusion-model",
-        "uncond_diffusion_model" => "--uncond-diffusion-model",
-        "clip_l" => "--clip_l",
-        "clip_g" => "--clip_g",
-        "t5xxl" => "--t5xxl",
-        "llm" => "--llm",
-        "llm_vision" => "--llm_vision",
-        "audio_encoder" => "--audio-encoder",
-        "embeddings_connectors" => "--embeddings-connectors",
-        "clip_vision" => "--clip_vision",
-        "vae" => "--vae",
-        "audio_vae" => "--audio-vae",
-        "tae" | "taesd" => "--tae",
-        "tokenizer" => "--tokenizer",
-        "control_net" => "--control-net",
-        _ => return None,
-    })
-}
-
 /// The file in a profile's runtime directory that holds the key its
 /// `sd-server` requires (`--api-key-file`).
 pub const API_KEY_FILE: &str = "sd-server.key";
@@ -522,198 +535,132 @@ pub fn memory_placement(weights_bytes: u64, free_vram_bytes: Option<u64>) -> Mem
     }
 }
 
-/// A GNU C library version, `major.minor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GlibcVersion(pub u32, pub u32);
+/// The host libraries a Linux build may load from the host: the C runtime,
+/// the loader, the C++ runtime and OpenMP. Everything else a build loads
+/// ships in the version, except its GPU driver's library
+/// ([`host_driver_libraries`]).
+pub const HOST_RUNTIME_LIBRARIES: [&str; 10] = [
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "ld-linux-x86-64.so.2",
+    "ld-linux-aarch64.so.1",
+    "libgomp.so.1",
+    "libstdc++.so.6",
+    "libgcc_s.so.1",
+];
 
-impl std::fmt::Display for GlibcVersion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}", self.0, self.1)
+/// The GPU driver libraries a build loads from the host; the driver belongs
+/// to the operating system.
+pub fn host_driver_libraries(build: SdBuild) -> &'static [&'static str] {
+    match build {
+        SdBuild::Cuda | SdBuild::Cuda12 => &["libcuda.so.1"],
+        SdBuild::Vulkan => &["libvulkan.so.1"],
+        _ => &[],
     }
 }
 
-fn parse_glibc(name: &str) -> Option<GlibcVersion> {
-    let rest = name.strip_prefix("GLIBC_")?;
-    let mut parts = rest.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().map_or(Some(0), |p| p.parse().ok())?;
-    Some(GlibcVersion(major, minor))
+/// Whether Pumas supplies the build's GPU runtime libraries itself, so that
+/// nothing beyond the host-owned set may come from the host. Upstream's ROCm
+/// archives expect the host's ROCm installation; its libraries are allowed
+/// when the host has them.
+fn confined(build: SdBuild) -> bool {
+    !matches!(build, SdBuild::Rocm)
 }
 
-/// The bound on one ELF section Pumas reads; a runtime's version tables are a
-/// few KiB, so a larger declared section is malformed.
-const MAX_ELF_SECTION_BYTES: u64 = 16 * 1024 * 1024;
-/// The bound on the section headers Pumas reads.
-const MAX_ELF_SECTIONS: u64 = 4096;
+/// What to do about a build this host's libraries cannot load.
+fn library_advice(build: SdBuild, host_nvidia: bool) -> &'static str {
+    if build != SdBuild::Cuda && host_nvidia {
+        "install the +cuda build (upstream's container image, built on an older base) or run \
+         on a newer distribution"
+    } else {
+        "update the host's C and C++ runtime libraries or run on a newer distribution"
+    }
+}
 
-/// The `GLIBC_*` version names an ELF64 little-endian file requires or defines,
-/// read from its symbol-version sections (`SHT_GNU_verneed` and
-/// `SHT_GNU_verdef`). `None` when the file is not such an ELF file. Every size
-/// and offset in the file is checked before it is used.
-pub fn elf_glibc_versions(file: &mut (impl Read + Seek)) -> Option<Vec<GlibcVersion>> {
-    const SHT_GNU_VERDEF: u32 = 0x6fff_fffd;
-    const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
-    let mut header = [0u8; 64];
-    file.seek(SeekFrom::Start(0)).ok()?;
-    file.read_exact(&mut header).ok()?;
-    if &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
-        return None;
+/// Why this host cannot load the build extracted at `version_dir`, if it
+/// cannot. Every library the build's files load (following `DT_NEEDED`
+/// through the version and its [`CUDA_LIBRARY_DIR`]) must be in the version,
+/// be a host-owned library the host has, or be its GPU driver's library; and
+/// the host's copies must define every symbol version the build needs.
+/// `host_library` finds a host library by name as the loader would.
+pub fn link_refusal(
+    version_dir: &Path,
+    build: SdBuild,
+    host_nvidia: bool,
+    host_library: impl Fn(&str) -> Option<PathBuf>,
+) -> std::io::Result<Option<String>> {
+    let mut dirs = vec![version_dir.to_path_buf()];
+    if let Some(cuda) = library_path(version_dir) {
+        dirs.push(cuda);
     }
-    let u16_at = |b: &[u8], o: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
-    };
-    let u32_at = |b: &[u8], o: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
-    };
-    let u64_at = |b: &[u8], o: usize| -> Option<u64> {
-        Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
-    };
-    let shoff = u64_at(&header, 0x28)?;
-    let shentsize = u64::from(u16_at(&header, 0x3a)?);
-    let shnum = u64::from(u16_at(&header, 0x3c)?);
-    if shentsize < 64 || shnum > MAX_ELF_SECTIONS {
-        return None;
-    }
-    let table_len = usize::try_from(shentsize.checked_mul(shnum)?).ok()?;
-    let mut table = vec![0u8; table_len];
-    file.seek(SeekFrom::Start(shoff)).ok()?;
-    file.read_exact(&mut table).ok()?;
-    let entry = usize::try_from(shentsize).ok()?;
-    let section = |index: usize| -> Option<(u32, u64, u64, u32, u32)> {
-        let base = index.checked_mul(entry)?;
-        Some((
-            u32_at(&table, base + 4)?,
-            u64_at(&table, base + 0x18)?,
-            u64_at(&table, base + 0x20)?,
-            u32_at(&table, base + 0x28)?,
-            u32_at(&table, base + 0x2c)?,
-        ))
-    };
-    let mut read_section = |offset: u64, size: u64| -> Option<Vec<u8>> {
-        if size > MAX_ELF_SECTION_BYTES {
-            return None;
+    let closure = crate::native_elf::load_closure(&dirs)?;
+    let label = build.label();
+    // At most three names: a C++ runtime is needed by nearly every file.
+    let users = |names: &std::collections::BTreeSet<String>| {
+        let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+        match names.len().saturating_sub(shown.len()) {
+            0 => shown.join(", "),
+            more => format!("{} and {more} more", shown.join(", ")),
         }
-        let mut bytes = vec![0u8; usize::try_from(size).ok()?];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
     };
-    let name_at = |strings: &[u8], offset: u32| -> Option<String> {
-        let start = usize::try_from(offset).ok()?;
-        let tail = strings.get(start..)?;
-        let end = tail.iter().position(|b| *b == 0)?;
-        String::from_utf8(tail[..end].to_vec()).ok()
-    };
-    let mut versions = Vec::new();
-    let count = usize::try_from(shnum).ok()?;
-    for index in 0..count {
-        let (kind, offset, size, link, info) = section(index)?;
-        if kind != SHT_GNU_VERNEED && kind != SHT_GNU_VERDEF {
+    let drivers = host_driver_libraries(build);
+    let mut foreign = Vec::new();
+    let mut absent = Vec::new();
+    for (library, needed_by) in &closure.external {
+        let host_owned = HOST_RUNTIME_LIBRARIES.contains(&library.as_str());
+        if drivers.contains(&library.as_str()) {
+            // The driver check at launch names a missing or old driver.
             continue;
         }
-        let (_, str_offset, str_size, _, _) = section(usize::try_from(link).ok()?)?;
-        let strings = read_section(str_offset, str_size)?;
-        let data = read_section(offset, size)?;
-        let mut cursor = 0usize;
-        for _ in 0..info {
-            if kind == SHT_GNU_VERNEED {
-                let aux_count = u16_at(&data, cursor + 2)?;
-                let mut aux =
-                    cursor.checked_add(usize::try_from(u32_at(&data, cursor + 8)?).ok()?)?;
-                for _ in 0..aux_count {
-                    if let Some(version) = name_at(&strings, u32_at(&data, aux + 8)?)
-                        .as_deref()
-                        .and_then(parse_glibc)
-                    {
-                        versions.push(version);
-                    }
-                    let next = u32_at(&data, aux + 12)?;
-                    if next == 0 {
-                        break;
-                    }
-                    aux = aux.checked_add(usize::try_from(next).ok()?)?;
-                }
-                let next = u32_at(&data, cursor + 12)?;
-                if next == 0 {
-                    break;
-                }
-                cursor = cursor.checked_add(usize::try_from(next).ok()?)?;
-            } else {
-                let aux_offset = usize::try_from(u32_at(&data, cursor + 12)?).ok()?;
-                let aux = cursor.checked_add(aux_offset)?;
-                if let Some(version) = name_at(&strings, u32_at(&data, aux)?)
-                    .as_deref()
-                    .and_then(parse_glibc)
-                {
-                    versions.push(version);
-                }
-                let next = u32_at(&data, cursor + 16)?;
-                if next == 0 {
-                    break;
-                }
-                cursor = cursor.checked_add(usize::try_from(next).ok()?)?;
-            }
+        if !host_owned && confined(build) {
+            foreign.push(format!("{library} (needed by {})", users(needed_by)));
+        } else if host_library(library).is_none() {
+            absent.push(format!("{library} (needed by {})", users(needed_by)));
         }
     }
-    Some(versions)
-}
-
-/// The newest GNU C library version any ELF file directly in `dir` requires.
-pub fn required_glibc(dir: &Path) -> std::io::Result<Option<GlibcVersion>> {
-    let mut newest = None;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let mut file = std::fs::File::open(entry.path())?;
-        if let Some(versions) = elf_glibc_versions(&mut file) {
-            newest = newest.max(versions.into_iter().max());
-        }
+    if !foreign.is_empty() {
+        return Ok(Some(format!(
+            "this stable-diffusion.cpp build ({label}) would load {} from the host; Pumas runs a \
+             build only with its own libraries and the host's C/C++ runtime and GPU driver, so \
+             this release's layout is not supported yet",
+            foreign.join("; ")
+        )));
     }
-    Ok(newest)
-}
-
-/// The GNU C library version this process runs on: the newest version its
-/// loaded `libc.so.6` defines. `None` off Linux or on another C library.
-pub fn host_glibc() -> Option<GlibcVersion> {
-    if !cfg!(target_os = "linux") {
-        return None;
+    if !absent.is_empty() {
+        return Ok(Some(format!(
+            "this stable-diffusion.cpp build ({label}) needs {}, which this host does not have; \
+             install the distribution's package for it",
+            absent.join("; ")
+        )));
     }
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let libc = maps
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(5))
-        .find(|path| {
-            Path::new(path)
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("libc.so"))
-        })?;
-    let mut file = std::fs::File::open(libc).ok()?;
-    elf_glibc_versions(&mut file)?.into_iter().max()
-}
-
-/// Why the host's C library cannot run binaries that require `required`, if
-/// it cannot.
-pub fn glibc_refusal(
-    required: Option<GlibcVersion>,
-    host: Option<GlibcVersion>,
-    build: &str,
-) -> Option<String> {
-    let required = required?;
-    match host {
-        Some(host) if host >= required => None,
-        Some(host) => Some(format!(
-            "this stable-diffusion.cpp {build} build needs GNU C library {required} or newer, \
-             and this host has {host}. Upstream builds its Linux archives on a recent Ubuntu; \
-             install the CUDA build (upstream's container image, built on an older base) or run \
-             on a newer distribution"
-        )),
-        None => Some(format!(
-            "this stable-diffusion.cpp {build} build needs GNU C library {required}, and the \
-             host's C library version could not be read"
-        )),
+    let missing =
+        crate::native_elf::missing_host_versions(&closure.objects, &closure.bundled, |library| {
+            crate::native_elf::version_defs(&host_library(library)?)
+        });
+    if missing.is_empty() {
+        return Ok(None);
     }
+    let detail: Vec<String> = missing
+        .iter()
+        .map(|missing| match &missing.host_newest {
+            Some(newest) => format!(
+                "{} {} (this host's newest is {newest})",
+                missing.library, missing.needed
+            ),
+            None => format!(
+                "{} {} (this host's copy defines no {} version)",
+                missing.library, missing.needed, missing.needed.family
+            ),
+        })
+        .collect();
+    Ok(Some(format!(
+        "this stable-diffusion.cpp build ({label}) needs {}; {}",
+        detail.join(", "),
+        library_advice(build, host_nvidia)
+    )))
 }
 
 #[cfg(test)]

@@ -566,23 +566,7 @@ impl ProcessLauncher {
             });
         }
 
-        // Build command
-        let mut cmd = Command::new(&config.binary_path);
-
-        // Add the command (e.g., "serve" for "ollama serve")
-        if let Some(ref command) = config.command {
-            cmd.arg(command);
-        }
-
-        cmd.args(&config.extra_args);
-        cmd.current_dir(&config.version_dir);
-
-        // Start from the allowlisted runtime environment, then apply the
-        // launch configuration's variables on top.
-        platform::child_environment::apply_owned_child_environment(&mut cmd);
-        for (key, value) in &config.env_vars {
-            cmd.env(key, value);
-        }
+        let mut cmd = launch_command(config);
 
         // Set up stdio
         let log_path = config.log_file.clone();
@@ -680,10 +664,66 @@ impl ProcessLauncher {
     }
 }
 
+/// The command that runs `config`: its binary, arguments and working
+/// directory, the allowlisted runtime environment, then the configuration's
+/// own variables on top.
+fn launch_command(config: &BinaryLaunchConfig) -> Command {
+    let mut cmd = Command::new(&config.binary_path);
+    // The subcommand, e.g. "serve" for "ollama serve".
+    if let Some(ref command) = config.command {
+        cmd.arg(command);
+    }
+    cmd.args(&config.extra_args);
+    cmd.current_dir(&config.version_dir);
+    platform::child_environment::apply_owned_child_environment(&mut cmd);
+    for (key, value) in &config.env_vars {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn sd_server_loads_only_its_own_cuda_libraries() {
+        let temp_dir = TempDir::new().unwrap();
+        let version_dir = temp_dir.path().join("master-1187-5fdf590+cuda");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let library_path = |config: &BinaryLaunchConfig| {
+            let command = launch_command(config);
+            let mut paths = command
+                .get_envs()
+                .filter(|(name, _)| *name == std::ffi::OsStr::new("LD_LIBRARY_PATH"))
+                .map(|(_, value)| value.map(std::ffi::OsStr::to_os_string));
+            let first = paths.next();
+            assert!(paths.next().is_none());
+            first
+        };
+        // A build without its own CUDA libraries sets no library path, and
+        // none is inherited.
+        let plain = BinaryLaunchConfig::sd_server("master-1187-5fdf590+vulkan", &version_dir);
+        assert!(plain.env_vars.is_empty());
+        assert_eq!(library_path(&plain), None);
+        let cuda = version_dir.join("cuda/lib");
+        std::fs::create_dir_all(&cuda).unwrap();
+        let config = BinaryLaunchConfig::sd_server("master-1187-5fdf590+cuda", &version_dir);
+        assert_eq!(
+            config.env_vars,
+            HashMap::from([(
+                "LD_LIBRARY_PATH".to_string(),
+                cuda.to_string_lossy().into_owned()
+            )])
+        );
+        assert_eq!(library_path(&config), Some(Some(cuda.into_os_string())));
+        let command = launch_command(&config);
+        assert_eq!(command.get_current_dir(), Some(version_dir.as_path()));
+        assert!(!command
+            .get_envs()
+            .any(|(name, _)| name == std::ffi::OsStr::new("LD_PRELOAD")));
+    }
 
     #[test]
     fn torch_launches_the_venv_python_at_its_native_path() {

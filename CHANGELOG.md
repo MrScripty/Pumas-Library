@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
   current builds (Linux CUDA from upstream's container image with NVIDIA's
   CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
-  Metal), with a refusal naming the versions when the host's C library or
-  NVIDIA driver is too old, and serve one `sd-server` per model.
+  Metal), with a refusal naming the library and versions when the host's C or
+  C++ runtime or NVIDIA driver is too old or a build would load a library it
+  does not ship, and serve one `sd-server` per model.
 - Multi-component models: a model records which file fills each of its
   runtime's component slots (`set_model_components`, `get_model_components`,
   `clear_model_components`), from its own package or from another library

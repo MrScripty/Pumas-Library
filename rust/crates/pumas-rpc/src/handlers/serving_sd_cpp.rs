@@ -88,10 +88,13 @@ pub(super) async fn serve_sd_cpp_model(
         .await
     {
         Ok(endpoint) => endpoint,
-        Err(_) => {
+        Err(error) => {
             let error = refuse(
                 ModelServeErrorCode::EndpointUnavailable,
-                "the stable-diffusion.cpp profile has no serving endpoint".into(),
+                format!(
+                    "the stable-diffusion.cpp profile has no serving endpoint: {}",
+                    crate::public_text::public_reason_within(&error.to_string(), 512)
+                ),
             );
             return non_critical_failure_response(state, error).await;
         }

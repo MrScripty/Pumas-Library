@@ -55,17 +55,27 @@ which component slots a model has and what it can do (its built-in
   downloads only the layer its build history names as the copy of
   `/sd.cpp/bin` (the server and its own libraries), a content-addressed blob
   whose SHA-256 is its digest. The CUDA runtime is the install's own (owner
-  decision, 2026-12-03): the newest CUDA 12 releases of NVIDIA's
-  `nvidia-cuda-runtime-cu12` (at least 12.6.77), `nvidia-cublas-cu12` (at least
-  12.6.4.1, cuBLAS and cuBLASLt) and `nvidia-nccl-cu12` (at least 2.23.4) wheels,
-  the versions the image was built against, resolved from PyPI with no pin and
-  installed into the version's `cuda/lib`, as ONNX Runtime's CUDA builds get
-  theirs. `libggml-cuda.so` links all four. The server runs with only that
-  directory on its library path, so the host's CUDA libraries never load; the
-  image's 1.4 GB CUDA layer is not downloaded.
+  decision, 2026-12-03): NVIDIA's CUDA runtime, cuBLAS (with cuBLASLt) and
+  NCCL wheels, in the CUDA major version the image configuration declares
+  (`CUDA_VERSION`) and at least the versions it was built against
+  (`NV_CUDA_CUDART_VERSION`, `NV_LIBCUBLAS_VERSION`, `NCCL_VERSION`; for the
+  current image 12.6.77, 12.6.4.1 and 2.23.4). The newest such release of each
+  is resolved from PyPI with no pin and installed into the version's
+  `cuda/lib`, as ONNX Runtime's CUDA builds get theirs. The server runs with
+  only that directory on its library path; the image's 1.4 GB CUDA layer is
+  not downloaded.
 - **Host requirements are checked, not assumed.** After extraction the
-  installer reads the GNU C library versions the binaries require from their
-  ELF version tables and refuses an older host with both versions. The NVIDIA
+  installer follows every `DT_NEEDED` library from the version's executables,
+  libraries and backends through the version and its `cuda/lib`. Each must be
+  there or be a host-owned library: the C runtime and loader (libc, libm,
+  libpthread, libdl, librt, ld-linux), the C++ runtime (libstdc++, libgcc_s),
+  OpenMP (libgomp) and the GPU driver's library (libcuda for CUDA, libvulkan
+  for Vulkan). Anything else is refused by name, so the host's CUDA
+  libraries are never loaded. ROCm builds expect the host's ROCm
+  installation, so their other libraries must merely exist on the host. The
+  host's copy of each host library, found as the loader finds it, must define
+  every symbol version the build needs (`GLIBC_*`, `GLIBCXX_*`, `CXXABI_*`);
+  otherwise the install is refused with both versions. The NVIDIA
   driver stays host-owned: a CUDA build is refused on a driver older than its
   bundled CUDA runtime, with NVIDIA's download link (the trellis.cpp check).
 

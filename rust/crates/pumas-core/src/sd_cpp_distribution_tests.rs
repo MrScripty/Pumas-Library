@@ -1,5 +1,4 @@
 use super::*;
-use std::io::Cursor;
 
 fn asset(name: &str, size: u64) -> GitHubAsset {
     GitHubAsset {
@@ -167,17 +166,6 @@ fn only_the_server_and_its_libraries_leave_the_image() {
 }
 
 #[test]
-fn the_cuda_wheels_cover_every_library_the_backend_links() {
-    assert!(CUDA_WHEELS
-        .iter()
-        .all(|(project, _)| project.ends_with("-cu12")));
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(library_path(dir.path()), None);
-    std::fs::create_dir_all(dir.path().join(CUDA_LIBRARY_DIR)).unwrap();
-    assert_eq!(library_path(dir.path()), Some(dir.path().join("cuda/lib")));
-}
-
-#[test]
 fn the_recommended_build_follows_the_host_gpu() {
     let nvidia = HostGpu {
         nvidia: true,
@@ -196,133 +184,210 @@ fn the_recommended_build_follows_the_host_gpu() {
 }
 
 #[test]
-fn every_recipe_slot_upstream_documents_has_its_option() {
-    for slot in [
-        "model",
-        "diffusion_model",
-        "high_noise_diffusion_model",
-        "uncond_diffusion_model",
-        "clip_l",
-        "clip_g",
-        "t5xxl",
-        "llm",
-        "llm_vision",
-        "audio_encoder",
-        "embeddings_connectors",
-        "clip_vision",
-        "vae",
-        "audio_vae",
-        "tae",
-        "taesd",
-        "tokenizer",
-        "control_net",
-    ] {
-        assert!(slot_flag(slot).is_some(), "{slot}");
-    }
-    assert_eq!(slot_flag("audio_vae"), Some("--audio-vae"));
-    assert_eq!(slot_flag("ip_adapter"), None);
+fn layer_paths_that_name_no_file_are_not_taken() {
+    assert_eq!(oci_install_path("sd.cpp/bin/."), None);
+    assert_eq!(oci_install_path("sd.cpp/bin/.."), None);
+    assert_eq!(oci_install_path("sd.cpp/bin/"), None);
+    assert_eq!(oci_install_path("/sd.cpp/bin/sd-server"), None);
+    assert_eq!(oci_install_path("sd.cpp/bin/../../etc/passwd"), None);
 }
 
-/// A minimal ELF64 file holding one `SHT_GNU_verneed` section that needs the
-/// given version names from `libc.so.6`, and its string table.
-fn elf_needing(versions: &[&str]) -> Vec<u8> {
-    let mut strings = b"\0libc.so.6\0".to_vec();
-    let mut name_offsets = Vec::new();
-    for version in versions {
-        name_offsets.push(strings.len() as u32);
-        strings.extend_from_slice(version.as_bytes());
-        strings.push(0);
-    }
-    let mut verneed = Vec::new();
-    verneed.extend_from_slice(&1u16.to_le_bytes()); // vn_version
-    verneed.extend_from_slice(&(versions.len() as u16).to_le_bytes()); // vn_cnt
-    verneed.extend_from_slice(&1u32.to_le_bytes()); // vn_file
-    verneed.extend_from_slice(&16u32.to_le_bytes()); // vn_aux
-    verneed.extend_from_slice(&0u32.to_le_bytes()); // vn_next
-    for (index, offset) in name_offsets.iter().enumerate() {
-        verneed.extend_from_slice(&0u32.to_le_bytes()); // vna_hash
-        verneed.extend_from_slice(&0u16.to_le_bytes()); // vna_flags
-        verneed.extend_from_slice(&0u16.to_le_bytes()); // vna_other
-        verneed.extend_from_slice(&offset.to_le_bytes()); // vna_name
-        let next: u32 = if index + 1 < name_offsets.len() {
-            16
-        } else {
-            0
-        };
-        verneed.extend_from_slice(&next.to_le_bytes());
-    }
-    let strings_at = 64u64;
-    let verneed_at = strings_at + strings.len() as u64;
-    let headers_at = verneed_at + verneed.len() as u64;
-    let mut file = vec![0u8; 64];
-    file[..4].copy_from_slice(b"\x7fELF");
-    file[4] = 2;
-    file[5] = 1;
-    file[0x28..0x30].copy_from_slice(&headers_at.to_le_bytes());
-    file[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
-    file[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
-    file.extend_from_slice(&strings);
-    file.extend_from_slice(&verneed);
-    let section = |kind: u32, offset: u64, size: u64, link: u32, info: u32| {
-        let mut header = vec![0u8; 64];
-        header[4..8].copy_from_slice(&kind.to_le_bytes());
-        header[0x18..0x20].copy_from_slice(&offset.to_le_bytes());
-        header[0x20..0x28].copy_from_slice(&size.to_le_bytes());
-        header[0x28..0x2c].copy_from_slice(&link.to_le_bytes());
-        header[0x2c..0x30].copy_from_slice(&info.to_le_bytes());
-        header
-    };
-    file.extend(section(0, 0, 0, 0, 0));
-    file.extend(section(3, strings_at, strings.len() as u64, 0, 0));
-    file.extend(section(0x6fff_fffe, verneed_at, verneed.len() as u64, 1, 1));
-    file
+/// The environment of upstream's CUDA image (nvidia/cuda 12.6.3 runtime base).
+fn image_env() -> Vec<String> {
+    [
+        "PATH=/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/bin",
+        "NV_CUDA_CUDART_VERSION=12.6.77-1",
+        "CUDA_VERSION=12.6.3",
+        "NV_LIBCUBLAS_VERSION=12.6.4.1-1",
+        "NCCL_VERSION=2.23.4-1",
+        "NV_LIBNCCL_PACKAGE=libnccl2=2.23.4-1+cuda12.6",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[test]
-fn the_glibc_requirement_is_read_from_the_version_needs() {
-    let elf = elf_needing(&["GLIBC_2.34", "GLIBC_2.43", "GLIBC_2.2.5"]);
-    let mut versions = elf_glibc_versions(&mut Cursor::new(elf)).unwrap();
-    versions.sort();
+fn the_cuda_wheels_follow_the_image_configuration() {
+    let requirement = cuda_requirement(&image_env()).unwrap();
+    assert_eq!(requirement.cuda_major, 12);
     assert_eq!(
-        versions,
-        [GlibcVersion(2, 2), GlibcVersion(2, 34), GlibcVersion(2, 43)]
+        requirement.wheels,
+        [
+            ("nvidia-cuda-runtime-cu12".into(), "12.6.77".into()),
+            ("nvidia-cublas-cu12".into(), "12.6.4.1".into()),
+            ("nvidia-nccl-cu12".into(), "2.23.4".into()),
+        ]
     );
+    // A CUDA 13 base names CUDA 13 wheels; nothing is fixed to 12.
+    let thirteen: Vec<String> = image_env()
+        .into_iter()
+        .map(|entry| entry.replace("CUDA_VERSION=12.6.3", "CUDA_VERSION=13.0.1"))
+        .collect();
     assert_eq!(
-        elf_glibc_versions(&mut Cursor::new(b"#!/bin/sh\n".to_vec())),
+        cuda_requirement(&thirteen).unwrap().wheels[0].0,
+        "nvidia-cuda-runtime-cu13"
+    );
+    let without_nccl: Vec<String> = image_env()
+        .into_iter()
+        .filter(|entry| !entry.starts_with("NCCL_VERSION="))
+        .collect();
+    let refusal = cuda_requirement(&without_nccl).unwrap_err();
+    assert!(refusal.contains("NCCL_VERSION"), "{refusal}");
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(library_path(dir.path()), None);
+    std::fs::create_dir_all(dir.path().join(CUDA_LIBRARY_DIR)).unwrap();
+    assert_eq!(library_path(dir.path()), Some(dir.path().join("cuda/lib")));
+}
+
+use crate::native_elf::fixture::elf;
+
+/// A host whose libraries are ELF fixtures in `dir`.
+fn host_in(dir: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
+    move |name| Some(dir.join(name)).filter(|path| path.is_file())
+}
+
+/// An installed CUDA build: the server, the library it links, the CUDA
+/// backend and its CUDA libraries.
+fn cuda_version(root: &Path, server_needs: &[(&str, &[&str])]) {
+    let cuda = root.join(CUDA_LIBRARY_DIR);
+    std::fs::create_dir_all(&cuda).unwrap();
+    let put =
+        |dir: &Path, name: &str, bytes: Vec<u8>| std::fs::write(dir.join(name), bytes).unwrap();
+    put(
+        root,
+        "sd-server",
+        elf(
+            &["libstable-diffusion.so", "libstdc++.so.6", "libc.so.6"],
+            server_needs,
+            &[],
+        ),
+    );
+    put(
+        root,
+        "libstable-diffusion.so",
+        elf(&["libcudart.so.12", "libgomp.so.1"], &[], &[]),
+    );
+    put(
+        root,
+        "libggml-cuda.so",
+        elf(&["libcublas.so.12", "libcuda.so.1"], &[], &[]),
+    );
+    put(root, "start-server.sh", b"exec ./sd-server\n".to_vec());
+    put(&cuda, "libcudart.so.12", elf(&["libc.so.6"], &[], &[]));
+    put(&cuda, "libcublas.so.12", elf(&["libc.so.6"], &[], &[]));
+}
+
+fn host(dir: &Path, glibcxx: &[&str]) {
+    let put = |name: &str, bytes: Vec<u8>| std::fs::write(dir.join(name), bytes).unwrap();
+    put(
+        "libc.so.6",
+        elf(&[], &[], &["GLIBC_2.2.5", "GLIBC_2.34", "GLIBC_2.39"]),
+    );
+    put("libstdc++.so.6", elf(&[], &[], glibcxx));
+    put("libgomp.so.1", elf(&[], &[], &[]));
+}
+
+#[test]
+fn a_build_loading_only_its_own_and_host_owned_libraries_is_accepted() {
+    let version = tempfile::tempdir().unwrap();
+    let system = tempfile::tempdir().unwrap();
+    cuda_version(
+        version.path(),
+        &[
+            ("libstdc++.so.6", &["GLIBCXX_3.4.32", "CXXABI_1.3.15"]),
+            ("libc.so.6", &["GLIBC_2.34"]),
+        ],
+    );
+    host(
+        system.path(),
+        &["GLIBCXX_3.4.32", "GLIBCXX_3.4.33", "CXXABI_1.3.15"],
+    );
+    // libcuda.so.1 is the host driver's: the launch-time driver check owns it.
+    assert_eq!(
+        link_refusal(version.path(), SdBuild::Cuda, true, host_in(system.path())).unwrap(),
         None
     );
-    // A section larger than the bound is refused rather than allocated.
-    let mut huge = elf_needing(&["GLIBC_2.34"]);
-    let headers_at = u64::from_le_bytes(huge[0x28..0x30].try_into().unwrap()) as usize;
-    let size_at = headers_at + 2 * 64 + 0x20;
-    huge[size_at..size_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_eq!(elf_glibc_versions(&mut Cursor::new(huge)), None);
 }
 
 #[test]
-fn a_directory_requires_its_newest_version_and_an_old_host_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("sd-server"), elf_needing(&["GLIBC_2.38"])).unwrap();
-    std::fs::write(dir.path().join("libggml.so"), elf_needing(&["GLIBC_2.43"])).unwrap();
-    std::fs::write(dir.path().join("start-server.sh"), b"#!/bin/sh\n").unwrap();
-    let required = required_glibc(dir.path()).unwrap();
-    assert_eq!(required, Some(GlibcVersion(2, 43)));
-    let refusal = glibc_refusal(required, Some(GlibcVersion(2, 39)), "Vulkan").unwrap();
+fn a_cuda_library_the_version_lacks_is_refused_instead_of_loading_the_hosts() {
+    let version = tempfile::tempdir().unwrap();
+    let system = tempfile::tempdir().unwrap();
+    cuda_version(version.path(), &[]);
+    host(system.path(), &[]);
+    // A future backend also links cuFFT, which the wheels did not supply.
+    std::fs::write(
+        version.path().join("libggml-cuda.so"),
+        elf(
+            &["libcublas.so.12", "libcufft.so.12", "libcuda.so.1"],
+            &[],
+            &[],
+        ),
+    )
+    .unwrap();
+    std::fs::write(system.path().join("libcufft.so.12"), elf(&[], &[], &[])).unwrap();
+    let refusal = link_refusal(version.path(), SdBuild::Cuda, true, host_in(system.path()))
+        .unwrap()
+        .unwrap();
     assert!(
-        refusal.contains("2.43") && refusal.contains("2.39"),
+        refusal.contains("libcufft.so.12 (needed by libggml-cuda.so)"),
         "{refusal}"
     );
-    assert_eq!(
-        glibc_refusal(required, Some(GlibcVersion(2, 43)), "Vulkan"),
-        None
-    );
-    assert_eq!(glibc_refusal(None, None, "Metal"), None);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn this_host_reports_its_glibc() {
-    // The test process runs on the GNU C library on every supported Linux CI host.
-    let host = host_glibc().expect("glibc host");
-    assert!(host >= GlibcVersion(2, 17), "{host}");
+fn an_older_cxx_runtime_is_refused_with_both_versions_and_fitting_advice() {
+    let version = tempfile::tempdir().unwrap();
+    let system = tempfile::tempdir().unwrap();
+    cuda_version(
+        version.path(),
+        &[("libstdc++.so.6", &["GLIBCXX_3.4.30", "GLIBCXX_3.4.32"])],
+    );
+    host(system.path(), &["GLIBCXX_3.4.29", "GLIBCXX_3.4.30"]);
+    let refusal = link_refusal(version.path(), SdBuild::Cuda, true, host_in(system.path()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        refusal.contains("libstdc++.so.6 GLIBCXX_3.4.32 (this host's newest is GLIBCXX_3.4.30)"),
+        "{refusal}"
+    );
+    // The refused build is the CUDA build itself: no advice to install it.
+    assert!(!refusal.contains("+cuda"), "{refusal}");
+    // The same libraries in a Vulkan build (which has no CUDA backend).
+    std::fs::remove_file(version.path().join("libggml-cuda.so")).unwrap();
+    let vulkan = link_refusal(
+        version.path(),
+        SdBuild::Vulkan,
+        true,
+        host_in(system.path()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(vulkan.contains("install the +cuda build"), "{vulkan}");
+    let no_nvidia = link_refusal(
+        version.path(),
+        SdBuild::Vulkan,
+        false,
+        host_in(system.path()),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!no_nvidia.contains("+cuda"), "{no_nvidia}");
+}
+
+#[test]
+fn a_host_owned_library_the_host_lacks_is_named() {
+    let version = tempfile::tempdir().unwrap();
+    let system = tempfile::tempdir().unwrap();
+    cuda_version(version.path(), &[]);
+    host(system.path(), &[]);
+    std::fs::remove_file(system.path().join("libgomp.so.1")).unwrap();
+    let refusal = link_refusal(version.path(), SdBuild::Cuda, true, host_in(system.path()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        refusal.contains("libgomp.so.1 (needed by libstable-diffusion.so)")
+            && refusal.contains("does not have"),
+        "{refusal}"
+    );
 }

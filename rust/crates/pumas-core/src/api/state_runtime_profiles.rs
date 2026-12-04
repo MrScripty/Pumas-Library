@@ -392,6 +392,8 @@ async fn prepare_runtime_profile_launch_spec(
                 })?;
             // Resolved from the library at every launch: a package may have
             // moved or been removed since the declaration was recorded.
+            crate::api::components::check_referenced_models(library, &components).await?;
+            let components_record = components.clone();
             let root = library.library_root().to_path_buf();
             let own = model_id.to_owned();
             let (resolved, free_vram) = tokio::task::spawn_blocking(move || {
@@ -406,23 +408,14 @@ async fn prepare_runtime_profile_launch_spec(
             .await
             .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?;
             let resolved = resolved.map_err(|message| PumasError::InvalidParams { message })?;
-            let mut weights = 0u64;
-            for component in &resolved {
-                let flag =
-                    crate::sd_cpp_distribution::slot_flag(&component.slot).ok_or_else(|| {
-                        PumasError::InvalidParams {
-                            message: format!(
-                                "slot {} has no stable-diffusion.cpp option",
-                                component.slot
-                            ),
-                        }
-                    })?;
-                weights = weights.saturating_add(component.bytes);
-                launch_spec.extra_args.extend([
-                    flag.to_string(),
-                    component.path.to_string_lossy().into_owned(),
-                ]);
-            }
+            let weights = resolved
+                .iter()
+                .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
+            launch_spec.extra_args.extend(
+                components_record
+                    .launch_args(&resolved)
+                    .map_err(|message| PumasError::InvalidParams { message })?,
+            );
             let placement = crate::sd_cpp_distribution::memory_placement(weights, free_vram);
             tracing::info!(
                 model_id,

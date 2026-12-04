@@ -46,6 +46,7 @@ pub mod launcher;
 pub mod metadata;
 pub mod model_library;
 pub mod models;
+pub mod native_elf;
 pub mod network;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;

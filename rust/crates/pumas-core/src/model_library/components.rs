@@ -12,7 +12,7 @@
 //! the library may have moved or removed a package since. Every file must stay
 //! inside its package after symlinks are resolved.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,7 @@ use serde::{Deserialize, Serialize};
 /// The runtime whose component slots a declaration uses.
 pub const SD_CPP_RUNTIME: &str = "sd-cpp";
 
-/// Bounds on a declaration, so a malformed record cannot grow without limit.
-const MAX_SLOTS: usize = 32;
+/// The bound on one text field of a declaration (a path or a model id).
 const MAX_TEXT_BYTES: usize = 1024;
 
 /// Which file fills each component slot of a model's runtime.
@@ -123,6 +122,11 @@ pub struct SlotSpec {
     /// Every declaration for the runtime fills it.
     pub required: bool,
     pub role: SlotRole,
+    /// The runtime's command-line option that loads the slot's file, for
+    /// runtimes launched with one option per component. Slots that share an
+    /// option are alternative names for one component: a declaration fills at
+    /// most one of them.
+    pub option: Option<&'static str>,
 }
 
 /// Whether a runtime's declarations name a recipe.
@@ -156,36 +160,38 @@ impl RuntimeSlots {
     }
 }
 
-const fn weights(id: &'static str) -> SlotSpec {
+const fn sd_cpp(id: &'static str, option: &'static str) -> SlotSpec {
     SlotSpec {
         id,
         required: false,
         role: SlotRole::Weights,
+        option: Some(option),
     }
 }
 
-/// stable-diffusion.cpp's recipe slots (its server's slot table). Which are
-/// required depends on the recipe, which the running server checks when the
-/// model is served.
+/// stable-diffusion.cpp's recipe slots (its server's slot table) with the
+/// `sd-server` option that loads each; upstream's server documents the
+/// correspondence. Which slots are required depends on the recipe, which the
+/// running server checks when the model is served.
 const SD_CPP_SLOTS: &[SlotSpec] = &[
-    weights("model"),
-    weights("diffusion_model"),
-    weights("high_noise_diffusion_model"),
-    weights("uncond_diffusion_model"),
-    weights("clip_l"),
-    weights("clip_g"),
-    weights("t5xxl"),
-    weights("llm"),
-    weights("llm_vision"),
-    weights("audio_encoder"),
-    weights("embeddings_connectors"),
-    weights("clip_vision"),
-    weights("vae"),
-    weights("audio_vae"),
-    weights("tae"),
-    weights("taesd"),
-    weights("tokenizer"),
-    weights("control_net"),
+    sd_cpp("model", "--model"),
+    sd_cpp("diffusion_model", "--diffusion-model"),
+    sd_cpp("high_noise_diffusion_model", "--high-noise-diffusion-model"),
+    sd_cpp("uncond_diffusion_model", "--uncond-diffusion-model"),
+    sd_cpp("clip_l", "--clip_l"),
+    sd_cpp("clip_g", "--clip_g"),
+    sd_cpp("t5xxl", "--t5xxl"),
+    sd_cpp("llm", "--llm"),
+    sd_cpp("llm_vision", "--llm_vision"),
+    sd_cpp("audio_encoder", "--audio-encoder"),
+    sd_cpp("embeddings_connectors", "--embeddings-connectors"),
+    sd_cpp("clip_vision", "--clip_vision"),
+    sd_cpp("vae", "--vae"),
+    sd_cpp("audio_vae", "--audio-vae"),
+    sd_cpp("tae", "--tae"),
+    sd_cpp("taesd", "--tae"),
+    sd_cpp("tokenizer", "--tokenizer"),
+    sd_cpp("control_net", "--control-net"),
 ];
 
 /// stable-diffusion.cpp loads no model without a main model slot.
@@ -248,19 +254,31 @@ impl ModelComponents {
             (_, Some(recipe)) => recipe_id(recipe)?,
             (_, None) => {}
         }
-        if self.slots.is_empty() || self.slots.len() > MAX_SLOTS {
-            return Err(format!("a declaration fills 1-{MAX_SLOTS} slots"));
+        // Slots are distinct and from the vocabulary, so the vocabulary bounds
+        // how many a declaration fills.
+        if self.slots.is_empty() {
+            return Err("a declaration fills at least one slot".to_string());
         }
         let mut seen = HashSet::new();
+        let mut options: HashMap<&str, &str> = HashMap::new();
         for slot in &self.slots {
-            if vocabulary.slot(&slot.slot).is_none() {
+            let Some(spec) = vocabulary.slot(&slot.slot) else {
                 return Err(format!(
                     "slot {:?} is not a {} component slot",
                     slot.slot, vocabulary.label
                 ));
-            }
+            };
             if !seen.insert(slot.slot.as_str()) {
                 return Err(format!("slot {:?} is filled more than once", slot.slot));
+            }
+            if let Some(option) = spec.option {
+                if let Some(other) = options.insert(option, spec.id) {
+                    return Err(format!(
+                        "slots {other} and {} are one {} component (both load {option}); \
+                         fill one of them",
+                        spec.id, vocabulary.label
+                    ));
+                }
             }
             if let Some(model_id) = &slot.model_id {
                 relative_path("model_id", model_id)?;
@@ -342,6 +360,29 @@ impl ModelComponents {
                 })
             })
             .collect()
+    }
+
+    /// The launch arguments that load the resolved files: each slot's option
+    /// and path, in declaration order. Refused for a slot its runtime loads
+    /// without an option.
+    pub fn launch_args(&self, resolved: &[ResolvedComponent]) -> Result<Vec<String>, String> {
+        let vocabulary = runtime_slots(&self.runtime)
+            .ok_or_else(|| format!("runtime {:?} declares no component slots", self.runtime))?;
+        let mut args = Vec::with_capacity(resolved.len() * 2);
+        for component in resolved {
+            let option = vocabulary
+                .slot(&component.slot)
+                .and_then(|spec| spec.option)
+                .ok_or_else(|| {
+                    format!(
+                        "slot {} has no {} launch option",
+                        component.slot, vocabulary.label
+                    )
+                })?;
+            args.push(option.to_string());
+            args.push(component.path.to_string_lossy().into_owned());
+        }
+        Ok(args)
     }
 
     /// The library models other than the declaring one that this record
@@ -429,11 +470,50 @@ mod tests {
     fn every_sd_cpp_slot_has_its_runtime_option() {
         for slot in SD_CPP_SLOTS {
             assert!(
-                crate::sd_cpp_distribution::slot_flag(slot.id).is_some(),
+                slot.option.is_some_and(|option| option.starts_with("--")),
                 "{}",
                 slot.id
             );
         }
+    }
+
+    #[test]
+    fn alternative_names_of_one_component_are_filled_once() {
+        let mut both = klein();
+        both.slots.push(slot("tae", None, "tae.safetensors"));
+        assert!(both.validate().is_ok());
+        both.slots.push(slot("taesd", None, "taesd.safetensors"));
+        let refusal = both.validate().unwrap_err();
+        assert!(
+            refusal.contains("tae and taesd") && refusal.contains("--tae"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn launch_arguments_follow_the_slot_options() {
+        let components = klein();
+        let resolved = vec![
+            ResolvedComponent {
+                slot: "diffusion_model".into(),
+                path: "/m/a.gguf".into(),
+                bytes: 1,
+            },
+            ResolvedComponent {
+                slot: "taesd".into(),
+                path: "/m/t.safetensors".into(),
+                bytes: 1,
+            },
+        ];
+        assert_eq!(
+            components.launch_args(&resolved).unwrap(),
+            [
+                "--diffusion-model",
+                "/m/a.gguf",
+                "--tae",
+                "/m/t.safetensors"
+            ]
+        );
     }
 
     #[test]

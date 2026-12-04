@@ -16,8 +16,11 @@ this GPU first:
 | Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
 | macOS arm64 | `metal` |
 
-Upstream builds its Linux zips on Ubuntu 26.04, so they need GNU C library
-2.43. On an older distribution the install is refused with both versions;
+Upstream builds its Linux zips on Ubuntu 26.04, so they need that release's C
+and C++ runtime versions. After extraction Pumas checks every library the
+build loads: it must ship in the version or be a host-owned system library,
+and the host's copy must define the symbol versions the build needs. An
+older host is refused with the library and both versions; on an NVIDIA host,
 install the `cuda` build there. The NVIDIA driver is the operating system's:
 a CUDA build is refused on a driver older than its CUDA runtime, with
 NVIDIA's download link.

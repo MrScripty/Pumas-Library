@@ -147,8 +147,10 @@ pub(super) fn archive_download(
     })
 }
 
-/// The bound on a registry document Pumas reads (index, manifest, config).
-const MAX_REGISTRY_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+/// The bound on the registry documents that declare no size: the token answer
+/// and the tag's index. A manifest and the image configuration are read at
+/// the size their descriptor declares.
+const MAX_UNDECLARED_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -230,12 +232,15 @@ fn bin_layer_index(history: &[HistoryEntry], layer_count: usize) -> Result<usize
     }
 }
 
-/// Resolve the newest CUDA 12 release of each NVIDIA library wheel the CUDA
-/// backend links, at least the version the image was built against. NVIDIA
-/// publishes these wheels without further NVIDIA dependencies.
+/// Resolve the newest release of each NVIDIA library wheel the image was
+/// built against, in the image's CUDA major version and at least the version
+/// its configuration names. NVIDIA publishes these wheels without further
+/// NVIDIA dependencies; the library check after extraction proves the set
+/// covers everything the build loads.
 pub(super) async fn resolve_cuda_wheels(
     sources: &super::onnx_cuda::CudaWheelSources,
     tag: &str,
+    requirement: &distribution::CudaRequirement,
 ) -> Result<super::onnx_cuda::CudaWheelSelection> {
     use super::onnx_cuda::{CudaWheelSelection, RequirementsSource, SelectedWheel};
     use super::python_index::{
@@ -250,7 +255,8 @@ pub(super) async fn resolve_cuda_wheels(
         sources.cache.clone(),
     )?;
     let mut wheels = Vec::new();
-    for (project, minimum) in distribution::CUDA_WHEELS {
+    for (project, minimum) in &requirement.wheels {
+        let (project, minimum) = (project.as_str(), minimum.as_str());
         let minimum_version = PyVersion::parse(minimum)
             .ok_or_else(|| refused(format!("{minimum} is not a Python package version")))?;
         let files = index
@@ -297,15 +303,23 @@ pub(super) async fn resolve_cuda_wheels(
         schema_version: super::onnx_cuda::SELECTION_SCHEMA,
         tag: tag.to_owned(),
         platform: platform.id().to_owned(),
-        cuda_major: 12,
+        cuda_major: requirement.cuda_major,
         requirements: RequirementsSource {
             index: index.display(),
             project: "stable-diffusion.cpp".to_owned(),
             version: tag.to_owned(),
             wheel: distribution::OCI_IMAGE.to_owned(),
-            requires: distribution::CUDA_WHEELS
+            requires: requirement
+                .wheels
                 .iter()
-                .map(|(project, minimum)| format!("{project}>={minimum},<13"))
+                .map(|(project, minimum)| {
+                    let next_major = minimum
+                        .split('.')
+                        .next()
+                        .and_then(|major| major.parse::<u64>().ok())
+                        .map_or(0, |major| major + 1);
+                    format!("{project}>={minimum},<{next_major}")
+                })
                 .collect(),
             runtime: None,
         },
@@ -317,6 +331,8 @@ pub(super) async fn resolve_cuda_wheels(
 struct ImageConfigBody {
     #[serde(rename = "Labels", default)]
     labels: Option<HashMap<String, String>>,
+    #[serde(rename = "Env", default)]
+    env: Vec<String>,
 }
 
 const INDEX_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
@@ -336,13 +352,27 @@ fn digest_hex(digest: &str) -> Result<&str> {
         .ok_or_else(|| refused(format!("The image names an unsupported digest {digest}")))
 }
 
+/// A registry document's identity when a descriptor names it.
+struct Expected<'a> {
+    digest: &'a str,
+    size: u64,
+}
+
 async fn registry_get(
     client: &reqwest::Client,
     url: &str,
     token: Option<&str>,
     accept: &str,
-    expected_digest: Option<&str>,
+    expected: Option<Expected<'_>>,
 ) -> Result<Vec<u8>> {
+    let limit = match &expected {
+        Some(expected) => usize::try_from(expected.size).map_err(|_| {
+            refused(format!(
+                "The image document {url} declares an impossible size"
+            ))
+        })?,
+        None => MAX_UNDECLARED_DOCUMENT_BYTES,
+    };
     let mut request = client.get(url).header(reqwest::header::ACCEPT, accept);
     if let Some(token) = token {
         request = request.bearer_auth(token);
@@ -364,18 +394,31 @@ async fn registry_get(
         .await
         .map_err(|error| refused(format!("Could not read {url}: {error}")))?
     {
-        if body.len() + chunk.len() > MAX_REGISTRY_DOCUMENT_BYTES {
+        if body.len() + chunk.len() > limit {
             return Err(refused(format!(
-                "The image registry document {url} exceeds {MAX_REGISTRY_DOCUMENT_BYTES} bytes"
+                "The image registry document {url} is larger than {limit} bytes{}",
+                if expected.is_some() {
+                    ", the size its descriptor declares"
+                } else {
+                    ""
+                }
             )));
         }
         body.extend_from_slice(&chunk);
     }
-    if let Some(expected) = expected_digest {
-        let actual = format!("{:x}", Sha256::digest(&body));
-        if actual != digest_hex(expected)? {
+    if let Some(expected) = expected {
+        if body.len() as u64 != expected.size {
             return Err(refused(format!(
-                "The image document {url} does not match its digest {expected}"
+                "The image document {url} is {} bytes, not the {} its descriptor declares",
+                body.len(),
+                expected.size
+            )));
+        }
+        let actual = format!("{:x}", Sha256::digest(&body));
+        if actual != digest_hex(expected.digest)? {
+            return Err(refused(format!(
+                "The image document {url} does not match its digest {}",
+                expected.digest
             )));
         }
     }
@@ -409,7 +452,7 @@ pub(super) async fn image_download(
         .await?,
     )
     .map_err(|error| refused(format!("The image index is malformed: {error}")))?;
-    let manifest_digest = if top.config.is_some() {
+    let manifest_entry = if top.config.is_some() {
         return Err(refused(
             "The stable-diffusion.cpp image tag names a single manifest without a platform; \
              Pumas reads the linux/amd64 entry of its index",
@@ -423,18 +466,21 @@ pub(super) async fn image_download(
                     .as_ref()
                     .is_some_and(|p| p.os == "linux" && p.architecture == "amd64")
             })
-            .map(|entry| entry.digest.clone())
             .ok_or_else(|| {
                 refused("The stable-diffusion.cpp CUDA image has no linux/amd64 manifest")
             })?
     };
+    let manifest_digest = manifest_entry.digest.clone();
     let manifest: Document = serde_json::from_slice(
         &registry_get(
             client,
             &format!("{base}/manifests/{manifest_digest}"),
             Some(&token),
             INDEX_TYPES,
-            Some(&manifest_digest),
+            Some(Expected {
+                digest: &manifest_digest,
+                size: manifest_entry.size,
+            }),
         )
         .await?,
     )
@@ -449,11 +495,15 @@ pub(super) async fn image_download(
             &format!("{base}/blobs/{}", config.digest),
             Some(&token),
             "application/json",
-            Some(&config.digest),
+            Some(Expected {
+                digest: &config.digest,
+                size: config.size,
+            }),
         )
         .await?,
     )
     .map_err(|error| refused(format!("The image configuration is malformed: {error}")))?;
+    let requirement = distribution::cuda_requirement(&image_config.config.env).map_err(refused)?;
     let revision = image_config
         .config
         .labels
@@ -480,7 +530,7 @@ pub(super) async fn image_download(
         ))
     };
     let bin = bin_layer_index(&image_config.history, manifest.layers.len())?;
-    let cuda = resolve_cuda_wheels(wheel_sources, tag).await?;
+    let cuda = resolve_cuda_wheels(wheel_sources, tag, &requirement).await?;
     let mut files = Vec::new();
     let mut sources = Vec::new();
     let mut set = Sha256::new();
@@ -630,6 +680,9 @@ fn extract_image_layers(files: Vec<File>, stage: &Path) -> Result<()> {
                 continue;
             }
             budget.admit(entry.size())?;
+            // A later entry for the same name replaces the earlier one, as an
+            // image's layers apply; that includes a link not yet created.
+            links.retain(|(link, _)| link != &destination);
             if destination.symlink_metadata().is_ok() {
                 std::fs::remove_file(&destination)
                     .map_err(|error| PumasError::io_with_path(error, &destination))?;
@@ -704,6 +757,7 @@ pub(super) fn extract(
             }
             VersionInstaller::validate_native_output(stage)?;
             VersionInstaller::hoist_single_archive_root(stage)?;
+            hoist_server_directory(stage)?;
         }
         SdCppSet::ImageLayers => {
             let selection =
@@ -713,18 +767,6 @@ pub(super) fn extract(
             let platform = super::python_index::WheelPlatform::cuda_host()
                 .ok_or_else(|| refused("NVIDIA's CUDA library wheels exist only for x64"))?;
             super::onnx_cuda::extract_libraries(wheels, selection, stage, platform)?;
-            let library_dir = stage.join(distribution::CUDA_LIBRARY_DIR);
-            let missing: Vec<&str> = distribution::CUDA_LIBRARIES
-                .iter()
-                .copied()
-                .filter(|name| !library_dir.join(name).is_file())
-                .collect();
-            if !missing.is_empty() {
-                return Err(refused(format!(
-                    "NVIDIA's CUDA wheels did not provide {}, which the CUDA backend links",
-                    missing.join(", ")
-                )));
-            }
         }
     }
     VersionInstaller::validate_native_output(stage)?;
@@ -743,15 +785,50 @@ pub(super) fn extract(
     }
     VersionInstaller::make_binary_executable(&entry)?;
     if cfg!(target_os = "linux") {
-        let required = distribution::required_glibc(stage)
-            .map_err(|error| PumasError::io_with_path(error, stage))?;
-        if let Some(reason) =
-            distribution::glibc_refusal(required, distribution::host_glibc(), build.label())
+        let host_nvidia = distribution::HostGpu::probe().nvidia;
+        if let Some(reason) = distribution::link_refusal(
+            stage,
+            build,
+            host_nvidia,
+            pumas_library::native_elf::host_library,
+        )
+        .map_err(|error| refused(format!("The extracted build cannot be read: {error}")))?
         {
             return Err(refused(reason));
         }
     }
     Ok(())
+}
+
+/// Some upstream archives keep the server under `build/bin/` beside start
+/// scripts. Move the directory that holds the server to the version root,
+/// where the launcher and the binaries' `$ORIGIN` run path expect it.
+fn hoist_server_directory(stage: &Path) -> Result<()> {
+    let entry = distribution::entry_relative_path();
+    if stage.join(entry).exists() {
+        return Ok(());
+    }
+    let nested = stage.join("build").join("bin");
+    if !nested.join(entry).is_file() {
+        return Ok(());
+    }
+    for child in
+        std::fs::read_dir(&nested).map_err(|error| PumasError::io_with_path(error, &nested))?
+    {
+        let child = child.map_err(|error| PumasError::io_with_path(error, &nested))?;
+        let destination = stage.join(child.file_name());
+        if destination.symlink_metadata().is_ok() {
+            return Err(refused(format!(
+                "The archive holds {} both at its root and beside its server",
+                child.file_name().to_string_lossy()
+            )));
+        }
+        std::fs::rename(child.path(), &destination)
+            .map_err(|error| PumasError::io_with_path(error, &destination))?;
+    }
+    let build = stage.join("build");
+    std::fs::remove_dir(&nested).map_err(|error| PumasError::io_with_path(error, &nested))?;
+    std::fs::remove_dir(&build).map_err(|error| PumasError::io_with_path(error, &build))
 }
 
 #[cfg(test)]

@@ -65,7 +65,31 @@ pub(super) async fn serve_torch_model(
         )
         .await;
     };
+    if !declares_image_generation(&record) {
+        let reason = format!(
+            "Torch serves this {} model through no path: it serves Diffusers image and video \
+             packages, speech models, and text embedders and rerankers",
+            record.model_type
+        );
+        return non_critical_failure_response(
+            state,
+            fail(ModelServeErrorCode::InvalidFormat, &reason),
+        )
+        .await;
+    }
     serve_torch_image_model(state, request, operation, &record).await
+}
+
+/// Whether a record declares image generation: its library type, or a
+/// text-to-image or image-to-image task.
+fn declares_image_generation(record: &pumas_library::index::ModelRecord) -> bool {
+    matches!(record.model_type.as_str(), "diffusion" | "image")
+        || ["pipeline_tag", "task_type_primary"].iter().any(|key| {
+            matches!(
+                record.metadata.get(*key).and_then(Value::as_str),
+                Some("text-to-image" | "image-to-image")
+            )
+        })
 }
 
 /// Serve a library Diffusers image package through the managed Torch
@@ -276,6 +300,11 @@ async fn base_pipeline(state: &AppState, metadata: &Value) -> Result<PathBuf, St
             }
         }
     }
+    choose_base(&base, pipelines)
+}
+
+/// The one pipeline package of `base` in the library, or why there is none.
+fn choose_base(base: &str, pipelines: Vec<PathBuf>) -> Result<PathBuf, String> {
     match pipelines.as_slice() {
         [package] => Ok(package.clone()),
         [] => Err(format!(
@@ -1244,6 +1273,139 @@ mod tests {
             None
         );
         assert_eq!(declared_base_model(&json!({})), None);
+    }
+
+    fn record(model_type: &str, metadata: Value) -> pumas_library::index::ModelRecord {
+        pumas_library::index::ModelRecord {
+            id: format!("{model_type}/acme/model"),
+            path: format!("{model_type}/acme/model"),
+            cleaned_name: "model".into(),
+            official_name: "model".into(),
+            model_type: model_type.into(),
+            tags: Vec::new(),
+            hashes: Default::default(),
+            metadata,
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn only_records_that_declare_image_generation_take_the_image_path() {
+        assert!(declares_image_generation(&record("diffusion", json!({}))));
+        assert!(declares_image_generation(&record(
+            "unknown",
+            json!({"pipeline_tag": "text-to-image"})
+        )));
+        // An LLM fine-tune with a base model is not an image package.
+        assert!(!declares_image_generation(&record(
+            "llm",
+            json!({"base_model": "Qwen/Qwen3-8B", "pipeline_tag": "text-generation"})
+        )));
+        assert!(!declares_image_generation(&record("unknown", json!({}))));
+    }
+
+    /// A library with `packages`: (model id, repo id, whether the package has
+    /// a `model_index.json`), indexed as the library indexes them.
+    async fn library_with(packages: &[(&str, &str, bool)]) -> (tempfile::TempDir, AppState) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let state = crate::handlers::test_support::build_test_app_state(temp.path()).await;
+        let root = state.api.model_library().library_root().to_path_buf();
+        for (model_id, repo_id, pipeline) in packages {
+            let dir = root.join(model_id);
+            std::fs::create_dir_all(dir.join("vae")).unwrap();
+            std::fs::write(
+                dir.join("vae/diffusion_pytorch_model.safetensors"),
+                model_id.as_bytes(),
+            )
+            .unwrap();
+            if *pipeline {
+                std::fs::write(
+                    dir.join("model_index.json"),
+                    r#"{"_class_name":"ZImagePipeline","vae":["diffusers","AutoencoderKL"]}"#,
+                )
+                .unwrap();
+            }
+            std::fs::write(
+                dir.join("metadata.json"),
+                serde_json::to_string_pretty(&json!({
+                    "model_id": model_id,
+                    "family": "acme",
+                    "model_type": "diffusion",
+                    "official_name": model_id,
+                    "cleaned_name": model_id.rsplit('/').next().unwrap(),
+                    "repo_id": repo_id,
+                    "storage_kind": "library_owned",
+                    "bundle_format": "diffusers_directory",
+                    "validation_state": "valid"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        state.api.model_library().rebuild_index().await.unwrap();
+        (temp, state)
+    }
+
+    #[tokio::test]
+    async fn the_base_pipeline_is_the_one_library_pipeline_of_the_declared_repository() {
+        let (_temp, state) = library_with(&[
+            ("diffusion/acme/base", "acme/base", true),
+            ("diffusion/acme/no-index", "acme/no-index", false),
+        ])
+        .await;
+        let base = base_pipeline(&state, &json!({"base_model": "acme/base"}))
+            .await
+            .unwrap();
+        assert!(base.ends_with("diffusion/acme/base"), "{base:?}");
+
+        // No record of the repository.
+        let reason = base_pipeline(&state, &json!({"base_model": "acme/missing"}))
+            .await
+            .unwrap_err();
+        assert!(
+            reason.contains("acquire that Diffusers pipeline"),
+            "{reason}"
+        );
+        // A record of the repository that is not a pipeline package is no base.
+        let reason = base_pipeline(&state, &json!({"base_model": "acme/no-index"}))
+            .await
+            .unwrap_err();
+        assert!(
+            reason.contains("acquire that Diffusers pipeline"),
+            "{reason}"
+        );
+        // Several pipeline packages of the repository are ambiguous.
+        let reason = choose_base(
+            "acme/dup",
+            vec![PathBuf::from("/library/a"), PathBuf::from("/library/b")],
+        )
+        .unwrap_err();
+        assert!(
+            reason.contains("several acme/dup pipeline packages"),
+            "{reason}"
+        );
+        // A record that declares no base.
+        let reason = base_pipeline(&state, &json!({})).await.unwrap_err();
+        assert!(reason.contains("declares no single base model"), "{reason}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_package_outside_the_library_is_refused() {
+        let (temp, state) = library_with(&[("diffusion/acme/base", "acme/base", true)]).await;
+        let library = state.api.model_library().library_root().to_path_buf();
+        // The record's directory now links to a directory elsewhere.
+        let outside = temp.path().join("outside");
+        std::fs::rename(library.join("diffusion/acme/base"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, library.join("diffusion/acme/base")).unwrap();
+        let mut escaped = record("diffusion", json!({}));
+        escaped.id = "diffusion/acme/base".into();
+        escaped.path = "diffusion/acme/base".into();
+        let reason = library_package(&state, &escaped).await.unwrap_err();
+        assert!(
+            reason.contains("outside its library") || reason.contains("escapes the library root"),
+            "{reason}"
+        );
     }
 
     #[tokio::test]

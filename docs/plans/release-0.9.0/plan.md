@@ -24,8 +24,9 @@ candidate.
 **Exactly one next slice:** each owning plan in a `verifying` row records
 its remaining claim against `main` Build
 [47210615468](https://github.com/MrScripty/Pumas-Library/actions/runs/47210615468)
-(push, `d898881a`, success), or against a later green Build. Then cut the
-release candidate.
+(push, `d898881a`, success), or against a later green Build. Then rerun
+the candidate rehearsal once #254 (the Windows release-test fix) and #246
+(the release-artifact check) are on `main`.
 
 ## Acceptance
 
@@ -49,7 +50,7 @@ Status values: `pending` (work not merged), `in review` (open PR),
 | R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `in review`. SF-02 #244, SF-03 #245, SF-04 #243, SF-05 #246 and SF-07 copy #247 are open. SF-01 and SF-08 are `pending` with their owners. Per-row state is in the SF table. |
 | R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18, and the SF-07 `usage`/`finish_reason` part | No | — |
 | R-DLR | Download-location reconciliation C1/C6 composed probes | [Download-location reconciliation](../download-location-reconciliation/plan.md) | No (shipped in 0.8.0; evidence only) | `pending` (C1 and C6 probes not run) |
-| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. #246 adds the release-artifact check (`check-artifacts.mjs … release-assets`): Build runs it on every candidate, the draft workflow compares the draft's stored digests with the candidate, and `gh-release:vX.Y.Z` checks the draft itself. It passes on the published v0.8.2 (36 assets, source `e3417555`). A candidate rehearsal on `d898881a` is running (run 47391626337, workflow_dispatch). It predates #246, so it does not run the new step. The release notes must carry the limitations below. |
+| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. #246 adds the release-artifact check (`check-artifacts.mjs … release-assets`): Build runs it on every candidate, the draft workflow compares the draft's stored digests with the candidate, and `gh-release:vX.Y.Z` checks the draft itself. It passes on the published v0.8.2 (36 assets, source `e3417555`). The candidate rehearsal on `d898881a` (run 47391626337, workflow_dispatch) **failed**. Rust release (windows-2025) failed three `registry_override` launch-refusal tests, which still expected the message that #229 replaced. Fail-fast then cancelled the macOS release jobs and skipped Assemble release candidate, so no candidate was produced. The fix is #254 (test only). After #246 and #254 merge, rerun the candidate; that run also exercises the new check. The release notes must carry the limitations below. |
 
 Not in 0.9.0: [runtime installations and model adapters](../runtime-installations-and-model-adapters/plan.md)
 (R1 is gated by AQ-HTTP), the shared/bulk
@@ -75,8 +76,8 @@ Looped Qwen3.8-Flash-Next.
 ## Open pull requests in scope (2026-12-04)
 
 #235 (sd.cpp), #236 (Strata), #238 (import classification), #239 (Torch
-generic Diffusers image adapter), and the follow-up PRs #243, #244, #245,
-#246 and #247.
+generic Diffusers image adapter), the follow-up PRs #243, #244, #245,
+#246 and #247, and #254 (Windows release-test fix).
 
 ## Constraints
 
@@ -90,6 +91,8 @@ generic Diffusers image adapter), and the follow-up PRs #243, #244, #245,
 
 - The owner has to confirm the sd.cpp split (FLUX.3 in 0.9.0, LTX-2.5 live
   proof in 0.9.1).
+- No release candidate assembles from `main` until #254 merges (run
+  47391626337 failed in the Windows release tests).
 - #235 and #236 are open. Both add runtimes through the shared install
   dispatch and inherit the SF-04 tag check (#243).
 

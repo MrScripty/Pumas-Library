@@ -136,12 +136,33 @@ fn plain(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
     }
 }
 
+/// The steps bound: a fixed sigma schedule's step count, otherwise the
+/// model's default.
+fn steps_bound(facts: &ServedFacts, mode: Mode) -> OptionBound {
+    OptionBound {
+        default: facts
+            .fixed_schedule_steps(mode)
+            .or_else(|| facts.default_u32(mode, "steps"))
+            .map(f64::from),
+        ..plain(OptionName::Steps, 1., 1000.)
+    }
+}
+
+fn guidance_bound(facts: &ServedFacts, mode: Mode) -> OptionBound {
+    OptionBound {
+        default: facts.default_f64(mode, "cfg_scale"),
+        ..plain(OptionName::Guidance, 0., 1000.)
+    }
+}
+
 /// Bounds of image generation: sizes in the recipe's increment within the
-/// runtime's limits, a seed, and the prompt bound.
+/// runtime's limits, steps, guidance, a seed, and the prompt bound.
 pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
     let mut bounds = vec![
         size_bound(facts, OptionName::Width, Mode::Image),
         size_bound(facts, OptionName::Height, Mode::Image),
+        steps_bound(facts, Mode::Image),
+        guidance_bound(facts, Mode::Image),
         plain(OptionName::Seed, 0., f64::from(u32::MAX)),
         plain(
             OptionName::InputCharacters,
@@ -176,11 +197,8 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
             default: facts.default_u32(Mode::Video, "fps").map(f64::from),
             ..plain(OptionName::Fps, 1., 240.)
         },
-        OptionBound {
-            default: facts.default_u32(Mode::Video, "steps").map(f64::from),
-            ..plain(OptionName::Steps, 1., 1000.)
-        },
-        plain(OptionName::Guidance, 0., 1000.),
+        steps_bound(facts, Mode::Video),
+        guidance_bound(facts, Mode::Video),
         plain(OptionName::Seed, 0., f64::from(u32::MAX)),
         plain(
             OptionName::InputCharacters,
@@ -192,6 +210,56 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         bounds.extend(super::parts::image_bounds(1, false));
     }
     bounds
+}
+
+/// The sampling methods and schedulers the running build offers, with the
+/// model's defaults. A fixed sigma schedule replaces the scheduler, so its
+/// default is the recipe's own schedule (no named default).
+pub(super) fn choices(facts: &ServedFacts, capability: Capability) -> Vec<OptionChoices> {
+    let Some(mode) = mode_of(capability) else {
+        return Vec::new();
+    };
+    let mut choices = Vec::new();
+    if !facts.capabilities.samplers.is_empty() {
+        choices.push(OptionChoices {
+            option: ChoiceOptionName::SamplingMethod,
+            values: facts.capabilities.samplers.clone(),
+            default: facts
+                .default_text(mode, "sampling_method")
+                .or_else(|| facts.default_text(mode, "sample_method")),
+        });
+    }
+    if !facts.capabilities.schedulers.is_empty() {
+        choices.push(OptionChoices {
+            option: ChoiceOptionName::Scheduler,
+            values: facts.capabilities.schedulers.clone(),
+            default: facts.default_text(mode, "scheduler"),
+        });
+    }
+    choices
+}
+
+/// Check a named choice against what the running build offers.
+fn choice(
+    option: &str,
+    value: Option<&String>,
+    offered: &[String],
+) -> Result<Option<String>, Rejection> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if offered.is_empty() {
+        return Err(Rejection::invalid(format!(
+            "this stable-diffusion.cpp build reports no {option} values; omit options.{option}"
+        )));
+    }
+    if !offered.iter().any(|known| known == value) {
+        return Err(Rejection::invalid(format!(
+            "options.{option} {value:?} is not offered by this runtime; use one of {}",
+            offered.join(", ")
+        )));
+    }
+    Ok(Some(value.clone()))
 }
 
 /// A checked request ready for the runtime.
@@ -207,6 +275,11 @@ struct Prepared {
     seed: u32,
     steps: Option<u32>,
     guidance: Option<f64>,
+    sampling_method: Option<String>,
+    scheduler: Option<String>,
+    /// The request chose a scheduler or a step count, which replaces the
+    /// recipe's fixed sigma schedule.
+    generated_schedule: bool,
 }
 
 fn random_seed() -> u32 {
@@ -263,27 +336,72 @@ fn prepare(
             "this model's runtime declares no image input for this capability; send text only",
         ));
     }
-    let (width, height, seed, frames, fps, steps, guidance) = match request.options {
-        OperationOptions::ImageGeneration {
-            width,
-            height,
-            seed,
-        } if mode == Mode::Image => (width, height, seed, None, None, None, None),
-        OperationOptions::VideoGeneration {
-            width,
-            height,
-            frames,
-            fps,
-            seed,
-            steps,
-            guidance,
-        } if mode == Mode::Video => (width, height, seed, Some(frames), fps, steps, guidance),
-        _ => {
-            return Err(Rejection::invalid(
-                "the options do not match the capability",
-            ))
-        }
-    };
+    let (width, height, seed, frames, fps, steps, guidance, sampling_method, scheduler) =
+        match &request.options {
+            OperationOptions::ImageGeneration {
+                width,
+                height,
+                seed,
+                steps,
+                guidance,
+                sampling_method,
+                scheduler,
+            } if mode == Mode::Image => (
+                *width,
+                *height,
+                *seed,
+                None,
+                None,
+                *steps,
+                *guidance,
+                sampling_method.as_ref(),
+                scheduler.as_ref(),
+            ),
+            OperationOptions::VideoGeneration {
+                width,
+                height,
+                frames,
+                fps,
+                seed,
+                steps,
+                guidance,
+                sampling_method,
+                scheduler,
+            } if mode == Mode::Video => (
+                *width,
+                *height,
+                *seed,
+                Some(*frames),
+                *fps,
+                *steps,
+                *guidance,
+                sampling_method.as_ref(),
+                scheduler.as_ref(),
+            ),
+            _ => {
+                return Err(Rejection::invalid(
+                    "the options do not match the capability",
+                ))
+            }
+        };
+    if steps.is_some_and(|steps| steps == 0 || steps > 1000) {
+        return Err(Rejection::invalid("options.steps must be 1-1000"));
+    }
+    if guidance.is_some_and(|guidance| !guidance.is_finite() || !(0. ..=1000.).contains(&guidance))
+    {
+        return Err(Rejection::invalid(
+            "options.guidance must be a finite number from 0 to 1000",
+        ));
+    }
+    let sampling_method = choice(
+        "sampling_method",
+        sampling_method,
+        &facts.capabilities.samplers,
+    )?;
+    let scheduler = choice("scheduler", scheduler, &facts.capabilities.schedulers)?;
+    let generated_schedule = facts
+        .fixed_schedule_steps(mode)
+        .is_some_and(|fixed| scheduler.is_some() || steps.is_some_and(|steps| steps != fixed));
     let step = facts.size_multiple();
     if width == 0 || height == 0 || width % step != 0 || height % step != 0 {
         return Err(Rejection::invalid(format!(
@@ -332,6 +450,9 @@ fn prepare(
         seed: seed.unwrap_or_else(seed_source),
         steps,
         guidance,
+        sampling_method,
+        scheduler,
+        generated_schedule,
     })
 }
 
@@ -360,6 +481,17 @@ fn job_body(prepared: &Prepared) -> serde_json::Value {
             "guidance".into(),
             serde_json::json!({ "txt_cfg": guidance }),
         );
+    }
+    if let Some(method) = &prepared.sampling_method {
+        sample.insert("sample_method".into(), method.clone().into());
+    }
+    if let Some(scheduler) = &prepared.scheduler {
+        sample.insert("scheduler".into(), scheduler.clone().into());
+    }
+    if prepared.generated_schedule {
+        // An empty list replaces the recipe's fixed sigmas with the schedule
+        // the chosen scheduler and step count generate.
+        sample.insert("custom_sigmas".into(), serde_json::json!([]));
     }
     if !sample.is_empty() {
         body["sample_params"] = sample.into();

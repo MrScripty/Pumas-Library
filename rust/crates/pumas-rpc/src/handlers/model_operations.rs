@@ -1296,7 +1296,12 @@ async fn describe(
             {
                 mesh::choices()
             } else {
-                Vec::new()
+                match sd_facts.as_deref() {
+                    Some(facts) if served.provider == RuntimeProviderId::SdCpp => {
+                        sd_cpp::choices(facts, capability)
+                    }
+                    _ => Vec::new(),
+                }
             },
             voices: if capability == Capability::SpeechGeneration {
                 if torch_work == Some(openai_gateway::TorchWork::Speech) {

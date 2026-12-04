@@ -1,9 +1,14 @@
 //! Runtime profile RPC contract handlers.
 
 use super::parse_params;
+use crate::contract::{
+    ClearModelRuntimeRouteParams, DeleteRuntimeProfileParams, LaunchRuntimeProfileParams,
+    RuntimeProfileStopOutcome, SetModelRuntimeRouteParams, StopRuntimeProfileParams,
+    UpsertRuntimeProfileParams,
+};
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelRuntimeRoute, RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId,
+    LaunchResponse, RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId,
 };
 use pumas_library::ProviderManagedLaunchTarget;
 use pumas_library::PumasError;
@@ -14,39 +19,6 @@ use std::path::Path;
 #[derive(Debug, Deserialize)]
 struct RuntimeProfileUpdateParams {
     cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct UpsertRuntimeProfileParams {
-    profile: RuntimeProfileConfig,
-}
-
-#[derive(Debug, Deserialize)]
-struct DeleteRuntimeProfileParams {
-    profile_id: RuntimeProfileId,
-}
-
-#[derive(Debug, Deserialize)]
-struct SetModelRuntimeRouteParams {
-    route: ModelRuntimeRoute,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClearModelRuntimeRouteParams {
-    provider: RuntimeProviderId,
-    model_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct LaunchRuntimeProfileParams {
-    profile_id: RuntimeProfileId,
-    tag: Option<String>,
-    model_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct StopRuntimeProfileParams {
-    profile_id: RuntimeProfileId,
 }
 
 /// The registered runtime providers, each with the runtime app a managed
@@ -209,11 +181,10 @@ pub async fn launch_runtime_profile(
         .iter()
         .find(|profile| profile.profile_id == command.profile_id)
     else {
-        return Ok(serde_json::json!({
-            "success": false,
-            "error": format!("Runtime profile not found: {}", command.profile_id.as_str()),
-            "ready": false
-        }));
+        return Ok(launch_refused(format!(
+            "Runtime profile not found: {}",
+            command.profile_id.as_str()
+        )));
     };
 
     let Some(behavior) = state.provider_registry.get(profile.provider) else {
@@ -243,11 +214,9 @@ pub async fn launch_runtime_profile(
 
     let app_id = behavior.managed_runtime_app_id.as_str();
     let Some(version_manager) = super::get_version_manager(state, app_id).await else {
-        return Ok(serde_json::json!({
-            "success": false,
-            "error": behavior.managed_runtime_uninitialized_message.as_str(),
-            "ready": false
-        }));
+        return Ok(launch_refused(
+            behavior.managed_runtime_uninitialized_message.clone(),
+        ));
     };
     // Held until the new process records its PID, so its version cannot be
     // removed between resolution and launch.
@@ -268,11 +237,7 @@ pub async fn launch_runtime_profile(
                 }
                 super::ProfileRuntimeVersionRefusal::NotInstalled(reason) => reason,
             };
-            return Ok(serde_json::json!({
-                "success": false,
-                "error": error,
-                "ready": false
-            }));
+            return Ok(launch_refused(error));
         }
     };
     if app_id == "torch" {
@@ -292,14 +257,21 @@ pub async fn launch_runtime_profile(
             // The host could not load its library or execution provider;
             // stop it so a corrected profile can launch again.
             state.api.stop_runtime_profile(command.profile_id).await?;
-            return Ok(serde_json::json!({
-                "success": false,
-                "error": reason,
-                "ready": false
-            }));
+            return Ok(launch_refused(reason));
         }
     }
     Ok(serde_json::to_value(response)?)
+}
+
+/// A launch that did not start, with its reason.
+fn launch_refused(reason: String) -> Value {
+    serde_json::to_value(LaunchResponse {
+        success: false,
+        error: Some(reason),
+        log_path: None,
+        ready: Some(false),
+    })
+    .expect("launch response is serializable")
 }
 
 /// The endpoint of an owned, running runtime profile process.
@@ -423,8 +395,8 @@ pub async fn stop_runtime_profile(
     // A stop that lands while a trellis.cpp restart runs waits for it and then
     // stops the restarted process, instead of being undone by the restart.
     let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
-    let stopped = state.api.stop_runtime_profile(command.profile_id).await?;
-    Ok(serde_json::json!({ "success": stopped }))
+    let success = state.api.stop_runtime_profile(command.profile_id).await?;
+    Ok(serde_json::to_value(RuntimeProfileStopOutcome { success })?)
 }
 
 #[cfg(test)]

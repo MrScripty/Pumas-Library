@@ -137,7 +137,7 @@ export function EnginePage({
         for (const profileId of runningProfileIds) {
           const response = await api.stop_runtime_profile(profileId);
           if (!response.success) {
-            setLifecycleError(response.error ?? `${engine.name} did not stop.`);
+            setLifecycleError(`${engine.name} did not stop.`);
           }
         }
       }

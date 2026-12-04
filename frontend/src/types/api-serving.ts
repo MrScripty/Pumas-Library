@@ -1,3 +1,5 @@
+// The serving validation reply is declared by the backend and generated.
+import type { ModelServeValidationResponse as DesktopModelServeValidationResponse } from '@pumas/desktop-contract';
 import type {
   ServingStatusEvent as DesktopServingStatusEvent,
   ServingStatusEventKind as DesktopServingStatusEventKind,
@@ -72,11 +74,7 @@ export interface UnserveModelRequest {
   model_alias?: string | null;
 }
 
-export interface ModelServeValidationResponse extends BaseResponse {
-  valid: boolean;
-  errors: ModelServeError[];
-  warnings: ModelServeError[];
-}
+export type ModelServeValidationResponse = DesktopModelServeValidationResponse;
 
 export interface ServingEndpointStatus {
   endpoint_mode: ServingEndpointMode;

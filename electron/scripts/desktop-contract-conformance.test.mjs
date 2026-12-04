@@ -883,3 +883,92 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
   assert.equal(contract.decodeServingStatusResponse({...fixtures.serving_status,
     snapshot: {...serving, served_models: [{...serving.served_models[0], extra: 1}]}}).status, 'invalid');
 });
+
+test('runtime, serving, model-operation, artifact, Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
+  const replies = [
+    ['disk_space', contract.decodeDiskSpaceResponse],
+    ['launcher_version', contract.decodeLauncherVersionOutcome],
+    ['launcher_update_check', contract.decodeUpdateCheckResult],
+    ['plugins', contract.decodePluginsOutcome],
+    ['plugins_every_field', contract.decodePluginsOutcome],
+    ['operation_status_success', contract.decodeOperationStatusOutcome],
+    ['operation_status_failed', contract.decodeOperationStatusOutcome],
+    ['operation_status_failed_because', contract.decodeOperationStatusOutcome],
+    ['runtime_profile_mutation', contract.decodeRuntimeProfileMutationResponse],
+    ['runtime_profile_mutation_failed', contract.decodeRuntimeProfileMutationResponse],
+    ['runtime_profile_launch', contract.decodeLaunchResponse],
+    ['runtime_profile_launch_refused', contract.decodeLaunchResponse],
+    ['runtime_profile_stopped', contract.decodeRuntimeProfileStopOutcome],
+    ['runtime_profile_not_stopped', contract.decodeRuntimeProfileStopOutcome],
+    ['serving_validation', contract.decodeModelServeValidationResponse],
+    ['serving_validation_valid', contract.decodeModelServeValidationResponse],
+    ['serve_model', contract.decodeServeModelResponse],
+    ['serve_model_failed', contract.decodeServeModelResponse],
+    ['unserve_model', contract.decodeUnserveModelResponse],
+    ...fixtures.model_operation_replies.map((_, index) => [`model_operation_replies.${index}`, contract.decodeModelOperationReply]),
+    ...fixtures.model_capabilities_replies.map((_, index) => [`model_capabilities_replies.${index}`, contract.decodeModelCapabilitiesReply]),
+    ['generated_artifacts', contract.decodeGeneratedArtifactsReply],
+    ['generated_artifacts_refused', contract.decodeGeneratedArtifactsReply],
+    ['generated_artifact_deleted', contract.decodeDeleteGeneratedArtifactReply],
+    ['generated_artifact_not_deleted', contract.decodeDeleteGeneratedArtifactReply],
+    ['ollama_models', contract.decodeOllamaModelsOutcome],
+    ['ollama_running_models', contract.decodeOllamaRunningModelsOutcome],
+    ['ollama_model_created', contract.decodeOllamaCreateModelOutcome],
+    ['ollama_model_refused', contract.decodeOllamaCreateModelOutcome],
+    ['release_size', contract.decodeReleaseSize],
+    ['release_size_archive_only', contract.decodeReleaseSize],
+  ];
+  const fixture = (key) => key.split('.').reduce((value, part) => value[part], fixtures);
+  // The text, embeddings, image, decisions, relevance, video, mesh and audio
+  // results, then an admitted and a refused failure.
+  assert.equal(fixtures.model_operation_replies.length, 10);
+  assert.ok(fixtures.plugins.plugins.length >= 5, 'the shipped plugin manifests load');
+  for (const [key, decode] of replies) {
+    const value = fixture(key);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value, key);
+    assert.equal(decode({...value, extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // Envelopes whose producer always succeeds, and a refusal without its reason.
+  for (const [value, decode] of [
+    [{...fixtures.ollama_models, success: false}, contract.decodeOllamaModelsOutcome],
+    [{...fixtures.plugins, success: false}, contract.decodePluginsOutcome],
+    [{success: false}, contract.decodeOperationStatusOutcome],
+    [{success: true, error: 'contradiction'}, contract.decodeOperationStatusOutcome],
+    [{success: false}, contract.decodeOllamaCreateModelOutcome],
+    [{deleted: false}, contract.decodeDeleteGeneratedArtifactReply],
+    [{error: {code: 'unknown', message: 'x'}}, contract.decodeGeneratedArtifactsReply],
+    [{...fixtures.release_size, total_size: -1}, contract.decodeReleaseSize],
+    [{...fixtures.disk_space, total: Number.MAX_SAFE_INTEGER + 2}, contract.decodeDiskSpaceResponse],
+  ]) {
+    assert.equal(decode(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  // Nested records are closed; free-form plugin and artifact JSON stays open.
+  const [plugin] = fixtures.plugins_every_field.plugins;
+  assert.equal(contract.decodePluginsOutcome({...fixtures.plugins_every_field,
+    plugins: [{...plugin, extra: true}]}).status, 'invalid');
+  const listing = fixtures.generated_artifacts;
+  assert.equal(contract.decodeGeneratedArtifactsReply({...listing,
+    artifacts: [{...listing.artifacts[0], facts: {anything: [1, 'two', {three: null}]}}]}).status, 'valid');
+  assert.equal(contract.decodeGeneratedArtifactsReply({...listing,
+    artifacts: [{...listing.artifacts[0], extra: 1}]}).status, 'invalid');
+});
+
+test('runtime-profile and serving requests serialized from the Rust types decode', () => {
+  for (const [key, decode] of [
+    ['upsert_runtime_profile_request', contract.decodeUpsertRuntimeProfileParams],
+    ['set_model_runtime_route_request', contract.decodeSetModelRuntimeRouteParams],
+    ['serve_model_request', contract.decodeServeModelParams],
+    ['serve_model_request', contract.decodeValidateModelServingConfigParams],
+  ]) {
+    const result = decode(fixtures[key]);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.equal(decode({...fixtures[key], extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // Rust reads omitted defaulted fields; the declaration does too.
+  const {enabled, device, scheduler, ...minimal} = fixtures.upsert_runtime_profile_request.profile;
+  assert.ok(enabled !== undefined && device !== undefined && scheduler !== undefined);
+  assert.equal(contract.decodeUpsertRuntimeProfileParams({profile: minimal}).status, 'valid');
+  assert.equal(contract.decodeUpsertRuntimeProfileParams({profile: {...minimal, provider: 'unknown'}}).status, 'invalid');
+});

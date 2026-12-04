@@ -258,10 +258,17 @@ test('validateApiCallPayload enforces method request schemas', () => {
     config: {
       provider: 'ollama',
       profile_id: 'ollama-default',
+      device_mode: 'auto',
     },
   };
   for (const method of ['validate_model_serving_config', 'serve_model']) {
     assert.deepEqual(plain(validateApiCallPayload(method, { request })), { method, params: { request } });
+    // Rust's ModelServingConfig has no default placement.
+    const { device_mode: _omitted, ...withoutPlacement } = request.config;
+    assert.throws(
+      () => validateApiCallPayload(method, { request: { ...request, config: withoutPlacement } }),
+      new RegExp(`Invalid API params for method: ${method}.*device_mode`)
+    );
   }
 
   assert.throws(

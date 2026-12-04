@@ -94,7 +94,10 @@ It does not confer filesystem or recovery authority.
 Request projections describe the canonical desktop outbound spelling accepted
 by Electron's registry and Rust. They do not promise every standalone Rust
 deserialization alias; methods still dispatched through the `Legacy` command
-remain outside the generated contract.
+remain outside the generated contract. A request may nest a type that a reply
+also carries (a runtime profile, a model route): Rust reads a defaulted field
+as optional but always writes it, so the request-side definition is exported as
+`<Name>Input` when the two differ.
 
 `src/rpc-method-registry.ts` is the renderer's RPC contract: one entry per
 method a preload bridge method calls, each with the decoder for its request

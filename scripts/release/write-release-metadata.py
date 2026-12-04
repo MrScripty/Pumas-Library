@@ -121,7 +121,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
         }
         with (directory / (filename + ".spdx.json")).open("x") as stream:
             stream.write(json.dumps(document, indent=2) + "\n")
-    shutil.copyfile(repository / "LICENSE", directory / "LICENSE.txt")
+    shutil.copyfile(repository / "LICENSE", directory / metadata_names["project-license"])
     combined_notices = b"\n\n".join(notices)
     (directory / metadata_names["third-party-notices"]).write_bytes(combined_notices)
     provenance = {

@@ -65,7 +65,7 @@ const MAX_RESOLUTION_ROUNDS: usize = 64;
 const INDEX_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The selection an install attempt downloads, kept in its workspace.
 pub(super) const SELECTION_FILE: &str = "cuda-wheels.json";
-const SELECTION_SCHEMA: u32 = 1;
+pub(super) const SELECTION_SCHEMA: u32 = 1;
 const RECORD_SCHEMA: u32 = 1;
 
 fn refused(message: impl Into<String>) -> PumasError {

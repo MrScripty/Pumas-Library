@@ -9,6 +9,7 @@ mod companion_files;
 pub use catalog::{
     CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse, InstanceProfile,
 };
+mod components;
 mod conversion;
 mod declarations;
 mod hf;

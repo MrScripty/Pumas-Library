@@ -227,6 +227,7 @@ async fn host_driver_refusal(version_dir: &Path) -> Option<String> {
             nvidia_driver::NvidiaDriverStatus::Unreported => return None,
         };
         trellis::driver_refusal(
+            "trellis.cpp",
             Some(required),
             driver,
             nvidia_driver::NVIDIA_DRIVER_DOWNLOAD_URL,
@@ -332,7 +333,7 @@ pub(crate) async fn log_path(
 }
 
 /// The last line of a startup log, bounded, for a refusal reason.
-async fn log_tail(log: &Path) -> String {
+pub(crate) async fn log_tail(log: &Path) -> String {
     let bytes = tokio::fs::read(log).await.unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]).into_owned();
     let last = text.lines().rev().find(|line| !line.trim().is_empty());

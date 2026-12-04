@@ -1,0 +1,852 @@
+//! Image and video generation (ADR 0011) through a managed
+//! stable-diffusion.cpp runtime.
+//!
+//! What a served model accepts comes from its runtime: the recipe declared for
+//! it (reference images for editing, a start frame for image-to-video, size
+//! and frame alignment, defaults) and the loaded model's capabilities. Video
+//! carries sound when the model's declaration fills the audio VAE slot.
+//!
+//! A generation is an `sd-server` job. Pumas submits it, streams its progress,
+//! and cancels it through the job API when the caller leaves. Images return as
+//! PNG; videos are checked and published into the generated-artifact store.
+use super::{error, reject, stream, types::*};
+use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
+use crate::handlers::artifacts::store;
+use crate::sd_cpp_runtime::{Mode, RuntimeError, ServedFacts};
+use crate::{http_transport::RequestDisconnect, server::AppState};
+use axum::{
+    body::{Body, Bytes},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use pumas_library::models::{RuntimeLifecycleState, RuntimeProviderId, ServedModelStatus};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+
+/// How often a running job is polled for progress.
+const POLL: Duration = Duration::from_millis(500);
+/// The prompt bound the generation adapters enforce, in characters.
+const MAX_PROMPT_CHARACTERS: usize = 4000;
+/// The bound on a job document when the store declares no size limit.
+const DEFAULT_MAX_JOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The container Pumas asks for: `sd-server` writes WebM itself, with its
+/// audio track when the model has one, so the host needs no FFmpeg.
+const VIDEO_FORMAT: &str = "webm";
+const VIDEO_FILE: &str = "video.webm";
+const VIDEO_MEDIA_TYPE: &str = "video/webm";
+
+/// The facts of a served model whose process still runs at its endpoint.
+pub(super) async fn facts(
+    state: &AppState,
+    served: &ServedModelStatus,
+) -> Option<Arc<ServedFacts>> {
+    if served.provider != RuntimeProviderId::SdCpp {
+        return None;
+    }
+    let endpoint = served.endpoint_url.as_ref()?;
+    let owned = state
+        .api
+        .observe_owned_runtime_profile(&served.profile_id)
+        .ok()
+        .flatten()?;
+    if &owned.endpoint_url != endpoint || owned.state != RuntimeLifecycleState::Running {
+        return None;
+    }
+    state
+        .sd_cpp_runtimes
+        .facts(&served.profile_id)
+        .filter(|facts| facts.endpoint == endpoint.as_str())
+}
+
+/// The modalities a served model takes and produces, as its runtime declares.
+pub(super) fn modalities(facts: &ServedFacts) -> (Vec<Modality>, Vec<Modality>) {
+    let mut input = vec![Modality::Text];
+    if accepts_image(facts, Capability::ImageGeneration)
+        || accepts_image(facts, Capability::VideoGeneration)
+    {
+        input.push(Modality::Image);
+    }
+    let mut output = Vec::new();
+    if facts.supports(Mode::Image) {
+        output.push(Modality::Image);
+    }
+    if facts.supports(Mode::Video) {
+        output.push(Modality::Video);
+        if facts.audio {
+            output.push(Modality::Audio);
+        }
+    }
+    (input, output)
+}
+
+/// Whether the capability takes an image: reference images for image
+/// generation (editing), a start frame for video.
+pub(super) fn accepts_image(facts: &ServedFacts, capability: Capability) -> bool {
+    match capability {
+        Capability::ImageGeneration => {
+            facts.supports(Mode::Image) && facts.feature(Mode::Image, "ref_images")
+        }
+        Capability::VideoGeneration => {
+            facts.supports(Mode::Video) && facts.feature(Mode::Video, "init_image")
+        }
+        _ => false,
+    }
+}
+
+fn mode_of(capability: Capability) -> Option<Mode> {
+    match capability {
+        Capability::ImageGeneration => Some(Mode::Image),
+        Capability::VideoGeneration => Some(Mode::Video),
+        _ => None,
+    }
+}
+
+/// Whether the served model offers the capability.
+pub(super) fn supports(facts: &ServedFacts, capability: Capability) -> bool {
+    mode_of(capability).is_some_and(|mode| facts.supports(mode))
+}
+
+fn size_bound(facts: &ServedFacts, option: OptionName, mode: Mode) -> OptionBound {
+    let step = facts.size_multiple();
+    let limits = facts.capabilities.limits;
+    let (minimum, maximum, key) = match option {
+        OptionName::Width => (limits.min_width, limits.max_width, "width"),
+        _ => (limits.min_height, limits.max_height, "height"),
+    };
+    OptionBound {
+        option,
+        minimum: f64::from(minimum.unwrap_or(step).max(step)),
+        maximum: f64::from(maximum.unwrap_or(4096)),
+        multiple_of: Some(f64::from(step)),
+        offset: None,
+        default: facts.default_u32(mode, key).map(f64::from),
+    }
+}
+
+fn plain(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
+    OptionBound {
+        option,
+        minimum,
+        maximum,
+        multiple_of: None,
+        offset: None,
+        default: None,
+    }
+}
+
+/// Bounds of image generation: sizes in the recipe's increment within the
+/// runtime's limits, a seed, and the prompt bound.
+pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
+    let mut bounds = vec![
+        size_bound(facts, OptionName::Width, Mode::Image),
+        size_bound(facts, OptionName::Height, Mode::Image),
+        plain(OptionName::Seed, 0., f64::from(u32::MAX)),
+        plain(
+            OptionName::InputCharacters,
+            1.,
+            MAX_PROMPT_CHARACTERS as f64,
+        ),
+    ];
+    if accepts_image(facts, Capability::ImageGeneration) {
+        bounds.extend(super::parts::image_bounds(1, false));
+    }
+    bounds
+}
+
+/// Bounds of video generation: sizes as for images, frame counts the recipe
+/// aligns (`offset + k * step`), the frame rate, steps and guidance.
+pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
+    let (step, offset) = facts.frame_alignment();
+    let mut bounds = vec![
+        size_bound(facts, OptionName::Width, Mode::Video),
+        size_bound(facts, OptionName::Height, Mode::Video),
+        OptionBound {
+            option: OptionName::Frames,
+            minimum: f64::from(offset.max(1)),
+            maximum: 4096.,
+            multiple_of: Some(f64::from(step)),
+            offset: (offset > 0).then_some(f64::from(offset)),
+            default: facts
+                .default_u32(Mode::Video, "video_frames")
+                .map(f64::from),
+        },
+        OptionBound {
+            default: facts.default_u32(Mode::Video, "fps").map(f64::from),
+            ..plain(OptionName::Fps, 1., 240.)
+        },
+        OptionBound {
+            default: facts.default_u32(Mode::Video, "steps").map(f64::from),
+            ..plain(OptionName::Steps, 1., 1000.)
+        },
+        plain(OptionName::Guidance, 0., 1000.),
+        plain(OptionName::Seed, 0., f64::from(u32::MAX)),
+        plain(
+            OptionName::InputCharacters,
+            1.,
+            MAX_PROMPT_CHARACTERS as f64,
+        ),
+    ];
+    if accepts_image(facts, Capability::VideoGeneration) {
+        bounds.extend(super::parts::image_bounds(1, false));
+    }
+    bounds
+}
+
+/// A checked request ready for the runtime.
+#[derive(Debug, Clone, PartialEq)]
+struct Prepared {
+    mode: Mode,
+    prompt: String,
+    image: Option<(ImageEncoding, String)>,
+    width: u32,
+    height: u32,
+    frames: Option<u32>,
+    fps: Option<u32>,
+    seed: u32,
+    steps: Option<u32>,
+    guidance: Option<f64>,
+}
+
+fn random_seed() -> u32 {
+    let id = pumas_library::runtime_profiles::new_generated_artifact_id();
+    u32::from_str_radix(&id[..8], 16).unwrap_or_default()
+}
+
+/// Check a request against what the served model declares.
+fn prepare(
+    request: &OperationRequest,
+    facts: &ServedFacts,
+    seed_source: impl FnOnce() -> u32,
+) -> Result<Prepared, Rejection> {
+    let mode = mode_of(request.capability)
+        .ok_or_else(|| Rejection::invalid("stable-diffusion.cpp generates images and videos"))?;
+    if !facts.supports(mode) {
+        return Err(Rejection::new(
+            ErrorCode::CapabilityUnavailable,
+            "the served model's runtime does not offer this generation mode",
+        ));
+    }
+    let (prompt, image) = match &request.input {
+        OperationInput::Text { text } => (text.clone(), None),
+        OperationInput::Prompt { parts } => {
+            let mut texts = Vec::new();
+            let mut image = None;
+            for part in parts {
+                match part {
+                    ContentPart::Text { text } => texts.push(text.as_str()),
+                    ContentPart::Image {
+                        encoding,
+                        data_base64,
+                    } if image.is_none() => image = Some((*encoding, data_base64.clone())),
+                    _ => {
+                        return Err(Rejection::new(
+                            ErrorCode::UnsupportedModality,
+                            "the prompt takes text parts and at most one image part",
+                        ))
+                    }
+                }
+            }
+            (texts.join("\n"), image)
+        }
+        _ => return Err(Rejection::invalid("generation takes text or a prompt")),
+    };
+    if prompt.trim().is_empty() || prompt.chars().count() > MAX_PROMPT_CHARACTERS {
+        return Err(Rejection::invalid(format!(
+            "the prompt must be 1-{MAX_PROMPT_CHARACTERS} characters"
+        )));
+    }
+    if image.is_some() && !accepts_image(facts, request.capability) {
+        return Err(Rejection::new(
+            ErrorCode::UnsupportedModality,
+            "this model's runtime declares no image input for this capability; send text only",
+        ));
+    }
+    let (width, height, seed, frames, fps, steps, guidance) = match request.options {
+        OperationOptions::ImageGeneration {
+            width,
+            height,
+            seed,
+        } if mode == Mode::Image => (width, height, seed, None, None, None, None),
+        OperationOptions::VideoGeneration {
+            width,
+            height,
+            frames,
+            fps,
+            seed,
+            steps,
+            guidance,
+        } if mode == Mode::Video => (width, height, seed, Some(frames), fps, steps, guidance),
+        _ => {
+            return Err(Rejection::invalid(
+                "the options do not match the capability",
+            ))
+        }
+    };
+    let step = facts.size_multiple();
+    if width == 0 || height == 0 || width % step != 0 || height % step != 0 {
+        return Err(Rejection::invalid(format!(
+            "width and height must be positive multiples of {step} for this model; got \
+             {width}x{height}"
+        )));
+    }
+    let limits = facts.capabilities.limits;
+    let within = |value: u32, min: Option<u32>, max: Option<u32>| {
+        min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max)
+    };
+    if !within(width, limits.min_width, limits.max_width)
+        || !within(height, limits.min_height, limits.max_height)
+    {
+        return Err(Rejection::new(
+            ErrorCode::RequestLimit,
+            format!("{width}x{height} is outside the runtime's size limits"),
+        ));
+    }
+    if let Some(frames) = frames {
+        let (frame_step, offset) = facts.frame_alignment();
+        if frames < offset.max(1) || (frames - offset) % frame_step != 0 {
+            return Err(Rejection::invalid(format!(
+                "frames must be {offset} more than a multiple of {frame_step} for this model; \
+                 got {frames}"
+            )));
+        }
+    }
+    let fps = match mode {
+        Mode::Video => Some(
+            fps.or_else(|| facts.default_u32(Mode::Video, "fps"))
+                .ok_or_else(|| {
+                    Rejection::invalid("this model declares no frame rate; supply options.fps")
+                })?,
+        ),
+        Mode::Image => None,
+    };
+    Ok(Prepared {
+        mode,
+        prompt,
+        image,
+        width,
+        height,
+        frames,
+        fps,
+        seed: seed.unwrap_or_else(seed_source),
+        steps,
+        guidance,
+    })
+}
+
+/// The native job request for a checked request.
+fn job_body(prepared: &Prepared) -> serde_json::Value {
+    let image = prepared.image.as_ref().map(|(encoding, data)| {
+        let media = match encoding {
+            ImageEncoding::Png => "image/png",
+            ImageEncoding::Jpeg => "image/jpeg",
+        };
+        format!("data:{media};base64,{data}")
+    });
+    let mut body = serde_json::json!({
+        "prompt": prepared.prompt,
+        "width": prepared.width,
+        "height": prepared.height,
+        "seed": prepared.seed,
+        "preview": "none",
+    });
+    let mut sample = serde_json::Map::new();
+    if let Some(steps) = prepared.steps {
+        sample.insert("sample_steps".into(), steps.into());
+    }
+    if let Some(guidance) = prepared.guidance {
+        sample.insert(
+            "guidance".into(),
+            serde_json::json!({ "txt_cfg": guidance }),
+        );
+    }
+    if !sample.is_empty() {
+        body["sample_params"] = sample.into();
+    }
+    match prepared.mode {
+        Mode::Image => {
+            body["batch_count"] = 1.into();
+            body["output_format"] = "png".into();
+            body["ref_images"] = serde_json::json!(image.into_iter().collect::<Vec<_>>());
+        }
+        Mode::Video => {
+            body["video_frames"] = prepared.frames.into();
+            body["fps"] = prepared.fps.into();
+            body["output_format"] = VIDEO_FORMAT.into();
+            if let Some(image) = image {
+                body["init_image"] = image.into();
+            }
+        }
+    }
+    body
+}
+
+/// Why a generation ended without a result.
+enum Failure {
+    CallerLeft,
+    Shutdown,
+    Report(Rejection, bool),
+}
+
+fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
+    match (rejection.code, admitted) {
+        (ErrorCode::InvalidRequest, false) => StatusCode::BAD_REQUEST,
+        (ErrorCode::UnsupportedModality, false) => StatusCode::UNPROCESSABLE_ENTITY,
+        (ErrorCode::CapabilityUnavailable, false) => StatusCode::SERVICE_UNAVAILABLE,
+        (ErrorCode::RequestLimit, _) => StatusCode::PAYLOAD_TOO_LARGE,
+        _ => StatusCode::BAD_GATEWAY,
+    }
+}
+
+pub(super) async fn dispatch(
+    state: Arc<AppState>,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    request: OperationRequest,
+    served: &ServedModelStatus,
+) -> Response {
+    let id = Some(request.request_id.clone());
+    let Some(facts) = facts(&state, served).await else {
+        return reject(
+            id,
+            Rejection::new(
+                ErrorCode::CapabilityUnavailable,
+                "the stable-diffusion.cpp runtime for this model is not running",
+            ),
+        );
+    };
+    let prepared = match prepare(&request, &facts, random_seed) {
+        Ok(prepared) => prepared,
+        Err(rejection) => return reject(id, rejection),
+    };
+    if let Some((encoding, data)) = prepared.image.clone() {
+        let checked =
+            tokio::task::spawn_blocking(move || super::parts::checked_image(encoding, &data)).await;
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(rejection)) => return reject(id, rejection),
+            Err(_) => return reject(id, Rejection::invalid("image decoding failed")),
+        }
+    }
+    let store = store(&state);
+    let max_bytes = match store.retention().await {
+        Ok((policy, _)) => match policy.max_bytes {
+            Limit::Active { value, .. } => Some(value),
+            Limit::Unavailable(_) => None,
+        },
+        Err(_) => None,
+    };
+    let staged = if prepared.mode == Mode::Video {
+        match store.stage().await {
+            Ok(staged) => Some(staged),
+            Err(error) => {
+                return reject(
+                    id,
+                    Rejection::new(
+                        ErrorCode::CapabilityUnavailable,
+                        format!(
+                            "the generated-artifact store cannot stage output: {}",
+                            error.kind()
+                        ),
+                    ),
+                )
+            }
+        }
+    } else {
+        None
+    };
+    let (events, received) = tokio::sync::mpsc::unbounded_channel::<StreamEvent>();
+    let _ = events.send(StreamEvent::Started {
+        contract_version: CONTRACT_VERSION,
+        request_id: request.request_id.clone(),
+        capability: request.capability,
+        model: request.model.clone(),
+        profile: served.profile_id.as_str().to_owned(),
+    });
+    let generation = Generation {
+        state: state.clone(),
+        request: request.clone(),
+        facts,
+        prepared,
+        store,
+        staged,
+        max_job_bytes: max_bytes
+            .and_then(|bytes| usize::try_from(bytes / 3 * 4 + (1 << 20)).ok())
+            .unwrap_or(DEFAULT_MAX_JOB_BYTES),
+        events,
+    };
+    // The task owns the job until its terminal state, including the cancel
+    // when the caller leaves.
+    tokio::spawn(generation.run());
+    if request.stream {
+        return sse(received);
+    }
+    finite(id, disconnect, received).await
+}
+
+fn sse(received: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>) -> Response {
+    let body = futures::stream::unfold((received, false), |(mut received, done)| async move {
+        if done {
+            return None;
+        }
+        let event = received.recv().await?;
+        let terminal = matches!(
+            event,
+            StreamEvent::Completed { .. } | StreamEvent::Failed { .. }
+        );
+        Some((
+            Ok::<Bytes, Infallible>(stream::encode(&event)),
+            (received, terminal),
+        ))
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Body::from_stream(body),
+    )
+        .into_response()
+}
+
+async fn finite(
+    id: Option<String>,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    mut received: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+) -> Response {
+    let terminal = async {
+        while let Some(event) = received.recv().await {
+            match event {
+                StreamEvent::Completed {
+                    request_id,
+                    result: Some(result),
+                    ..
+                } => {
+                    return Json(OperationResponse {
+                        contract_version: CONTRACT_VERSION,
+                        request_id,
+                        result,
+                    })
+                    .into_response()
+                }
+                StreamEvent::Failed { error: failed, .. } => {
+                    let admitted = failed.outcome == Outcome::Unknown;
+                    let rejection = Rejection::new(failed.code, failed.message);
+                    return error(
+                        failure_status(&rejection, admitted),
+                        id.clone(),
+                        rejection,
+                        admitted,
+                    );
+                }
+                _ => {}
+            }
+        }
+        error(
+            StatusCode::BAD_GATEWAY,
+            id.clone(),
+            ErrorCode::TransportLost,
+            true,
+        )
+    };
+    tokio::select! {
+        biased;
+        () = async { match disconnect { Some(Extension(signal)) => signal.disconnected().await, None => std::future::pending().await } } => {
+            error(StatusCode::BAD_GATEWAY, id.clone(), ErrorCode::TransportLost, true)
+        }
+        response = terminal => response,
+    }
+}
+
+struct Generation {
+    state: Arc<AppState>,
+    request: OperationRequest,
+    facts: Arc<ServedFacts>,
+    prepared: Prepared,
+    store: ArtifactStore,
+    staged: Option<(String, std::path::PathBuf)>,
+    max_job_bytes: usize,
+    events: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+}
+
+fn runtime_failure(error: RuntimeError, admitted: bool) -> Failure {
+    match error {
+        RuntimeError::Transport => Failure::Report(ErrorCode::TransportLost.into(), admitted),
+        RuntimeError::Refused(429, reason) => Failure::Report(
+            Rejection::new(
+                ErrorCode::CapabilityUnavailable,
+                format!("busy: the stable-diffusion.cpp job queue is full; retry later ({reason})"),
+            ),
+            false,
+        ),
+        RuntimeError::Refused(400, reason) => Failure::Report(
+            Rejection::invalid(format!(
+                "stable-diffusion.cpp refused the request: {reason}"
+            )),
+            false,
+        ),
+        RuntimeError::Refused(status, reason) => Failure::Report(
+            Rejection::new(
+                ErrorCode::ProviderFailure,
+                format!("stable-diffusion.cpp answered {status}: {reason}"),
+            ),
+            admitted,
+        ),
+        RuntimeError::Malformed(_) => {
+            Failure::Report(ErrorCode::InvalidProviderResult.into(), admitted)
+        }
+    }
+}
+
+impl Generation {
+    async fn run(self) {
+        let request_id = self.request.request_id.clone();
+        let closed = self.events.clone();
+        let shutdown = self.state.shutdown_request.clone();
+        let mut job = None;
+        let outcome = tokio::select! {
+            biased;
+            () = shutdown.requested() => Err(Failure::Shutdown),
+            () = closed.closed() => Err(Failure::CallerLeft),
+            result = self.generate(&mut job) => result,
+        };
+        if matches!(outcome, Err(Failure::CallerLeft | Failure::Shutdown)) {
+            // The job keeps computing otherwise; the runtime stops it at its
+            // next checkpoint and publishes nothing.
+            if let Some(job) = &job {
+                let _ = self
+                    .state
+                    .sd_cpp_runtimes
+                    .cancel(&self.facts.endpoint, &self.facts.key, job)
+                    .await;
+            }
+        }
+        let published = match outcome {
+            Ok(result) => self.publish(result).await,
+            Err(failure) => Err(failure),
+        };
+        match published {
+            Ok(result) => {
+                if let Err(unsent) = self.events.send(StreamEvent::Completed {
+                    request_id,
+                    finish_reason: None,
+                    result: Some(result),
+                }) {
+                    // A caller that left while the video was being published
+                    // never learns its id, so the artifact is removed.
+                    if let StreamEvent::Completed {
+                        result: Some(OperationResult::Video { artifact, .. }),
+                        ..
+                    } = unsent.0
+                    {
+                        let _ = self.store.delete(&artifact.id).await;
+                    }
+                }
+            }
+            Err(failure) => {
+                if let Some((artifact_id, _)) = &self.staged {
+                    self.store.discard(artifact_id).await;
+                }
+                let error = match failure {
+                    Failure::CallerLeft => return,
+                    Failure::Shutdown => OperationError::new(ErrorCode::TransportLost.into(), true),
+                    Failure::Report(rejection, admitted) => {
+                        OperationError::new(rejection, admitted)
+                    }
+                };
+                let _ = self.events.send(StreamEvent::Failed { request_id, error });
+            }
+        }
+    }
+
+    /// Submit the job and poll it to its terminal state, reporting progress.
+    async fn generate(&self, job_id: &mut Option<String>) -> Result<serde_json::Value, Failure> {
+        let runtimes = &self.state.sd_cpp_runtimes;
+        let facts = &self.facts;
+        let id = runtimes
+            .submit(
+                &facts.endpoint,
+                &facts.key,
+                self.prepared.mode,
+                &job_body(&self.prepared),
+            )
+            .await
+            .map_err(|error| runtime_failure(error, false))?;
+        *job_id = Some(id.clone());
+        let mut last = None;
+        let mut poll = tokio::time::interval(POLL);
+        loop {
+            poll.tick().await;
+            let job = runtimes
+                .job(&facts.endpoint, &facts.key, &id, self.max_job_bytes)
+                .await
+                .map_err(|error| runtime_failure(error, true))?;
+            if let Some(progress) = &job.progress {
+                let event = (
+                    progress.stage.clone(),
+                    progress.completed.unwrap_or(0),
+                    progress.total.unwrap_or(0),
+                );
+                if last.as_ref() != Some(&event) {
+                    let _ = self.events.send(StreamEvent::Progress {
+                        request_id: self.request.request_id.clone(),
+                        phase: event.0.clone(),
+                        step: event.1,
+                        total_steps: event.2,
+                    });
+                    last = Some(event);
+                }
+            }
+            match job.status.as_str() {
+                "queued" | "generating" => continue,
+                "completed" => {
+                    return job.result.ok_or(Failure::Report(
+                        ErrorCode::InvalidProviderResult.into(),
+                        true,
+                    ))
+                }
+                "cancelled" => {
+                    return Err(Failure::Report(
+                        Rejection::new(
+                            ErrorCode::ProviderFailure,
+                            "the stable-diffusion.cpp job was cancelled in the runtime",
+                        ),
+                        true,
+                    ))
+                }
+                _ => {
+                    let reason = job
+                        .error
+                        .map(|error| {
+                            crate::public_text::public_reason_within(
+                                &format!("{}: {}", error.code, error.message),
+                                512,
+                            )
+                        })
+                        .unwrap_or_else(|| format!("job status {}", job.status));
+                    return Err(Failure::Report(
+                        Rejection::new(
+                            ErrorCode::ProviderFailure,
+                            format!("stable-diffusion.cpp failed the generation: {reason}"),
+                        ),
+                        true,
+                    ));
+                }
+            }
+        }
+    }
+
+    async fn publish(&self, result: serde_json::Value) -> Result<OperationResult, Failure> {
+        let invalid = |reason: &str| {
+            tracing::warn!(reason, "stable-diffusion.cpp output was refused");
+            Failure::Report(
+                Rejection::new(
+                    ErrorCode::InvalidProviderResult,
+                    format!("stable-diffusion.cpp returned an invalid result: {reason}"),
+                ),
+                true,
+            )
+        };
+        match self.prepared.mode {
+            Mode::Image => {
+                let encoded = result["images"][0]["b64_json"]
+                    .as_str()
+                    .ok_or_else(|| invalid("no image"))?
+                    .to_owned();
+                let png = tokio::task::spawn_blocking(move || STANDARD.decode(encoded))
+                    .await
+                    .map_err(|_| invalid("the image could not be decoded"))?
+                    .map_err(|_| invalid("the image is not base64"))?;
+                if !png.starts_with(PNG_SIGNATURE) {
+                    return Err(invalid("the image is not a PNG"));
+                }
+                Ok(OperationResult::Image {
+                    png_base64: STANDARD.encode(&png),
+                    seed: self.prepared.seed,
+                })
+            }
+            Mode::Video => {
+                let (artifact_id, staging) = self
+                    .staged
+                    .clone()
+                    .ok_or_else(|| invalid("no staging directory"))?;
+                if result["mime_type"].as_str() != Some(VIDEO_MEDIA_TYPE) {
+                    return Err(invalid("the video is not WebM"));
+                }
+                let frames = result["frame_count"]
+                    .as_u64()
+                    .and_then(|frames| u32::try_from(frames).ok())
+                    .filter(|frames| *frames > 0)
+                    .ok_or_else(|| invalid("no frame count"))?;
+                let fps = result["fps"]
+                    .as_u64()
+                    .and_then(|fps| u32::try_from(fps).ok())
+                    .filter(|fps| *fps > 0)
+                    .ok_or_else(|| invalid("no frame rate"))?;
+                let encoded = result["b64_json"]
+                    .as_str()
+                    .ok_or_else(|| invalid("no video"))?
+                    .to_owned();
+                let target = staging.join(VIDEO_FILE);
+                let written = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+                    let bytes = STANDARD
+                        .decode(encoded)
+                        .map_err(|_| "the video is not base64".to_string())?;
+                    std::fs::write(&target, &bytes).map_err(|error| error.to_string())?;
+                    Ok(bytes.len() as u64)
+                })
+                .await
+                .map_err(|_| invalid("the video could not be decoded"))?
+                .map_err(|reason| invalid(&reason))?;
+                let record = self
+                    .store
+                    .publish(
+                        &artifact_id,
+                        VIDEO_FILE,
+                        VIDEO_MEDIA_TYPE,
+                        serde_json::json!({
+                            "capability": "video_generation",
+                            "model": self.request.model,
+                            "runtime": "stable-diffusion.cpp",
+                            "recipe": self.facts.recipe.id,
+                            "width": self.prepared.width,
+                            "height": self.prepared.height,
+                            "frames": frames,
+                            "fps": fps,
+                            "seed": self.prepared.seed,
+                            "audio": self.facts.audio,
+                            "bytes": written,
+                        }),
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        PublishError::Invalid(reason) => invalid(&reason),
+                        PublishError::Io(reason) => Failure::Report(
+                            Rejection::new(
+                                ErrorCode::ProviderFailure,
+                                format!("the generated video could not be stored: {reason}"),
+                            ),
+                            true,
+                        ),
+                    })?;
+                Ok(OperationResult::Video {
+                    artifact: ArtifactRef {
+                        id: record.id,
+                        media_type: record.media_type,
+                        bytes: record.bytes,
+                        sha256: record.sha256,
+                    },
+                    width: self.prepared.width,
+                    height: self.prepared.height,
+                    frames,
+                    fps,
+                    seed: self.prepared.seed,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "sd_cpp_tests.rs"]
+mod tests;

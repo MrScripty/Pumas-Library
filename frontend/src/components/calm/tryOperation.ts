@@ -10,6 +10,7 @@ import type { CapabilityDescriptor, OptionBound, OptionChoices } from '../../api
 
 /** Capabilities this panel has a form and a result view for. */
 export const TRY_CAPABILITIES = [
+  'image_generation',
   'audio_transcription',
   'speech_generation',
   'video_generation',
@@ -64,6 +65,7 @@ export function emptyDraft(descriptor: CapabilityDescriptor): TryDraft {
 
 /** Names the panel shows for capabilities and options (backend identifiers otherwise). */
 export const CAPABILITY_LABELS: Record<TryCapability, string> = {
+  image_generation: 'Image',
   audio_transcription: 'Speech to text',
   speech_generation: 'Text to speech',
   video_generation: 'Video',
@@ -79,6 +81,7 @@ export function optionLabel(option: string): string {
 
 /** Options each request's grammar can carry; the descriptor declares their bounds. */
 const REQUEST_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
+  image_generation: ['width', 'height', 'seed'],
   video_generation: ['width', 'height', 'frames', 'fps', 'seed', 'steps', 'guidance'],
   mesh_generation: ['seed', 'resolution'],
   rerank: ['top_n'],
@@ -86,6 +89,7 @@ const REQUEST_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
 
 /** Video options the request grammar requires (no runtime default is sent for them). */
 const REQUIRED_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
+  image_generation: ['width', 'height'],
   video_generation: ['width', 'height', 'frames'],
 };
 
@@ -202,6 +206,15 @@ export function buildRequest(
       if (!draft.text.trim()) return { ok: false, missing: 'Query' };
       if (documents.length === 0) return { ok: false, missing: 'Documents' };
       return { ok: true, request: { ...base, input: { kind: 'rerank', query: draft.text.trim(), documents }, output: 'relevance_scores', options: { kind: 'rerank', ...numbers } } };
+    }
+    case 'image_generation': {
+      if (!draft.text.trim()) return { ok: false, missing: 'Prompt' };
+      // A reference image makes it an edit, when the model declares image input.
+      const image = draft.image && acceptsModality(descriptor, 'image') ? draft.image : null;
+      const input = image
+        ? { kind: 'prompt', parts: [{ kind: 'text', text: draft.text.trim() }, imagePart(image)] }
+        : { kind: 'text', text: draft.text.trim() };
+      return { ok: true, request: { ...base, input, output: 'png_base64', options: { kind: 'image_generation', ...numbers } } };
     }
     case 'video_generation': {
       const image = draft.image && acceptsModality(descriptor, 'image') ? draft.image : null;

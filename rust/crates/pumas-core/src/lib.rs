@@ -46,6 +46,7 @@ pub mod launcher;
 pub mod metadata;
 pub mod model_library;
 pub mod models;
+pub mod native_elf;
 pub mod network;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;
@@ -56,6 +57,7 @@ pub mod process;
 pub mod providers;
 pub mod registry;
 pub mod runtime_profiles;
+pub mod sd_cpp_distribution;
 pub mod serving;
 pub mod system;
 pub mod trellis_cpp_distribution;

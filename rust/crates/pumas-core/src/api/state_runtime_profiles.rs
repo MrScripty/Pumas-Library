@@ -205,6 +205,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::TrellisServe,
         ) => BinaryLaunchConfig::trellis_server(tag, version_dir),
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            BinaryLaunchConfig::sd_server(tag, version_dir)
+        }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => {
             return Err(PumasError::InvalidParams {
                 message: "in-process runtime profiles are not launched as binary processes"
@@ -365,6 +368,103 @@ async fn prepare_runtime_profile_launch_spec(
                     .insert(variable.to_string(), scratch.clone());
             }
             selected_model_path = Some(models_dir);
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            let model_id = model_id.ok_or_else(|| PumasError::InvalidParams {
+                message: "model_id is required to launch a stable-diffusion.cpp profile".into(),
+            })?;
+            let library = &primary.model_library;
+            if library.get_model(model_id).await?.is_none() {
+                return Err(PumasError::ModelNotFound {
+                    model_id: model_id.to_string(),
+                });
+            }
+            let model_dir = library.library_root().join(model_id);
+            let components = library
+                .load_metadata(&model_dir)?
+                .and_then(|metadata| metadata.components)
+                .ok_or_else(|| PumasError::InvalidParams {
+                    message: format!(
+                        "{model_id} declares no components: record which file fills each \
+                         stable-diffusion.cpp slot (diffusion model, text encoder, VAE) with \
+                         set_model_components before serving it"
+                    ),
+                })?;
+            // Resolved from the library at every launch: a package may have
+            // moved or been removed since the declaration was recorded.
+            crate::api::components::check_referenced_models(library, &components).await?;
+            let components_record = components.clone();
+            let root = library.library_root().to_path_buf();
+            let own = model_id.to_owned();
+            let (resolved, free_vram) = tokio::task::spawn_blocking(move || {
+                let resolved = components.resolve(&root, &own);
+                let free_vram = crate::system::create_gpu_monitor()
+                    .get_gpu_info()
+                    .ok()
+                    .filter(|info| info.memory_total > 0)
+                    .map(|info| info.memory_total.saturating_sub(info.memory_used));
+                (resolved, free_vram)
+            })
+            .await
+            .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?;
+            let resolved = resolved.map_err(|message| PumasError::InvalidParams { message })?;
+            let weights = resolved
+                .iter()
+                .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
+            launch_spec.extra_args.extend(
+                components_record
+                    .launch_args(&resolved)
+                    .map_err(|message| PumasError::InvalidParams { message })?,
+            );
+            let placement = crate::sd_cpp_distribution::memory_placement(weights, free_vram);
+            tracing::info!(
+                model_id,
+                reason = placement.reason.as_str(),
+                "stable-diffusion.cpp weight placement"
+            );
+            launch_spec.extra_args.extend(placement.args);
+            // The server's catalog, outputs and scripts go to this profile's
+            // own scratch, emptied at every launch; the media view is off.
+            let scratch = launch_spec.runtime_dir.join("work");
+            if async_fs::try_exists(&scratch).await? {
+                async_fs::remove_dir_all(&scratch)
+                    .await
+                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            }
+            for dir in ["models", "output", "dgl"] {
+                async_fs::create_dir_all(scratch.join(dir))
+                    .await
+                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            }
+            // A per-launch key keeps other local users from driving the
+            // server; the serving adapter reads it from the profile's
+            // directory. It is kept off the command line.
+            let key_file = launch_spec
+                .runtime_dir
+                .join(crate::sd_cpp_distribution::API_KEY_FILE);
+            crate::sd_cpp_distribution::write_api_key(&key_file)
+                .map_err(|err| PumasError::io_with_path(err, &key_file))?;
+            launch_spec.extra_args.extend([
+                "--model-dir".to_string(),
+                scratch.join("models").to_string_lossy().into_owned(),
+                "--output-dir".to_string(),
+                scratch.join("output").to_string_lossy().into_owned(),
+                "--dgl-dir".to_string(),
+                scratch.join("dgl").to_string_lossy().into_owned(),
+                "--no-media-view".to_string(),
+                "--api-key-file".to_string(),
+                key_file.to_string_lossy().into_owned(),
+            ]);
+            let scratch = scratch.to_string_lossy().into_owned();
+            for variable in ["TMPDIR", "TMP", "TEMP"] {
+                launch_spec
+                    .env_vars
+                    .insert(variable.to_string(), scratch.clone());
+            }
+            selected_model_path = resolved
+                .iter()
+                .find(|component| matches!(component.slot.as_str(), "diffusion_model" | "model"))
+                .map(|component| component.path.clone());
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,

@@ -413,6 +413,26 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                 )),
             }
         }
+        (Capability::ImageGeneration, OperationOptions::ImageGeneration { width, height, .. }) => {
+            if *width == 0 || *height == 0 {
+                return Err(Rejection::invalid(
+                    "image_generation width and height must be positive",
+                ));
+            }
+            match &request.input {
+                OperationInput::Text { .. } => Ok(()),
+                OperationInput::Prompt { .. }
+                    if count(Modality::Text) >= 1
+                        && count(Modality::Image) <= 1
+                        && count(Modality::Text) + count(Modality::Image) == parts.len() =>
+                {
+                    Ok(())
+                }
+                _ => Err(Rejection::invalid(
+                    "image_generation takes text, or a prompt of text parts and at most one reference image part",
+                )),
+            }
+        }
         (Capability::MeshGeneration, OperationOptions::MeshGeneration { .. }) => {
             match &request.input {
                 OperationInput::Image { .. } | OperationInput::Text { .. } => Ok(()),
@@ -433,10 +453,10 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .unwrap_or_default(),
-            if capability == Capability::VideoGeneration {
-                "video_generation"
-            } else {
-                "mesh_generation"
+            match capability {
+                Capability::VideoGeneration => "video_generation",
+                Capability::ImageGeneration => "image_generation",
+                _ => "mesh_generation",
             }
         ))),
     }

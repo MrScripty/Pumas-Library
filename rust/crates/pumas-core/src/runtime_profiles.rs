@@ -120,6 +120,7 @@ impl RuntimeProviderAdapters {
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
             Arc::new(TrellisCppRuntimeProviderAdapter),
+            Arc::new(SdCppRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
             adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
@@ -486,6 +487,29 @@ impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
         {
             return Err(PumasError::InvalidParams {
                 message: "trellis.cpp requires a managed trellis_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub struct SdCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for SdCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::SdCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::sd_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::SdCpp
+            || profile.provider_mode != RuntimeProviderMode::SdServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "stable-diffusion.cpp requires a managed sd_serve profile".to_string(),
             });
         }
         Ok(())

@@ -31,6 +31,6 @@ pub mod memory;
 mod resources;
 mod utils;
 
-pub use gpu::{GpuInfo, GpuMonitor, NvidiaSmiMonitor};
+pub use gpu::{create_gpu_monitor, GpuInfo, GpuMonitor, NvidiaSmiMonitor};
 pub use resources::{ProcessResources, ResourceTracker, SystemResourceSnapshot};
 pub use utils::{check_git, SystemCheckResult, SystemUtils};

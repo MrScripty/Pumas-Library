@@ -96,6 +96,18 @@ class FakeTimerController {
     return this.timers[0]?.delayMs ?? null;
   }
 
+  hasDelay(delayMs) {
+    return this.timers.some((entry) => entry.delayMs === delayMs);
+  }
+
+  async runDelay(delayMs) {
+    const index = this.timers.findIndex((entry) => entry.delayMs === delayMs);
+    assert.notEqual(index, -1, `no ${delayMs} ms timer is pending`);
+    const [entry] = this.timers.splice(index, 1);
+    await entry.callback();
+    return entry.delayMs;
+  }
+
   async runNext() {
     assert.ok(this.timers.length > 0);
     const [entry] = this.timers.splice(0, 1);
@@ -174,6 +186,8 @@ function stopFixture({ platform = 'linux', options = {}, request, server, announ
   });
   const child = fakeChild();
   bridge.process = child;
+  // A running backend has announced its port.
+  bridge.port = ANNOUNCED_PORT;
   const rpc = deferred();
   const calls = [];
   if (!request) bridge.call = (method) => { calls.push(method); return rpc.promise; };
@@ -593,7 +607,7 @@ test('unsettled startup after child exit yields bounded unconfirmed cleanup', as
 });
 
 test('spawn failure recorded before stop still waits for close rather than exitCode alone', async () => {
-  const { bridge, children, rpc, timers } = stopFixture();
+  const { bridge, children, calls, timers } = stopFixture();
   bridge.process = null;
   const ready = deferred();
   bridge.waitForReady = () => ready.promise;
@@ -606,8 +620,8 @@ test('spawn failure recorded before stop still waits for close rather than exitC
   let settled = false;
   const stopped = bridge.stop();
   const stopFailed = assert.rejects(stopped, /failed to start.*cleanup/i).then(() => { settled = true; });
-  rpc.reject(new Error('connection refused'));
   await flushMicrotasks();
+  assert.deepEqual(calls, [], 'a child that never announced a port is not sent a shutdown request');
   assert.equal(settled, false);
   assert.equal(bridge.process, child);
   assert.deepEqual(child.signals, []);
@@ -833,6 +847,7 @@ test('stop cancels outstanding RPC calls and releases their deadlines', async ()
   const child = fakeChild();
   child.kill = () => { child.exit(); return true; };
   bridge.process = child;
+  bridge.port = ANNOUNCED_PORT;
 
   const pending = bridge.call('preview_torch_runtime', { tag: 'v2.10.0' });
   assert.equal(timers.nextDelay(), 900_000);
@@ -897,11 +912,11 @@ test('readiness uses the announced port and requires the health echo of this lau
       : { status: 'ok', launch_nonce: bridge.launchNonce };
   };
   const starting = bridge.start();
-  for (let turn = 0; turn < 50 && timers.nextDelay() !== 100; turn += 1) {
+  for (let turn = 0; turn < 50 && !timers.hasDelay(100); turn += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(bridge.isRunning(), false, 'a foreign nonce is not readiness');
-  assert.equal(await timers.runNext(), 100);
+  await timers.runDelay(100);
   await starting;
   assert.deepEqual(answers, [ANNOUNCED_PORT, ANNOUNCED_PORT]);
   assert.equal(bridge.isRunning(), true);
@@ -910,6 +925,52 @@ test('readiness uses the announced port and requires the health echo of this lau
   children[0].exit();
   await stopped;
   assert.equal(timers.pendingCount(), 0);
+});
+
+test('a backend that never announces readiness fails startup with a typed reason', async () => {
+  const { bridge, children, timers } = stopFixture({ options: { port: 0 }, announce: false });
+  bridge.process = null;
+  const starting = bridge.start();
+  const refused = assert.rejects(starting, (error) => {
+    assert.equal(error.name, 'BackendStartupError');
+    assert.equal(error.reason, 'backend-unavailable');
+    assert.equal(error.detail, 'The library backend did not finish starting within 30 seconds.');
+    return true;
+  });
+  for (let turn = 0; turn < 50 && !timers.hasDelay(30_000); turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await timers.runDelay(30_000);
+  await refused;
+  assert.equal(bridge.isRunning(), false);
+  children[0].exit();
+});
+
+test('a health check that hangs past the readiness deadline fails startup with the same reason', async () => {
+  const { bridge, children, timers } = stopFixture({ options: { port: 0 } });
+  bridge.process = null;
+  bridge.call = () => new Promise(() => {});
+  const starting = bridge.start();
+  const refused = assert.rejects(starting, /did not finish starting within 30 seconds/);
+  for (let turn = 0; turn < 50 && !timers.hasDelay(30_000); turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await timers.runDelay(30_000);
+  await refused;
+  children[0].exit();
+});
+
+test('stopping a backend that never announced its port sends no shutdown request', async () => {
+  const fixture = stopFixture();
+  const { bridge, child, calls } = fixture;
+  bridge.port = 0;
+  const stopped = bridge.stop();
+  await flushMicrotasks();
+  assert.deepEqual(calls, [], 'port 0 addresses no backend');
+  assert.deepEqual(child.signals, ['SIGTERM']);
+  child.exit();
+  await stopped;
+  assertStopResourcesReleased(fixture);
 });
 
 test('a readiness line naming another launch nonce refuses startup', async () => {

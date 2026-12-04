@@ -229,6 +229,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
+  link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
+  loaded whatever CUDA toolkit the host had installed, and on a host without
+  one its CUDA backend silently failed to load and llama.cpp ran on the CPU.
+  On Linux, installing a CUDA build now also installs the newest CUDA runtime
+  and cuBLAS wheels NVIDIA publishes for the build's CUDA major version (at
+  least the toolkit the build was compiled with, read from its asset name),
+  and the NVIDIA wheels they require, into `cuda/lib` of the version with a
+  record of what was installed. Every CUDA library the build links is checked
+  to be there, and an install that would miss one is refused with its name.
+  The server runs with only its own directory and those libraries on its
+  library path. On Windows, the CUDA build installs with the
+  `cudart-llama-bin-win-cuda-*` archive upstream publishes beside it, whose
+  DLLs go next to the server. A CUDA build installed by an earlier version of
+  Pumas is not launched; the refusal says to remove it and install it again.
+- llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
+  publishes them without binaries, made from the same commit as one build
+  release (`b12977`). Pumas used to drop them from the version list because
+  they had no archive. Each is now listed in every build its commit's build
+  release publishes (`v1.1.1+cuda-12`), and installs that release's archives.
+  Build releases are listed as before.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

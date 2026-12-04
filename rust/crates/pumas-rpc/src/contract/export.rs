@@ -6,6 +6,12 @@
 
 use super::*;
 
+mod model_library;
+use pumas_library::models::{
+    CompanionBackfillReport, ModelDocumentsResponse, ModelPackageFactsSummaryResult,
+    ModelPackageFactsSummarySnapshot, PumasModelRef, ResolvedModelPackageFacts,
+};
+
 // Matches the non-transforming relative identity policy in core and RPC admission.
 const MODEL_LOOKUP_ID_PATTERN: &str = r"^(?![A-Za-z]:)(?!.*(?:^|/)\.{1,2}(?:/|$))[^\\/\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+(?:/[^\\/\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+)*$";
 
@@ -847,6 +853,9 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         fixtures["router_sync_pending"],
         fixtures["router_sync_unavailable"],
     ]);
+    for (key, value) in model_library::fixtures(root.path(), &runtime)? {
+        fixtures[key] = value;
+    }
     Ok(fixtures)
 }
 
@@ -1006,6 +1015,43 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         RuntimeProfilesSnapshotResponse,
         ServingStatusResponse,
         HfModelSearchOutcome,
+        // Model library and links (SF-01 family B2).
+        GetRelatedModelsParams,
+        RelatedModelsOutcome,
+        SetModelCategoryParams,
+        ResolvedModelPackageFacts,
+        ModelPackageFactsSummaryResult,
+        ModelPackageFactsSummarySnapshotParams,
+        ModelPackageFactsSummarySnapshot,
+        ModelLibraryUpdatesSinceParams,
+        ResolvePumasModelRefParams,
+        PumasModelRef,
+        RefetchModelMetadataOutcome,
+        ModelDocumentsResponse,
+        BackfillModelCompanionFilesParams,
+        BackfillLibraryCompanionFilesParams,
+        CompanionBackfillReport,
+        SharedStorageScanOutcome,
+        MigrationDryRunOutcome,
+        MigrationExecutionOutcome,
+        MigrationReportsOutcome,
+        DeleteModelMigrationReportParams,
+        MigrationReportDeletedOutcome,
+        PruneModelMigrationReportsParams,
+        MigrationReportsPrunedOutcome,
+        DeleteModelResponse,
+        CleanBrokenLinksResponse,
+        GetLinkHealthParams,
+        VersionTagParams,
+        RemoveOrphanedLinksOutcome,
+        FilePathParams,
+        FileLinkCountOutcome,
+        FilePathsParams,
+        FilesWritableOutcome,
+        SetModelLinkExclusionParams,
+        BaseResponse,
+        AppIdParams,
+        LinkExclusionsResponse,
     );
     Ok(serde_json::json!({
         "format": "pumas-desktop-contract-1",
@@ -1294,7 +1340,8 @@ fn schema<T: JsonSchema>() -> Result<Value, serde_json::Error> {
             | "LibraryModelMetadataOutcome"
             | "LibraryModelMetadataResponse"
             | "UpdateInferenceSettingsParams"
-    ) {
+    ) || model_library::uses_desktop_json_value(&T::schema_name())
+    {
         schema["definitions"]["DesktopJsonValue"] = serde_json::json!({
             "anyOf":[
                 {"type":"null"}, {"type":"boolean"}, {"type":"string"},
@@ -1341,6 +1388,7 @@ fn sdk_size_pattern() -> String {
 // These named wire refinements project existing constructor invariants, not
 // authorization. The generator owns their executable TypeScript projection.
 fn refine_named(name: &str, schema: &mut Value) {
+    model_library::refine(name, schema);
     if name == "S3ImportParams" {
         let definitions = schema.get("definitions").cloned();
         let mut versioned = schema.clone();

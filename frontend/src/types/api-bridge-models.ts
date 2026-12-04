@@ -1,4 +1,5 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
+import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -189,12 +190,7 @@ export interface DesktopBridgeModelAPI {
   /**
    * Refetch model metadata from HuggingFace
    */
-  refetch_model_metadata_from_hf(modelId: string): Promise<{
-    success: boolean;
-    model_id: string;
-    metadata: Record<string, unknown> | null;
-    error?: string;
-  }>;
+  refetch_model_metadata_from_hf(modelId: string): Promise<RefetchModelMetadataOutcome>;
 
   /**
    * Read the model card, license documents and code stored with a model.

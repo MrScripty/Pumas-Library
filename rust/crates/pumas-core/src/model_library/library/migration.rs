@@ -2147,6 +2147,7 @@ pub(super) struct PostMigrationIntegritySummary {
 
 /// Migration dry-run report for metadata v2 reorganization planning.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct MigrationDryRunReport {
     pub generated_at: String,
     pub total_models: usize,
@@ -2165,6 +2166,7 @@ pub struct MigrationDryRunReport {
 
 /// Per-model migration dry-run row.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct MigrationDryRunItem {
     pub model_id: String,
     pub target_model_id: Option<String>,
@@ -2428,6 +2430,7 @@ pub struct MigrationPlannedMove {
 
 /// Per-model migration execution result.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct MigrationExecutionItem {
     pub model_id: String,
     pub target_model_id: String,
@@ -2437,6 +2440,7 @@ pub struct MigrationExecutionItem {
 
 /// Execution report for checkpointed migration run.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct MigrationExecutionReport {
     pub generated_at: String,
     pub completed_at: Option<String>,
@@ -2465,6 +2469,7 @@ pub struct MigrationExecutionReport {
 
 /// Report artifact row from `migration-reports/index.json`.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct MigrationReportArtifact {
     pub generated_at: String,
     pub report_kind: String,

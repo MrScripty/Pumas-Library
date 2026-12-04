@@ -1,8 +1,9 @@
 //! Model search handlers.
 
-use crate::handlers::{get_i64_param, get_str_param, require_str_param};
+use crate::contract::{GetRelatedModelsParams, RelatedModelsOutcome, DEFAULT_RELATED_MODELS_LIMIT};
+use crate::handlers::{get_i64_param, get_str_param, parse_params, require_str_param};
 use crate::server::AppState;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let query = require_str_param(params, "query", "query")?;
@@ -24,11 +25,11 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
 }
 
 pub async fn get_related_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let model_id = require_str_param(params, "model_id", "modelId")?;
-    let limit = get_i64_param(params, "limit", "limit").unwrap_or(25) as usize;
+    let params: GetRelatedModelsParams = parse_params("get_related_models", params)?;
+    let limit = params.limit.unwrap_or(DEFAULT_RELATED_MODELS_LIMIT);
     let hydrate_limit = limit.min(6);
     // Use the model's name to search for related models on HuggingFace
-    let models = match state.api.get_model(&model_id).await {
+    let models = match state.api.get_model(&params.model_id).await {
         Ok(Some(model)) => state
             .api
             .search_hf_models_with_hydration(&model.official_name, None, limit, hydrate_limit)
@@ -36,10 +37,7 @@ pub async fn get_related_models(state: &AppState, params: &Value) -> pumas_libra
             .unwrap_or_default(),
         _ => vec![],
     };
-    Ok(json!({
-        "success": true,
-        "models": models
-    }))
+    Ok(serde_json::to_value(RelatedModelsOutcome::new(models))?)
 }
 
 pub async fn get_hf_download_details(

@@ -475,21 +475,23 @@ pub async fn resolve_model_package_facts(
     Ok(serde_json::to_value(facts)?)
 }
 
+/// The feed page has the update notification's shape, so it is sent as one.
 pub async fn list_model_library_updates_since(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let cursor = get_str_param(params, "cursor", "cursor").map(str::to_string);
+    let params: crate::contract::ModelLibraryUpdatesSinceParams =
+        parse_params("list_model_library_updates_since", params)?;
     let limit = params
-        .get("limit")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(100);
+        .limit
+        .unwrap_or(crate::contract::DEFAULT_MODEL_LIBRARY_UPDATES_LIMIT);
     let updates = state
         .api
-        .list_model_library_updates_since(cursor.as_deref(), limit)
+        .list_model_library_updates_since(params.cursor.as_deref(), limit)
         .await?;
-    Ok(serde_json::to_value(updates)?)
+    Ok(serde_json::to_value(
+        pumas_library::models::ModelLibraryUpdateNotification::from(updates),
+    )?)
 }
 
 pub async fn resolve_model_package_facts_summary(
@@ -508,21 +510,29 @@ pub async fn model_package_facts_summary_snapshot(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
+    let params: crate::contract::ModelPackageFactsSummarySnapshotParams =
+        parse_params("model_package_facts_summary_snapshot", params)?;
     let limit = params
-        .get("limit")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(500);
-    let offset = params
-        .get("offset")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(0);
+        .limit
+        .unwrap_or(crate::contract::DEFAULT_PACKAGE_FACTS_SNAPSHOT_LIMIT);
     let snapshot = state
         .api
-        .model_package_facts_summary_snapshot(limit, offset)
+        .model_package_facts_summary_snapshot(limit, params.offset.unwrap_or(0))
         .await?;
     Ok(serde_json::to_value(snapshot)?)
+}
+
+/// Resolve a canonical model id or a local path inside the library into a
+/// Pumas model ref.
+pub async fn resolve_pumas_model_ref(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: crate::contract::ResolvePumasModelRefParams =
+        parse_params("resolve_pumas_model_ref", params)?;
+    Ok(serde_json::to_value(
+        state.api.resolve_pumas_model_ref(&params.input).await?,
+    )?)
 }
 
 pub async fn adopt_orphan_models(

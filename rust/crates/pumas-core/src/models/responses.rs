@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 /// Base response with success flag.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BaseResponse {
     pub success: bool,
@@ -393,6 +394,7 @@ pub struct LinkHealthResponse {
 ///
 /// Note: Not FFI-compatible due to `usize` fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct CleanBrokenLinksResponse {
     pub success: bool,
@@ -424,6 +426,7 @@ pub struct LinksForModelResponse {
 
 /// Delete model response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DeleteModelResponse {
@@ -434,6 +437,7 @@ pub struct DeleteModelResponse {
 
 /// Response for getting excluded model IDs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct LinkExclusionsResponse {
     pub success: bool,

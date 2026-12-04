@@ -229,6 +229,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

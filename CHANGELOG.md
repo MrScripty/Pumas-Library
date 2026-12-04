@@ -458,6 +458,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A copied import, and the metadata written while a download's auxiliary
   files are stored, now set `requires_custom_code` and `custom_code_sources`
   from the stored `config.json` `auto_map` instead of recording `false`.
+- The Torch engine's description no longer says it has an
+  "OpenAI-compatible API". The sidecar's own `/v1` routes are a private,
+  OpenAI-shaped text subset; clients use the Pumas `/v1` gateway.
 
 ## [0.8.2] - 2026-12-01
 

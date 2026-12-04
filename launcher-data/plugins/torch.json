@@ -1,7 +1,7 @@
 {
   "id": "torch",
   "displayName": "Torch",
-  "description": "PyTorch inference engine with OpenAI-compatible API",
+  "description": "PyTorch runtime for Transformers and Diffusers models, served through the Pumas gateway",
   "icon": "flame",
   "githubRepo": "MrScripty/Pumas-Library",
   "installationType": "python-venv",

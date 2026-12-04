@@ -378,7 +378,8 @@ pub struct DeviceInfo {
 /// `PUMAS_TORCH_ALLOW_LAN=1` and `PUMAS_TORCH_API_TOKEN` before accepting LAN traffic.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TorchServerConfig {
-    /// Port for the OpenAI-compatible API.
+    /// Port of the sidecar HTTP server (its private, OpenAI-shaped routes
+    /// and the Pumas control routes).
     pub api_port: u16,
     /// Host to bind to ("127.0.0.1" for local only, "0.0.0.0" for LAN).
     pub host: String,

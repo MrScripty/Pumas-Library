@@ -154,10 +154,12 @@ pub use model_type_resolver::{
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;
+#[cfg(test)]
+pub(crate) use package_facts::gguf::LayerBytes;
 pub(crate) use package_facts::gguf::{
     gguf_declares_decision_head, gguf_package_has_ranking_head, gguf_serving_facts,
-    is_primary_gguf_name, probe_gguf_decision_head, GgufDecisionHeadProbe,
-    MAX_GGUF_METADATA_PREFIX_BYTES,
+    gguf_tensor_placement, is_primary_gguf_name, probe_gguf_decision_head, GgufDecisionHeadProbe,
+    GgufTensorPlacement, MAX_GGUF_METADATA_PREFIX_BYTES,
 };
 pub use read_only::PumasReadOnlyLibrary;
 pub use task_signature::{

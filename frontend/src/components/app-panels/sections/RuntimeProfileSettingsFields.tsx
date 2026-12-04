@@ -157,6 +157,7 @@ export function RuntimeProfileSettingsFields({
       <EndpointFields draft={draft} isManagedProfile={isManagedProfile} onUpdateDraft={onUpdateDraft} />
       {showsDeviceId && <DeviceIdField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <GpuLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
+      {showsGpuLayers && <CpuMoeLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
       <label className="flex items-center gap-2 text-xs text-[hsl(var(--launcher-text-muted))]">
         <input
           type="checkbox"
@@ -275,6 +276,24 @@ function DeviceIdField({ draft, onUpdateDraft }: DraftFieldProps) {
         onChange={(event) => onUpdateDraft('device_id', event.target.value)}
         className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
       />
+    </label>
+  );
+}
+
+function CpuMoeLayersField({ draft, onUpdateDraft }: DraftFieldProps) {
+  return (
+    <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+      <span>MoE Expert Layers in System Memory</span>
+      <input
+        type="number"
+        min={0}
+        value={draft.cpu_moe_layers}
+        onChange={(event) => onUpdateDraft('cpu_moe_layers', event.target.value)}
+        className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+      />
+      <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">
+        Empty: Pumas chooses at launch from free GPU memory.
+      </span>
     </label>
   );
 }

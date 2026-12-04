@@ -185,6 +185,13 @@ pub struct RuntimeDeviceSettings {
     pub gpu_layers: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tensor_split: Option<Vec<f32>>,
+    /// Layers of a mixture-of-experts model whose routed expert weights
+    /// llama.cpp keeps in system memory (`--n-cpu-moe`), with every layer on
+    /// the GPU. Unset: for a GPU or hybrid placement without a layer count,
+    /// Pumas chooses it at each launch from the model's tensors and the free
+    /// GPU memory. `0` keeps every expert on the GPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_moe_layers: Option<u32>,
 }
 
 impl Default for RuntimeDeviceSettings {
@@ -194,6 +201,7 @@ impl Default for RuntimeDeviceSettings {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         }
     }
 }

@@ -1248,6 +1248,7 @@ mod tests {
                 pid_file: root.join("runtime.pid"),
                 log_file: root.join("runtime.log"),
                 health_check_url: endpoint,
+                device: Default::default(),
             };
             let config = BinaryLaunchConfig {
                 tag: "fixture".into(),
@@ -2497,6 +2498,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
                 context_size: Some(8192),
                 keep_loaded: true,
                 model_alias: Some("pending".into()),

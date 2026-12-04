@@ -81,6 +81,7 @@ impl PumasApi {
                     device_id: profile.device.device_id.clone(),
                     gpu_layers: profile.device.gpu_layers,
                     tensor_split: profile.device.tensor_split.clone(),
+                    cpu_moe_layers: profile.device.cpu_moe_layers,
                 }
             });
 

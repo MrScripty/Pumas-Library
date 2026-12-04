@@ -162,6 +162,7 @@ pub(super) fn derive_managed_profile_launch_specs(
                 endpoint_url
             },
             runtime_dir,
+            device: profile.device.clone(),
         });
     }
 
@@ -417,6 +418,9 @@ fn apply_llama_cpp_device_args(args: &mut Vec<String>, profile: &RuntimeProfileC
     if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(&profile.device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
+    if let Some(layers) = llama_cpp_cpu_moe_layers_arg(&profile.device) {
+        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+    }
 
     if let Some(tensor_split) = &profile.device.tensor_split {
         if !tensor_split.is_empty() {
@@ -439,6 +443,15 @@ fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
             Some(device.gpu_layers.unwrap_or(-1))
         }
         RuntimeDeviceMode::Auto | RuntimeDeviceMode::Hybrid => device.gpu_layers,
+    }
+}
+
+/// `--n-cpu-moe` for a placement that sets it; a CPU placement keeps every
+/// weight in system memory anyway.
+pub(crate) fn llama_cpp_cpu_moe_layers_arg(device: &RuntimeDeviceSettings) -> Option<u32> {
+    match device.mode {
+        RuntimeDeviceMode::Cpu => None,
+        _ => device.cpu_moe_layers,
     }
 }
 

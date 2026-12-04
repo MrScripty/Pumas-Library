@@ -22,6 +22,7 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     device_mode: profile.device.mode,
     device_id: profile.device.device_id ?? '',
     gpu_layers: profile.device.gpu_layers?.toString() ?? '',
+    cpu_moe_layers: profile.device.cpu_moe_layers?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
   };
 }
@@ -42,6 +43,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     device_mode: providerInfo.device_modes[0] ?? 'auto',
     device_id: '',
     gpu_layers: '',
+    cpu_moe_layers: '',
     runtime_version: '',
   };
 }
@@ -71,6 +73,10 @@ export function draftToProfile(
       device_id: keepsDeviceId ? draft.device_id.trim() || null : null,
       gpu_layers: keepsGpuLayers ? parseLlamaCppGpuLayers(draft) : null,
       tensor_split: null,
+      cpu_moe_layers:
+        keepsGpuLayers && draft.cpu_moe_layers.trim()
+          ? Number.parseInt(draft.cpu_moe_layers, 10)
+          : null,
     },
     scheduler: {
       auto_load: true,

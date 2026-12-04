@@ -6,7 +6,6 @@ import {
   detectEnvironment,
   getElectronAPI,
   isAPIAvailable,
-  safeAPICall,
   windowAPI,
 } from './adapter';
 
@@ -27,7 +26,6 @@ function installBridge(overrides: Partial<ElectronAPI> = {}): InstalledBridge {
     maximizeWindow: maximizeWindowMock,
     getTheme: getThemeMock,
     getPathForFile: vi.fn<(file: File) => string>().mockReturnValue('/tmp/model.gguf'),
-    get_status: vi.fn(),
     ...overrides,
   } as unknown as ElectronAPI;
 
@@ -46,13 +44,10 @@ describe('api adapter', () => {
     vi.clearAllMocks();
   });
 
-  it('reports browser mode and returns safe fallbacks without the Electron bridge', async () => {
+  it('reports browser mode and rejects bridge calls without the Electron bridge', async () => {
     delete window.electronAPI;
 
-    await expect(api.get_status()).rejects.toBeInstanceOf(APIError);
-    await expect(safeAPICall(async () => 'backend-value', 'fallback-value')).resolves.toBe(
-      'fallback-value'
-    );
+    await expect(api.get_disk_space()).rejects.toBeInstanceOf(APIError);
 
     expect(detectEnvironment()).toBe('browser');
     expect(getElectronAPI()).toBeNull();

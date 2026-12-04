@@ -376,82 +376,6 @@ for (const closeDuringUpgrade of [false, true]) {
   });
 }
 
-test('actual main liveness IPC validates requests and scalar results without retries', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'pumas-main-liveness-'));
-  mkdirSync(join(root, 'shared-resources', 'models'), { recursive: true });
-  const calls = [];
-  let response = false;
-  class FixtureBridge {
-    isRunning() { return true; }
-    async start() {}
-    async stop() {}
-    startModelLibraryUpdateStream() {}
-    startModelDownloadUpdateStream() {}
-    startRuntimeProfileUpdateStream() {}
-    startServingStatusUpdateStream() {}
-    startStatusTelemetryUpdateStream() {}
-    stopModelLibraryUpdateStream() {}
-    stopModelDownloadUpdateStream() {}
-    stopRuntimeProfileUpdateStream() {}
-    stopServingStatusUpdateStream() {}
-    stopStatusTelemetryUpdateStream() {}
-    async call(method, params) {
-      calls.push({ method, params });
-      if (response instanceof Error) throw response;
-      return response;
-    }
-  }
-  const harness = createMainHarness({ root, bridgeRuntime: { module: { PythonBridge: FixtureBridge } } });
-  try {
-    harness.ready();
-    await setImmediate();
-    const invokeApi = harness.handlers.get('api:call');
-    assert.equal(typeof invokeApi, 'function');
-    const invoke = (_event, method, params) => invokeApi(harness.appSender(), method, params);
-    for (const method of ['is_ollama_running', 'is_torch_running']) {
-      for (const params of [undefined, {}]) {
-        for (const value of [true, false]) {
-          response = value;
-          assert.equal(await invoke({}, method, params), value);
-          assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), { method, params: {} });
-        }
-      }
-      const beforeInvalid = calls.length;
-      for (const params of [null, [], true, 1, '', { app_id: 'ollama' }, { extra: true }]) {
-        await assert.rejects(invoke({}, method, params), /Invalid API params/);
-      }
-      assert.equal(calls.length, beforeInvalid, 'invalid requests never reach the backend');
-      for (const invalid of [undefined, null, 0, 1, '', 'false', [], {}, { success: true }, { running: false }]) {
-        response = invalid;
-        const before = calls.length;
-        await assert.rejects(invoke({}, method, {}), /Desktop contract invalid/);
-        assert.equal(calls.length, before + 1, 'malformed reads do not retry');
-      }
-      response = new Error('liveness transport unavailable');
-      const before = calls.length;
-      await assert.rejects(invoke({}, method, {}), /liveness transport unavailable/);
-      assert.equal(calls.length, before + 1);
-    }
-    for (const value of [{ status: 'idle', secret: 'synthetic-main-secret' }, new Error('synthetic-main-secret')]) {
-      response = value;
-      await assert.rejects(invoke({}, 'get_s3_model_import', {}), error =>
-        !String(error).includes('synthetic-main-secret') && error.message.includes('Observe the same operation'));
-    }
-    response = { status: 'rejected', error: { code: -32003, class: 'conflict', message: 'synthetic-main-secret' } };
-    const source = await invoke({}, 'get_s3_model_import', {});
-    assert.equal(source.error.class, 'conflict');
-    assert.ok(!JSON.stringify(source).includes('synthetic-main-secret'));
-    // Other routes retain their existing response contract.
-    response = { success: true, running: false };
-    assert.equal(await invoke({}, 'get_app_status', { app_id: 'ollama' }), response);
-    assert.deepEqual(harness.errors, []);
-  } finally {
-    for (const window of harness.windows) window.destroy();
-    harness.timers.clear();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test('main installs window, navigation and permission guards that deny remote documents', async () => {
   const harness = createMainHarness();
   const activation = harness.app.listeners('activate')[0]();
@@ -548,18 +472,18 @@ test('main IPC refuses senders other than the application document in the main f
       // These two report refusal in their own result contracts (covered above).
       if (channel === 'launcher:upgradeLibrary' || channel === 'launcher-root:presentation-committed') continue;
       for (const event of refused) {
-        await assert.rejects(async () => handler(event, 'get_app_status', { app_id: 'ollama' }),
+        await assert.rejects(async () => handler(event, 'get_installed_versions', { app_id: 'ollama' }),
           /sender is not the application window/, `${channel} must refuse a foreign sender`);
       }
     }
     // The main frame itself, once it shows a remote document, is refused too.
     contents.mainFrame.url = 'https://example.test/';
-    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_app_status', { app_id: 'ollama' }),
+    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }),
       /sender is not the application window/);
     contents.mainFrame.url = harness.appEntryUrl;
     assert.deepEqual(calls, [], 'refused IPC never reaches the backend');
-    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_app_status', { app_id: 'ollama' }), { success: true });
-    assert.deepEqual(calls, ['get_app_status']);
+    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }), { success: true });
+    assert.deepEqual(calls, ['get_installed_versions']);
   } finally {
     for (const window of harness.windows) if (!window.destroyed) window.destroy();
     harness.timers.clear();

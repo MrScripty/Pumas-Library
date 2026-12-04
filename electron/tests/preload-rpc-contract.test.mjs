@@ -268,156 +268,6 @@ test('installation start validates exact requests and discriminated outcomes wit
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'install_version').length, 14);
 });
 
-test('dependency checking validates the required request and outcome without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.check_version_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  const valid = {
-    success: true,
-    dependencies: {
-      installed: [' torch λ '],
-      missing: ['numpy>=1'],
-      requirementsFile: ' requirements.txt ',
-    },
-  };
-  harness.respondWith(valid);
-  assert.deepEqual(
-    toPlainValue(await harness.api.check_version_dependencies(' vλ.1 ', 'ollama')),
-    valid
-  );
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-    tag: ' vλ.1 ', app_id: 'ollama',
-  });
-
-  for (const response of [null, true, false, {}, { success: true },
-    { success: true, dependencies: null },
-    { success: true, dependencies: { installed: [], missing: [] } },
-    { success: true, dependencies: { installed: [42], missing: [], requirementsFile: null } },
-    { success: true, dependencies: { installed: [], missing: ['numpy'], requirementsFile: 42 } },
-    { success: false, error: 'dependency check failed' },
-    { success: true, dependencies: valid.dependencies, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.check_version_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.check_version_dependencies('v1', 'ollama'),
-    /dependency transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'check_version_dependencies').length,
-    13
-  );
-});
-
-test('release dependency listing validates the required request and outcome without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.get_release_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  const valid = { success: true, dependencies: [' torch λ ', 'numpy', 'numpy', ''] };
-  harness.respondWith(valid);
-  assert.deepEqual(
-    toPlainValue(await harness.api.get_release_dependencies(' vλ.1 ', 'ollama')),
-    valid
-  );
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-    tag: ' vλ.1 ', app_id: 'ollama',
-  });
-
-  for (const response of [null, true, false, {}, { success: true },
-    { success: true, dependencies: null }, { success: true, dependencies: {} },
-    { success: true, dependencies: [42] },
-    { success: false, error: 'dependency listing failed' },
-    { success: true, dependencies: valid.dependencies, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.get_release_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.get_release_dependencies('v1', 'ollama'),
-    /dependency transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'get_release_dependencies').length,
-    12
-  );
-});
-
-test('dependency installation validates the required request and exact confirmation without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.install_version_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  for (const success of [true, false]) {
-    const valid = { success };
-    harness.respondWith(valid);
-    assert.deepEqual(
-      toPlainValue(await harness.api.install_version_dependencies(' vλ.1 ', 'ollama')),
-      valid
-    );
-    assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-      tag: ' vλ.1 ', app_id: 'ollama',
-    });
-  }
-
-  for (const response of [null, true, false, {}, { success: null },
-    { success: 'true' }, { success: 1 }, { success: true, error: 'invented' },
-    { success: false, result: false }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.install_version_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency installation transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.install_version_dependencies('v1', 'ollama'),
-    /dependency installation transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'install_version_dependencies').length,
-    12
-  );
-});
-
 test('default selection validates nullable requests and exact confirmations without retry', async () => {
   const harness = loadCompiledPreload();
   for (const tag of [false, 42, [], {}]) {
@@ -508,82 +358,6 @@ test('direct and composed runtime stops decode exact outcomes without retry', as
     assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, 10);
   }
 
-  for (const [appId, method, success] of [
-    ['ollama', 'stop_ollama', true], ['torch', 'stop_torch', false],
-  ]) {
-    harness.respondWith({ success });
-    assert.deepEqual(toPlainValue(await harness.api.stop_app(appId)), { success });
-    assert.equal(harness.invocations.at(-1)?.[1], method);
-    let before = harness.invocations.filter(invocation => invocation[1] === method).length;
-    harness.respondWith({ success: 'true' });
-    await assert.rejects(harness.api.stop_app(appId), { name: 'DesktopContractError' });
-    assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, before + 1);
-    before += 1;
-    harness.respondWith(() => { throw new Error(`stop ${appId} transport unavailable`); });
-    await assert.rejects(harness.api.stop_app(appId), new RegExp(`stop ${appId} transport unavailable`));
-    assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, before + 1);
-  }
-  const beforeUnsupported = harness.invocations.length;
-  assert.deepEqual(toPlainValue(await harness.api.stop_app('unsupported')), {
-    success: false, error: 'Unsupported app stop target: unsupported',
-  });
-  assert.equal(harness.invocations.length, beforeUnsupported);
-});
-
-test('composed launch validates switching before launching and never retries selection', async () => {
-  const harness = loadCompiledPreload();
-  for (const response of [{ success: false }, { success: true, error: 'invented' }]) {
-    harness.respondWith(response);
-    if (response.success && 'error' in response) {
-      await assert.rejects(harness.api.launch_app('ollama', 'v1.2.3'), { name: 'DesktopContractError' });
-    } else {
-      assert.deepEqual(toPlainValue(await harness.api.launch_app('ollama', 'v1.2.3')), {
-        success: false, error: 'Failed to switch ollama to v1.2.3',
-      });
-    }
-  }
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 2);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 0);
-
-  for (const [args, expected] of [
-    [[undefined, 'v1'], { success: false, error: 'An inference plugin app id is required' }],
-    [['', 'v1'], { success: false, error: 'An inference plugin app id is required' }],
-  ]) {
-    assert.deepEqual(toPlainValue(await harness.api.launch_app(...args)), expected);
-  }
-  assert.deepEqual(
-    toPlainValue(await harness.api.launch_version('v1', ['--unsupported'], 'ollama')),
-    { success: false, error: 'Extra launch arguments are not supported by the desktop RPC bridge' }
-  );
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 2);
-
-  const beforeInvalid = harness.invocations.length;
-  await assert.rejects(harness.api.launch_app('ollama', null), { name: 'DesktopContractError' });
-  assert.equal(harness.invocations.length, beforeInvalid);
-
-  harness.respondWith({ success: true });
-  assert.deepEqual(toPlainValue(await harness.api.launch_app('unsupported', 'v1')), {
-    success: false, error: 'Unsupported app launch target: unsupported',
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 3);
-
-  harness.respondWith((_, method) => method === 'switch_version'
-    ? { success: true }
-    : { success: false, error: 'launch failed', ready: false });
-  assert.deepEqual(toPlainValue(await harness.api.launch_version('v1.2.3', undefined, 'ollama')), {
-    success: false, error: 'launch failed', ready: false,
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 4);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 1);
-
-  harness.respondWith((_, method) => method === 'switch_version'
-    ? { success: true }
-    : { success: true, log_path: 'launch.log', ready: false });
-  assert.deepEqual(toPlainValue(await harness.api.launch_app('ollama', 'v2')), {
-    success: true, log_path: 'launch.log', ready: false,
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 5);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 2);
 });
 
 test('runtime removal rejects malformed confirmation without retry', async () => {
@@ -679,25 +453,6 @@ test('version info rejects invented metadata and preserves exact producer facts'
   }
   harness.respondWith(valid);
   assert.deepEqual(toPlainValue(await harness.api.get_version_info(' vλ.1 ', 'ollama')), valid);
-});
-
-test('installation validation rejects false envelopes and unsafe result facts', async () => {
-  const harness = loadCompiledPreload();
-  const valid = {
-    removed_tags: [' vλ.1 ', 'v2', 'v2'],
-    orphaned_dirs: ['/tmp/runtime λ/orphan', 'relative/orphan'],
-    valid_count: Number.MAX_SAFE_INTEGER,
-  };
-  for (const response of [null, [], {}, { success: true, result: valid },
-    { ...valid, removed_tags: ['ok', 42] }, { ...valid, orphaned_dirs: null },
-    { ...valid, orphaned_dirs: ['/ok', {}] }, { ...valid, valid_count: -1 },
-    { ...valid, valid_count: 0.5 }, { ...valid, valid_count: Number.MAX_SAFE_INTEGER + 1 },
-    { ...valid, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(harness.api.validate_installations('ollama'), { name: 'DesktopContractError' });
-  }
-  harness.respondWith(valid);
-  assert.deepEqual(toPlainValue(await harness.api.validate_installations('ollama')), valid);
 });
 
 test('selected versions reject malformed values and preserve empty-string absence', async () => {
@@ -1561,17 +1316,11 @@ test('preload decodes credential, import and delete requests before IPC', async 
   harness.respondWith({ success: true });
   await harness.api.set_hf_token('hf_synthetic');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_hf_token', { token: 'hf_synthetic' }]);
-  await harness.api.import_model('/m/a.gguf', 'llama', 'A');
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
-    ['api:call', 'import_model', { local_path: '/m/a.gguf', family: 'llama', official_name: 'A' }]);
   await harness.api.import_batch([{ path: '/m/a.gguf', family: 'llama', official_name: 'A', repo_id: undefined }]);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
     ['api:call', 'import_batch', { imports: [{ path: '/m/a.gguf', family: 'llama', official_name: 'A' }] }]);
   await harness.api.delete_model_with_cascade('llm/a');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'delete_model_with_cascade', { model_id: 'llm/a' }]);
-  const config = { api_port: 8400, host: '127.0.0.1', max_loaded_models: 4, lan_access: false };
-  await harness.api.torch_configure(config);
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'torch_configure', { config }]);
 
   const before = harness.invocations.length;
   assert.throws(() => harness.api.set_hf_token(42), { name: 'DesktopContractError' });

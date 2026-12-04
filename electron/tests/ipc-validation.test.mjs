@@ -13,31 +13,24 @@ test('RPC method registry has stable unique method names', () => {
     [...new Set(ALLOWED_RPC_METHODS)],
     [...ALLOWED_RPC_METHODS]
   );
-  assert.ok(ALLOWED_RPC_METHODS.includes('get_status'));
   assert.ok(ALLOWED_RPC_METHODS.includes('get_serving_status'));
   assert.ok(ALLOWED_RPC_METHODS.includes('serve_model'));
-  assert.ok(ALLOWED_RPC_METHODS.includes('torch_configure'));
-});
-
-test('Torch release options request reaches the registered RPC method', () => {
-  assert.ok(ALLOWED_RPC_METHODS.includes('get_torch_release_options'));
-  assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload('get_torch_release_options', { tag: 'v2.14.0' }))), {
-    method: 'get_torch_release_options',
-    params: { tag: 'v2.14.0' },
-  });
-  // Main decodes the request with Rust's exported declaration, not only preload.
-  for (const params of [{}, { tag: 7 }, { tag: 'v2.14.0', build: 'cu130' }]) {
-    assert.throws(() => validateApiCallPayload('get_torch_release_options', params),
-      /Invalid API params for method: get_torch_release_options: Invalid desktop contract payload/);
+  // Bridge methods with no renderer caller were deleted (SF-01); the backend
+  // keeps the RPC methods, but the renderer can no longer reach them.
+  for (const method of ['get_status', 'torch_configure', 'get_app_status', 'call_plugin_endpoint',
+    'install_version_dependencies', 'launch_version', 'health_check', 'shutdown', 'is_ollama_running']) {
+    assert.ok(!ALLOWED_RPC_METHODS.includes(method), method);
+    assert.throws(() => validateApiCallPayload(method, {}), /Unknown API method/);
   }
 });
 
 test('methods Rust decodes as empty refuse any parameter at the IPC boundary', () => {
-  for (const method of ['health_check', 'shutdown', 'clear_hf_token', 'clean_broken_links', 'get_network_status',
-    'get_library_status', 'get_torch_runtime_options', 'setup_conversion_environment', 'apply_launcher_update']) {
-    assert.deepEqual(validateApiCallPayload(method, {}).params, {});
-    assert.deepEqual(validateApiCallPayload(method, undefined).params, {});
-    assert.throws(() => validateApiCallPayload(method, { force: true }), /Unexpected API params/);
+  for (const method of ['clear_hf_token', 'clean_broken_links', 'get_network_status', 'get_library_status',
+    'get_torch_runtime_options', 'get_models', 'get_disk_space', 'list_model_downloads']) {
+    assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, {}).params)), {});
+    assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, undefined).params)), {});
+    assert.throws(() => validateApiCallPayload(method, { force: true }),
+      /Invalid API params for method: .*unexpected field "force"/);
   }
 });
 
@@ -66,9 +59,9 @@ test('backend setup IPC validates exact backend and retry identity before forwar
 
 test('partial recovery admits model tickets and rejects retired recovery requests', () => {
   const params = { modelId: 'llm/example', recoveryToken: `v1:${'a'.repeat(64)}` };
-  assert.deepEqual(validateApiCallPayload('resume_partial_download', params), {
-    method: 'resume_partial_download', params,
-  });
+  const decoded = validateApiCallPayload('resume_partial_download', params);
+  assert.equal(decoded.method, 'resume_partial_download');
+  assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), params);
   assert.throws(() => validateApiCallPayload('resume_partial_download', {
     repo_id: 'org/example', dest_dir: '/models/example',
   }));
@@ -130,15 +123,12 @@ for (const method of [
 }
 
 test('validateApiCallPayload rejects unknown methods and non-record params', () => {
-  assert.deepEqual(validateApiCallPayload('get_status', undefined), {
-    method: 'get_status',
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(validateApiCallPayload('get_disk_space', undefined)), {
+    method: 'get_disk_space',
     params: {},
   });
-  assert.deepEqual(validateApiCallPayload('get_status', {}), {
-    method: 'get_status',
-    params: {},
-  });
-  assert.deepEqual(validateApiCallPayload('get_installed_versions', { app_id: 'ollama' }), {
+  assert.deepEqual(plain(validateApiCallPayload('get_installed_versions', { app_id: 'ollama' })), {
     method: 'get_installed_versions',
     params: { app_id: 'ollama' },
   });
@@ -147,13 +137,12 @@ test('validateApiCallPayload rejects unknown methods and non-record params', () 
     () => validateApiCallPayload('unknown_method', {}),
     /Unknown API method/
   );
+  for (const params of [[], 'disk', 42, true]) {
+    assert.throws(() => validateApiCallPayload('get_disk_space', params), /Invalid API params for method: get_disk_space/);
+  }
   assert.throws(
-    () => validateApiCallPayload('get_status', []),
-    /Invalid API params payload/
-  );
-  assert.throws(
-    () => validateApiCallPayload('get_status', { injected: true }),
-    /Unexpected API params/
+    () => validateApiCallPayload('get_disk_space', { injected: true }),
+    /Invalid API params for method: get_disk_space: .*unexpected field "injected"/
   );
 });
 
@@ -228,76 +217,6 @@ test('installation-start IPC uses the generated request contract', () => {
   }
 });
 
-test('dependency-check IPC uses the generated request contract with a required app id', () => {
-  for (const appKey of ['app_id', 'appId']) {
-    for (const value of ['', ' \n\t ', ' runtime λ ']) {
-      const params = { [appKey]: value, tag: value };
-      const decoded = validateApiCallPayload('check_version_dependencies', params);
-      assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), params);
-      assert.notEqual(decoded.params, params);
-      assert.ok(Object.isFrozen(decoded.params));
-    }
-  }
-  for (const params of [undefined, null, {}, [], true, 42, 'runtime',
-    { tag: 'v1' }, { app_id: null, tag: 'v1' }, { app_id: 42, tag: 'v1' },
-    { app_id: 'runtime' }, { app_id: 'runtime', tag: null },
-    { app_id: 'runtime', tag: true }, { app_id: 'runtime', tag: [] },
-    { app_id: 'runtime', tag: {} }, { app_id: 'runtime', tag: 'v1', extra: true },
-    { app_id: 'a', appId: 'a', tag: 'v1' }]) {
-    assert.throws(
-      () => validateApiCallPayload('check_version_dependencies', params),
-      /Invalid API params/
-    );
-  }
-});
-
-test('release-dependency IPC uses the generated request contract with a required app id', () => {
-  for (const appKey of ['app_id', 'appId']) {
-    for (const value of ['', ' \n\t ', ' runtime λ ']) {
-      const params = { [appKey]: value, tag: value };
-      const decoded = validateApiCallPayload('get_release_dependencies', params);
-      assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), params);
-      assert.notEqual(decoded.params, params);
-      assert.ok(Object.isFrozen(decoded.params));
-    }
-  }
-  for (const params of [undefined, null, {}, [], true, 42, 'runtime',
-    { tag: 'v1' }, { app_id: null, tag: 'v1' }, { app_id: 42, tag: 'v1' },
-    { app_id: 'runtime' }, { app_id: 'runtime', tag: null },
-    { app_id: 'runtime', tag: true }, { app_id: 'runtime', tag: [] },
-    { app_id: 'runtime', tag: {} }, { app_id: 'runtime', tag: 'v1', top_n: 5 },
-    { app_id: 'runtime', tag: 'v1', extra: true },
-    { app_id: 'a', appId: 'a', tag: 'v1' }]) {
-    assert.throws(
-      () => validateApiCallPayload('get_release_dependencies', params),
-      /Invalid API params/
-    );
-  }
-});
-
-test('dependency-installation IPC uses the generated request contract with a required app id', () => {
-  for (const appKey of ['app_id', 'appId']) {
-    for (const value of ['', ' \n\t ', ' runtime λ ']) {
-      const params = { [appKey]: value, tag: value };
-      const decoded = validateApiCallPayload('install_version_dependencies', params);
-      assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), params);
-      assert.notEqual(decoded.params, params);
-      assert.ok(Object.isFrozen(decoded.params));
-    }
-  }
-  for (const params of [undefined, null, {}, [], true, 42, 'runtime',
-    { tag: 'v1' }, { app_id: null, tag: 'v1' }, { app_id: 42, tag: 'v1' },
-    { app_id: 'runtime' }, { app_id: 'runtime', tag: null },
-    { app_id: 'runtime', tag: true }, { app_id: 'runtime', tag: [] },
-    { app_id: 'runtime', tag: {} }, { app_id: 'runtime', tag: 'v1', extra: true },
-    { app_id: 'a', appId: 'a', tag: 'v1' }]) {
-    assert.throws(
-      () => validateApiCallPayload('install_version_dependencies', params),
-      /Invalid API params/
-    );
-  }
-});
-
 test('runtime process-control IPC uses the generated empty request contract', () => {
   for (const method of ['launch_ollama', 'launch_torch', 'stop_ollama', 'stop_torch']) {
     for (const params of [undefined, {}]) {
@@ -333,81 +252,32 @@ test('runtime switching IPC uses the generated request contract', () => {
 });
 
 test('validateApiCallPayload enforces method request schemas', () => {
-  assert.deepEqual(validateApiCallPayload('call_plugin_endpoint', {
-    app_id: 'ollama',
-    endpoint_name: 'loadModel',
-    params: { model_name: 'llama3' },
-  }), {
-    method: 'call_plugin_endpoint',
-    params: {
-      app_id: 'ollama',
-      endpoint_name: 'loadModel',
-      params: { model_name: 'llama3' },
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const request = {
+    model_id: 'models/example',
+    config: {
+      provider: 'ollama',
+      profile_id: 'ollama-default',
     },
-  });
-  assert.deepEqual(validateApiCallPayload('validate_model_serving_config', {
-    request: {
-      model_id: 'models/example',
-      config: {
-        provider: 'ollama',
-        profile_id: 'ollama-default',
-      },
-    },
-  }), {
-    method: 'validate_model_serving_config',
-    params: {
-      request: {
-        model_id: 'models/example',
-        config: {
-          provider: 'ollama',
-          profile_id: 'ollama-default',
-        },
-      },
-    },
-  });
-  assert.deepEqual(validateApiCallPayload('serve_model', {
-    request: {
-      model_id: 'models/example',
-      config: {
-        provider: 'ollama',
-        profile_id: 'ollama-default',
-      },
-    },
-  }), {
-    method: 'serve_model',
-    params: {
-      request: {
-        model_id: 'models/example',
-        config: {
-          provider: 'ollama',
-          profile_id: 'ollama-default',
-        },
-      },
-    },
-  });
+  };
+  for (const method of ['validate_model_serving_config', 'serve_model']) {
+    assert.deepEqual(plain(validateApiCallPayload(method, { request })), { method, params: { request } });
+  }
 
   assert.throws(
     () => validateApiCallPayload('get_installed_versions', { app_id: 42 }),
-    /Invalid API param/
+    /Invalid API params for method: get_installed_versions/
   );
   assert.throws(
     () => validateApiCallPayload('get_installed_versions', { app_id: null }),
-    /Invalid API param/
-  );
-  assert.throws(
-    () => validateApiCallPayload('call_plugin_endpoint', {
-      app_id: 'ollama',
-      endpoint_name: 'loadModel',
-      params: { limit: 10 },
-    }),
-    /Invalid API param/
+    /Invalid API params for method: get_installed_versions/
   );
   assert.throws(
     () => validateApiCallPayload('get_installed_versions', {
       app_id: 'ollama',
       extra: true,
     }),
-    /Unexpected API param/
+    /Invalid API params for method: get_installed_versions/
   );
 });
 
@@ -446,19 +316,6 @@ test('validateExternalUrl accepts only http and https URLs', () => {
 });
 
 
-test('runtime cached-liveness requests admit only the generated empty object', () => {
-  for (const method of ['is_ollama_running', 'is_torch_running']) {
-    for (const params of [undefined, {}]) {
-      const result = validateApiCallPayload(method, params);
-      assert.deepEqual(JSON.parse(JSON.stringify(result)), { method, params: {} });
-      assert.ok(Object.isFrozen(result.params));
-    }
-    for (const params of [null, [], true, 0, '', { app_id: 'ollama' }, { appId: 'torch' }, { extra: true }]) {
-      assert.throws(() => validateApiCallPayload(method, params), /Invalid API params/);
-    }
-  }
-});
-
 test('mutating model and credential requests use the Rust-exported request contracts', () => {
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const secret = 'hf_synthetic-secret-token';
@@ -471,19 +328,11 @@ test('mutating model and credential requests use the Rust-exported request contr
     });
   }
 
-  for (const method of ['delete_model_with_cascade', 'get_links_for_model']) {
+  for (const method of ['delete_model_with_cascade', 'finish_retained_import']) {
     assert.deepEqual(plain(validateApiCallPayload(method, { model_id: 'llm/org/model' }).params), { model_id: 'llm/org/model' });
     for (const params of [{}, { model_id: '' }, { model_id: ' ' }, { model_id: ['x'] }, { model_id: 'x', cascade: true }]) {
       assert.throws(() => validateApiCallPayload(method, params), new RegExp(`Invalid API params for method: ${method}`));
     }
-  }
-
-  const importRequest = { local_path: '/models/a.gguf', family: 'llama', official_name: 'A' };
-  assert.deepEqual(plain(validateApiCallPayload('import_model', { ...importRequest, repo_id: undefined }).params), importRequest);
-  assert.deepEqual(plain(validateApiCallPayload('import_model', { ...importRequest, repo_id: 'org/a' }).params),
-    { ...importRequest, repo_id: 'org/a' });
-  for (const params of [{ family: 'llama', official_name: 'A' }, { ...importRequest, local_path: 3 }, { ...importRequest, unknown: 1 }]) {
-    assert.throws(() => validateApiCallPayload('import_model', params), /Invalid API params for method: import_model/);
   }
 
   const spec = { path: '/models/a.gguf', family: 'llama', official_name: 'A', tags: ['chat'], security_acknowledged: true };
@@ -492,28 +341,5 @@ test('mutating model and credential requests use the Rust-exported request contr
   for (const params of [{}, { imports: {} }, { imports: [{ family: 'llama' }] }, { imports: [{ ...spec, tags: 'chat' }] },
     { imports: [spec], extra: true }]) {
     assert.throws(() => validateApiCallPayload('import_batch', params), /Invalid API params for method: import_batch/);
-  }
-});
-
-test('torch_configure admits only the complete TorchServerConfig shape', () => {
-  const config = { api_port: 8400, host: '127.0.0.1', max_loaded_models: 4, lan_access: false };
-  assert.deepEqual(validateApiCallPayload('torch_configure', { config }).params, { config });
-  assert.deepEqual(validateApiCallPayload('torch_configure', { config, connection_url: undefined }).params, { config });
-  assert.deepEqual(validateApiCallPayload('torch_configure', { config, connection_url: 'http://127.0.0.1:8400' }).params,
-    { config, connection_url: 'http://127.0.0.1:8400' });
-  for (const params of [
-    config, // the flat config Rust would never read
-    {},
-    { config: { ...config, api_port: 0 } },
-    { config: { ...config, api_port: 70_000 } },
-    { config: { ...config, api_port: 1.5 } },
-    { config: { ...config, host: '' } },
-    { config: { ...config, max_loaded_models: -1 } },
-    { config: { ...config, lan_access: 'yes' } },
-    { config: { ...config, extra: true } },
-    { config, extra: true },
-    { config, connection_url: '' },
-  ]) {
-    assert.throws(() => validateApiCallPayload('torch_configure', params), /Invalid API params for method: torch_configure: /);
   }
 });

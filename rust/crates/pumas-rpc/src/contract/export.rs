@@ -29,6 +29,13 @@ struct ImportBatchParams {
     imports: Vec<ModelImportSpec>,
 }
 
+/// Request of a method that takes no parameters. The desktop sends `{}`; a
+/// field is refused before it reaches the backend.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[allow(dead_code)]
+struct EmptyParams {}
+
 /// Conformance values are made by the production constructors and real ticket
 /// issuer. Temporary filesystem identity is deliberately not normalized.
 pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
@@ -987,6 +994,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckVersionDependenciesParams,
         CheckVersionDependenciesOutcome,
         // Mutating requests the desktop decodes before dispatch (ELE-03).
+        EmptyParams,
         SetHfTokenParams,
         ModelIdParams,
         ImportModelParams,

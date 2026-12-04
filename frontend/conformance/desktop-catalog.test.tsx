@@ -90,7 +90,8 @@ function installActualPreload(
       invoke: async (channel: string, method: string, params: unknown) => {
         if (channel === 'dialog:openFile') return picker();
         if (channel === 'launcher-root:presentation-committed') return undefined;
-        if (channel === 'model-download:subscribe' || channel === 'model-download:unsubscribe') return undefined;
+        // Main counts every update-stream subscription per window.
+        if (/^[a-z-]+:(un)?subscribe$/.test(channel)) return undefined;
         expect(channel).toBe('api:call');
         const requestParams: unknown = JSON.parse(JSON.stringify(params));
         requests.push({ method, params: requestParams });

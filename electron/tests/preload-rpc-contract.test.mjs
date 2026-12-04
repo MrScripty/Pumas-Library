@@ -1864,35 +1864,32 @@ test('update streams deliver decoded payloads and report undeliverable ones', ()
   assert.match(libraryErrors[0], /^Desktop contract invalid for model-library update: /);
 });
 
-test('every update stream reports transport loss and subscription failure to onError', async () => {
+test('every update stream reports transport loss and refused subscribe or unsubscribe to onError', async () => {
   const streams = [
-    ['model-library', 'onModelLibraryUpdate', false],
-    ['model-download', 'onModelDownloadUpdate', true],
-    ['runtime-profile', 'onRuntimeProfileUpdate', true],
-    ['serving-status', 'onServingStatusUpdate', true],
-    ['status-telemetry', 'onStatusTelemetryUpdate', true],
+    ['model-library', 'onModelLibraryUpdate'],
+    ['model-download', 'onModelDownloadUpdate'],
+    ['runtime-profile', 'onRuntimeProfileUpdate'],
+    ['serving-status', 'onServingStatusUpdate'],
+    ['status-telemetry', 'onStatusTelemetryUpdate'],
   ];
-  for (const [stream, subscribe, refcounted] of streams) {
+  for (const [stream, subscribe] of streams) {
     const harness = loadCompiledPreload();
-    harness.respondWith(() => Promise.reject(new Error(`${stream} subscribe refused`)));
+    harness.respondWith((channel) => Promise.reject(new Error(`${channel} refused`)));
     const errors = [];
     const unsubscribe = harness.api[subscribe](() => assert.fail('no payload was sent'), (message) => errors.push(message));
     await new Promise((resolve) => setImmediate(resolve));
     harness.emit(`${stream}:error`, { message: `${stream} stream ended` });
     harness.emit(`${stream}:error`, { message: 'x', extra: true });
-    const expected = [
-      ...(refcounted ? [`${stream} subscribe refused`] : []),
-      `${stream} stream ended`,
-    ];
-    assert.deepEqual(errors.slice(0, expected.length), expected, `${stream} errors reach onError`);
+    assert.deepEqual(errors.slice(0, 2), [`${stream}:subscribe refused`, `${stream} stream ended`],
+      `${stream} errors reach onError`);
     assert.match(errors.at(-1), new RegExp(`^Desktop contract invalid for ${stream} error update: `));
-    assert.deepEqual(
-      harness.invocations.map(([channel]) => channel),
-      refcounted ? [`${stream}:subscribe`] : [],
-    );
+    assert.deepEqual(harness.invocations.map(([channel]) => channel), [`${stream}:subscribe`],
+      `${stream} is counted by main like every other stream`);
     unsubscribe();
     harness.emit(`${stream}:error`, { message: 'after unsubscribe' });
     assert.ok(!errors.includes('after unsubscribe'), `${stream} error listener is removed`);
     await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(harness.invocations.map(([channel]) => channel), [`${stream}:subscribe`, `${stream}:unsubscribe`]);
+    assert.equal(errors.at(-1), `${stream}:unsubscribe refused`, `a refused ${stream} unsubscribe is not swallowed`);
   }
 });

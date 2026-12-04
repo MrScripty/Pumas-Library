@@ -152,7 +152,7 @@ function apiCall<M extends RpcMethodName>(
   // An invalid request throws here, synchronously, and never reaches IPC.
   const request = requireDecoded(contract.request(withoutUndefinedFields(params)), `${method} request`);
   return ipcRenderer.invoke('api:call', method, request).then((reply: unknown) =>
-    (contract.response ? requireDecoded(contract.response(reply), method) : reply) as RpcResponse<M>);
+    requireDecoded(contract.response(reply), method) as RpcResponse<M>);
 }
 
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
@@ -233,10 +233,10 @@ const electronAPI = {
   // ========================================
   // Version Management
   // ========================================
-  get_available_versions: (forceRefresh?: boolean, appId?: string) =>
+  get_available_versions: (forceRefresh: boolean | undefined, appId: string) =>
     apiCall('get_available_versions', { force_refresh: forceRefresh, app_id: appId }),
-  get_installed_versions: (appId?: string) => apiCall('get_installed_versions', { app_id: appId }),
-  get_active_version: (appId?: string) => apiCall('get_active_version', { app_id: appId }),
+  get_installed_versions: (appId: string) => apiCall('get_installed_versions', { app_id: appId }),
+  get_active_version: (appId: string) => apiCall('get_active_version', { app_id: appId }),
   install_version: (tag: string, appId?: string, previewId?: string) => {
     const params = requireDecoded(
       decodeInstallVersionParams({ tag, app_id: appId }),
@@ -273,7 +273,7 @@ const electronAPI = {
     const params = requireDecoded(decodeStopRuntimeProfileGenerationParams({ profileId, generation }), 'stop_runtime_profile_if_generation request');
     return apiCall('stop_runtime_profile_if_generation', params);
   },
-  remove_version: (tag: string, appId?: string) =>
+  remove_version: (tag: string, appId: string) =>
     apiCall('remove_version', { tag, app_id: appId }),
   switch_version: (tag: string, appId?: string) => {
     const params = requireDecoded(
@@ -282,29 +282,29 @@ const electronAPI = {
     );
     return apiCall('switch_version', params);
   },
-  get_version_info: (tag: string, appId?: string) =>
+  get_version_info: (tag: string, appId: string) =>
     apiCall('get_version_info', { tag, app_id: appId }),
-  get_default_version: (appId?: string) => apiCall('get_default_version', { app_id: appId }),
+  get_default_version: (appId: string) => apiCall('get_default_version', { app_id: appId }),
   set_default_version: (tag?: string | null, appId?: string) => {
     const params = requireDecoded(decodeSetDefaultVersionParams(
       tag === undefined ? { app_id: appId } : { tag, app_id: appId }
     ), 'set_default_version request');
     return apiCall('set_default_version', params);
   },
-  get_version_status: (appId?: string) => apiCall('get_version_status', { app_id: appId }),
+  get_version_status: (appId: string) => apiCall('get_version_status', { app_id: appId }),
 
   // ========================================
   // Installation & Progress
   // ========================================
-  get_installation_progress: (appId?: string) =>
+  get_installation_progress: (appId: string) =>
     apiCall('get_installation_progress', { app_id: appId }),
-  cancel_installation: (appId?: string) =>
+  cancel_installation: (appId: string) =>
     apiCall('cancel_installation', { app_id: appId }),
 
   // ========================================
   // Cache & Background Fetch
   // ========================================
-  get_github_cache_status: (appId?: string) =>
+  get_github_cache_status: (appId: string) =>
     apiCall('get_github_cache_status', { app_id: appId }),
 
   // ========================================
@@ -421,8 +421,6 @@ const electronAPI = {
       quant,
       filenames,
     }),
-  get_model_download_status: (downloadId: string) =>
-    apiCall('get_model_download_status', { download_id: downloadId }),
   cancel_model_download: (downloadId: string) =>
     apiCall('cancel_model_download', { download_id: downloadId }),
   pause_model_download: (downloadId: string) =>
@@ -451,14 +449,6 @@ const electronAPI = {
     apiCall('backfill_library_companion_files', { dry_run: dryRun }),
   resolve_model_package_facts: (modelId: string) =>
     apiCall('resolve_model_package_facts', { model_id: modelId }),
-  list_model_library_updates_since: (cursor?: string | null, limit?: number) =>
-    apiCall('list_model_library_updates_since', { cursor, limit }),
-  resolve_model_package_facts_summary: (modelId: string) =>
-    apiCall('resolve_model_package_facts_summary', { model_id: modelId }),
-  model_package_facts_summary_snapshot: (limit?: number, offset?: number) =>
-    apiCall('model_package_facts_summary_snapshot', { limit, offset }),
-  resolve_pumas_model_ref: (input: string) =>
-    apiCall('resolve_pumas_model_ref', { input }),
 
   // Inference Settings
   get_inference_settings: (modelId: string) =>
@@ -519,8 +509,6 @@ const electronAPI = {
         ? importSpecs.map((spec) => (spec && typeof spec === 'object' ? withoutUndefined(spec) : spec))
         : importSpecs,
     }), 'import_batch request')),
-  import_external_diffusers_directory: (spec: Record<string, unknown>) =>
-    apiCall('import_external_diffusers_directory', spec),
   classify_model_import_paths: (paths: string[]) =>
     apiCall('classify_model_import_paths', { paths }),
   plan_model_import: (items: Array<{ path: string; repo_id?: string | null; paths?: string[] }>) =>
@@ -538,7 +526,6 @@ const electronAPI = {
     claims?: Record<string, string>
   ) => apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun, claims }),
   get_source_lookup_status: () => apiCall('get_source_lookup_status', {}),
-  get_network_status: () => apiCall('get_network_status'),
 
   // ========================================
   // Model Import (Phase 2)
@@ -602,17 +589,14 @@ const electronAPI = {
   delete_generated_artifact: (id: string) => apiCall('delete_generated_artifact', { id }),
   save_generated_artifact: (id: string, name?: string | null) =>
     ipcRenderer.invoke('artifact:save', id, name ?? null),
-  lookup_hf_metadata_for_file: (filename: string, filePath?: string | null) =>
-    apiCall('lookup_hf_metadata_for_file', { filename, file_path: filePath }),
+  // The backend identifies the file by its path; `filename` is not sent.
+  lookup_hf_metadata_for_file: (_filename: string, filePath?: string | null) =>
+    apiCall('lookup_hf_metadata_for_file', { file_path: filePath }),
   lookup_hf_metadata_for_bundle_directory: (directoryPath: string) =>
     apiCall('lookup_hf_metadata_for_bundle_directory', { directory_path: directoryPath }),
   detect_sharded_sets: (filePaths: string[]) =>
     apiCall('detect_sharded_sets', { files: filePaths }),
   validate_file_type: (filePath: string) => apiCall('validate_file_type', { file_path: filePath }),
-  get_library_status: () => apiCall('get_library_status'),
-  get_file_link_count: (filePath: string) => apiCall('get_file_link_count', { file_path: filePath }),
-  check_files_writable: (filePaths: string[]) =>
-    apiCall('check_files_writable', { file_paths: filePaths }),
   get_embedded_metadata: (filePath: string) =>
     apiCall('get_embedded_metadata', { file_path: filePath }),
 
@@ -680,8 +664,7 @@ const electronAPI = {
   // ========================================
   // Size Calculation
   // ========================================
-  calculate_release_size: (tag: string, forceRefresh?: boolean, appId?: string) =>
-    apiCall('calculate_release_size', { tag, force_refresh: forceRefresh, app_id: appId }),
+  calculate_release_size: (tag: string) => apiCall('calculate_release_size', { tag }),
 
   // ========================================
   // Launcher Updates
@@ -752,7 +735,7 @@ const electronAPI = {
     );
   },
 
-  open_active_install: (appId?: string) => apiCall('open_active_install', { app_id: appId }),
+  open_active_install: (appId: string) => apiCall('open_active_install', { app_id: appId }),
 
   close_window: async () => {
     await ipcRenderer.invoke('window:close');

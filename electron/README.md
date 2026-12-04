@@ -94,7 +94,10 @@ It does not confer filesystem or recovery authority.
 Request projections describe the canonical desktop outbound spelling accepted
 by Electron's registry and Rust. They do not promise every standalone Rust
 deserialization alias; methods still dispatched through the `Legacy` command
-remain outside the generated contract.
+remain outside the generated contract. A request may nest a type that a reply
+also carries (a runtime profile, a model route): Rust reads a defaulted field
+as optional but always writes it, so the request-side definition is exported as
+`<Name>Input` when the two differ.
 
 `src/rpc-method-registry.ts` is the renderer's RPC contract: one entry per
 method a preload bridge method calls, each with the decoder for its request
@@ -108,14 +111,14 @@ with `EmptyParams`. Saved S3 sources use the closed Electron decoders in
 `src/s3-sources-contract.ts`; every other decoder is generated from the Rust
 export.
 
-Methods still waiting for an exported Rust declaration are explicit in the
-registry: a `shapeOnly` request (field names and JSON types only) or a `null`
-reply (passed through undecoded). `undeclaredRpcContracts()` lists them, and
-`tests/rpc-contract-coverage.test.mjs` pins that list (SF-01 in the
+There is no undecoded path: every registered method has both decoders, and
+the request and reply types are the ones the Rust handler reads and writes
+(producer fixtures in `desktop_contract_fixtures()` are checked by
+`test:desktop-contract-conformance`). `tests/rpc-contract-coverage.test.mjs`
+calls every registered method once through the compiled preload and, for each
+one, proves a malformed reply is refused without a retry; a new bridge method
+fails that test until it has a coverage entry (SF-01 in the
 [standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md)).
-The same test calls every registered method through the compiled preload once
-and, for each declared reply, proves a malformed reply is refused without a
-retry.
 
 `pnpm --dir electron run generate:desktop-contract` rebuilds that exporter and
 writes the one checked-in copy of the generated contract to

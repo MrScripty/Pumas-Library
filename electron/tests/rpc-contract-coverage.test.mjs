@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { RPC_METHOD_NAMES, undeclaredRpcContracts } from '../dist/rpc-method-registry.js';
+import { RPC_METHOD_CONTRACTS, RPC_METHOD_NAMES } from '../dist/rpc-method-registry.js';
 import { validateApiCallPayload } from '../dist/ipc-validation.js';
 
 const PRELOAD = readFileSync(new URL('../dist/preload.js', import.meta.url), 'utf8');
@@ -39,6 +39,7 @@ const S3_BUNDLE = { ...S3_SOURCE, family: 'fixture', official_name: 'Fixture', p
   files: [{ key: 'models/weights.gguf', version_id: 'v1', logical_path: 'weights.gguf', sha256: 'a'.repeat(64) },
     { key: 'models/config.json', version_id: 'v2', logical_path: 'config.json', sha256: 'b'.repeat(64) }] };
 const S3_CREDENTIALS = { access_key_id: 'SYNTHETICKEY', secret_access_key: 'synthetic-secret', session_token: null };
+const SERVING = { provider: 'ollama', profile_id: 'ollama-default', device_mode: 'auto' };
 const S3_CONFIG = { name: 'Fixture models', uri: 's3://fixture-bucket/models', region: 'us-east-1', credentials: { mode: 'keychain' } };
 
 /**
@@ -50,15 +51,14 @@ const BRIDGE_CALLS = {
   get_disk_space: (api) => api.get_disk_space(),
   get_launcher_version: (api) => api.get_launcher_version(),
   check_launcher_updates: (api) => api.check_launcher_updates(false),
-  get_network_status: (api) => api.get_network_status(),
-  get_library_status: (api) => api.get_library_status(),
   get_plugins: (api) => api.get_plugins(),
   open_path: (api) => api.open_path('/tmp/models'),
   open_active_install: (api) => api.open_active_install('ollama'),
   get_runtime_providers: (api) => api.get_runtime_providers(),
   get_model_run_options: (api) => api.get_model_run_options(MODEL),
   get_runtime_profiles_snapshot: (api) => api.get_runtime_profiles_snapshot(),
-  upsert_runtime_profile: (api) => api.upsert_runtime_profile({ profile_id: 'ollama-default' }),
+  upsert_runtime_profile: (api) => api.upsert_runtime_profile({ profile_id: 'ollama-default', provider: 'ollama',
+    provider_mode: 'ollama_serve', management_mode: 'managed', name: 'Ollama' }),
   delete_runtime_profile: (api) => api.delete_runtime_profile('ollama-default'),
   set_model_runtime_route: (api) => api.set_model_runtime_route({ provider: 'ollama', model_id: MODEL }),
   clear_model_runtime_route: (api) => api.clear_model_runtime_route('ollama', MODEL),
@@ -66,10 +66,11 @@ const BRIDGE_CALLS = {
   stop_runtime_profile: (api) => api.stop_runtime_profile('ollama-default'),
   stop_runtime_profile_if_generation: (api) => api.stop_runtime_profile_if_generation('ollama-default', '1'),
   get_serving_status: (api) => api.get_serving_status(),
-  validate_model_serving_config: (api) => api.validate_model_serving_config({ model_id: MODEL }),
-  serve_model: (api) => api.serve_model({ model_id: MODEL }),
+  validate_model_serving_config: (api) => api.validate_model_serving_config({ model_id: MODEL, config: SERVING }),
+  serve_model: (api) => api.serve_model({ model_id: MODEL, config: SERVING }),
   unserve_model: (api) => api.unserve_model({ model_id: MODEL }),
-  run_model_operation: (api) => api.run_model_operation({ operation: 'chat' }),
+  run_model_operation: (api) => api.run_model_operation({ contract_version: 1, request_id: 'request-1', model: 'example',
+    input: { kind: 'text', text: 'Hello' }, output: 'text' }),
   get_model_capabilities: (api) => api.get_model_capabilities(MODEL, null),
   list_generated_artifacts: (api) => api.list_generated_artifacts(),
   delete_generated_artifact: (api) => api.delete_generated_artifact('artifact-1'),
@@ -96,7 +97,7 @@ const BRIDGE_CALLS = {
   get_version_status: (api) => api.get_version_status('ollama'),
   get_version_info: (api) => api.get_version_info('v1.0.0', 'ollama'),
   get_github_cache_status: (api) => api.get_github_cache_status('ollama'),
-  calculate_release_size: (api) => api.calculate_release_size('v1.0.0', false, 'ollama'),
+  calculate_release_size: (api) => api.calculate_release_size('v1.0.0'),
   get_torch_runtime_options: (api) => api.get_torch_runtime_options(),
   preview_torch_runtime: (api) => api.preview_torch_runtime({ tag: 'v2.7.0', build: 'cu128', python: '3.12' }),
   get_torch_runtime_probe: (api) => api.get_torch_runtime_probe('v2.7.0'),
@@ -110,10 +111,6 @@ const BRIDGE_CALLS = {
   update_model_notes: (api) => api.update_model_notes(MODEL, 'notes'),
   set_model_category: (api) => api.set_model_category(MODEL, 'llm'),
   resolve_model_package_facts: (api) => api.resolve_model_package_facts(MODEL),
-  resolve_model_package_facts_summary: (api) => api.resolve_model_package_facts_summary(MODEL),
-  model_package_facts_summary_snapshot: (api) => api.model_package_facts_summary_snapshot(5, 0),
-  list_model_library_updates_since: (api) => api.list_model_library_updates_since('model-library-updates:1', 5),
-  resolve_pumas_model_ref: (api) => api.resolve_pumas_model_ref(MODEL),
   refetch_model_metadata_from_hf: (api) => api.refetch_model_metadata_from_hf(MODEL),
   get_model_documents: (api) => api.get_model_documents(MODEL),
   backfill_model_companion_files: (api) => api.backfill_model_companion_files(MODEL, true),
@@ -129,12 +126,9 @@ const BRIDGE_CALLS = {
   get_link_health: (api) => api.get_link_health(null),
   clean_broken_links: (api) => api.clean_broken_links(),
   remove_orphaned_links: (api) => api.remove_orphaned_links('v1.0.0'),
-  get_file_link_count: (api) => api.get_file_link_count('/tmp/model.gguf'),
-  check_files_writable: (api) => api.check_files_writable(['/tmp/model.gguf']),
   set_model_link_exclusion: (api) => api.set_model_link_exclusion(MODEL, 'ollama', true),
   get_link_exclusions: (api) => api.get_link_exclusions('ollama'),
   import_batch: (api) => api.import_batch([{ path: '/tmp/model.gguf', family: 'llama', official_name: 'A' }]),
-  import_external_diffusers_directory: (api) => api.import_external_diffusers_directory({ path: '/tmp/model' }),
   classify_model_import_paths: (api) => api.classify_model_import_paths(['/tmp/model.gguf']),
   plan_model_import: (api) => api.plan_model_import([{ path: '/tmp/model.gguf' }]),
   start_source_import: (api) => api.start_source_import({ path: '/tmp/model', repo_id: 'example/model', fetch_missing: false }),
@@ -151,7 +145,6 @@ const BRIDGE_CALLS = {
   clear_hf_token: (api) => api.clear_hf_token(),
   get_hf_auth_status: (api) => api.get_hf_auth_status(),
   start_model_download_from_hf: (api) => api.start_model_download_from_hf('example/model', 'llama', 'Example'),
-  get_model_download_status: (api) => api.get_model_download_status('download-1'),
   cancel_model_download: (api) => api.cancel_model_download('download-1'),
   pause_model_download: (api) => api.pause_model_download('download-1'),
   resume_model_download: (api) => api.resume_model_download('download-1'),
@@ -193,146 +186,6 @@ const BRIDGE_CALLS = {
   get_backend_status: (api) => api.get_backend_status(),
 };
 
-/**
- * Methods whose request or reply is not yet decoded with an exported
- * declaration (SF-01). Closing SF-01 empties both lists.
- */
-const OPEN_REQUESTS = [
-  'check_launcher_updates',
-  'open_path',
-  'open_active_install',
-  'upsert_runtime_profile',
-  'delete_runtime_profile',
-  'set_model_runtime_route',
-  'clear_model_runtime_route',
-  'launch_runtime_profile',
-  'stop_runtime_profile',
-  'validate_model_serving_config',
-  'serve_model',
-  'unserve_model',
-  'run_model_operation',
-  'get_model_capabilities',
-  'delete_generated_artifact',
-  'ollama_list_models',
-  'ollama_create_model',
-  'ollama_delete_model',
-  'ollama_load_model',
-  'ollama_unload_model',
-  'ollama_list_running',
-  'get_available_versions',
-  'get_installed_versions',
-  'get_active_version',
-  'get_default_version',
-  'remove_version',
-  'cancel_installation',
-  'get_installation_progress',
-  'get_version_status',
-  'get_version_info',
-  'get_github_cache_status',
-  'calculate_release_size',
-  'get_related_models',
-  'set_model_category',
-  'model_package_facts_summary_snapshot',
-  'list_model_library_updates_since',
-  'resolve_pumas_model_ref',
-  'refetch_model_metadata_from_hf',
-  'get_model_documents',
-  'backfill_model_companion_files',
-  'backfill_library_companion_files',
-  'generate_model_migration_dry_run_report',
-  'execute_model_migration',
-  'list_model_migration_reports',
-  'delete_model_migration_report',
-  'prune_model_migration_reports',
-  'get_link_health',
-  'remove_orphaned_links',
-  'get_file_link_count',
-  'check_files_writable',
-  'set_model_link_exclusion',
-  'get_link_exclusions',
-  'import_external_diffusers_directory',
-  'classify_model_import_paths',
-  'plan_model_import',
-  'start_source_import',
-  'reidentify_imported_models',
-  'get_source_lookup_status',
-  'lookup_hf_metadata_for_file',
-  'lookup_hf_metadata_for_bundle_directory',
-  'detect_sharded_sets',
-  'validate_file_type',
-  'get_embedded_metadata',
-  'search_hf_models',
-  'start_model_download_from_hf',
-  'start_model_conversion',
-  'cancel_model_conversion',
-];
-const OPEN_REPLIES = [
-  'get_disk_space',
-  'get_launcher_version',
-  'check_launcher_updates',
-  'get_plugins',
-  'open_path',
-  'open_active_install',
-  'upsert_runtime_profile',
-  'delete_runtime_profile',
-  'set_model_runtime_route',
-  'clear_model_runtime_route',
-  'launch_runtime_profile',
-  'stop_runtime_profile',
-  'validate_model_serving_config',
-  'serve_model',
-  'unserve_model',
-  'run_model_operation',
-  'get_model_capabilities',
-  'list_generated_artifacts',
-  'delete_generated_artifact',
-  'ollama_list_models',
-  'ollama_create_model',
-  'ollama_delete_model',
-  'ollama_load_model',
-  'ollama_unload_model',
-  'ollama_list_running',
-  'calculate_release_size',
-  'get_related_models',
-  'resolve_model_package_facts',
-  'resolve_model_package_facts_summary',
-  'model_package_facts_summary_snapshot',
-  'list_model_library_updates_since',
-  'resolve_pumas_model_ref',
-  'refetch_model_metadata_from_hf',
-  'get_model_documents',
-  'backfill_model_companion_files',
-  'backfill_library_companion_files',
-  'scan_shared_storage',
-  'generate_model_migration_dry_run_report',
-  'execute_model_migration',
-  'list_model_migration_reports',
-  'delete_model_migration_report',
-  'prune_model_migration_reports',
-  'delete_model_with_cascade',
-  'clean_broken_links',
-  'remove_orphaned_links',
-  'get_file_link_count',
-  'check_files_writable',
-  'set_model_link_exclusion',
-  'get_link_exclusions',
-  'import_batch',
-  'import_external_diffusers_directory',
-  'classify_model_import_paths',
-  'plan_model_import',
-  'start_source_import',
-  'reidentify_imported_models',
-  'get_source_lookup_status',
-  'lookup_hf_metadata_for_file',
-  'lookup_hf_metadata_for_bundle_directory',
-  'detect_sharded_sets',
-  'validate_file_type',
-  'get_embedded_metadata',
-  'set_hf_token',
-  'clear_hf_token',
-  'get_hf_auth_status',
-];
-
 const MALFORMED_REPLIES = ['malformed', 42, [], { unexpected_field: true }];
 
 test('every renderer RPC method has a bridge caller and a coverage entry', () => {
@@ -352,14 +205,14 @@ test('each bridge call sends a request its method decodes, once', async () => {
   }
 });
 
-test('the SF-01 open lists match the contracts still lacking a declaration', () => {
-  const open = undeclaredRpcContracts();
-  assert.deepEqual([...open.request].sort(), [...OPEN_REQUESTS].sort());
-  assert.deepEqual([...open.response].sort(), [...OPEN_REPLIES].sort());
+test('every method decodes its request and its reply (SF-01)', () => {
+  for (const [method, contract] of Object.entries(RPC_METHOD_CONTRACTS)) {
+    assert.equal(typeof contract.request, 'function', `${method} request decoder`);
+    assert.equal(typeof contract.response, 'function', `${method} reply decoder`);
+  }
 });
 
 for (const method of Object.keys(BRIDGE_CALLS)) {
-  if (OPEN_REPLIES.includes(method)) continue;
   test(`${method} rejects a malformed reply without retrying`, async () => {
     for (const reply of MALFORMED_REPLIES) {
       const harness = loadPreload();

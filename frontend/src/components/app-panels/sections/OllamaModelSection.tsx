@@ -100,18 +100,10 @@ export function OllamaModelSection({
         api.ollama_list_models(connectionUrl),
         api.ollama_list_running(connectionUrl),
       ]);
-      const failures: string[] = [];
-      if (tagsResult.success) {
-        setOllamaModels(tagsResult.models);
-      } else {
-        failures.push(`registered models: ${tagsResult.error || 'request was not successful'}`);
-      }
-      if (psResult.success) {
-        setRunningModels(psResult.models);
-      } else {
-        failures.push(`running models: ${psResult.error || 'request was not successful'}`);
-      }
-      setRefreshError(failures.length > 0 ? `Could not refresh Ollama ${failures.join('; ')}` : null);
+      // A refused request rejects; the catch below reports it.
+      setOllamaModels([...tagsResult.models]);
+      setRunningModels([...psResult.models]);
+      setRefreshError(null);
     } catch (err) {
       logger.warn('Failed to fetch Ollama state', { error: err });
       setRefreshError(`Could not refresh Ollama state: ${err instanceof Error ? err.message : 'Unknown error'}`);

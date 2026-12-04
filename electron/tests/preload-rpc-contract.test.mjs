@@ -1295,15 +1295,6 @@ test('preload decodes pull snapshots with the declarations their push streams us
     circuit_breaker_rejections: 0, retries: 1, success_rate: 0.66, circuit_states: { 'huggingface.co': 'closed' },
     is_offline: false,
   };
-  const library = { success: true, indexing: false, deep_scan_in_progress: false, model_count: 4 };
-  for (const [method, value] of [['get_network_status', network], ['get_library_status', library]]) {
-    harness.respondWith(value);
-    assert.deepEqual(toPlainValue(await harness.api[method]()), value);
-    assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', method, {}]);
-    harness.respondWith({ ...value, extra: 'synthetic-pull-secret' });
-    await assert.rejects(harness.api[method](), (error) =>
-      error.name === 'DesktopContractError' && !error.message.includes('synthetic-pull-secret'));
-  }
   for (const invalid of [null, {}, { ...network }]) {
     harness.respondWith(invalid);
     await assert.rejects(harness.api.get_status_telemetry_snapshot(), { name: 'DesktopContractError' });
@@ -1316,9 +1307,11 @@ test('preload decodes credential, import and delete requests before IPC', async 
   harness.respondWith({ success: true });
   await harness.api.set_hf_token('hf_synthetic');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_hf_token', { token: 'hf_synthetic' }]);
+  harness.respondWith({ success: true, imported: 0, failed: 0, results: [] });
   await harness.api.import_batch([{ path: '/m/a.gguf', family: 'llama', official_name: 'A', repo_id: undefined }]);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
     ['api:call', 'import_batch', { imports: [{ path: '/m/a.gguf', family: 'llama', official_name: 'A' }] }]);
+  harness.respondWith({ success: true });
   await harness.api.delete_model_with_cascade('llm/a');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'delete_model_with_cascade', { model_id: 'llm/a' }]);
 

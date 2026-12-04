@@ -9,59 +9,124 @@
  * request before IPC and the reply before the renderer sees it; main decodes the
  * request again, because a renderer can bypass preload.
  *
- * SF-01 (standards follow-ups) tracks the methods that still lack an exported
- * declaration: `shapeOnly` requests and `null` replies. They are listed by
- * `undeclaredRpcContracts()` and shrink to none as declarations are exported.
+ * There is no undecoded path: every request and every reply has a decoder
+ * (SF-01). A new bridge method needs both before it can be registered.
  */
 import {
+  decodeAppIdParams,
   decodeAvailableVersionsOutcome,
   decodeBackendStatusOutcome,
+  decodeBackfillLibraryCompanionFilesParams,
+  decodeBackfillModelCompanionFilesParams,
+  decodeBaseResponse,
+  decodeBundleDirectoryParams,
+  decodeCalculateReleaseSizeParams,
   decodeCancelInstallationOutcome,
   decodeCatalogSearchOutcome,
+  decodeCheckLauncherUpdatesParams,
+  decodeClassifyModelImportPathsParams,
+  decodeCleanBrokenLinksResponse,
+  decodeClearModelRuntimeRouteParams,
+  decodeCompanionBackfillReport,
   decodeConversionCancelledOutcome,
   decodeConversionEnvironmentOutcome,
+  decodeConversionIdParams,
   decodeConversionListOutcome,
   decodeConversionSetupStartedOutcome,
   decodeConversionSetupStatusOutcome,
   decodeConversionStartedOutcome,
+  decodeDeleteGeneratedArtifactParams,
+  decodeDeleteGeneratedArtifactReply,
+  decodeDeleteModelMigrationReportParams,
+  decodeDeleteModelResponse,
+  decodeDeleteRuntimeProfileParams,
+  decodeDetectShardedSetsParams,
+  decodeDiskSpaceResponse,
   decodeDownloadIdParams,
   decodeDownloadListOutcome,
   decodeDownloadLocationReport,
+  decodeDownloadModelFromHfParams,
   decodeDownloadMutationOutcome,
   decodeDownloadResolutionRequest,
   decodeDownloadStartedOutcome,
-  decodeDownloadStatusOutcome,
+  decodeEmbeddedMetadataOutcome,
   decodeEmptyParams,
+  decodeFileTypeValidationResponse,
   decodeFinishRetainedImportOutcome,
+  decodeGeneratedArtifactsReply,
+  decodeGetAvailableVersionsParams,
   decodeGetBackendSetupParams,
   decodeGetHfDownloadDetailsParams,
+  decodeGetLinkHealthParams,
+  decodeGetModelCapabilitiesParams,
+  decodeGetRelatedModelsParams,
   decodeGetTorchRuntimeProbeParams,
   decodeGithubCacheStatusOutcome,
+  decodeHfAuthOutcome,
   decodeHfDownloadDetailsOutcome,
+  decodeHfMetadataLookupOutcome,
   decodeHfModelSearchOutcome,
+  decodeImportBatchOutcome,
   decodeImportBatchParams,
+  decodeImportPathClassificationsOutcome,
   decodeInferenceSettingsOutcome,
   decodeInstallationProgressOutcome,
   decodeInstalledVersionsOutcome,
   decodeInstallVersionOutcome,
   decodeInstallVersionParams,
+  decodeLauncherVersionOutcome,
+  decodeLaunchResponse,
+  decodeLaunchRuntimeProfileParams,
   decodeLibraryModelMetadataOutcome,
-  decodeLibraryStatusResponse,
+  decodeLinkExclusionsResponse,
   decodeLinkHealthOutcome,
+  decodeMigrationDryRunOutcome,
+  decodeMigrationExecutionOutcome,
+  decodeMigrationReportDeletedOutcome,
+  decodeMigrationReportsOutcome,
+  decodeMigrationReportsPrunedOutcome,
+  decodeModelCapabilitiesReply,
   decodeModelCategoryOutcome,
+  decodeModelDocumentsResponse,
+  decodeModelFileParams,
   decodeModelIdParams,
+  decodeModelImportPlansOutcome,
+  decodeModelOperationReply,
   decodeModelRunOptionsOutcome,
+  decodeModelServeValidationResponse,
   decodeModelsOutcome,
-  decodeNetworkStatusResponse,
+  decodeOllamaConnectionParams,
+  decodeOllamaCreateModelOutcome,
+  decodeOllamaCreateModelParams,
+  decodeOllamaModelNameParams,
+  decodeOllamaModelsOutcome,
+  decodeOllamaRunningModelsOutcome,
+  decodeOpenPathParams,
+  decodeOperationStatusOutcome,
   decodePartialDownloadOutcome,
+  decodePlanModelImportParams,
+  decodePluginsOutcome,
   decodePreviewTorchRuntimeParams,
+  decodePruneModelMigrationReportsParams,
   decodeRecoverDownloadParams,
+  decodeRefetchModelMetadataOutcome,
+  decodeReidentificationOutcome,
+  decodeReidentifyImportedModelsParams,
+  decodeRelatedModelsOutcome,
+  decodeReleaseSize,
+  decodeRemoveOrphanedLinksOutcome,
   decodeRemoveVersionOutcome,
+  decodeResolvedModelPackageFacts,
+  decodeRunModelOperationParams,
+  decodeRuntimeAppParams,
   decodeRuntimeLaunchOutcome,
   decodeRuntimeLaunchParams,
+  decodeRuntimeProfileMutationResponse,
   decodeRuntimeProfilesSnapshotResponse,
+  decodeRuntimeProfileStopOutcome,
   decodeRuntimeProvidersOutcome,
   decodeRuntimeStopOutcome,
+  decodeRuntimeVersionParams,
   decodeS3AuthenticatedBundleImportParams,
   decodeS3AuthenticatedDiscoveryParams,
   decodeS3AuthenticatedImportParams,
@@ -78,16 +143,30 @@ import {
   decodeS3TransferRetryParams,
   decodeS3TransferRetryState,
   decodeSearchCatalogParams,
+  decodeSearchHfModelsParams,
   decodeSelectedVersionOutcome,
+  decodeServeModelParams,
+  decodeServeModelResponse,
   decodeServingStatusResponse,
   decodeSetDefaultVersionOutcome,
   decodeSetDefaultVersionParams,
   decodeSetHfTokenParams,
+  decodeSetModelCategoryParams,
+  decodeSetModelLinkExclusionParams,
+  decodeSetModelRuntimeRouteParams,
+  decodeShardedSetsOutcome,
+  decodeSharedStorageScanOutcome,
+  decodeSourceImportStartedOutcome,
+  decodeSourceLookupStatusOutcome,
   decodeStartBackendSetupParams,
   decodeStartConversionSetupParams,
+  decodeStartModelConversionParams,
+  decodeStartSourceImportParams,
   decodeStatusTelemetrySnapshot,
   decodeStopRuntimeProfileGenerationOutcome,
   decodeStopRuntimeProfileGenerationParams,
+  decodeStopRuntimeProfileParams,
+  decodeSuccessOutcome,
   decodeSwitchVersionOutcome,
   decodeSwitchVersionParams,
   decodeTorchRuntimeOptionsOutcome,
@@ -95,12 +174,18 @@ import {
   decodeTorchRuntimeProbeOutcome,
   decodeTrialTorchRuntimeOutcome,
   decodeTrialTorchRuntimeParams,
+  decodeUnserveModelParams,
+  decodeUnserveModelResponse,
+  decodeUpdateCheckResult,
   decodeUpdateInferenceSettingsOutcome,
   decodeUpdateInferenceSettingsParams,
   decodeUpdateModelNotesOutcome,
   decodeUpdateModelNotesParams,
+  decodeUpsertRuntimeProfileParams,
+  decodeValidateModelServingConfigParams,
   decodeVersionInfoOutcome,
   decodeVersionStatusOutcome,
+  decodeVersionTagParams,
   type DecodeOutcome,
 } from './desktop-contract';
 import { decodeS3SourceParams, decodeS3SourcesOutcome, type S3SourceMethod } from './s3-sources-contract';
@@ -110,14 +195,14 @@ export type RpcDecoder<T = unknown> = (value: unknown) => DecodeOutcome<T>;
 export interface RpcMethodContract<Request = unknown, Response = unknown> {
   /** Decodes the request the renderer sends. */
   readonly request: RpcDecoder<Request>;
-  /** Decodes the backend's reply; `null` while SF-01 leaves it undeclared. */
-  readonly response: RpcDecoder<Response> | null;
+  /** Decodes the backend's reply before the renderer sees it. */
+  readonly response: RpcDecoder<Response>;
 }
 
-function contract<Request, Reply extends RpcDecoder | null>(
+function contract<Request, Response>(
   request: RpcDecoder<Request>,
-  response: Reply
-): { readonly request: RpcDecoder<Request>; readonly response: Reply } {
+  response: RpcDecoder<Response>
+): RpcMethodContract<Request, Response> {
   return { request, response };
 }
 
@@ -136,20 +221,6 @@ function nonBlank<T extends Record<string, unknown>>(decode: RpcDecoder<T>, fiel
 function s3Source(method: S3SourceMethod): RpcDecoder<Record<string, unknown>> {
   return (value) => decodeS3SourceParams(method, value);
 }
-
-// ---------------------------------------------------------------------------
-// Shape-only requests (SF-01 open): field names and JSON types only, until the
-// Rust request type is exported.
-// ---------------------------------------------------------------------------
-
-type ShapeField = 'boolean' | 'number' | 'string' | 'string-array' | 'unknown-record' | 'unknown-array';
-interface RequestShape {
-  readonly required?: Readonly<Record<string, ShapeField>>;
-  readonly optional?: Readonly<Record<string, ShapeField>>;
-  readonly nullable?: Readonly<Record<string, ShapeField>>;
-}
-
-const SHAPE_ONLY = new WeakSet<RpcDecoder>();
 
 /**
  * Drop undefined-valued fields from plain objects, recursively (JSON omits
@@ -178,129 +249,66 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function fieldMatches(value: unknown, type: ShapeField): boolean {
-  switch (type) {
-    case 'boolean':
-      return typeof value === 'boolean';
-    case 'number':
-      return typeof value === 'number' && Number.isFinite(value);
-    case 'string':
-      return typeof value === 'string' && value.length > 0;
-    case 'string-array':
-      return Array.isArray(value) && value.every((item) => typeof item === 'string');
-    case 'unknown-record':
-      return isPlainRecord(value);
-    case 'unknown-array':
-      return Array.isArray(value);
-  }
-}
-
-function shapeOnly(shape: RequestShape | 'any-record'): RpcDecoder<Record<string, unknown>> {
-  const decode: RpcDecoder<Record<string, unknown>> = (value) => {
-    const invalid = (where: string, rule: string): DecodeOutcome<never> => ({
-      status: 'invalid',
-      message: `Invalid desktop contract payload at /${where}: ${rule}.`,
-    });
-    if (!isPlainRecord(value)) return invalid('', 'must be an object');
-    if (shape === 'any-record') return { status: 'valid', value };
-    const required = shape.required ?? {};
-    const optional = shape.optional ?? {};
-    const nullable = shape.nullable ?? {};
-    for (const [field, type] of Object.entries(required)) {
-      if (!Object.hasOwn(value, field)) return invalid(field, 'is required');
-      if (!fieldMatches(value[field], type)) return invalid(field, `must be ${type}`);
-    }
-    for (const [field, fieldValue] of Object.entries(value)) {
-      if (required[field]) continue;
-      const optionalType = optional[field];
-      const nullableType = nullable[field];
-      if (optionalType) {
-        if (!fieldMatches(fieldValue, optionalType)) return invalid(field, `must be ${optionalType}`);
-      } else if (nullableType) {
-        if (fieldValue !== null && !fieldMatches(fieldValue, nullableType)) {
-          return invalid(field, `must be ${nullableType} or null`);
-        }
-      } else {
-        return invalid(field.slice(0, 64), 'is not an expected field');
-      }
-    }
-    return { status: 'valid', value };
-  };
-  SHAPE_ONLY.add(decode);
-  return decode;
-}
-
-const OPTIONAL_APP_ID = shapeOnly({ optional: { app_id: 'string' } });
-const REQUIRED_TAG_OPTIONAL_APP_ID = shapeOnly({ required: { tag: 'string' }, optional: { app_id: 'string' } });
-const ANY_RECORD = shapeOnly('any-record');
 const downloadId = nonBlank(decodeDownloadIdParams, 'download_id');
 
 export const RPC_METHOD_CONTRACTS = {
   // Status and system
   get_status_telemetry_snapshot: contract(decodeEmptyParams, decodeStatusTelemetrySnapshot),
-  get_disk_space: contract(decodeEmptyParams, null),
-  get_launcher_version: contract(decodeEmptyParams, null),
-  check_launcher_updates: contract(ANY_RECORD, null),
-  get_network_status: contract(decodeEmptyParams, decodeNetworkStatusResponse),
-  get_library_status: contract(decodeEmptyParams, decodeLibraryStatusResponse),
-  get_plugins: contract(decodeEmptyParams, null),
-  open_path: contract(shapeOnly({ required: { path: 'string' } }), null),
-  open_active_install: contract(OPTIONAL_APP_ID, null),
+  get_disk_space: contract(decodeEmptyParams, decodeDiskSpaceResponse),
+  get_launcher_version: contract(decodeEmptyParams, decodeLauncherVersionOutcome),
+  check_launcher_updates: contract(decodeCheckLauncherUpdatesParams, decodeUpdateCheckResult),
+  get_plugins: contract(decodeEmptyParams, decodePluginsOutcome),
+  open_path: contract(nonBlank(decodeOpenPathParams, 'path'), decodeOperationStatusOutcome),
+  open_active_install: contract(decodeRuntimeAppParams, decodeOperationStatusOutcome),
 
   // Runtime profiles, serving and model operations
   get_runtime_providers: contract(decodeEmptyParams, decodeRuntimeProvidersOutcome),
   get_model_run_options: contract(decodeModelIdParams, decodeModelRunOptionsOutcome),
   get_runtime_profiles_snapshot: contract(decodeEmptyParams, decodeRuntimeProfilesSnapshotResponse),
-  upsert_runtime_profile: contract(shapeOnly({ required: { profile: 'unknown-record' } }), null),
-  delete_runtime_profile: contract(shapeOnly({ required: { profile_id: 'string' } }), null),
-  set_model_runtime_route: contract(shapeOnly({ required: { route: 'unknown-record' } }), null),
-  clear_model_runtime_route: contract(shapeOnly({ required: { provider: 'string', model_id: 'string' } }), null),
-  launch_runtime_profile: contract(
-    shapeOnly({ required: { profile_id: 'string' }, optional: { tag: 'string', model_id: 'string' } }),
-    null
-  ),
-  stop_runtime_profile: contract(shapeOnly({ required: { profile_id: 'string' } }), null),
+  upsert_runtime_profile: contract(decodeUpsertRuntimeProfileParams, decodeRuntimeProfileMutationResponse),
+  delete_runtime_profile: contract(decodeDeleteRuntimeProfileParams, decodeRuntimeProfileMutationResponse),
+  set_model_runtime_route: contract(decodeSetModelRuntimeRouteParams, decodeRuntimeProfileMutationResponse),
+  clear_model_runtime_route: contract(decodeClearModelRuntimeRouteParams, decodeRuntimeProfileMutationResponse),
+  launch_runtime_profile: contract(decodeLaunchRuntimeProfileParams, decodeLaunchResponse),
+  stop_runtime_profile: contract(decodeStopRuntimeProfileParams, decodeRuntimeProfileStopOutcome),
   stop_runtime_profile_if_generation: contract(
     decodeStopRuntimeProfileGenerationParams,
     decodeStopRuntimeProfileGenerationOutcome
   ),
   get_serving_status: contract(decodeEmptyParams, decodeServingStatusResponse),
-  validate_model_serving_config: contract(shapeOnly({ required: { request: 'unknown-record' } }), null),
-  serve_model: contract(shapeOnly({ required: { request: 'unknown-record' } }), null),
-  unserve_model: contract(shapeOnly({ required: { request: 'unknown-record' } }), null),
-  run_model_operation: contract(shapeOnly({ required: { request: 'unknown-record' } }), null),
-  get_model_capabilities: contract(shapeOnly({ required: { model: 'string' }, optional: { profile: 'string' } }), null),
-  list_generated_artifacts: contract(decodeEmptyParams, null),
-  delete_generated_artifact: contract(shapeOnly({ required: { id: 'string' } }), null),
+  validate_model_serving_config: contract(decodeValidateModelServingConfigParams, decodeModelServeValidationResponse),
+  serve_model: contract(decodeServeModelParams, decodeServeModelResponse),
+  unserve_model: contract(decodeUnserveModelParams, decodeUnserveModelResponse),
+  run_model_operation: contract(decodeRunModelOperationParams, decodeModelOperationReply),
+  get_model_capabilities: contract(decodeGetModelCapabilitiesParams, decodeModelCapabilitiesReply),
+  list_generated_artifacts: contract(decodeEmptyParams, decodeGeneratedArtifactsReply),
+  delete_generated_artifact: contract(decodeDeleteGeneratedArtifactParams, decodeDeleteGeneratedArtifactReply),
   launch_ollama: contract(decodeRuntimeLaunchParams, decodeRuntimeLaunchOutcome),
   stop_ollama: contract(decodeRuntimeLaunchParams, decodeRuntimeStopOutcome),
   launch_torch: contract(decodeRuntimeLaunchParams, decodeRuntimeLaunchOutcome),
   stop_torch: contract(decodeRuntimeLaunchParams, decodeRuntimeStopOutcome),
-  ollama_list_models: contract(ANY_RECORD, null),
-  ollama_create_model: contract(ANY_RECORD, null),
-  ollama_delete_model: contract(ANY_RECORD, null),
-  ollama_load_model: contract(ANY_RECORD, null),
-  ollama_unload_model: contract(ANY_RECORD, null),
-  ollama_list_running: contract(ANY_RECORD, null),
+  ollama_list_models: contract(decodeOllamaConnectionParams, decodeOllamaModelsOutcome),
+  ollama_create_model: contract(decodeOllamaCreateModelParams, decodeOllamaCreateModelOutcome),
+  ollama_delete_model: contract(decodeOllamaModelNameParams, decodeSuccessOutcome),
+  ollama_load_model: contract(decodeOllamaModelNameParams, decodeSuccessOutcome),
+  ollama_unload_model: contract(decodeOllamaModelNameParams, decodeSuccessOutcome),
+  ollama_list_running: contract(decodeOllamaConnectionParams, decodeOllamaRunningModelsOutcome),
 
   // Runtime versions
-  get_available_versions: contract(
-    shapeOnly({ optional: { force_refresh: 'boolean', app_id: 'string' } }),
-    decodeAvailableVersionsOutcome
-  ),
-  get_installed_versions: contract(OPTIONAL_APP_ID, decodeInstalledVersionsOutcome),
-  get_active_version: contract(OPTIONAL_APP_ID, decodeSelectedVersionOutcome),
-  get_default_version: contract(OPTIONAL_APP_ID, decodeSelectedVersionOutcome),
+  get_available_versions: contract(decodeGetAvailableVersionsParams, decodeAvailableVersionsOutcome),
+  get_installed_versions: contract(decodeRuntimeAppParams, decodeInstalledVersionsOutcome),
+  get_active_version: contract(decodeRuntimeAppParams, decodeSelectedVersionOutcome),
+  get_default_version: contract(decodeRuntimeAppParams, decodeSelectedVersionOutcome),
   set_default_version: contract(decodeSetDefaultVersionParams, decodeSetDefaultVersionOutcome),
   switch_version: contract(decodeSwitchVersionParams, decodeSwitchVersionOutcome),
   install_version: contract(decodeInstallVersionParams, decodeInstallVersionOutcome),
-  remove_version: contract(REQUIRED_TAG_OPTIONAL_APP_ID, decodeRemoveVersionOutcome),
-  cancel_installation: contract(OPTIONAL_APP_ID, decodeCancelInstallationOutcome),
-  get_installation_progress: contract(OPTIONAL_APP_ID, decodeInstallationProgressOutcome),
-  get_version_status: contract(OPTIONAL_APP_ID, decodeVersionStatusOutcome),
-  get_version_info: contract(REQUIRED_TAG_OPTIONAL_APP_ID, decodeVersionInfoOutcome),
-  get_github_cache_status: contract(OPTIONAL_APP_ID, decodeGithubCacheStatusOutcome),
-  calculate_release_size: contract(ANY_RECORD, null),
+  remove_version: contract(decodeRuntimeVersionParams, decodeRemoveVersionOutcome),
+  cancel_installation: contract(decodeRuntimeAppParams, decodeCancelInstallationOutcome),
+  get_installation_progress: contract(decodeRuntimeAppParams, decodeInstallationProgressOutcome),
+  get_version_status: contract(decodeRuntimeAppParams, decodeVersionStatusOutcome),
+  get_version_info: contract(decodeRuntimeVersionParams, decodeVersionInfoOutcome),
+  get_github_cache_status: contract(decodeRuntimeAppParams, decodeGithubCacheStatusOutcome),
+  calculate_release_size: contract(decodeCalculateReleaseSizeParams, decodeReleaseSize),
   get_torch_runtime_options: contract(decodeEmptyParams, decodeTorchRuntimeOptionsOutcome),
   preview_torch_runtime: contract(decodePreviewTorchRuntimeParams, decodeTorchRuntimePreviewOutcome),
   get_torch_runtime_probe: contract(decodeGetTorchRuntimeProbeParams, decodeTorchRuntimeProbeOutcome),
@@ -308,64 +316,62 @@ export const RPC_METHOD_CONTRACTS = {
 
   // Model library
   get_models: contract(decodeEmptyParams, decodeModelsOutcome),
-  get_related_models: contract(ANY_RECORD, null),
+  get_related_models: contract(decodeGetRelatedModelsParams, decodeRelatedModelsOutcome),
   search_models_fts: contract(decodeSearchCatalogParams, decodeCatalogSearchOutcome),
   get_library_model_metadata: contract(decodeModelIdParams, decodeLibraryModelMetadataOutcome),
   get_inference_settings: contract(decodeModelIdParams, decodeInferenceSettingsOutcome),
   update_inference_settings: contract(decodeUpdateInferenceSettingsParams, decodeUpdateInferenceSettingsOutcome),
   update_model_notes: contract(decodeUpdateModelNotesParams, decodeUpdateModelNotesOutcome),
-  set_model_category: contract(ANY_RECORD, decodeModelCategoryOutcome),
-  resolve_model_package_facts: contract(decodeModelIdParams, null),
-  resolve_model_package_facts_summary: contract(decodeModelIdParams, null),
-  model_package_facts_summary_snapshot: contract(shapeOnly({ optional: { limit: 'number', offset: 'number' } }), null),
-  list_model_library_updates_since: contract(shapeOnly({ optional: { cursor: 'string', limit: 'number' } }), null),
-  resolve_pumas_model_ref: contract(shapeOnly({ required: { input: 'string' } }), null),
-  refetch_model_metadata_from_hf: contract(ANY_RECORD, null),
-  get_model_documents: contract(ANY_RECORD, null),
-  backfill_model_companion_files: contract(ANY_RECORD, null),
-  backfill_library_companion_files: contract(ANY_RECORD, null),
-  scan_shared_storage: contract(decodeEmptyParams, null),
-  generate_model_migration_dry_run_report: contract(ANY_RECORD, null),
-  execute_model_migration: contract(ANY_RECORD, null),
-  list_model_migration_reports: contract(ANY_RECORD, null),
-  delete_model_migration_report: contract(ANY_RECORD, null),
-  prune_model_migration_reports: contract(ANY_RECORD, null),
-  delete_model_with_cascade: contract(nonBlank(decodeModelIdParams, 'model_id'), null),
+  set_model_category: contract(decodeSetModelCategoryParams, decodeModelCategoryOutcome),
+  resolve_model_package_facts: contract(decodeModelIdParams, decodeResolvedModelPackageFacts),
+  refetch_model_metadata_from_hf: contract(decodeModelIdParams, decodeRefetchModelMetadataOutcome),
+  get_model_documents: contract(decodeModelIdParams, decodeModelDocumentsResponse),
+  backfill_model_companion_files: contract(decodeBackfillModelCompanionFilesParams, decodeCompanionBackfillReport),
+  backfill_library_companion_files: contract(decodeBackfillLibraryCompanionFilesParams, decodeCompanionBackfillReport),
+  scan_shared_storage: contract(decodeEmptyParams, decodeSharedStorageScanOutcome),
+  generate_model_migration_dry_run_report: contract(decodeEmptyParams, decodeMigrationDryRunOutcome),
+  execute_model_migration: contract(decodeEmptyParams, decodeMigrationExecutionOutcome),
+  list_model_migration_reports: contract(decodeEmptyParams, decodeMigrationReportsOutcome),
+  delete_model_migration_report: contract(
+    decodeDeleteModelMigrationReportParams,
+    decodeMigrationReportDeletedOutcome
+  ),
+  prune_model_migration_reports: contract(
+    decodePruneModelMigrationReportsParams,
+    decodeMigrationReportsPrunedOutcome
+  ),
+  delete_model_with_cascade: contract(nonBlank(decodeModelIdParams, 'model_id'), decodeDeleteModelResponse),
   finish_retained_import: contract(nonBlank(decodeModelIdParams, 'model_id'), decodeFinishRetainedImportOutcome),
 
   // Links
-  get_link_health: contract(ANY_RECORD, decodeLinkHealthOutcome),
-  clean_broken_links: contract(decodeEmptyParams, null),
-  remove_orphaned_links: contract(ANY_RECORD, null),
-  get_file_link_count: contract(ANY_RECORD, null),
-  check_files_writable: contract(ANY_RECORD, null),
-  set_model_link_exclusion: contract(ANY_RECORD, null),
-  get_link_exclusions: contract(ANY_RECORD, null),
+  get_link_health: contract(decodeGetLinkHealthParams, decodeLinkHealthOutcome),
+  clean_broken_links: contract(decodeEmptyParams, decodeCleanBrokenLinksResponse),
+  remove_orphaned_links: contract(decodeVersionTagParams, decodeRemoveOrphanedLinksOutcome),
+  set_model_link_exclusion: contract(decodeSetModelLinkExclusionParams, decodeBaseResponse),
+  get_link_exclusions: contract(decodeAppIdParams, decodeLinkExclusionsResponse),
 
   // Import
-  import_batch: contract(decodeImportBatchParams, null),
-  import_external_diffusers_directory: contract(ANY_RECORD, null),
-  classify_model_import_paths: contract(ANY_RECORD, null),
-  plan_model_import: contract(ANY_RECORD, null),
-  start_source_import: contract(ANY_RECORD, null),
-  reidentify_imported_models: contract(ANY_RECORD, null),
-  get_source_lookup_status: contract(ANY_RECORD, null),
-  lookup_hf_metadata_for_file: contract(ANY_RECORD, null),
-  lookup_hf_metadata_for_bundle_directory: contract(ANY_RECORD, null),
-  detect_sharded_sets: contract(ANY_RECORD, null),
-  validate_file_type: contract(ANY_RECORD, null),
-  get_embedded_metadata: contract(ANY_RECORD, null),
+  import_batch: contract(decodeImportBatchParams, decodeImportBatchOutcome),
+  classify_model_import_paths: contract(decodeClassifyModelImportPathsParams, decodeImportPathClassificationsOutcome),
+  plan_model_import: contract(decodePlanModelImportParams, decodeModelImportPlansOutcome),
+  start_source_import: contract(decodeStartSourceImportParams, decodeSourceImportStartedOutcome),
+  reidentify_imported_models: contract(decodeReidentifyImportedModelsParams, decodeReidentificationOutcome),
+  get_source_lookup_status: contract(decodeEmptyParams, decodeSourceLookupStatusOutcome),
+  lookup_hf_metadata_for_file: contract(decodeModelFileParams, decodeHfMetadataLookupOutcome),
+  lookup_hf_metadata_for_bundle_directory: contract(decodeBundleDirectoryParams, decodeHfMetadataLookupOutcome),
+  detect_sharded_sets: contract(decodeDetectShardedSetsParams, decodeShardedSetsOutcome),
+  validate_file_type: contract(decodeModelFileParams, decodeFileTypeValidationResponse),
+  get_embedded_metadata: contract(decodeModelFileParams, decodeEmbeddedMetadataOutcome),
 
   // Hugging Face
-  search_hf_models: contract(ANY_RECORD, decodeHfModelSearchOutcome),
+  search_hf_models: contract(decodeSearchHfModelsParams, decodeHfModelSearchOutcome),
   get_hf_download_details: contract(decodeGetHfDownloadDetailsParams, decodeHfDownloadDetailsOutcome),
-  set_hf_token: contract(nonBlank(decodeSetHfTokenParams, 'token'), null),
-  clear_hf_token: contract(decodeEmptyParams, null),
-  get_hf_auth_status: contract(decodeEmptyParams, null),
+  set_hf_token: contract(nonBlank(decodeSetHfTokenParams, 'token'), decodeSuccessOutcome),
+  clear_hf_token: contract(decodeEmptyParams, decodeSuccessOutcome),
+  get_hf_auth_status: contract(decodeEmptyParams, decodeHfAuthOutcome),
 
   // Downloads
-  start_model_download_from_hf: contract(ANY_RECORD, decodeDownloadStartedOutcome),
-  get_model_download_status: contract(downloadId, decodeDownloadStatusOutcome),
+  start_model_download_from_hf: contract(decodeDownloadModelFromHfParams, decodeDownloadStartedOutcome),
   cancel_model_download: contract(downloadId, decodeDownloadMutationOutcome),
   pause_model_download: contract(downloadId, decodeDownloadMutationOutcome),
   resume_model_download: contract(downloadId, decodeDownloadMutationOutcome),
@@ -396,8 +402,8 @@ export const RPC_METHOD_CONTRACTS = {
   start_s3_source_import: contract(s3Source('start_s3_source_import'), decodeS3ImportOutcome),
 
   // Conversion and backend setup
-  start_model_conversion: contract(ANY_RECORD, decodeConversionStartedOutcome),
-  cancel_model_conversion: contract(ANY_RECORD, decodeConversionCancelledOutcome),
+  start_model_conversion: contract(decodeStartModelConversionParams, decodeConversionStartedOutcome),
+  cancel_model_conversion: contract(decodeConversionIdParams, decodeConversionCancelledOutcome),
   list_model_conversions: contract(decodeEmptyParams, decodeConversionListOutcome),
   check_conversion_environment: contract(decodeEmptyParams, decodeConversionEnvironmentOutcome),
   start_conversion_setup: contract(decodeStartConversionSetupParams, decodeConversionSetupStartedOutcome),
@@ -410,9 +416,8 @@ export const RPC_METHOD_CONTRACTS = {
 export type RpcMethodName = keyof typeof RPC_METHOD_CONTRACTS;
 type ContractOf<M extends RpcMethodName> = (typeof RPC_METHOD_CONTRACTS)[M];
 export type RpcRequest<M extends RpcMethodName> = ContractOf<M>['request'] extends RpcDecoder<infer R> ? R : never;
-/** The decoded reply type, or `unknown` while the reply is undeclared. */
 export type RpcResponse<M extends RpcMethodName> =
-  ContractOf<M>['response'] extends RpcDecoder<infer T> ? T : unknown;
+  ContractOf<M>['response'] extends RpcDecoder<infer T> ? T : never;
 
 export const RPC_METHOD_NAMES = Object.keys(RPC_METHOD_CONTRACTS) as readonly RpcMethodName[];
 
@@ -425,13 +430,4 @@ export function isRpcMethodName(value: unknown): value is RpcMethodName {
 
 export function rpcMethodContract<M extends RpcMethodName>(method: M): ContractOf<M> {
   return RPC_METHOD_CONTRACTS[method];
-}
-
-/** Methods whose request or reply still lacks an exported declaration (SF-01). */
-export function undeclaredRpcContracts(): { request: RpcMethodName[]; response: RpcMethodName[] } {
-  const entries = Object.entries(RPC_METHOD_CONTRACTS) as [RpcMethodName, RpcMethodContract][];
-  return {
-    request: entries.filter(([, value]) => SHAPE_ONLY.has(value.request)).map(([name]) => name),
-    response: entries.filter(([, value]) => value.response === null).map(([name]) => name),
-  };
 }

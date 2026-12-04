@@ -1,5 +1,13 @@
 //! Model import and metadata handlers.
 
+use crate::contract::{
+    BundleDirectoryParams, ClassifyModelImportPathsParams, DetectShardedSetsParams,
+    EmbeddedMetadataFileType, EmbeddedMetadataOutcome, ExternalDiffusersImportParams,
+    HfMetadataLookupOutcome, ImportBatchOutcome, ImportPathClassificationsOutcome, ModelFileParams,
+    ModelImportPlansOutcome, PlanModelImportParams, ReidentificationOutcome,
+    ReidentifyImportedModelsParams, ShardedSetsOutcome, SourceImportStartedOutcome,
+    SourceLookupStatusOutcome, StartSourceImportParams,
+};
 use crate::handlers::{
     extract_safetensors_header, get_bool_param, get_str_param, parse_params, require_str_param,
     validate_existing_local_directory_path, validate_existing_local_file_path,
@@ -8,7 +16,7 @@ use crate::handlers::{
 use crate::server::AppState;
 use pumas_library::model_library::get_diffusers_component_manifest;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,19 +36,6 @@ pub(crate) struct ImportModelParams {
     subtype: Option<String>,
     #[serde(default, alias = "securityAcknowledged")]
     security_acknowledged: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ExternalDiffusersImportParams {
-    #[serde(alias = "sourcePath")]
-    source_path: String,
-    family: String,
-    #[serde(alias = "officialName")]
-    official_name: String,
-    #[serde(default, alias = "repoId")]
-    repo_id: Option<String>,
-    #[serde(default)]
-    tags: Option<Vec<String>>,
 }
 
 async fn extract_gguf_metadata_value(path: std::path::PathBuf) -> pumas_library::Result<Value> {
@@ -139,15 +134,7 @@ pub async fn import_batch(state: &AppState, params: &Value) -> pumas_library::Re
         required_list(params, "imports")?;
 
     let results = state.api.import_models_batch(imports).await;
-    let imported = results.iter().filter(|r| r.success).count();
-    let failed = results.iter().filter(|r| !r.success).count();
-
-    Ok(json!({
-        "success": true,
-        "imported": imported,
-        "failed": failed,
-        "results": results
-    }))
+    Ok(serde_json::to_value(ImportBatchOutcome::new(results))?)
 }
 
 pub async fn import_external_diffusers_directory(
@@ -175,86 +162,59 @@ pub async fn classify_model_import_paths(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let paths: Vec<String> = required_list(params, "paths")?;
+    let params: ClassifyModelImportPathsParams =
+        parse_params("classify_model_import_paths", params)?;
+    if params.paths.is_empty() {
+        return Err(pumas_library::PumasError::InvalidParams {
+            message: "paths must name at least one path".into(),
+        });
+    }
 
-    let result = state.api.classify_model_import_paths(&paths).await?;
-    Ok(serde_json::to_value(result)?)
+    let result = state.api.classify_model_import_paths(&params.paths).await?;
+    Ok(serde_json::to_value(ImportPathClassificationsOutcome(
+        result,
+    ))?)
 }
 
 pub async fn lookup_hf_metadata_for_file(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let file_path: PathBuf = validate_existing_local_file_path(
-        require_str_param(params, "file_path", "filePath")?,
-        "file_path",
-    )
-    .await?;
+    let params: ModelFileParams = parse_params("lookup_hf_metadata_for_file", params)?;
+    let file_path: PathBuf =
+        validate_existing_local_file_path(params.file_path, "file_path").await?;
 
-    match state
+    let lookup = state
         .api
         .lookup_hf_metadata_for_file(&file_path.to_string_lossy())
-        .await
-    {
-        Ok(Some(metadata)) => Ok(json!({
-            "success": true,
-            "found": true,
-            "metadata": metadata
-        })),
-        Ok(None) => Ok(json!({
-            "success": true,
-            "found": false,
-            "metadata": null
-        })),
-        Err(e) => Ok(json!({
-            "success": false,
-            "found": false,
-            "error": crate::contract::PublicError::from(&e).message
-        })),
-    }
+        .await;
+    Ok(serde_json::to_value(HfMetadataLookupOutcome::new(lookup))?)
 }
 
 pub async fn lookup_hf_metadata_for_bundle_directory(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let directory_path: PathBuf = validate_existing_local_directory_path(
-        require_str_param(params, "directory_path", "directoryPath")?,
-        "directory_path",
-    )
-    .await?;
+    let params: BundleDirectoryParams =
+        parse_params("lookup_hf_metadata_for_bundle_directory", params)?;
+    let directory_path: PathBuf =
+        validate_existing_local_directory_path(params.directory_path, "directory_path").await?;
 
-    match state
+    let lookup = state
         .api
         .lookup_hf_metadata_for_bundle_directory(&directory_path.to_string_lossy())
-        .await
-    {
-        Ok(Some(metadata)) => Ok(json!({
-            "success": true,
-            "found": true,
-            "metadata": metadata
-        })),
-        Ok(None) => Ok(json!({
-            "success": true,
-            "found": false,
-            "metadata": null
-        })),
-        Err(e) => Ok(json!({
-            "success": false,
-            "found": false,
-            "error": crate::contract::PublicError::from(&e).message
-        })),
-    }
+        .await;
+    Ok(serde_json::to_value(HfMetadataLookupOutcome::new(lookup))?)
 }
 
 pub async fn detect_sharded_sets(
     _state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let files: Vec<String> = required_list(params, "files")?;
+    let params: DetectShardedSetsParams = parse_params("detect_sharded_sets", params)?;
 
-    let mut paths = Vec::with_capacity(files.len());
-    for file in files {
+    let mut paths = Vec::with_capacity(params.files.len());
+    for file in params.files {
         paths.push(validate_existing_local_file_path(file, "files").await?);
     }
 
@@ -269,8 +229,7 @@ pub async fn detect_sharded_sets(
                 ))
             })?;
 
-    // Convert to serializable format
-    let result: std::collections::HashMap<String, Vec<String>> = sets
+    let sets = sets
         .into_iter()
         .map(|(k, v)| {
             (
@@ -282,18 +241,13 @@ pub async fn detect_sharded_sets(
         })
         .collect();
 
-    Ok(json!({
-        "success": true,
-        "sets": result
-    }))
+    Ok(serde_json::to_value(ShardedSetsOutcome::new(sets))?)
 }
 
 pub async fn validate_file_type(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let file_path: PathBuf = validate_existing_local_file_path(
-        require_str_param(params, "file_path", "filePath")?,
-        "file_path",
-    )
-    .await?;
+    let params: ModelFileParams = parse_params("validate_file_type", params)?;
+    let file_path: PathBuf =
+        validate_existing_local_file_path(params.file_path, "file_path").await?;
     let response = state
         .api
         .validate_file_type(&file_path.to_string_lossy())
@@ -305,11 +259,8 @@ pub async fn get_embedded_metadata(
     _state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let path: PathBuf = validate_existing_local_file_path(
-        require_str_param(params, "file_path", "filePath")?,
-        "file_path",
-    )
-    .await?;
+    let params: ModelFileParams = parse_params("get_embedded_metadata", params)?;
+    let path: PathBuf = validate_existing_local_file_path(params.file_path, "file_path").await?;
     let file_path = path.to_string_lossy().to_string();
 
     // Detect file type from extension
@@ -319,43 +270,27 @@ pub async fn get_embedded_metadata(
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
 
-    match extension.as_str() {
+    let outcome = match extension.as_str() {
         "gguf" => match extract_gguf_metadata_value(path).await {
-            Ok(metadata) => Ok(json!({
-                "success": true,
-                "file_type": "gguf",
-                "metadata": metadata
-            })),
-            Err(e) => Ok(json!({
-                "success": false,
-                "file_type": "gguf",
-                "error": crate::contract::PublicError::from(&e).message,
-                "metadata": null
-            })),
+            Ok(metadata) => EmbeddedMetadataOutcome::read(EmbeddedMetadataFileType::Gguf, metadata),
+            Err(e) => EmbeddedMetadataOutcome::failed(
+                EmbeddedMetadataFileType::Gguf,
+                crate::contract::PublicError::from(&e).message.into_owned(),
+            ),
         },
-        "safetensors" => {
-            // Read safetensors JSON header
-            match extract_safetensors_header(&file_path).await {
-                Ok(header) => Ok(json!({
-                    "success": true,
-                    "file_type": "safetensors",
-                    "metadata": header
-                })),
-                Err(e) => Ok(json!({
-                    "success": false,
-                    "file_type": "safetensors",
-                    "error": e,
-                    "metadata": null
-                })),
+        // Read safetensors JSON header
+        "safetensors" => match extract_safetensors_header(&file_path).await {
+            Ok(header) => {
+                EmbeddedMetadataOutcome::read(EmbeddedMetadataFileType::Safetensors, header)
             }
-        }
-        _ => Ok(json!({
-            "success": false,
-            "file_type": "unsupported",
-            "error": format!("Unsupported file type: {}", extension),
-            "metadata": null
-        })),
-    }
+            Err(e) => EmbeddedMetadataOutcome::failed(EmbeddedMetadataFileType::Safetensors, e),
+        },
+        _ => EmbeddedMetadataOutcome::failed(
+            EmbeddedMetadataFileType::Unsupported,
+            format!("Unsupported file type: {}", extension),
+        ),
+    };
+    Ok(serde_json::to_value(outcome)?)
 }
 
 pub async fn get_library_model_metadata(
@@ -475,21 +410,23 @@ pub async fn resolve_model_package_facts(
     Ok(serde_json::to_value(facts)?)
 }
 
+/// The feed page has the update notification's shape, so it is sent as one.
 pub async fn list_model_library_updates_since(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let cursor = get_str_param(params, "cursor", "cursor").map(str::to_string);
+    let params: crate::contract::ModelLibraryUpdatesSinceParams =
+        parse_params("list_model_library_updates_since", params)?;
     let limit = params
-        .get("limit")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(100);
+        .limit
+        .unwrap_or(crate::contract::DEFAULT_MODEL_LIBRARY_UPDATES_LIMIT);
     let updates = state
         .api
-        .list_model_library_updates_since(cursor.as_deref(), limit)
+        .list_model_library_updates_since(params.cursor.as_deref(), limit)
         .await?;
-    Ok(serde_json::to_value(updates)?)
+    Ok(serde_json::to_value(
+        pumas_library::models::ModelLibraryUpdateNotification::from(updates),
+    )?)
 }
 
 pub async fn resolve_model_package_facts_summary(
@@ -508,21 +445,29 @@ pub async fn model_package_facts_summary_snapshot(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
+    let params: crate::contract::ModelPackageFactsSummarySnapshotParams =
+        parse_params("model_package_facts_summary_snapshot", params)?;
     let limit = params
-        .get("limit")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(500);
-    let offset = params
-        .get("offset")
-        .and_then(|value| value.as_u64())
-        .map(|value| value as usize)
-        .unwrap_or(0);
+        .limit
+        .unwrap_or(crate::contract::DEFAULT_PACKAGE_FACTS_SNAPSHOT_LIMIT);
     let snapshot = state
         .api
-        .model_package_facts_summary_snapshot(limit, offset)
+        .model_package_facts_summary_snapshot(limit, params.offset.unwrap_or(0))
         .await?;
     Ok(serde_json::to_value(snapshot)?)
+}
+
+/// Resolve a canonical model id or a local path inside the library into a
+/// Pumas model ref.
+pub async fn resolve_pumas_model_ref(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: crate::contract::ResolvePumasModelRefParams =
+        parse_params("resolve_pumas_model_ref", params)?;
+    Ok(serde_json::to_value(
+        state.api.resolve_pumas_model_ref(&params.input).await?,
+    )?)
 }
 
 pub async fn adopt_orphan_models(
@@ -596,11 +541,6 @@ pub async fn import_model_in_place(
     Ok(serde_json::to_value(result)?)
 }
 
-#[derive(Debug, Deserialize)]
-struct PlanModelImportParams {
-    items: Vec<pumas_library::models::ModelImportPlanItem>,
-}
-
 /// Identify where local files came from and plan their import as the
 /// download of that source. Read-only.
 pub async fn plan_model_import(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
@@ -611,15 +551,16 @@ pub async fn plan_model_import(state: &AppState, params: &Value) -> pumas_librar
         });
     }
     let plans = state.api.plan_model_import(params.items).await?;
-    Ok(json!({ "success": true, "plans": plans }))
+    Ok(serde_json::to_value(ModelImportPlansOutcome::new(plans))?)
 }
 
 /// Ingest a local path through the download of its confirmed source.
 pub async fn start_source_import(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let request: pumas_library::models::SourceImportRequest =
-        parse_params("start_source_import", params)?;
+    let StartSourceImportParams(request) = parse_params("start_source_import", params)?;
     let started = state.api.start_source_import(request).await?;
-    Ok(json!({ "success": true, "import": started }))
+    Ok(serde_json::to_value(SourceImportStartedOutcome::new(
+        started,
+    ))?)
 }
 
 /// Re-identify existing records whose source is not established. `dry_run`
@@ -628,30 +569,11 @@ pub async fn reidentify_imported_models(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let dry_run = get_bool_param(params, "dry_run", "dryRun").unwrap_or(true);
-    let model_ids = params
-        .get("model_ids")
-        .or_else(|| params.get("modelIds"))
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value::<Vec<String>>(value.clone()).map_err(|error| {
-                pumas_library::PumasError::InvalidParams {
-                    message: format!("model_ids must be a list of model IDs: {error}"),
-                }
-            })
-        })
-        .transpose()?;
-    let claims = params
-        .get("claims")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value::<std::collections::BTreeMap<String, String>>(value.clone())
-                .map_err(|error| pumas_library::PumasError::InvalidParams {
-                    message: format!("claims must map model IDs to repository IDs: {error}"),
-                })
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let params: ReidentifyImportedModelsParams =
+        parse_params("reidentify_imported_models", params)?;
+    let dry_run = params.dry_run.unwrap_or(true);
+    let model_ids = params.model_ids;
+    let claims = params.claims.unwrap_or_default();
     // Boxed: the re-identification future is large, and a written (non-dry)
     // run nested inline in the dispatch future overflowed the RPC thread's
     // stack in debug builds.
@@ -661,7 +583,7 @@ pub async fn reidentify_imported_models(
             .reidentify_imported_models(model_ids, dry_run, claims),
     )
     .await?;
-    Ok(json!({ "success": true, "report": report }))
+    Ok(serde_json::to_value(ReidentificationOutcome::new(report))?)
 }
 
 /// Progress of the automatic background source lookup, and the lookup answer
@@ -672,5 +594,7 @@ pub async fn get_source_lookup_status(
 ) -> pumas_library::Result<Value> {
     let status = state.api.source_lookup_status()?;
     let records = state.api.source_lookup_records().await?;
-    Ok(json!({ "success": true, "status": status, "records": records }))
+    Ok(serde_json::to_value(SourceLookupStatusOutcome::new(
+        status, records,
+    ))?)
 }

@@ -4,7 +4,7 @@ mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
-mod links;
+pub(crate) mod links;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
@@ -1934,6 +1934,7 @@ async fn dispatch_method(
         "model_package_facts_summary_snapshot" => {
             models::model_package_facts_summary_snapshot(state, params).await
         }
+        "resolve_pumas_model_ref" => models::resolve_pumas_model_ref(state, params).await,
         "refetch_model_metadata_from_hf" => {
             models::refetch_model_metadata_from_hf(state, params).await
         }

@@ -107,6 +107,7 @@ impl ModelServeError {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelServingConfig {
     pub provider: RuntimeProviderId,
     pub profile_id: RuntimeProfileId,
@@ -209,6 +210,7 @@ impl ModelServingConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ServeModelRequest {
     pub model_id: String,
     pub config: ModelServingConfig,
@@ -216,6 +218,7 @@ pub struct ServeModelRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct UnserveModelRequest {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +231,7 @@ pub struct UnserveModelRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelServeValidationResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -451,6 +455,7 @@ pub struct ServingStatusUpdateFeedResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ServeModelResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -481,6 +486,7 @@ impl ServeModelResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct UnserveModelResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

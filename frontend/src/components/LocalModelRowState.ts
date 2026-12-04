@@ -21,6 +21,16 @@ export interface LocalModelRowState {
   relatedStatus: RelatedModelsState['status'];
   relatedState?: RelatedModelsState;
   ringDegrees: number;
+  /**
+   * Whether the download's total is known. Without it no percentage is
+   * shown: the row reports the bytes downloaded and the speed instead.
+   */
+  hasKnownTotal: boolean;
+}
+
+/** A download's total is known when it is a positive byte count. */
+export function hasKnownDownloadTotal(model: ModelInfo): boolean {
+  return typeof model.downloadTotalBytes === 'number' && model.downloadTotalBytes > 0;
 }
 
 interface DownloadCapabilities {
@@ -176,5 +186,6 @@ export function getLocalModelRowState({
     relatedStatus: relatedState?.status ?? 'idle',
     relatedState,
     ringDegrees: download.ringDegrees,
+    hasKnownTotal: hasKnownDownloadTotal(model),
   };
 }

@@ -229,6 +229,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A model download shows how far it has come. Its total was unknown
+  whenever one selected file was stored as a plain Git file (a README,
+  license, config or index beside the weights), so explicit-filename and
+  GGUF quant downloads read 0% while gigabytes arrived. The total now counts
+  the size the pinned repository publishes for every selected file, and it
+  is known before the transfer starts. A download admitted without a total
+  (by an earlier release) gets it when it resumes or restarts. How each
+  file is verified is unchanged.
+- Without a known total, the download reports no percentage
+  (`progress: null`) instead of 0%. The library row and the header show the
+  bytes downloaded and the speed instead ("3.83 GB downloaded ·
+  183.0 KB/s").
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

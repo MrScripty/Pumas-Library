@@ -97,6 +97,7 @@ fn trellis_launch(root: &Path, address: std::net::SocketAddr) -> Launch {
         pid_file: root.join("trellis-server.pid"),
         log_file: root.join("trellis-server.log"),
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
+        device: Default::default(),
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+vulkan".into(),

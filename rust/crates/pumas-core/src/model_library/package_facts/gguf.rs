@@ -558,6 +558,11 @@ impl<'a, R: Read + Seek> BoundedGgufReader<'a, R> {
         Ok(())
     }
 
+    /// Bytes read or skipped from the start of the file.
+    fn position(&self) -> u64 {
+        self.metadata_bytes_read
+    }
+
     fn skip_string_bytes(&mut self, len: u64) -> Result<()> {
         if len > MAX_STRING_BYTES {
             return Err(PumasError::Other(format!(
@@ -647,6 +652,12 @@ const KNOWN_GGUF_QUANTS: &[&str] = &[
     "IQ2_XS", "IQ3_XS", "IQ4_XS", "IQ4_NL", "IQ1_S", "IQ1_M", "IQ2_S", "IQ2_M", "IQ3_S", "IQ3_M",
     "Q2_K", "Q3_K", "Q4_0", "Q4_1", "Q4_K", "Q5_0", "Q5_1", "Q5_K", "Q6_K", "Q8_0",
 ];
+
+#[path = "gguf_placement.rs"]
+mod placement;
+#[cfg(test)]
+pub(crate) use placement::LayerBytes;
+pub(crate) use placement::{gguf_tensor_placement, GgufTensorPlacement};
 
 #[cfg(test)]
 mod tests {

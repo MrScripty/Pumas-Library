@@ -153,6 +153,8 @@ pub enum ServingRequestControl {
     GpuLayers,
     TensorSplit,
     ContextSize,
+    /// Layers whose mixture-of-experts expert weights stay in system memory.
+    CpuMoeLayers,
 }
 
 impl ProviderServingPlacementPolicy {
@@ -169,6 +171,7 @@ impl ProviderServingPlacementPolicy {
                 ServingRequestControl::GpuLayers,
                 ServingRequestControl::TensorSplit,
                 ServingRequestControl::ContextSize,
+                ServingRequestControl::CpuMoeLayers,
             ],
             (Self::LlamaCppRuntime, _) => vec![ServingRequestControl::ContextSize],
             // Basalt serves one model per process; only the context size may

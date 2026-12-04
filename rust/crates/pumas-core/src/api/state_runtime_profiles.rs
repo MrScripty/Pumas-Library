@@ -292,10 +292,22 @@ async fn prepare_runtime_profile_launch_spec(
                         overrides.and_then(|overrides| overrides.context_size),
                     ),
             );
-            selected_model_path = Some(model_path);
             if let Some(overrides) = overrides {
                 apply_llama_cpp_launch_overrides(&mut launch_spec, overrides);
             }
+            let device = overrides
+                .and_then(|overrides| overrides.device.clone())
+                .unwrap_or_else(|| launch_spec.device.clone());
+            apply_llama_cpp_expert_placement(
+                primary,
+                &mut launch_spec,
+                &device,
+                &model_path,
+                overrides.and_then(|overrides| overrides.context_size),
+                model_id,
+            )
+            .await?;
+            selected_model_path = Some(model_path);
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::TorchServe) => {
             // Torch may load only from the library and its external references.
@@ -421,6 +433,142 @@ async fn prepare_runtime_profile_launch_spec(
     Ok((launch_spec, selected_model_path))
 }
 
+/// Place a mixture-of-experts model's routed experts for a GPU or hybrid
+/// llama.cpp launch (see [`crate::runtime_profiles::llama_cpp_placement`]).
+///
+/// A placement that sets a number of `gpu_layers` is a layer offload and is left as
+/// asked. One that sets `cpu_moe_layers` gets every layer on the GPU beside
+/// it. Otherwise, for a model whose own GGUF header declares experts, the
+/// layers whose experts stay in system memory are chosen from its tensors and
+/// the GPU memory free now, or the launch is refused with the bytes needed
+/// and free. A dense model, a CPU or auto placement, a split across GPUs and
+/// a host without GPU memory telemetry keep llama.cpp's own placement.
+async fn apply_llama_cpp_expert_placement(
+    primary: &PrimaryState,
+    launch_spec: &mut RuntimeProfileLaunchSpec,
+    device: &RuntimeDeviceSettings,
+    model_path: &Path,
+    context_size: Option<u32>,
+    model_id: &str,
+) -> std::result::Result<(), PumasError> {
+    if !expert_placement_applies(device) {
+        return Ok(());
+    }
+    let path = model_path.to_path_buf();
+    let facts = match tokio::task::spawn_blocking(move || {
+        crate::model_library::gguf_tensor_placement(&path)
+    })
+    .await
+    .map_err(|err| PumasError::Other(format!("GGUF tensor read failed: {err}")))?
+    {
+        Ok(facts) if facts.is_mixture_of_experts() => facts,
+        Ok(_) => return Ok(()),
+        Err(error) => {
+            tracing::warn!(
+                "llama.cpp {model_id}: tensor table unreadable ({error}); llama.cpp places the \
+                 weights"
+            );
+            return Ok(());
+        }
+    };
+    let vram_free_bytes = if device.cpu_moe_layers.is_some() {
+        None
+    } else {
+        let tracker = primary.resource_tracker.clone();
+        tokio::task::spawn_blocking(move || tracker.get_system_resources())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|sample| sample.gpu_memory_total > 0)
+            .map(|sample| {
+                sample
+                    .gpu_memory_total
+                    .saturating_sub(sample.gpu_memory_used)
+            })
+    };
+    let decision = place_llama_cpp_experts(
+        &mut launch_spec.extra_args,
+        device,
+        &facts,
+        context_size,
+        vram_free_bytes,
+    )
+    .map_err(|reason| PumasError::InvalidParams {
+        message: format!("llama.cpp cannot serve {model_id} on this GPU: {reason}"),
+    })?;
+    tracing::info!("llama.cpp {model_id}: {decision}");
+    Ok(())
+}
+
+/// Whether Pumas decides the expert placement of `device`: a GPU or hybrid
+/// placement that does not choose a number of layers itself (unset, or `-1`
+/// for every layer).
+fn expert_placement_applies(device: &RuntimeDeviceSettings) -> bool {
+    matches!(
+        device.mode,
+        RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice | RuntimeDeviceMode::Hybrid
+    ) && device.gpu_layers.is_none_or(|layers| layers < 0)
+}
+
+/// Rewrite `args` for the expert placement of the mixture-of-experts model
+/// `facts` on `device`, with `vram_free_bytes` free on the GPU when known.
+/// Returns the placement for the launch log, or the refusal.
+fn place_llama_cpp_experts(
+    args: &mut Vec<String>,
+    device: &RuntimeDeviceSettings,
+    facts: &crate::model_library::GgufTensorPlacement,
+    context_size: Option<u32>,
+    vram_free_bytes: Option<u64>,
+) -> std::result::Result<String, String> {
+    use crate::runtime_profiles::llama_cpp_placement as placement;
+    let set_all_layers = |args: &mut Vec<String>| {
+        *args = remove_arg_with_value(args, "--n-gpu-layers");
+        args.extend([
+            "--n-gpu-layers".to_string(),
+            placement::all_layers_arg(facts),
+        ]);
+    };
+    if let Some(layers) = device.cpu_moe_layers {
+        // `--n-cpu-moe` is already among the device arguments.
+        set_all_layers(args);
+        return Ok(format!(
+            "every layer on the GPU with the routed experts of {layers} of {} layers in system \
+             memory, as the placement sets",
+            facts.block_count
+        ));
+    }
+    if device
+        .tensor_split
+        .as_ref()
+        .is_some_and(|split| split.len() > 1)
+    {
+        return Ok("split across GPUs; llama.cpp places the experts".to_string());
+    }
+    let Some(vram_free_bytes) = vram_free_bytes else {
+        return Ok("no GPU memory reading; llama.cpp places the experts".to_string());
+    };
+    let request = placement::PlacementRequest {
+        context_tokens: context_size
+            .map(u64::from)
+            .or_else(|| arg_value(args, "--ctx-size")),
+        ubatch_tokens: arg_value(args, "--ubatch-size"),
+        vram_free_bytes,
+    };
+    let planned = placement::plan_expert_placement(facts, &request)?;
+    if let placement::ExpertPlacement::CpuExperts { layers, .. } = planned {
+        set_all_layers(args);
+        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+    }
+    Ok(planned.describe())
+}
+
+/// The numeric value of `flag` in `args`, when present.
+fn arg_value(args: &[String], flag: &str) -> Option<u64> {
+    args.windows(2)
+        .find(|pair| pair[0] == flag)
+        .and_then(|pair| pair[1].parse().ok())
+}
+
 fn apply_llama_cpp_launch_overrides(
     launch_spec: &mut RuntimeProfileLaunchSpec,
     overrides: &RuntimeProfileLaunchOverrides,
@@ -440,7 +588,7 @@ fn apply_llama_cpp_launch_overrides(
 }
 
 fn remove_llama_cpp_device_args(args: &[String]) -> Vec<String> {
-    remove_args_with_values(args, &["--n-gpu-layers", "--tensor-split"])
+    remove_args_with_values(args, &["--n-gpu-layers", "--tensor-split", "--n-cpu-moe"])
 }
 
 fn remove_arg_with_value(args: &[String], flag: &str) -> Vec<String> {
@@ -464,6 +612,9 @@ fn remove_args_with_values(args: &[String], flags: &[&str]) -> Vec<String> {
 fn apply_llama_cpp_device_override_args(args: &mut Vec<String>, device: &RuntimeDeviceSettings) {
     if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
+    }
+    if let Some(layers) = crate::runtime_profiles::llama_cpp_cpu_moe_layers_arg(device) {
+        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
     }
 
     if let Some(tensor_split) = &device.tensor_split {
@@ -792,6 +943,7 @@ mod tests {
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
+            device: Default::default(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -802,6 +954,7 @@ mod tests {
                     device_id: Some("1".to_string()),
                     gpu_layers: Some(32),
                     tensor_split: Some(vec![3.0, 1.0]),
+                    cpu_moe_layers: None,
                 }),
                 context_size: Some(8192),
             },
@@ -853,6 +1006,7 @@ mod tests {
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
+            device: Default::default(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -863,6 +1017,7 @@ mod tests {
                     device_id: None,
                     gpu_layers: None,
                     tensor_split: None,
+                    cpu_moe_layers: None,
                 }),
                 context_size: None,
             },
@@ -901,6 +1056,7 @@ mod tests {
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
+            device: Default::default(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -911,6 +1067,7 @@ mod tests {
                     device_id: None,
                     gpu_layers: None,
                     tensor_split: None,
+                    cpu_moe_layers: None,
                 }),
                 context_size: Some(4096),
             },
@@ -928,5 +1085,108 @@ mod tests {
             .extra_args
             .windows(2)
             .any(|window| window == ["--n-gpu-layers", "0"]));
+    }
+
+    /// A mixture-of-experts model of 48 blocks with 1 GiB of routed experts
+    /// and 128 MiB of other weights each.
+    fn moe_facts() -> crate::model_library::GgufTensorPlacement {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        crate::model_library::GgufTensorPlacement {
+            architecture: Some("qwen3moe".into()),
+            block_count: 48,
+            expert_count: 128,
+            expert_used_count: 8,
+            embedding_length: 2048,
+            expert_feed_forward_length: 768,
+            context_length: Some(40_960),
+            vocab_size: 151_936,
+            layers: vec![
+                crate::model_library::LayerBytes {
+                    experts: GIB,
+                    other: 128 * 1024 * 1024,
+                };
+                48
+            ],
+            outside_bytes: 300 * 1024 * 1024,
+            kv_elements_per_token: 48 * 4 * 256,
+            ..Default::default()
+        }
+    }
+
+    fn gpu_device() -> RuntimeDeviceSettings {
+        RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::Gpu,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_moe_model_too_large_for_the_gpu_keeps_layers_and_moves_experts() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let mut args = vec!["--n-gpu-layers".to_string(), "-1".to_string()];
+        let decision =
+            place_llama_cpp_experts(&mut args, &gpu_device(), &moe_facts(), None, Some(24 * GIB))
+                .unwrap();
+        let value = |flag: &str| {
+            args.windows(2)
+                .find(|pair| pair[0] == flag)
+                .map(|pair| pair[1].clone())
+        };
+        assert_eq!(value("--n-gpu-layers").as_deref(), Some("49"));
+        let layers: u32 = value("--n-cpu-moe").unwrap().parse().unwrap();
+        assert!(layers > 0 && layers < 48, "{layers}");
+        assert_eq!(
+            args.iter().filter(|arg| *arg == "--n-gpu-layers").count(),
+            1
+        );
+        assert!(decision.contains("--n-cpu-moe"), "{decision}");
+    }
+
+    #[test]
+    fn an_explicit_expert_offload_or_layer_count_is_kept() {
+        let mut device = gpu_device();
+        device.cpu_moe_layers = Some(30);
+        let mut args = Vec::new();
+        apply_llama_cpp_device_override_args(&mut args, &device);
+        place_llama_cpp_experts(&mut args, &device, &moe_facts(), None, None).unwrap();
+        assert!(args.windows(2).any(|pair| pair == ["--n-cpu-moe", "30"]));
+        assert!(args.windows(2).any(|pair| pair == ["--n-gpu-layers", "49"]));
+
+        // Whole-layer offload is the caller's choice: Pumas leaves it. Every
+        // layer (`-1`, the GPU profile default) is not a layer offload.
+        let mut layered = gpu_device();
+        layered.gpu_layers = Some(20);
+        assert!(!expert_placement_applies(&layered));
+        layered.gpu_layers = Some(-1);
+        assert!(expert_placement_applies(&layered));
+        assert!(!expert_placement_applies(&RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::Cpu,
+            ..Default::default()
+        }));
+        assert!(!expert_placement_applies(&RuntimeDeviceSettings::default()));
+    }
+
+    #[test]
+    fn a_moe_model_that_cannot_fit_even_with_every_expert_on_the_cpu_is_refused() {
+        let mut args = Vec::new();
+        let refusal = place_llama_cpp_experts(
+            &mut args,
+            &gpu_device(),
+            &moe_facts(),
+            Some(8192),
+            Some(2 * 1024 * 1024 * 1024),
+        )
+        .unwrap_err();
+        assert!(refusal.contains("MiB free"), "{refusal}");
+        assert!(args.is_empty());
+    }
+
+    #[test]
+    fn without_a_gpu_reading_llama_cpp_places_the_experts() {
+        let mut args = vec!["--n-gpu-layers".to_string(), "-1".to_string()];
+        let decision =
+            place_llama_cpp_experts(&mut args, &gpu_device(), &moe_facts(), None, None).unwrap();
+        assert_eq!(args, ["--n-gpu-layers", "-1"]);
+        assert!(decision.contains("no GPU memory reading"), "{decision}");
     }
 }

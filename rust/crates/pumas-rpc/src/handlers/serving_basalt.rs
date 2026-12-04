@@ -113,6 +113,7 @@ pub(super) async fn serve_basalt_model(
                     device_id: request.config.device_id.clone(),
                     gpu_layers: None,
                     tensor_split: None,
+                    cpu_moe_layers: None,
                 }),
                 context_size: request.config.context_size,
             }),

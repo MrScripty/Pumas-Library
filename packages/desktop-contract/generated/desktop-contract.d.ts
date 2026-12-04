@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e4a40b817bbbff1345df24327bded7bb2441a5e332a8c0336bfa39be1f654c86. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 7ca38626604d8aab48cd8ed20da80fa3a19ac8429b6a5cf7c85dbe4f6ff720f8. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -151,7 +151,7 @@ export type RouterCatalogState = "current" | "pending" | "uncertain";
 export type RouterObservationState = "connecting" | "current" | "unavailable";
 export type RouterProfileSyncStatus = ({ "catalog_state": "current" | "pending"; "generation": number; "last_error": string | null; "observation_state": RouterObservationState; "pending_model_ids": ReadonlyArray<string>; "profile_id": string }) | ({ "catalog_state": "uncertain"; "generation": number; "last_error": string | null; "observation_state": "unavailable"; "pending_model_ids": ReadonlyArray<string>; "profile_id": string });
 export type RuntimeDeviceMode = "auto" | "cpu" | "gpu" | "hybrid" | "specific_device";
-export type RuntimeDeviceSettings = { "device_id"?: string | null; "gpu_layers"?: number | null; "mode": RuntimeDeviceMode; "tensor_split"?: ReadonlyArray<number> | null };
+export type RuntimeDeviceSettings = { "cpu_moe_layers"?: number | null; "device_id"?: string | null; "gpu_layers"?: number | null; "mode": RuntimeDeviceMode; "tensor_split"?: ReadonlyArray<number> | null };
 export type RuntimeInstallationProgress = { "completedAt": string | null; "completedDependencies": number; "completedItems": ReadonlyArray<RuntimeInstallationProgressItem>; "currentItem": string | null; "dependencyCount": number | null; "downloadActive": boolean; "downloadMeasurementAvailable": boolean | null; "downloadSourceUrl": string | null; "downloadSpeed": number | null; "downloadedBytes": number; "error": string | null; "etaSeconds": number | null; "logPath": string | null; "overallProgress": number | null; "stage": RuntimeInstallationStage; "stageProgress": number | null; "startedAt": string; "success": boolean | null; "tag": string; "totalSize": number | null };
 export type RuntimeInstallationProgressItem = { "completedAt": string; "name": string; "size": number | null; "type": string };
 export type RuntimeInstallationStage = "resolving" | "download" | "extract" | "venv" | "dependencies" | "setup";
@@ -215,7 +215,7 @@ export type ServedModelLoadState = "requested" | "loading" | "loaded" | "unloadi
 export type ServedModelStatus = { "context_size"?: number | null; "device_id"?: string | null; "device_mode": RuntimeDeviceMode; "endpoint_url"?: string | null; "gpu_layers"?: number | null; "keep_loaded": boolean; "last_error"?: (ModelServeError) | (null); "load_state": ServedModelLoadState; "loaded_at"?: string | null; "memory_bytes"?: number | null; "model_alias"?: string | null; "model_id": string; "profile_id": string; "provider": RuntimeProviderId; "tensor_split"?: ReadonlyArray<number> | null };
 export type ServingEndpointMode = "not_configured" | "provider_endpoint" | "pumas_gateway";
 export type ServingEndpointStatus = { "endpoint_mode": ServingEndpointMode; "endpoint_url"?: string | null; "message"?: string | null; "model_count": number };
-export type ServingRequestControl = "device_mode" | "device_id" | "gpu_layers" | "tensor_split" | "context_size";
+export type ServingRequestControl = ("device_mode" | "device_id" | "gpu_layers" | "tensor_split" | "context_size") | ("cpu_moe_layers");
 export type ServingStatusEvent = { "cursor": string; "event_kind": ServingStatusEventKind; "model_id"?: string | null; "profile_id"?: string | null; "provider"?: (RuntimeProviderId) | (null) };
 export type ServingStatusEventKind = "model_loaded" | "model_unloaded" | "load_failed" | "snapshot_required";
 export type ServingStatusResponse = { "error"?: string | null; "snapshot": ServingStatusSnapshot; "success": boolean };

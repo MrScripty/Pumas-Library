@@ -23,6 +23,8 @@ export type RuntimeProfileDraft = {
   device_mode: RuntimeDeviceMode;
   device_id: string;
   gpu_layers: string;
+  /** Layers whose MoE experts stay in system memory; empty lets Pumas choose. */
+  cpu_moe_layers: string;
   /** Installed runtime version to launch; empty follows the active version. */
   runtime_version: string;
 };

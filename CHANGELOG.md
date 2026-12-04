@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- llama.cpp expert offload for mixture-of-experts models. When a GGUF whose
+  own header declares experts (`<arch>.expert_count`) does not fit in the free
+  GPU memory, a GPU or hybrid llama.cpp launch now keeps every layer on the GPU
+  and moves only the routed expert weights of the first N layers to system
+  memory (`--n-cpu-moe N`), which generates much faster than moving whole
+  layers. N is chosen at each launch from the model's tensor table, the KV
+  cache and compute buffers, and the GPU memory free at that moment; the
+  choice is in the launch log. A model that cannot fit even with every expert
+  in system memory is refused with the memory it needs and the memory free.
+  The new optional `cpu_moe_layers` on a runtime profile's device settings
+  (and on a serve request's config, and in the profile editor) fixes N
+  instead. A profile that sets its own number of GPU layers keeps layer
+  offload.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

@@ -350,6 +350,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
                 context_size: Some(18000),
                 keep_loaded: true,
                 model_alias: Some(alias.into()),

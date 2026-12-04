@@ -62,3 +62,24 @@ jobs:
             *) echo "::error::$TAG is already published; its assets are never replaced"; exit 1 ;;
           esac
           gh release upload "$TAG" release-candidate/* --clobber
+      - name: Verify the draft carries exactly the candidate's assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        # Build verified the candidate (SBOMs, provenance, checksums) before
+        # uploading it. The draft must hold exactly those bytes, by GitHub's
+        # own SHA-256 of each stored asset, and nothing stale. A draft has no
+        # tag URL, so it is found in the release listing.
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(cd release-candidate && sha256sum -- * | awk '{print $2 " sha256:" $1}' | sort)"
+          actual="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft and .tag_name == env.TAG) | .assets[] | "\(.name) \(.digest)"' | sort)"
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::the $TAG draft's assets differ from the verified candidate; delete the stale or missing assets and rerun"
+            diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
+            exit 1
+          fi
+          echo "The $TAG draft holds exactly the $(printf '%s\n' "$expected" | wc -l) verified candidate assets"

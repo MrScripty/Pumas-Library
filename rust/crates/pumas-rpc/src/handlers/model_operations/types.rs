@@ -349,6 +349,19 @@ pub enum OperationOptions {
         height: u32,
         #[serde(default)]
         seed: Option<u32>,
+        /// Denoising steps; the model's own default when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<u32>,
+        /// Classifier-free guidance scale, finite and non-negative; the
+        /// model's own default when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guidance: Option<f64>,
+        /// One of the descriptor's `option_choices` for `sampling_method`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampling_method: Option<String>,
+        /// One of the descriptor's `option_choices` for `scheduler`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduler: Option<String>,
     },
     Audio {
         #[serde(default)]
@@ -379,6 +392,12 @@ pub enum OperationOptions {
         /// pipeline's own default when omitted.
         #[serde(default)]
         guidance: Option<f64>,
+        /// One of the descriptor's `option_choices` for `sampling_method`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampling_method: Option<String>,
+        /// One of the descriptor's `option_choices` for `scheduler`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduler: Option<String>,
     },
     /// Every field is optional. Accepted values are the serving runtime's
     /// declarations, reported in the descriptor's `option_bounds`.
@@ -894,6 +913,12 @@ pub enum ChoiceOptionName {
     UvUnwrap,
     /// `mesh_generation`: the texture encoding inside the GLB.
     TextureFormat,
+    /// Image and video generation: the sampler that steps the denoiser, as
+    /// the serving runtime names it (stable-diffusion.cpp: `euler`, `lcm`).
+    SamplingMethod,
+    /// Image and video generation: the denoiser sigma schedule, as the
+    /// serving runtime names it.
+    Scheduler,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

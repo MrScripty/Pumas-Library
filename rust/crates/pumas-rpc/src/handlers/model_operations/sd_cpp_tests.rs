@@ -114,6 +114,10 @@ fn an_edit_is_an_image_generation_with_a_reference_image() {
                 width: 1024,
                 height: 1024,
                 seed: Some(7),
+                steps: None,
+                guidance: None,
+                sampling_method: None,
+                scheduler: None,
             },
         ),
         &klein(),
@@ -142,6 +146,8 @@ fn image_to_video_sends_the_start_frame_and_the_declared_rate() {
                 seed: None,
                 steps: Some(8),
                 guidance: Some(1.0),
+                sampling_method: None,
+                scheduler: None,
             },
         ),
         &ltx(),
@@ -174,6 +180,8 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
                 seed: None,
                 steps: None,
                 guidance: None,
+                sampling_method: None,
+                scheduler: None,
             },
         )
     };
@@ -205,6 +213,10 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
                 width: 1024,
                 height: 1024,
                 seed: None,
+                steps: None,
+                guidance: None,
+                sampling_method: None,
+                scheduler: None,
             },
         ),
         &text_only,
@@ -235,4 +247,157 @@ fn bounds_report_the_declared_alignment_and_defaults() {
     assert!(image_bounds(&klein())
         .iter()
         .any(|bound| matches!(bound.option, OptionName::ImageBytes)));
+}
+
+/// MiniMax-H3-Image as upstream's `minimax-h3-image` recipe declares it: a
+/// six-step fixed sigma schedule, reference-image editing, and the build's
+/// samplers and schedulers.
+fn minimax_h3_image() -> ServedFacts {
+    facts(
+        serde_json::json!({
+            "id": "minimax-h3-image",
+            "size_multiple": 32,
+            "slots": [
+                {"id": "diffusion_model", "required": true},
+                {"id": "llm", "required": true},
+                {"id": "llm_vision", "required": false},
+                {"id": "embeddings_connectors", "required": false},
+                {"id": "vae", "required": true}
+            ],
+            "effective_features": {"ref_images": true},
+            "defaults": {
+                "sampling_method": "euler", "cfg_scale": 1, "steps": 6,
+                "width": 1024, "height": 1024,
+                "custom_sigmas": [1.0, 0.9675, 0.8875, 0.75, 0.5328, 0.232, 0.0]
+            }
+        }),
+        serde_json::json!({
+            "supported_modes": ["img_gen"],
+            "features_by_mode": {"img_gen": {"ref_images": true}},
+            "samplers": ["euler", "euler_a", "lcm", "dpm++2m"],
+            "schedulers": ["discrete", "karras", "simple", "lcm"],
+            "limits": {"min_width": 64, "max_width": 4096, "min_height": 64, "max_height": 4096}
+        }),
+        false,
+    )
+}
+
+fn image_options(
+    steps: Option<u32>,
+    sampling_method: Option<&str>,
+    scheduler: Option<&str>,
+) -> OperationOptions {
+    OperationOptions::ImageGeneration {
+        width: 1024,
+        height: 1024,
+        seed: Some(1),
+        steps,
+        guidance: None,
+        sampling_method: sampling_method.map(str::to_owned),
+        scheduler: scheduler.map(str::to_owned),
+    }
+}
+
+fn image_request(options: OperationOptions) -> OperationRequest {
+    request(Capability::ImageGeneration, edit_prompt(), options)
+}
+
+#[test]
+fn the_runtime_reports_its_samplers_and_schedulers_with_the_models_defaults() {
+    let facts = minimax_h3_image();
+    let offered = choices(&facts, Capability::ImageGeneration);
+    assert_eq!(offered.len(), 2);
+    assert_eq!(offered[0].option, ChoiceOptionName::SamplingMethod);
+    assert_eq!(offered[0].values, ["euler", "euler_a", "lcm", "dpm++2m"]);
+    assert_eq!(offered[0].default.as_deref(), Some("euler"));
+    assert_eq!(offered[1].option, ChoiceOptionName::Scheduler);
+    assert_eq!(offered[1].default, None);
+    let bounds = image_bounds(&facts);
+    let default = |name: &str| {
+        bounds
+            .iter()
+            .find(|bound| serde_json::to_value(&bound.option).unwrap() == name)
+            .and_then(|bound| bound.default)
+    };
+    // The fixed schedule's six steps and the recipe's guidance.
+    assert_eq!(default("steps"), Some(6.));
+    assert_eq!(default("guidance"), Some(1.));
+    // A build that reports none offers no choice.
+    assert!(choices(&klein(), Capability::ImageGeneration).is_empty());
+}
+
+#[test]
+fn a_sampler_choice_keeps_the_fixed_schedule_and_a_scheduler_replaces_it() {
+    let facts = minimax_h3_image();
+    let lcm = prepare(
+        &image_request(image_options(None, Some("lcm"), None)),
+        &facts,
+        || 0,
+    )
+    .unwrap();
+    let body = job_body(&lcm);
+    assert_eq!(body["sample_params"]["sample_method"], "lcm");
+    assert!(body["sample_params"].get("custom_sigmas").is_none());
+    assert!(body["sample_params"].get("scheduler").is_none());
+    // The recipe's own step count keeps its schedule too.
+    let six = prepare(
+        &image_request(image_options(Some(6), None, None)),
+        &facts,
+        || 0,
+    )
+    .unwrap();
+    assert!(!six.generated_schedule);
+    for options in [
+        image_options(None, Some("euler"), Some("karras")),
+        image_options(Some(12), None, None),
+    ] {
+        let prepared = prepare(&image_request(options), &facts, || 0).unwrap();
+        let body = job_body(&prepared);
+        assert_eq!(
+            body["sample_params"]["custom_sigmas"],
+            serde_json::json!([])
+        );
+    }
+    // Without a fixed schedule a scheduler is just passed on.
+    let mut generated = facts.clone();
+    generated.recipe.defaults.remove("custom_sigmas");
+    let karras = prepare(
+        &image_request(image_options(Some(20), None, Some("karras"))),
+        &generated,
+        || 0,
+    )
+    .unwrap();
+    let body = job_body(&karras);
+    assert_eq!(body["sample_params"]["scheduler"], "karras");
+    assert_eq!(body["sample_params"]["sample_steps"], 20);
+    assert!(body["sample_params"].get("custom_sigmas").is_none());
+}
+
+#[test]
+fn unknown_samplers_and_schedulers_are_refused_with_the_offered_list() {
+    let facts = minimax_h3_image();
+    let refusal = |options: OperationOptions, facts: &ServedFacts| {
+        prepare(&image_request(options), facts, || 0)
+            .unwrap_err()
+            .message
+    };
+    let message = refusal(image_options(None, Some("ddpm"), None), &facts);
+    assert!(
+        message.contains(
+            "\"ddpm\" is not offered by this runtime; use one of euler, euler_a, lcm, dpm++2m"
+        ),
+        "{message}"
+    );
+    let message = refusal(image_options(None, None, Some("cosine")), &facts);
+    assert!(
+        message.contains("discrete, karras, simple, lcm"),
+        "{message}"
+    );
+    let message = refusal(image_options(None, Some("lcm"), None), &klein());
+    assert!(
+        message.contains("reports no sampling_method values"),
+        "{message}"
+    );
+    let message = refusal(image_options(Some(0), None, None), &facts);
+    assert!(message.contains("steps must be 1-1000"), "{message}");
 }

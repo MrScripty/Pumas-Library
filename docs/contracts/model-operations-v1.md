@@ -138,7 +138,8 @@ own width, height, frames and frame rate). A descriptor may add
 `option_choices`: options that take one of a set of named values, each
 `{"option", "values", "default"?}` with the values the serving adapter
 accepts (trellis.cpp's `background_removal`, `uv_unwrap` and
-`texture_format`). Both are additive: consumers that do not read them see the
+`texture_format`; stable-diffusion.cpp's `sampling_method` and `scheduler`).
+Both are additive: consumers that do not read them see the
 same contract.
 Explicit source-task evidence takes precedence over broad modality signatures.
 Availability requires both compatible semantics and the selected runtime's
@@ -399,7 +400,11 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
 "vertices","faces","seed"}`, where `artifact` is `{"id","media_type","bytes",
 "sha256"}`. `video_generation` options are `{"kind":"video_generation",
-"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?}`, and `mesh_generation` options are
+"width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?,
+"sampling_method"?,"scheduler"?}`, `image_generation` options are
+`{"kind":"image_generation","width","height","seed"?,"steps"?,"guidance"?,
+"sampling_method"?,"scheduler"?}` (the fields after `seed` are additive and
+refused, with the reason, by runtimes that do not offer them), and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
 "uv_unwrap"?,"texture_format"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and
@@ -680,3 +685,11 @@ declares an audio VAE, and its WebM artifact then has a sound track. Both
 capabilities stream `started`, `progress` (`phase` is the runtime's stage, such
 as `conditioning`, `sampling` or `vae_decode`) and a terminal event; a caller
 that disconnects cancels the runtime's job.
+
+Both capabilities report `steps` and `guidance` bounds with the recipe's
+defaults, and `option_choices` for `sampling_method` and `scheduler` with the
+values the installed build offers (its `/sdcpp/v1/capabilities` `samplers` and
+`schedulers`) and the recipe's default sampler. A value the build does not
+offer is refused with the offered list. Some recipes fix the sigma schedule
+(MiniMax-H3-Image's six steps): a sampler choice keeps that schedule, while a
+`scheduler` or a different `steps` replaces it with the schedule they generate.

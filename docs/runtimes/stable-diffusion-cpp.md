@@ -45,6 +45,35 @@ and slots are the runtime's (`GET /sdcpp/v1/recipes` of a running server, or
 upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
 Serving refuses a declaration the recipe does not accept and names the slot.
 
+### Example: MiniMax-H3-Image
+
+Upstream's `minimax-h3-image` recipe takes a diffusion model, a text encoder
+(`llm`), the MiniMax-H3-Image VAE, and optionally a separate vision tower
+(`llm_vision`) and text connector (`embeddings_connectors`). A Q8 set of
+about 28 GB, downloaded through Pumas:
+
+| Slot | Library model (repository) | File |
+| --- | --- | --- |
+| `diffusion_model` | `unsloth/MiniMax-H3-Image-GGUF` | `minimax_h3_image_pruned-Q8_0.gguf` (22.0 GB) |
+| `llm` | `PrunaAI/P-Image-OSS-Comfy` (formerly `P-H3-Image-Comfy`) | `text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors` (5.1 GB) |
+| `vae` | `Comfy-Org/MiniMax-H3-Image` | `vae/minimax_h3_image_vae_fp16.safetensors` (1.2 GB) |
+
+The P-H3 encoder is Qwen3-VL-4B with its vision tower (`model.visual.*`) and
+the P-H3 text connector (`text_connector.*`) in one file, so it serves both
+text-to-image and reference-image editing without the two optional slots.
+With a plain Qwen3-VL-4B encoder instead, fill `embeddings_connectors` with
+the separate text connector and, for editing, `llm_vision` with the vision
+tower. The recipe fixes a six-step sigma schedule; a `sampling_method` such as
+`lcm` keeps it, while a `scheduler` or another step count replaces it.
+
+## Samplers and schedulers
+
+`image_generation` and `video_generation` take `steps`, `guidance`,
+`sampling_method` and `scheduler`. The allowed sampler and scheduler names
+are the installed build's own (its `/sdcpp/v1/capabilities`), reported in the
+capability descriptor and offered in the **Try it** panel; others are
+refused with the list.
+
 ## Serve and generate
 
 1. Open **stable-diffusion.cpp** in the sidebar, install a build and activate

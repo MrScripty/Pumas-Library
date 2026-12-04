@@ -559,6 +559,12 @@ struct ReleasePagePolicy {
     require_complete: bool,
 }
 
+/// Whether a release's `target_commitish` names one commit (a full SHA-1 or
+/// SHA-256 object id) rather than a branch, whose commit moves.
+fn is_commit_sha(target: &str) -> bool {
+    matches!(target.len(), 40 | 64) && target.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn page_policy(repo: &str) -> ReleasePagePolicy {
     if repo == AppId::Torch.github_repo() {
         ReleasePagePolicy {
@@ -1122,10 +1128,82 @@ impl GitHubClient {
             "aarch64" => "arm64",
             _ => std::env::consts::ARCH,
         };
-        releases
+        Self::expand_llama_cpp_releases_for_platform(releases, os, arch)
+    }
+
+    /// Every installable llama.cpp build of `releases` for this platform.
+    ///
+    /// llama.cpp publishes two kinds of release. A build release (`b12977`)
+    /// carries the binaries. A versioned release (`v1.1.1`) carries none (only
+    /// a `nightly-tag.txt` naming its build) and is made from the same commit
+    /// as one build release. A versioned release is listed with the archives
+    /// of the build release of its commit, under its own tag
+    /// (`v1.1.1+cuda-12`), and installs them. Which release is which comes
+    /// from what they publish, not from the shape of their tags; a release
+    /// with no archives for this platform and no build release of its commit
+    /// in the listing is not listed.
+    fn expand_llama_cpp_releases_for_platform(
+        releases: Vec<GitHubRelease>,
+        os: &str,
+        arch: &str,
+    ) -> Vec<GitHubRelease> {
+        let expanded: Vec<(GitHubRelease, Vec<GitHubRelease>)> = releases
             .into_iter()
-            .flat_map(|release| {
-                Self::expand_llama_cpp_release_variants_for_platform(release, os, arch)
+            .map(|release| {
+                let variants =
+                    Self::expand_llama_cpp_release_variants_for_platform(release.clone(), os, arch);
+                (release, variants)
+            })
+            .collect();
+        let builds: std::collections::HashMap<&str, (&GitHubRelease, &[GitHubRelease])> = expanded
+            .iter()
+            .filter(|(_, variants)| !variants.is_empty())
+            .filter_map(|(release, variants)| {
+                let commit = release
+                    .target_commitish
+                    .as_deref()
+                    .filter(|commit| is_commit_sha(commit))?;
+                Some((commit, (release, variants.as_slice())))
+            })
+            .collect();
+        expanded
+            .iter()
+            .flat_map(|(release, variants)| {
+                if !variants.is_empty() {
+                    return variants.clone();
+                }
+                let Some((build, build_variants)) = release
+                    .target_commitish
+                    .as_deref()
+                    .filter(|commit| is_commit_sha(commit))
+                    .and_then(|commit| builds.get(commit))
+                else {
+                    return Vec::new();
+                };
+                build_variants
+                    .iter()
+                    .map(|variant| {
+                        let suffix = variant
+                            .tag_name
+                            .strip_prefix(build.tag_name.as_str())
+                            .unwrap_or_default();
+                        let label = variant
+                            .name
+                            .strip_prefix(build.tag_name.as_str())
+                            .unwrap_or_default();
+                        GitHubRelease {
+                            tag_name: format!("{}{suffix}", release.tag_name),
+                            name: format!("{}{label}", release.tag_name),
+                            published_at: release.published_at.clone(),
+                            body: release.body.clone(),
+                            prerelease: release.prerelease,
+                            html_url: release.html_url.clone(),
+                            target_commitish: release.target_commitish.clone(),
+                            asset_release_tag: Some(build.tag_name.clone()),
+                            ..variant.clone()
+                        }
+                    })
+                    .collect()
             })
             .collect()
     }
@@ -2157,6 +2235,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         }];
 
         // Save to disk
@@ -2189,6 +2269,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         }];
 
         cache.set_memory("test/repo", releases.clone());
@@ -2223,6 +2305,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         }];
         cache.set_disk("test/repo", &releases).unwrap();
 
@@ -2252,6 +2336,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         }];
 
         cache.set_memory("test/repo", releases.clone());
@@ -2356,6 +2442,82 @@ mod tests {
     }
 
     #[test]
+    fn a_versioned_release_lists_the_builds_of_its_commit() {
+        const COMMIT: &str = "1579b02545274244eb159d204218d8dfab37baf0";
+        let release = |tag: &str, commit: &str, prerelease: bool, assets| GitHubRelease {
+            tag_name: tag.into(),
+            name: tag.into(),
+            prerelease,
+            target_commitish: Some(commit.into()),
+            body: Some(format!("{tag} notes")),
+            html_url: format!("https://github.com/ggml-org/llama.cpp/releases/tag/{tag}"),
+            ..github_release(assets)
+        };
+        let builds = |tag: &str| {
+            vec![
+                github_asset(&format!("llama-{tag}-bin-ubuntu-x64.tar.gz"), 1),
+                github_asset(&format!("llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz"), 2),
+            ]
+        };
+        let releases = vec![
+            // Listed first, as GitHub lists it; it publishes only a pointer.
+            release(
+                "v1.1.1",
+                COMMIT,
+                false,
+                vec![github_asset("nightly-tag.txt", 7)],
+            ),
+            release(
+                "b12978",
+                "2222222222222222222222222222222222222222",
+                true,
+                builds("b12978"),
+            ),
+            release("b12977", COMMIT, true, builds("b12977")),
+            // No build release of its commit in the listing: not listed.
+            release(
+                "v1.0.0",
+                "3333333333333333333333333333333333333333",
+                false,
+                vec![github_asset("nightly-tag.txt", 7)],
+            ),
+            // A branch is not a commit.
+            release("v0.9.0", "master", false, Vec::new()),
+        ];
+
+        let listed = GitHubClient::expand_llama_cpp_releases_for_platform(releases, "linux", "x64");
+
+        let tags: Vec<&str> = listed.iter().map(|r| r.tag_name.as_str()).collect();
+        assert_eq!(
+            tags,
+            [
+                "v1.1.1+cpu",
+                "v1.1.1+cuda-12",
+                "b12978+cpu",
+                "b12978+cuda-12",
+                "b12977+cpu",
+                "b12977+cuda-12"
+            ]
+        );
+        let cuda = &listed[1];
+        assert_eq!(cuda.name, "v1.1.1 (CUDA 12)");
+        assert_eq!(cuda.asset_release_tag.as_deref(), Some("b12977"));
+        assert_eq!(cuda.asset_release(), "b12977");
+        assert!(!cuda.prerelease);
+        assert_eq!(cuda.body.as_deref(), Some("v1.1.1 notes"));
+        assert_eq!(
+            cuda.assets
+                .iter()
+                .map(|asset| asset.name.as_str())
+                .collect::<Vec<_>>(),
+            ["llama-b12977-bin-ubuntu-cuda-12.8-x64.tar.gz"]
+        );
+        // A build release installs its own assets.
+        assert_eq!(listed[5].asset_release(), "b12977");
+        assert_eq!(listed[5].asset_release_tag, None);
+    }
+
+    #[test]
     fn a_windows_cuda_variant_carries_its_cuda_runtime_archive() {
         let release = github_release(vec![
             github_asset("cudart-llama-bin-win-cuda-12.4-x64.zip", 20),
@@ -2446,6 +2608,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         }
     }
 

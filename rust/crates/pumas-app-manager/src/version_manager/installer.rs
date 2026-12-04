@@ -2697,10 +2697,7 @@ impl VersionInstaller {
             .ok_or_else(|| PumasError::Config {
                 message: "llama.cpp requires the configured shared GitHub asset resolver".into(),
             })?;
-        let publisher_tag = release
-            .tag_name
-            .rsplit_once('+')
-            .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+        let publisher_tag = release.asset_release();
         let selection = github
             .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &cudart)
             .await
@@ -3041,11 +3038,10 @@ impl VersionInstaller {
                     ),
                 })?;
             // GitHub discovery appends a runtime flavor to the upstream release
-            // tag. Resolve the publisher release, while retaining the full local tag.
-            let publisher_tag = release
-                .tag_name
-                .rsplit_once('+')
-                .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+            // tag, and a llama.cpp versioned release installs the assets of its
+            // build release. Resolve the release that publishes the asset, while
+            // retaining the full local tag.
+            let publisher_tag = release.asset_release();
             let selection = github
                 .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
                 .await
@@ -5442,6 +5438,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
         let (progress, _updates) = mpsc::channel(1);
         let error = installer

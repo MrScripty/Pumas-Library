@@ -810,6 +810,8 @@ mod cross_process_recovery_tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
         let (progress_tx, _progress_rx) = mpsc::channel(4);
         installer

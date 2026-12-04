@@ -244,6 +244,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `cudart-llama-bin-win-cuda-*` archive upstream publishes beside it, whose
   DLLs go next to the server. A CUDA build installed by an earlier version of
   Pumas is not launched; the refusal says to remove it and install it again.
+- llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
+  publishes them without binaries, made from the same commit as one build
+  release (`b12977`). Pumas used to drop them from the version list because
+  they had no archive. Each is now listed in every build its commit's build
+  release publishes (`v1.1.1+cuda-12`), and installs that release's archives.
+  Build releases are listed as before.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

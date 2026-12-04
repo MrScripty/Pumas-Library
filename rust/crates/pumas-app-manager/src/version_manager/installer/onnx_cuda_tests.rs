@@ -1086,6 +1086,8 @@ fn listed(tag: &str) -> pumas_library::models::GitHubRelease {
         dependencies_size: None,
         unavailable_reason: None,
         install_availability: None,
+        target_commitish: None,
+        asset_release_tag: None,
     }
 }
 
@@ -1302,6 +1304,8 @@ mod installs {
                     dependencies_size: None,
                     unavailable_reason: None,
                     install_availability: None,
+                    target_commitish: None,
+                    asset_release_tag: None,
                 }],
             )
             .unwrap();

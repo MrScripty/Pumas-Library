@@ -15,6 +15,10 @@ use std::time::Duration;
 const RELEASE_TAG: &str = "b12969";
 const CUDA_TAG: &str = "b12969+cuda-12";
 const CUDA_ARCHIVE: &str = "llama-b12969-bin-ubuntu-cuda-12.8-x64.tar.gz";
+/// A versioned release made from the same commit as `b12969`, publishing no
+/// binaries of its own.
+const VERSIONED_TAG: &str = "v1.1.1";
+const COMMIT: &str = "1579b02545274244eb159d204218d8dfab37baf0";
 
 /// An upstream Linux CUDA build archive whose CUDA backend links `backend`.
 fn build_archive(backend: &[&str]) -> Vec<u8> {
@@ -41,8 +45,9 @@ fn build_archive(backend: &[&str]) -> Vec<u8> {
     archive.into_inner().unwrap().finish().unwrap()
 }
 
-/// Publish release `b12969` with its Linux CUDA 12.8 build, and NVIDIA's CUDA
-/// 12 wheels.
+/// Publish release `b12969` with its Linux CUDA 12.8 build, the versioned
+/// release `v1.1.1` of the same commit, and NVIDIA's CUDA 12 wheels. Only
+/// `b12969` answers the GitHub release API.
 fn publish_release(server: &FixtureServer, root: &Path, archive: Vec<u8>) {
     let url = format!("{}/archives/{CUDA_ARCHIVE}", server.base_url);
     server.route(
@@ -58,32 +63,60 @@ fn publish_release(server: &FixtureServer, root: &Path, archive: Vec<u8>) {
         .unwrap(),
         "application/json",
     );
+    let versioned = GitHubRelease {
+        tag_name: VERSIONED_TAG.into(),
+        name: VERSIONED_TAG.into(),
+        published_at: "2026-12-04T00:00:00Z".into(),
+        body: None,
+        tarball_url: None,
+        zipball_url: None,
+        prerelease: false,
+        assets: vec![GitHubAsset {
+            name: "nightly-tag.txt".into(),
+            size: 7,
+            download_url: format!("{}/archives/nightly-tag.txt", server.base_url),
+            content_type: Some("text/plain".into()),
+        }],
+        html_url: format!("https://github.com/ggml-org/llama.cpp/releases/tag/{VERSIONED_TAG}"),
+        total_size: None,
+        archive_size: None,
+        dependencies_size: None,
+        unavailable_reason: None,
+        install_availability: None,
+        target_commitish: Some(COMMIT.into()),
+        asset_release_tag: None,
+    };
     ReleasesCache::new(root.join("launcher-data/cache"), Duration::from_secs(3600))
         .set_disk(
             AppId::LlamaCpp.github_repo(),
-            &[GitHubRelease {
-                tag_name: RELEASE_TAG.into(),
-                name: RELEASE_TAG.into(),
-                published_at: "2026-12-03T00:00:00Z".into(),
-                body: None,
-                tarball_url: None,
-                zipball_url: None,
-                prerelease: true,
-                assets: vec![GitHubAsset {
-                    name: CUDA_ARCHIVE.into(),
-                    size: archive.len() as u64,
-                    download_url: url,
-                    content_type: Some("application/gzip".into()),
-                }],
-                html_url: format!(
-                    "https://github.com/ggml-org/llama.cpp/releases/tag/{RELEASE_TAG}"
-                ),
-                total_size: None,
-                archive_size: None,
-                dependencies_size: None,
-                unavailable_reason: None,
-                install_availability: None,
-            }],
+            &[
+                versioned,
+                GitHubRelease {
+                    tag_name: RELEASE_TAG.into(),
+                    name: RELEASE_TAG.into(),
+                    published_at: "2026-12-03T00:00:00Z".into(),
+                    body: None,
+                    tarball_url: None,
+                    zipball_url: None,
+                    prerelease: true,
+                    assets: vec![GitHubAsset {
+                        name: CUDA_ARCHIVE.into(),
+                        size: archive.len() as u64,
+                        download_url: url,
+                        content_type: Some("application/gzip".into()),
+                    }],
+                    html_url: format!(
+                        "https://github.com/ggml-org/llama.cpp/releases/tag/{RELEASE_TAG}"
+                    ),
+                    total_size: None,
+                    archive_size: None,
+                    dependencies_size: None,
+                    unavailable_reason: None,
+                    install_availability: None,
+                    target_commitish: Some(COMMIT.into()),
+                    asset_release_tag: None,
+                },
+            ],
         )
         .unwrap();
     server.route(
@@ -257,4 +290,43 @@ async fn a_cuda_build_newer_than_every_published_runtime_is_refused() {
         "{refused}"
     );
     manager.shutdown_installations().await.ok();
+}
+
+#[tokio::test]
+async fn a_versioned_release_installs_the_cuda_build_of_its_commit() {
+    let root = tempfile::TempDir::new().unwrap();
+    let server = FixtureServer::start().await;
+    publish_release(
+        &server,
+        root.path(),
+        build_archive(&["libcudart.so.12", "libcublas.so.12"]),
+    );
+    let api = test_api(root.path()).await;
+    let manager = llama_manager(root.path(), &api, &server).await;
+    let tag = format!("{VERSIONED_TAG}+cuda-12");
+
+    let listed = manager.get_available_releases(false).await.unwrap();
+    let entry = listed
+        .iter()
+        .find(|release| release.tag_name == tag)
+        .unwrap_or_else(|| panic!("{tag} is listed"));
+    assert_eq!(entry.assets.len(), 1);
+    assert_eq!(entry.assets[0].name, CUDA_ARCHIVE);
+
+    install(&manager, &tag).await.unwrap();
+
+    let version_dir = manager.version_path(&tag).unwrap();
+    assert!(version_dir
+        .join("cuda")
+        .join("lib")
+        .join("libcudart.so.12")
+        .is_file());
+    let config =
+        BinaryLaunchConfig::llama_cpp_dedicated(&tag, &version_dir, "127.0.0.1", 18081, "m");
+    assert!(config.binary_path.starts_with(&version_dir));
+    assert!(config
+        .env_vars
+        .get("LD_LIBRARY_PATH")
+        .is_some_and(|path| path.ends_with("cuda/lib")));
+    manager.shutdown_installations().await.unwrap();
 }

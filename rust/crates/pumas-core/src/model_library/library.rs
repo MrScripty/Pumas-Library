@@ -3093,8 +3093,9 @@ impl ModelLibrary {
                 push_review_reason(
                     &mut kept,
                     &format!(
-                        "needs-confirmation: only weak evidence says {declared}; the record keeps \
-                         {} until a person chooses the category (set_model_category)",
+                        "{CATEGORY_CONFIRMATION_REASON} only weak evidence says {declared}; the \
+                         record keeps {} until a person chooses the category \
+                         (set_model_category)",
                         recorded_type.unwrap_or_default()
                     ),
                 );
@@ -3103,6 +3104,12 @@ impl ModelLibrary {
                 metadata = kept;
             } else {
                 metadata = redetected;
+                // Strong evidence (or a person's choice) settles the category.
+                if !consistency::is_weak_category_source(
+                    metadata.model_type_resolution_source.as_deref(),
+                ) {
+                    settle_category_confirmation(&mut metadata);
+                }
             }
         }
         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
@@ -4727,6 +4734,7 @@ impl ModelLibrary {
         chosen.model_type = Some(category.as_str().to_string());
         chosen.model_type_resolution_source = Some(USER_CATEGORY_SOURCE.to_string());
         chosen.model_type_resolution_confidence = Some(1.0);
+        settle_category_confirmation(&mut chosen);
         chosen.updated_date = Some(chrono::Utc::now().to_rfc3339());
         validate_metadata_v2_with_index(&chosen, self.index())?;
         self.write_reclassification_metadata_owned(
@@ -6914,6 +6922,23 @@ fn metadata_object_is_download_incomplete(obj: &serde_json::Map<String, Value>) 
 }
 
 /// Apply resolver provenance/review fields and report whether resolution metadata changed.
+/// The review reason that asks a person to choose a model's category.
+const CATEGORY_CONFIRMATION_REASON: &str = "needs-confirmation:";
+
+/// The category is settled (a person chose it, or strong evidence gave it):
+/// the request to choose it is dropped, and review follows what remains.
+fn settle_category_confirmation(metadata: &mut ModelMetadata) {
+    let Some(reasons) = metadata.review_reasons.as_mut() else {
+        return;
+    };
+    let before = reasons.len();
+    reasons.retain(|reason| !reason.starts_with(CATEGORY_CONFIRMATION_REASON));
+    if reasons.len() != before && reasons.is_empty() {
+        metadata.metadata_needs_review = Some(false);
+        metadata.review_status = Some("not_required".to_string());
+    }
+}
+
 fn apply_model_type_resolution(
     metadata: &mut ModelMetadata,
     resolution: &ModelTypeResolution,

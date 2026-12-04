@@ -285,6 +285,7 @@ impl ModelImporter {
             download_url: Some(spec.source_uri),
             model_card_json: declarations.model_card_json,
             license_status: declarations.license,
+            source_unavailable: None,
         };
         self.import_in_place_with_mode(
             &finalize,

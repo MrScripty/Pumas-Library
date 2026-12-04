@@ -407,7 +407,22 @@ fn apply_in_place_facts(
         spec.pipeline_tag.clone(),
         spec.huggingface_evidence.clone(),
         resolved_model_type,
-    )
+    )?;
+    if let Some(reason) = spec.source_unavailable.as_deref() {
+        record_source_unavailable(metadata, reason);
+    }
+    Ok(())
+}
+
+/// A record classified from its files alone because its repository could not
+/// be read says why, and waits for review and the online lookup.
+pub(super) fn record_source_unavailable(metadata: &mut ModelMetadata, reason: &str) {
+    push_review_reason(
+        metadata,
+        &format!("source-declarations-unavailable: {reason}"),
+    );
+    metadata.metadata_needs_review = Some(true);
+    metadata.review_status = Some("pending".to_string());
 }
 
 impl ModelImporter {
@@ -801,6 +816,7 @@ impl ModelImporter {
             download_url: info.download_request.download_url.clone(),
             model_card_json: info.download_request.model_card_json.clone(),
             license_status: info.download_request.license_status.clone(),
+            source_unavailable: None,
         };
         let result = self
             .import_in_place_effects(&spec, InPlaceImportMode::FinalizeDownload, revision)
@@ -1817,6 +1833,11 @@ pub struct InPlaceImportSpec {
     pub model_card_json: Option<String>,
     /// Resolved license identifier or fallback status.
     pub license_status: Option<String>,
+    /// Why the named repository's declarations could not be read, when they
+    /// could not. The record carries it as a review reason, written with the
+    /// rest of the import.
+    #[serde(default)]
+    pub source_unavailable: Option<String>,
 }
 
 /// Read-only observations of shards beneath canonical library model roots.
@@ -2160,6 +2181,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         }
     }
 
@@ -3423,6 +3445,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
         let result = importer.import_in_place(&spec).await.unwrap();
         assert!(!result.success);
@@ -3832,6 +3855,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
 
         let result = importer.import_in_place(&spec).await.unwrap();
@@ -4066,6 +4090,7 @@ mod tests {
                 download_url: source.download_url.clone(),
                 model_card_json: None,
                 license_status: source.license.clone(),
+                source_unavailable: None,
             })
             .await
             .unwrap();
@@ -4273,6 +4298,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
         assert!(importer.import_in_place(&spec).await.unwrap().success);
         // Reclassification re-projects the task from persisted evidence.
@@ -4364,6 +4390,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
 
         let result = importer.import_in_place(&spec).await.unwrap();
@@ -4414,6 +4441,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
 
         let result = importer.import_in_place(&spec).await.unwrap();
@@ -4468,6 +4496,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
 
         let result = importer.import_in_place(&spec).await.unwrap();
@@ -4517,6 +4546,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
         let revision = DownloadRevision::from_commit(COMMIT).unwrap();
 
@@ -4579,6 +4609,7 @@ mod tests {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
 
         let result = importer.import_in_place(&spec).await.unwrap();

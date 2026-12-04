@@ -559,6 +559,7 @@ async fn copied_import_public_metadata_edits_and_reinspection_cannot_forge_confi
         download_url: None,
         model_card_json: None,
         license_status: None,
+        source_unavailable: None,
     };
     let error = fixture.importer.import_in_place(&spec).await.unwrap_err();
     assert!(
@@ -777,6 +778,7 @@ async fn copied_import_receipt_survives_missing_malformed_or_erased_metadata() {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         };
         assert!(fixture.importer.import_in_place(&spec).await.is_err());
         assert!(fixture
@@ -1014,6 +1016,7 @@ fn publication_in_place_spec(directory: PathBuf) -> InPlaceImportSpec {
         download_url: None,
         model_card_json: None,
         license_status: None,
+        source_unavailable: None,
     }
 }
 

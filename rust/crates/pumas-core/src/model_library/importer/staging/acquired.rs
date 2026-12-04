@@ -209,7 +209,7 @@ impl ModelImporter {
                 release_date: None,
                 download_url: None,
                 model_card_json: declarations.model_card_json,
-                license_status: declarations.license,
+                license_status: declarations.license, source_unavailable: None,
             };
             let mode = InPlaceImportMode::FinalizeDownload;
             let revision = DownloadRevision::legacy_main();

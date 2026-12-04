@@ -965,10 +965,10 @@ pub(super) async fn import_in_place_with_source(
     let mut spec = spec.clone();
     spec.model_dir =
         validate_existing_local_directory_path(spec.model_dir.to_string_lossy().as_ref()).await?;
-    let mut unavailable = None;
     if spec.pipeline_tag.is_none() && spec.huggingface_evidence.is_none() {
         if let Some(source) = copy_import_source(primary, spec.repo_id.as_deref()).await {
-            unavailable = source.unavailable;
+            // Recorded in the import's own write, as a copy records it.
+            spec.source_unavailable = spec.source_unavailable.or(source.unavailable);
             spec.pipeline_tag = source.pipeline_tag;
             spec.huggingface_evidence = source.evidence;
             spec.model_card_json = spec.model_card_json.or(source.model_card_json);
@@ -977,23 +977,7 @@ pub(super) async fn import_in_place_with_source(
             spec.download_url = spec.download_url.or(source.download_url);
         }
     }
-    let result = primary.model_importer.import_in_place(&spec).await?;
-    if let (Some(reason), true) = (unavailable, result.success) {
-        // Classified from its files alone: the record says why.
-        let library = &primary.model_library;
-        library
-            .update_metadata_reporting(&spec.model_dir, move |metadata| {
-                crate::model_library::push_review_reason(
-                    metadata,
-                    &format!("source-declarations-unavailable: {reason}"),
-                );
-                metadata.metadata_needs_review = Some(true);
-                metadata.review_status = Some("pending".to_string());
-            })
-            .await?;
-        library.index_model_dir(&spec.model_dir).await?;
-    }
-    Ok(result)
+    primary.model_importer.import_in_place(&spec).await
 }
 
 /// One copied import with its source repository's declarations.

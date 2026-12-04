@@ -86,20 +86,34 @@ async fn fixture_hub() -> FixtureHub {
 }
 
 async fn fixture_hub_with(repo: &str, pipeline_tag: &str, files: Vec<HubFile>) -> FixtureHub {
+    fixture_hub_listing(repo, Some(pipeline_tag), &[], files).await
+}
+
+/// A fixture Hub whose listing may lack a `pipeline_tag` and carry `tags`.
+async fn fixture_hub_listing(
+    repo: &str,
+    pipeline_tag: Option<&str>,
+    tags: &[&str],
+    files: Vec<HubFile>,
+) -> FixtureHub {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let transfers = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let counter = transfers.clone();
     let repo = repo.to_string();
-    let model_info = serde_json::json!({
+    let mut listing_tags = vec!["license:apache-2.0"];
+    listing_tags.extend_from_slice(tags);
+    let mut model_info = serde_json::json!({
         "modelId": repo,
         "sha": COMMIT,
-        "pipeline_tag": pipeline_tag,
-        "tags": ["license:apache-2.0"],
+        "tags": listing_tags,
         "siblings": files.iter().map(|file| serde_json::json!({"rfilename": file.path})).collect::<Vec<_>>(),
         "cardData": {"license": "apache-2.0"},
-    })
-    .to_string();
+    });
+    if let Some(pipeline_tag) = pipeline_tag {
+        model_info["pipeline_tag"] = serde_json::json!(pipeline_tag);
+    }
+    let model_info = model_info.to_string();
     let tree = serde_json::Value::Array(
         files
             .iter()
@@ -1642,6 +1656,7 @@ async fn in_place_imports_that_name_their_repository_are_classified_from_it() {
             download_url: None,
             model_card_json: None,
             license_status: None,
+            source_unavailable: None,
         }
     };
 
@@ -1737,13 +1752,37 @@ async fn a_refetch_on_weak_evidence_keeps_the_category_and_asks_a_person() {
         "nothing moves"
     );
 
-    // A person's choice settles it, and a later refetch keeps that choice.
+    // A person's choice settles it: the request for one is gone, and a
+    // later refetch keeps the choice and asks again for nothing.
     library
         .set_model_category(&model_id, Some(crate::model_library::ModelType::Diffusion))
         .await
         .unwrap();
+    let asks_for_a_choice = |record: &ModelMetadata| {
+        record.review_reasons.as_ref().is_some_and(|reasons| {
+            reasons
+                .iter()
+                .any(|reason| reason.starts_with("needs-confirmation:"))
+        })
+    };
+    let chosen = record_of(&library, &model_id);
+    assert!(!asks_for_a_choice(&chosen), "{:?}", chosen.review_reasons);
+    assert_eq!(
+        chosen.metadata_needs_review,
+        Some(
+            chosen
+                .review_reasons
+                .as_ref()
+                .is_some_and(|reasons| !reasons.is_empty())
+        )
+    );
     let refetched = api.refetch_metadata_from_hf(&model_id).await.unwrap();
     assert_eq!(refetched.model_type.as_deref(), Some("diffusion"));
+    assert!(
+        !asks_for_a_choice(&refetched),
+        "{:?}",
+        refetched.review_reasons
+    );
     api.shutdown_downloads().await.unwrap();
 }
 
@@ -1830,4 +1869,105 @@ async fn a_refetch_that_cannot_record_leaves_the_record_as_it_was() {
     assert_eq!(after.pending_online_lookup, Some(true));
     assert_eq!(after.pipeline_tag, None);
     assert_eq!(after.match_source, before.match_source);
+}
+
+#[tokio::test]
+async fn a_repository_without_a_pipeline_tag_is_classified_from_its_listing() {
+    // No pipeline_tag; the listing's tags say text-to-speech.
+    let hub = fixture_hub_listing(
+        "acme/tts-gguf",
+        None,
+        &["text-to-speech"],
+        vec![hub_file("trellis.gguf", &trellis_weights(), true)],
+    )
+    .await;
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let library = api.try_primary().unwrap().model_library.clone();
+    let folder = source_folder(root.path(), "tts", "voice.gguf", &trellis_weights());
+    let result = api
+        .import_model(&copy_spec(&folder, "tts", Some("acme/tts-gguf")))
+        .await
+        .unwrap();
+    assert!(result.success, "{result:?}");
+    let record = record_of(&library, result.model_id.as_deref().unwrap());
+    assert_eq!(record.pipeline_tag.as_deref(), Some("text-to-speech"));
+    assert_eq!(record.task_type_primary.as_deref(), Some("text-to-speech"));
+    assert_eq!(record.model_type.as_deref(), Some("audio"), "{record:#?}");
+    assert_eq!(record.pending_online_lookup, Some(false));
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_in_place_import_with_the_hub_offline_records_why_in_its_own_write() {
+    // A port with nothing listening.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(url)).await;
+    let library = api.try_primary().unwrap().model_library.clone();
+    let model_id = "unknown/trellis2/offline-in-place";
+    let dir = library.library_root().join(model_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("trellis.gguf"), trellis_weights()).unwrap();
+    // Every record write is observed: the reason must be in the first.
+    let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = writes.clone();
+    let observed_dir = dir.clone();
+    library.set_metadata_write_notifier(Some(Arc::new(move |path: std::path::PathBuf| {
+        if path.starts_with(&observed_dir) {
+            let file = if path.is_dir() {
+                path.join("metadata.json")
+            } else {
+                path
+            };
+            let record: Option<ModelMetadata> = std::fs::read(file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            observed.lock().unwrap().push(record);
+        }
+    })));
+
+    let result = api
+        .import_model_in_place(&crate::model_library::InPlaceImportSpec {
+            model_dir: dir.clone(),
+            official_name: "offline-in-place".into(),
+            family: "trellis2".into(),
+            model_type: None,
+            repo_id: Some(IMAGE_TO_3D.into()),
+            download_request: None,
+            known_sha256: None,
+            compute_hashes: false,
+            expected_files: None,
+            pipeline_tag: None,
+            huggingface_evidence: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+            source_unavailable: None,
+        })
+        .await
+        .unwrap();
+    assert!(result.success, "{result:?}");
+    library.set_metadata_write_notifier(None);
+    let record = record_of(&library, model_id);
+    let says_why = |record: &ModelMetadata| {
+        record.review_reasons.as_ref().is_some_and(|reasons| {
+            reasons.iter().any(|reason| {
+                reason.starts_with("source-declarations-unavailable: acme/trellis-gguf")
+            })
+        })
+    };
+    assert!(says_why(&record), "{:?}", record.review_reasons);
+    assert_eq!(record.metadata_needs_review, Some(true));
+    assert_eq!(record.pipeline_tag, None);
+    let writes = writes.lock().unwrap().clone();
+    assert!(
+        writes.iter().flatten().all(says_why),
+        "every write of the record carries the reason: {} writes",
+        writes.len()
+    );
+    api.shutdown_downloads().await.unwrap();
 }

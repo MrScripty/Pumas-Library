@@ -1009,12 +1009,7 @@ fn record_source_lookup(metadata: &mut ModelMetadata, source: Option<&SourceDecl
         return;
     };
     if let Some(reason) = source.unavailable.as_deref() {
-        push_review_reason(
-            metadata,
-            &format!("source-declarations-unavailable: {reason}"),
-        );
-        metadata.metadata_needs_review = Some(true);
-        metadata.review_status = Some("pending".to_string());
+        record_source_unavailable(metadata, reason);
         return;
     }
     metadata.model_card =

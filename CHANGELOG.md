@@ -281,7 +281,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   but regular files are refused before any of it is read). When the Hub
   cannot be read, the import is classified from its files, stays marked for
   the online lookup, and records the reason as the review reason
-  `source-declarations-unavailable: …`.
+  `source-declarations-unavailable: …` in the import's own write (copied
+  and in-place alike).
 - `refetch_model_metadata_from_hf` records the repository's task tag and
   evidence and re-detects the model from its files with them, in one write,
   so the task follows (it left `image-to-3d` models with an unknown task).
@@ -289,8 +290,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   when only weak evidence (a fallback or a lone task tag) gives another
   category, the record keeps its category and asks for a person's choice
   with a `needs-confirmation: …` review reason (`set_model_category`). Only
-  strong evidence changes the category. Before, the listing's kind alone
-  set it.
+  strong evidence changes the category; a person's choice or strong
+  evidence drops the request. Before, the listing's kind alone set it.
 - A full-repository download includes weights the repository commits as
   plain Git files instead of LFS (a small model's `model.safetensors`, for
   example). They were left out, so such a package was recorded with its

@@ -244,7 +244,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Torch no longer serves FLUX.2 Klein 9B KV FP8, which 0.8.2 still served. Its
   ComfyUI checkpoint declares no architecture or base pipeline, and Pumas holds
   no per-model code. A stable-diffusion.cpp runtime for FLUX models is
-  proposed separately.
+  proposed separately (#235).
 
 ### Known limitations
 

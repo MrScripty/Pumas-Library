@@ -1,5 +1,6 @@
 """The generic Diffusers image adapter loads only what a package declares."""
 
+import contextlib
 import json
 import struct
 import sys
@@ -33,6 +34,28 @@ from image_generation import (  # noqa: E402
     validate_image_index,
 )
 from validation import ModelLoadRefusal  # noqa: E402
+
+
+class FakeCuda:
+    """``torch.cuda``'s bfloat16 question, recording the device and arguments."""
+
+    def __init__(self, native: bool):
+        self.native = native
+        self.current = None
+        self.asked = []
+
+    @contextlib.contextmanager
+    def device(self, device):
+        previous, self.current = self.current, device
+        try:
+            yield
+        finally:
+            self.current = previous
+
+    def is_bf16_supported(self, including_emulation=True):
+        self.asked.append((self.current, including_emulation))
+        # Torch 2.15 reports emulated bfloat16 as supported on Turing.
+        return self.native or including_emulation
 
 
 class FakeGenerator:
@@ -290,7 +313,11 @@ class LoadTests(unittest.TestCase):
             },
         )
         gpu = SimpleNamespace(type="cuda")
-        self.load(gpu, Pipeline)
+        cuda = FakeCuda(native=True)
+        with patch.object(torch, "cuda", cuda, create=True):
+            self.load(gpu, Pipeline)
+        self.assertEqual(cuda.asked, [(gpu, False)])
+        self.assertEqual(calls["kwargs"]["torch_dtype"], "bfloat16")
         self.assertIs(calls["offload"], gpu)
         self.assertNotIn("to", calls)
 
@@ -304,7 +331,10 @@ class LoadTests(unittest.TestCase):
             ModelLoadRefusal, "declares bitsandbytes quantization.*runs on the CPU"
         ):
             self.load(SimpleNamespace(type="cpu"), Pipeline, ["bitsandbytes"])
-        with self.assertRaisesRegex(RuntimeError, "No GPU found"):
+        with (
+            patch.object(torch, "cuda", FakeCuda(native=True), create=True),
+            self.assertRaisesRegex(RuntimeError, "No GPU found"),
+        ):
             self.load(SimpleNamespace(type="cuda"), Pipeline, ["bitsandbytes"])
 
 
@@ -485,7 +515,8 @@ class SingleFileTransformerTests(unittest.TestCase):
         def required(_base, index):
             calls["checked"] = sorted(index)
 
-        cuda = SimpleNamespace(is_bf16_supported=lambda: False)
+        cuda = FakeCuda(native=False)
+        device = SimpleNamespace(type="cuda", index=1)
         with (
             patch.dict(sys.modules, fake_nunchaku("fp4")),
             patch.object(torch, "cuda", cuda, create=True),
@@ -497,9 +528,11 @@ class SingleFileTransformerTests(unittest.TestCase):
                 image_generation.SvdQuant, "load", return_value=loaded_transformer
             ) as backend,
         ):
-            load_image_pipeline(transformers, SimpleNamespace(type="cuda"), base)
+            load_image_pipeline(transformers, device, base)
         self.assertEqual(backend.call_args.args[0].name, "svdq-fp4_r128.safetensors")
-        # A GPU without native bfloat16 (Turing) loads float16.
+        # A GPU without native bfloat16 (Turing) loads float16: asked of the
+        # target device, without counting emulation.
+        self.assertEqual(cuda.asked, [(device, False)])
         self.assertEqual(backend.call_args.args[2], "float16")
         self.assertEqual(calls["kwargs"]["torch_dtype"], "float16")
         self.assertIs(calls["kwargs"]["transformer"], loaded_transformer)

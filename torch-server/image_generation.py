@@ -320,8 +320,11 @@ def device_dtype(device: Any) -> Any:
 
     if getattr(device, "type", None) != "cuda":
         return torch.bfloat16
-    supported = getattr(torch.cuda, "is_bf16_supported", None)
-    return torch.bfloat16 if supported is None or supported() else torch.float16
+    # Asked of the target device, and without emulation: Torch reports
+    # emulated bfloat16 as supported on Turing, whose kernels run float16.
+    with torch.cuda.device(device):
+        native = torch.cuda.is_bf16_supported(including_emulation=False)
+    return torch.bfloat16 if native else torch.float16
 
 
 def load_image_pipeline(

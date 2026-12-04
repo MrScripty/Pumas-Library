@@ -282,3 +282,30 @@
     `facebook/mms-tts-eng` download sat with no bytes for hours.
 - **Disposition:** Fixed in PR #231. The model download client uses the
   same 60 s read timeout. There is still no deadline on the whole transfer.
+
+## XP-24 — Torch image generation was per-model code
+
+- **Severity:** High; owner rule (no per-model code, ADR 0007).
+- **Evidence:** the image path hard-coded two adapters. Nunchaku Z-Image
+  was matched by model id, a checkpoint file name and a Z-Image class
+  allowlist. FLUX.2 Klein 9B KV FP8 was assembled by hand from named
+  repositories, with flat RAM and GPU-memory floors.
+- **Disposition:** Fixed in PR #239.
+  - One generic Diffusers image adapter, shared with video's package
+    checks. It loads a package from its `model_index.json` classes, each
+    component's `quantization_config`, its weight variant and its pipeline
+    call defaults. Placement follows the preset.
+  - Single-file transformers load over the declared `base_model` from
+    their own safetensors header. Nunchaku's SVDQuant is chosen by
+    `quantization_config.method`, and its requirement comes from the
+    declared weight format.
+  - Klein FP8 is no longer served by Torch (owner decision; FLUX.3 Klein
+    Q8 goes through stable-diffusion.cpp).
+- **Live evidence (scratch root, Pumas RPC, `gpu.sh`):**
+  - `cc-nms/tiny-sd-turbo` generated on a GPU preset and on a CPU preset
+    of the cu134 build.
+  - On the CPU-only build: the same model generated on a CPU preset of torch 2.14.0+cpu (863 s, 256×256, byte-identical to the cu134 build's CPU result).
+  - Nunchaku is refused with its declared requirement on a CPU preset,
+    and with the missing extra on a GPU preset.
+- **Pending:** the Nunchaku live check on a runtime with the extra
+  (deferred below).

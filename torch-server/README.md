@@ -17,10 +17,13 @@ generation, device, responsiveness, and shutdown evidence.
 - `POST /v1/chat/completions`: text-only, non-streaming chat request subset
 - `POST /v1/completions`: single-text, non-streaming completion request subset
 - `POST /api/images/generate`: private single-PNG generation through the
-  concrete diffusion adapters
-  ([provider protocol](../docs/contracts/torch-provider-protocol.md));
-  Nunchaku and Klein with an FP8 text encoder
-  passed real Tuldok generation, display and save
+  generic Diffusers image adapter (`model_type` `diffusers-image`): any
+  package whose `model_index.json` declares a text-to-image pipeline, or an
+  image-to-image one diffusers maps to text-to-image, with quantization read
+  from each component's config; a package of single-file transformers that
+  declare themselves (SVDQuant through the Nunchaku extra) loads over the base
+  pipeline package its record declares
+  ([provider protocol](../docs/contracts/torch-provider-protocol.md))
 - `POST /api/videos/generate`: private video generation through the generic
   Diffusers video adapter (`model_type` `diffusers-video`), streamed as NDJSON
   progress plus one terminal line; the host `ffmpeg` encodes the clip into a
@@ -85,15 +88,15 @@ library refusal), `out_of_memory`, `cancelled` and `internal_error`.
 
 `/api/load` accepts `model_type` only from the implemented set
 (`text-generation`, `dllm`, `sherry`, `speech-recognition`, `speech-synthesis`,
-`speech`, `nunchaku-z-image-turbo`, `flux2-klein-9b-kv-fp8`, `diffusers-video`,
-`text-embedding`, `text-rerank`); omitting it detects a text type from
-`config.json`.
-`pipeline_path` is required by, and only accepted with, an image adapter, and
-`vae_path` only with Klein. `model_path`, `pipeline_path` and `vae_path` are
+`speech`, `diffusers-image`, `diffusers-video`, `text-embedding`,
+`text-rerank`); omitting it detects a text type from `config.json`.
+`pipeline_path` (the base pipeline of a single-file transformer package) is
+accepted only with `diffusers-image`. `model_path` and `pipeline_path` are
 resolved (symlinks followed) and must sit inside a root listed in
-`PUMAS_TORCH_MODEL_ROOTS`. Before Z-Image is loaded, every `(library, class)`
-pair in its `model_index.json` is checked against the adapter's allowlist,
-because Diffusers imports and instantiates whatever the index names.
+`PUMAS_TORCH_MODEL_ROOTS`. Before a Diffusers package is loaded, every
+`(library, class)` pair in its `model_index.json` must name a class the
+installed `diffusers` or `transformers` exports, because Diffusers imports and
+instantiates whatever the index names (`diffusers_package.py`).
 
 `ModelManager` owns loaded model slots and eviction. `DeviceManager` owns
 device discovery and selection. Loader modules own framework-specific loading;
@@ -265,9 +268,9 @@ The unit suite can install local fakes for missing Torch/runtime dependencies.
 Those tests prove focused request and control logic only. They do not prove
 ASGI middleware, production dependency resolution, device discovery, model
 loading, inference, control responsiveness during inference, disconnect or
-cancellation behavior, or bounded shutdown. The Linux sm_120 Nunchaku and Klein/FP8 workflows
-have separate real release/GPU/browser evidence, recorded in the completed
-diffusion serving plan (`git show 78c52fcf:docs/plans/torch-diffusion-serving/`).
+cancellation behavior, or bounded shutdown. Live image evidence for the
+generic adapter is recorded in
+`docs/plans/torch-cross-platform-runtime-management/` (XP-24).
 
 The managed runtime lock is the production dependency candidate; the root
 `requirements.txt` remains a direct-development input. Keep qualification,
@@ -280,11 +283,12 @@ Native compatibility checks (using a qualified managed Python environment):
 torch-versions/torch-runtime-0.1.2/venv/bin/python -I -m unittest discover -s torch-server/tests_native
 ```
 
-The Z-Image adapter includes a narrow Nunchaku 1.2/Diffusers 0.37 forward-call
-compatibility boundary. It keeps packed rotary hooks and passes patch dimensions
-by name. Native dependency imports alone do not establish this compatibility;
-checkpoint kernel and full pipeline qualification were recorded in the completed
-diffusion serving plan.
+`nunchaku_compat.py` holds isolated bridges between Nunchaku classes and the
+installed Diffusers, keyed on the class a checkpoint declares and imported only
+for it. The one bridge binds Diffusers' Z-Image forward options by name, which
+Nunchaku 1.2.1 still passes positionally; it is removed once Nunchaku passes
+them by name. Native dependency imports alone do not establish this
+compatibility; the Nunchaku live check is pending (XP-24).
 
 ## Model-supplied Python code
 

@@ -186,6 +186,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Torch image generation is generic: any Diffusers image package loads from
+  what it declares (its `model_index.json` pipeline and component classes,
+  each component's `quantization_config`, its weight variant and its pipeline
+  call defaults), with placement from the preset, including the CPU. A
+  package of single-file transformers, such as Nunchaku SVDQuant, loads over
+  the base pipeline its record declares (`base_model`), and the Nunchaku
+  backend decides which precision a GPU runs. The sidecar load type for
+  images is now `diffusers-image`. The fixed GPU-memory and system-RAM floors
+  are gone; a refusal names the actual requirement.
+- In `get_torch_runtime_options`, `installed[].capabilities[].name` reports
+  `svdquant` for the Nunchaku extra's backend where 0.8.2 reported
+  `nunchaku_z_image`, and no longer reports `flux2_klein`.
 - A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
   is now refused with `capability_unavailable` and the reason, instead of
   `unsupported_modality`.
@@ -226,6 +238,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `reidentify_imported_models` re-identifies existing imported records in
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
+
+### Removed
+
+- Torch no longer serves FLUX.2 Klein 9B KV FP8, which 0.8.2 still served. Its
+  ComfyUI checkpoint declares no architecture or base pipeline, and Pumas holds
+  no per-model code. A stable-diffusion.cpp runtime for FLUX models is
+  proposed separately (#235).
+
+### Known limitations
+
+- The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
+  with its reasons live, but has not yet generated an image on a runtime with
+  the Nunchaku extra installed.
 
 ### Fixed
 

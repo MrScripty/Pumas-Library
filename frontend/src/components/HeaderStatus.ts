@@ -146,6 +146,15 @@ function getActiveDownloadStatus(
 
   if (activeModelDownload.status === 'downloading') {
     const speedInfo = getActiveDownloadSpeed(activeModelDownload);
+    if (activeModelDownload.totalBytes === null || activeModelDownload.totalBytes <= 0) {
+      // Without a total there is no percentage: report what has arrived.
+      const downloaded = formatBytes(Math.max(0, activeModelDownload.downloadedBytes ?? 0));
+      return {
+        icon: Download,
+        spinning: false,
+        text: `Downloading ${modelName}${speedInfo} · ${downloaded} downloaded`,
+      };
+    }
     const bytesInfo = getActiveDownloadBytes(activeModelDownload, speedInfo);
     return {
       icon: Download,

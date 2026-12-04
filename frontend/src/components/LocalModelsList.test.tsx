@@ -85,6 +85,54 @@ describe('LocalModelsList', () => {
     }
   );
 
+  it('shows the bytes downloaded and the speed while the total is unknown', () => {
+    const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
+      id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',
+    }] }];
+    const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
+      'dl-unknown-total': {
+        downloadId: 'dl-unknown-total', libraryModelId: 'diffusion/flux/flux', repoId: 'org/flux',
+        status: 'downloading',
+        progress: 0, downloadedBytes: 3.83 * 1024 ** 3, speed: 183 * 1024,
+      },
+    }));
+    render(<LocalModelsList
+      modelGroups={groups}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()}
+    />);
+
+    expect(screen.getByText('3.83 GB downloaded · 183.0 KB/s')).toBeVisible();
+    expect(screen.getByRole('progressbar', { name: 'flux download' })).toHaveAttribute(
+      'aria-valuetext', 'Downloading · 3.83 GB downloaded · 183.0 KB/s'
+    );
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+  });
+
+  it('shows the percentage once the total is known', () => {
+    const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
+      id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',
+    }] }];
+    const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
+      'dl-known-total': {
+        downloadId: 'dl-known-total', libraryModelId: 'diffusion/flux/flux', repoId: 'org/flux',
+        status: 'downloading',
+        progress: 0.5, downloadedBytes: 2048, totalBytes: 4096, speed: 1024,
+      },
+    }));
+    render(<LocalModelsList
+      modelGroups={groups}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()}
+    />);
+
+    expect(screen.getByText('50%')).toBeVisible();
+  });
+
   it.each([false, true])('uses current recovery authority for inactive partial models (ticket=%s)', (hasRecovery) => {
     const onRecoverPartialDownload = vi.fn();
     const model = {

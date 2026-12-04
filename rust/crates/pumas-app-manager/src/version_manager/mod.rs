@@ -44,6 +44,8 @@
 
 mod constraints;
 mod dependencies;
+#[cfg(test)]
+mod install_tag_tests;
 mod installer;
 mod launcher;
 mod managed_depot_lease;
@@ -1199,6 +1201,9 @@ impl VersionManager {
         tag: &str,
         preview_id: Option<&str>,
     ) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        // The tag names the version directory. Refuse a traversal, absolute or
+        // multi-component tag before release lookup, admission or any write.
+        validate_version_tag(tag)?;
         if self.app_id.uses_native_archive_installer() && self.acquisition_consumer.is_none() {
             let runtime = installer::NativeRuntime::for_app(self.app_id)?;
             return Err(PumasError::Config {

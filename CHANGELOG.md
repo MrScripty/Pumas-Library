@@ -459,6 +459,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   files are stored, now set `requires_custom_code` and `custom_code_sources`
   from the stored `config.json` `auto_map` instead of recording `false`.
 
+### Security
+
+- `install_version` refuses a version tag that is not one directory name
+  (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
+  with a `tag` validation error before it looks up the release or writes
+  anything. The check runs for every runtime, both when the version manager
+  admits the install and in the installer that all runtimes share. Before,
+  only removal, dependency and launch checked the tag at that level, and
+  each installer relied on its own check.
+
 ## [0.8.2] - 2026-12-01
 
 See the [release notes](docs/release-notes-0.8.2.md) for downloads. 0.8.1

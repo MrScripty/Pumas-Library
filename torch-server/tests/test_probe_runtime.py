@@ -3,7 +3,9 @@
 import importlib.util
 import hashlib
 import json
+import sys
 import tempfile
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -14,6 +16,28 @@ spec = importlib.util.spec_from_file_location(
 )
 probe_runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe_runtime)
+
+
+class SvdquantPrecisionProbeTests(TestCase):
+    def test_the_backend_decides_the_precision_per_nvidia_gpu(self):
+        utils = types.ModuleType("nunchaku.utils")
+        utils.get_precision = lambda precision, device: {"cuda:0": "fp4", "cuda:1": "int4"}[device]
+        hardware = {"cuda": "13.4", "hip": None, "devices": [{}, {}]}
+        modules = {"nunchaku": types.ModuleType("nunchaku"), "nunchaku.utils": utils}
+        with patch.dict(sys.modules, modules):
+            result = probe_runtime.svdquant_precision_probe(hardware, ["nunchaku"])
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["precisions"], ["fp4", "int4"])
+
+    def test_rocm_and_absent_gpus_are_not_reported_as_svdq_capable(self):
+        # A ROCm gfx12 GPU reports compute capability 12.0 too.
+        rocm = {"cuda": None, "hip": "6.4", "devices": [{"capability": [12, 0]}]}
+        result = probe_runtime.svdquant_precision_probe(rocm, ["nunchaku"])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("ROCm", result["reason"])
+        none = probe_runtime.svdquant_precision_probe({"cuda": "13.4", "devices": []}, ["nunchaku"])
+        self.assertEqual(none["status"], "unavailable")
+        self.assertEqual(probe_runtime.svdquant_precision_probe(rocm, [])["status"], "not selected")
 
 
 class AdapterImportProbeTests(TestCase):
@@ -273,7 +297,7 @@ class AdapterImportProbeTests(TestCase):
                     # The extra's backend imports; the device FP4 checkpoints
                     # need is reported on its own.
                     self.assertEqual(result["adapter_status"], "inconclusive")
-                    self.assertEqual(capabilities["svdquant_fp4_device"]["status"], "unavailable")
+                    self.assertEqual(capabilities["svdquant_precision"]["status"], "unavailable")
                 else:
                     self.assertNotIn(probe_runtime.ADAPTER_IMPORTS["nunchaku"][0], probed)
                     self.assertEqual(capabilities["svdquant"]["status"], "not selected")

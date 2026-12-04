@@ -125,9 +125,11 @@ package whose pipeline needs an input image generates through the
 text-to-image pipeline diffusers maps it to. A package of single-file
 transformers loads over the base pipeline passed as `pipeline_path`, from
 what each file's safetensors header declares (`quantization_config.method`,
-`model_class`, `config._class_name`); a device that cannot run any of them
-refuses with the declared format's requirement (for example "FP4 SVDQ kernels
-need a CUDA sm_120 GPU"). `steps` and `guidance` are the pipeline call's own
+`model_class`, `config._class_name`). The backend decides which precision the
+device runs and which each checkpoint holds (`nunchaku.utils`); a device with
+no matching checkpoint refuses naming both, and a non-NVIDIA device refuses
+because SVDQ kernels run only on NVIDIA CUDA GPUs. Weights load in bfloat16
+where the device computes it natively, else float16. `steps` and `guidance` are the pipeline call's own
 defaults (`guidance` is 0.0 for a pipeline that takes no guidance scale).
 `memory_policy` is `model_cpu_offload` on a GPU and `cpu` on the CPU.
 

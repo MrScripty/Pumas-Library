@@ -147,6 +147,35 @@ def adapter_import_probe(modules: tuple[str, ...], symbols: tuple[tuple[str, str
     }
 
 
+def svdquant_precision_probe(hardware: dict, extras) -> dict:
+    """Which SVDQ precision the Nunchaku extra runs on each visible GPU.
+
+    The backend decides (``nunchaku.utils.get_precision``), not a capability
+    table here. SVDQ kernels are NVIDIA CUDA only, so a ROCm build (whose GPUs
+    can report the same compute capability numbers) is reported as such.
+    """
+    if "nunchaku" not in extras:
+        return {"status": "not selected", "scope": "optional extra"}
+    scope = "SVDQ kernel precision"
+    if hardware.get("hip"):
+        return {
+            "status": "unavailable",
+            "scope": scope,
+            "reason": "SVDQ kernels run only on NVIDIA CUDA GPUs; this Torch build runs ROCm",
+        }
+    if not hardware.get("cuda") or not hardware.get("devices"):
+        return {"status": "unavailable", "scope": scope, "reason": "No NVIDIA CUDA GPU detected"}
+    try:
+        utils = importlib.import_module("nunchaku.utils")
+        precisions = [
+            utils.get_precision("auto", f"cuda:{index}")
+            for index in range(len(hardware["devices"]))
+        ]
+    except Exception as error:
+        return {"status": "unavailable", "scope": scope, "error": str(error)}
+    return {"status": "passed", "scope": scope, "precisions": precisions}
+
+
 def cohere_asr_import_probe() -> dict:
     """Verify the cohere-asr adapter's imports and floors, without loading a model."""
     modules = (
@@ -337,16 +366,7 @@ def probe(runtime: Path, sidecar: Path) -> dict:
         "status": "not tested",
         "scope": "no model loaded or inference performed",
     }
-    fp4_device = any(device["capability"] >= [12, 0] for device in hardware["devices"])
-    capabilities["svdquant_fp4_device"] = (
-        {"status": "passed", "scope": "NVIDIA sm_120 device visible"}
-        if fp4_device
-        else {
-            "status": "unavailable",
-            "scope": "FP4 SVDQ kernel requirement",
-            "reason": "No NVIDIA sm_120 CUDA device detected; FP4 SVDQ kernels need one",
-        }
-    )
+    capabilities["svdquant_precision"] = svdquant_precision_probe(hardware, extras)
     capabilities["sidecar_startup"] = {
         "status": "not tested",
         "scope": "socket startup requires an explicit trial",

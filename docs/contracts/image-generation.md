@@ -104,8 +104,10 @@ repository code is never run). Quantization comes from each component's own
 `quantization_config`. A package of single-file transformers (for example a
 Nunchaku SVDQuant package) loads over the one base pipeline its record declares
 as `base_model`, resolved from the library, from what each file's header
-declares; a device that cannot run any of them is refused with the declared
-format's requirement ("FP4 SVDQ kernels need a CUDA sm_120 GPU"). Placement
+declares. The backend says which precision the device runs and which each
+checkpoint holds; with no match the load is refused naming both ("… holds int4
+weights; this GPU runs fp4 SVDQ kernels"), and a non-NVIDIA device is refused
+because SVDQ kernels run only on NVIDIA CUDA GPUs. Placement
 follows the preset: model CPU offload on a GPU, system memory on the CPU. No
 flat memory floor is applied. Missing or ambiguous packages prevent loading.
 Runtime loading runs offline; acquisition belongs to the Pumas library API. The

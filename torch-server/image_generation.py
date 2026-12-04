@@ -17,11 +17,13 @@ package (for example Nunchaku's SVDQuant checkpoints) is loaded only from
 what that file declares in its own header: ``quantization_config.method``
 selects the backend, ``model_class`` the backend class that reads it, and
 ``config._class_name`` the diffusers architecture, which must be the base
-pipeline's transformer class. Each backend's hardware needs come from the
-declared weight format, so a refusal names the requirement, never a model.
+pipeline's transformer class. The backend says which precision the device
+runs and which one each checkpoint holds, so a refusal names that, never a
+model.
 
 Placement follows the preset: on a GPU the pipeline uses model CPU offload,
-on the CPU it lives in system memory and runs there, slowly.
+on the CPU it lives in system memory and runs there, slowly. Weights load in
+bfloat16 where the device computes it natively, else float16.
 """
 
 from __future__ import annotations
@@ -68,48 +70,63 @@ MAX_HEADER_BYTES = 64 * 1024 * 1024
 class SvdQuant:
     """Nunchaku's SVDQuant (``quantization_config.method == "svdquant"``).
 
-    The kernels each declared weight format needs, as CUDA compute
-    capabilities; a format outside this table is refused by name.
+    Which precision a GPU runs, and which precision a checkpoint holds, come
+    from the backend itself (``nunchaku.utils``), not from a table here.
     """
 
     method = "svdquant"
     module = "nunchaku"
-    # Declared weight dtype -> (minimum CUDA compute capability, requirement).
-    weights = {
-        "fp4_e2m1_all": ((12, 0), "FP4 SVDQ kernels need a CUDA sm_120 GPU"),
-        "int4": ((7, 5), "INT4 SVDQ kernels need a CUDA GPU of compute capability 7.5 or newer"),
-    }
 
     @classmethod
-    def requirement(cls, declaration: Mapping, device: Any) -> str | None:
-        """Why ``device`` cannot run this checkpoint, or None when it can."""
-        dtype = declaration["quantization"].get("weight", {}).get("dtype")
-        known = cls.weights.get(dtype)
-        if known is None:
-            return (
-                f"This checkpoint declares SVDQuant {dtype!r} weights, which this adapter "
-                f"does not load (supported: {', '.join(sorted(cls.weights))})"
-            )
-        minimum, requirement = known
-        if getattr(device, "type", None) != "cuda":
-            return f"{requirement}; this preset does not run on a CUDA GPU"
-        import torch
-
-        if tuple(torch.cuda.get_device_capability(device)) < minimum:
-            return f"{requirement}; this GPU is older"
-        return None
-
-    @classmethod
-    def load(cls, path: Path, declaration: Mapping) -> Any:
-        import torch
-
+    def _utils(cls, path: Path) -> Any:
         try:
-            library = _import_library(cls.module)
+            _import_library(cls.module)
+            return _import_library(f"{cls.module}.utils")
         except ModelLoadRefusal:
             raise ModelLoadRefusal(
                 f"{path.name} declares {cls.method} quantization, which loads through the "
                 f"{cls.module} extra; this Torch runtime was installed without it"
             ) from None
+
+    @classmethod
+    def device_precision(cls, path: Path, device: Any) -> str:
+        """The SVDQ precision the backend runs on ``device`` ("fp4" or "int4")."""
+        if getattr(device, "type", None) != "cuda":
+            raise ModelLoadRefusal(
+                "SVDQ kernels run only on an NVIDIA CUDA GPU; this preset does not run on one"
+            )
+        import torch
+
+        if getattr(getattr(torch, "version", None), "hip", None):
+            raise ModelLoadRefusal(
+                "SVDQ kernels run only on an NVIDIA CUDA GPU; this Torch build runs ROCm"
+            )
+        return cls._utils(path).get_precision("auto", device)
+
+    @classmethod
+    def checkpoint_precision(cls, declaration: Mapping) -> str:
+        """The precision ``declaration`` holds, as the backend reads it."""
+        path = declaration["path"]
+        try:
+            precision = cls._utils(path).get_precision_from_quantization_config(
+                declaration["quantization"]
+            )
+        except ModelLoadRefusal:
+            raise
+        except Exception as error:
+            raise ModelLoadRefusal(
+                f"{path.name} declares SVDQuant weights the installed {cls.module} does not "
+                f"load ({error})"
+            ) from None
+        # nunchaku names FP4 checkpoints "nvfp4" and the FP4 device "fp4".
+        return "fp4" if precision == "nvfp4" else precision
+
+    @classmethod
+    def load(cls, path: Path, declaration: Mapping, dtype: Any) -> Any:
+        import torch
+
+        cls._utils(path)
+        library = _import_library(cls.module)
         name = declaration["model_class"]
         transformer_class = _public_class(library, name)
         if transformer_class is None or not issubclass(transformer_class, torch.nn.Module):
@@ -118,9 +135,7 @@ class SvdQuant:
             )
         from nunchaku_compat import declared_class
 
-        return declared_class(name, transformer_class).from_pretrained(
-            str(path), torch_dtype=torch.bfloat16
-        )
+        return declared_class(name, transformer_class).from_pretrained(str(path), torch_dtype=dtype)
 
 
 # Declared quantization methods of single-file transformers, and their backends.
@@ -161,6 +176,11 @@ def transformer_declaration(path: Path) -> dict | None:
     architecture = config.get("_class_name") if isinstance(config, dict) else None
     if not isinstance(method, str) or not isinstance(architecture, str):
         return None
+    weight = quantization.get("weight")
+    if weight is not None and (
+        not isinstance(weight, dict) or not isinstance(weight.get("dtype"), (str, type(None)))
+    ):
+        raise ModelLoadRefusal(f"{path.name} declares a malformed quantization weight format")
     return {
         "path": path,
         "method": method,
@@ -174,9 +194,9 @@ def transformer_declaration(path: Path) -> dict | None:
 def select_transformer(package: Path, device: Any) -> dict:
     """The declared single-file transformer of ``package`` that ``device`` runs.
 
-    Among the package's declared checkpoints the device supports, the first
-    weight format in its backend's table and then the highest declared rank
-    is taken. With none, the refusal names every requirement.
+    Among the package's declared checkpoints whose precision the backend
+    runs on ``device``, the highest declared rank is taken. With none, the
+    refusal names each checkpoint's precision and the device's.
     """
     declared = []
     for path in sorted(package.glob("*.safetensors")):
@@ -189,6 +209,7 @@ def select_transformer(package: Path, device: Any) -> dict:
             "its quantization, model_class and config"
         )
     usable, reasons = [], []
+    device_precisions: dict[type, str] = {}
     for declaration in declared:
         backend = SINGLE_FILE_BACKENDS.get(declaration["method"])
         if backend is None:
@@ -197,21 +218,24 @@ def select_transformer(package: Path, device: Any) -> dict:
                 f"which the Torch runtime does not load as a single file"
             )
             continue
-        reason = backend.requirement(declaration, device)
-        if reason is None:
+        if backend not in device_precisions:
+            # A device the backend cannot run refuses every checkpoint alike.
+            device_precisions[backend] = backend.device_precision(declaration["path"], device)
+        try:
+            precision = backend.checkpoint_precision(declaration)
+        except ModelLoadRefusal as refusal:
+            reasons.append(str(refusal))
+            continue
+        if precision == device_precisions[backend]:
             usable.append((backend, declaration))
-        elif reason not in reasons:
-            reasons.append(reason)
+        else:
+            reasons.append(
+                f"{declaration['path'].name} holds {precision} weights; this GPU runs "
+                f"{device_precisions[backend]} SVDQ kernels"
+            )
     if not usable:
         raise ModelLoadRefusal("; ".join(reasons))
-
-    def order(item):
-        backend, declaration = item
-        formats = list(backend.weights)
-        dtype = declaration["quantization"].get("weight", {}).get("dtype")
-        return (formats.index(dtype), -declaration["rank"], declaration["path"].name)
-
-    backend, declaration = min(usable, key=order)
+    backend, declaration = min(usable, key=lambda item: (-item[1]["rank"], item[1]["path"].name))
     return {**declaration, "backend": backend}
 
 
@@ -286,6 +310,20 @@ def _default(parameters: Mapping, name: str) -> Any:
 # --- Loading --------------------------------------------------------------
 
 
+def device_dtype(device: Any) -> Any:
+    """bfloat16 where the device computes it natively, else float16.
+
+    The CPU and current NVIDIA GPUs compute bfloat16; older GPUs (Turing)
+    do not, and their kernels run float16.
+    """
+    import torch
+
+    if getattr(device, "type", None) != "cuda":
+        return torch.bfloat16
+    supported = getattr(torch.cuda, "is_bf16_supported", None)
+    return torch.bfloat16 if supported is None or supported() else torch.float16
+
+
 def load_image_pipeline(
     model_path: Path, device: Any, pipeline_path: Path | None = None
 ) -> "DiffusersImageAdapter":
@@ -319,17 +357,21 @@ def load_image_pipeline(
                 f"{declaration['path'].name} declares a {declaration['architecture']} "
                 f"transformer; the base pipeline's transformer is {declared_architecture}"
             )
-        overrides["transformer"] = declaration["backend"].load(declaration["path"], declaration)
         index = {name: value for name, value in index.items() if name != "transformer"}
+    # The base package's own checks run before any multi-GB transformer loads.
     require_safetensors_components(base, index)
     methods = prepare_declared_quantization(base, index)
     variant = declared_variant(base, index)
-    import torch
+    dtype = device_dtype(device)
+    if pipeline_path is not None:
+        overrides["transformer"] = declaration["backend"].load(
+            declaration["path"], declaration, dtype
+        )
 
     try:
         pipeline = pipeline_class.from_pretrained(
             str(base),
-            torch_dtype=torch.bfloat16,
+            torch_dtype=dtype,
             local_files_only=True,
             use_safetensors=True,
             trust_remote_code=False,

@@ -283,11 +283,12 @@ Native compatibility checks (using a qualified managed Python environment):
 torch-versions/torch-runtime-0.1.2/venv/bin/python -I -m unittest discover -s torch-server/tests_native
 ```
 
-The Z-Image adapter includes a narrow Nunchaku 1.2/Diffusers 0.37 forward-call
-compatibility boundary. It keeps packed rotary hooks and passes patch dimensions
-by name. Native dependency imports alone do not establish this compatibility;
-checkpoint kernel and full pipeline qualification were recorded in the completed
-diffusion serving plan.
+`nunchaku_compat.py` holds isolated bridges between Nunchaku classes and the
+installed Diffusers, keyed on the class a checkpoint declares and imported only
+for it. The one bridge binds Diffusers' Z-Image forward options by name, which
+Nunchaku 1.2.1 still passes positionally; it is removed once Nunchaku passes
+them by name. Native dependency imports alone do not establish this
+compatibility; the Nunchaku live check is pending (XP-24).
 
 ## Model-supplied Python code
 

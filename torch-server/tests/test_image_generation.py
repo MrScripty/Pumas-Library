@@ -147,7 +147,11 @@ def svdquant(path: Path, dtype: str, rank: int, architecture="ZImageTransformer2
             "model_class": "NunchakuZImageTransformer2DModel",
             "config": json.dumps({"_class_name": architecture}),
             "quantization_config": json.dumps(
-                {"method": "svdquant", "weight": {"dtype": dtype}, "rank": rank}
+                {
+                    "method": "svdquant",
+                    "weight": {"dtype": dtype, "group_size": 16 if dtype.startswith("fp4") else 64},
+                    "rank": rank,
+                }
             ),
         },
     )
@@ -304,6 +308,34 @@ class LoadTests(unittest.TestCase):
             self.load(SimpleNamespace(type="cuda"), Pipeline, ["bitsandbytes"])
 
 
+def fake_nunchaku(device_precision="fp4", order=None):
+    """A ``nunchaku`` backend: its utils answer as the released ones do."""
+    nunchaku = types.ModuleType("nunchaku")
+    utils = types.ModuleType("nunchaku.utils")
+
+    def get_precision(precision="auto", device="cuda", pretrained_model_name_or_path=None):
+        if order is not None:
+            order.append("device precision")
+        return device_precision
+
+    def get_precision_from_quantization_config(quantization_config):
+        # nunchaku v1.2.1's own rule.
+        if quantization_config["weight"]["dtype"] == "fp4_e2m1_all":
+            if quantization_config["weight"]["group_size"] == 16:
+                return "nvfp4"
+            raise ValueError("Currently, nunchaku only supports nvfp4.")
+        if quantization_config["weight"]["dtype"] == "int4":
+            return "int4"
+        raise ValueError(
+            f"Unsupported quantization dtype: {quantization_config['weight']['dtype']}"
+        )
+
+    utils.get_precision = get_precision
+    utils.get_precision_from_quantization_config = get_precision_from_quantization_config
+    nunchaku.utils = utils
+    return {"nunchaku": nunchaku, "nunchaku.utils": utils}
+
+
 class SingleFileTransformerTests(unittest.TestCase):
     def package(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -322,27 +354,90 @@ class SingleFileTransformerTests(unittest.TestCase):
         self.assertEqual(declared["rank"], 128)
         self.assertIsNone(transformer_declaration(root / "undeclared.safetensors"))
 
-    def test_the_device_picks_the_checkpoint_from_the_declared_requirements(self):
+    def test_malformed_headers_are_refused_by_file_name(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for weight in ("int4", None, ["int4"], {"dtype": 4}):
+            path = root / "bad-weight.safetensors"
+            write_safetensors(
+                path,
+                {
+                    "model_class": "NunchakuZImageTransformer2DModel",
+                    "config": json.dumps({"_class_name": "ZImageTransformer2DModel"}),
+                    "quantization_config": json.dumps({"method": "svdquant", "weight": weight}),
+                },
+            )
+            with self.subTest(weight=weight):
+                if weight is None:
+                    # An absent format is left to the backend, which names it.
+                    self.assertIsNotNone(transformer_declaration(path))
+                    continue
+                with self.assertRaisesRegex(ModelLoadRefusal, "bad-weight.safetensors.*malformed"):
+                    transformer_declaration(path)
+        not_json = root / "not-json.safetensors"
+        header = b"not json"
+        not_json.write_bytes(struct.pack("<Q", len(header)) + header)
+        with self.assertRaisesRegex(ModelLoadRefusal, "not-json.safetensors is not a readable"):
+            transformer_declaration(not_json)
+        oversized = root / "oversized.safetensors"
+        oversized.write_bytes(struct.pack("<Q", image_generation.MAX_HEADER_BYTES + 1))
+        with self.assertRaisesRegex(ModelLoadRefusal, "oversized safetensors header"):
+            transformer_declaration(oversized)
+        bad_config = root / "bad-config.safetensors"
+        write_safetensors(
+            bad_config,
+            {"model_class": "X", "quantization_config": "{", "config": "{}"},
+        )
+        with self.assertRaisesRegex(ModelLoadRefusal, "unreadable JSON metadata"):
+            transformer_declaration(bad_config)
+
+    def test_the_backend_picks_the_checkpoint_for_the_device(self):
         root = self.package()
         cuda = SimpleNamespace(type="cuda")
-        with patch.object(
-            torch, "cuda", SimpleNamespace(get_device_capability=lambda _d: (12, 0)), create=True
-        ):
+        with patch.dict(sys.modules, fake_nunchaku("fp4")):
             self.assertEqual(
                 select_transformer(root, cuda)["path"].name, "svdq-fp4_r128.safetensors"
             )
-        with patch.object(
-            torch, "cuda", SimpleNamespace(get_device_capability=lambda _d: (8, 9)), create=True
-        ):
+        with patch.dict(sys.modules, fake_nunchaku("int4")):
             self.assertEqual(
                 select_transformer(root, cuda)["path"].name, "svdq-int4_r256.safetensors"
             )
-        with self.assertRaises(ModelLoadRefusal) as refused:
-            select_transformer(root, SimpleNamespace(type="cpu"))
+
+    def test_a_package_without_the_devices_precision_names_both(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        svdquant(root / "svdq-int4_r128.safetensors", "int4", 128)
+        with patch.dict(sys.modules, fake_nunchaku("fp4")):
+            with self.assertRaisesRegex(
+                ModelLoadRefusal, "holds int4 weights; this GPU runs fp4 SVDQ kernels"
+            ):
+                select_transformer(root, SimpleNamespace(type="cuda"))
+
+    def test_unknown_methods_and_formats_are_refused_by_name(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        svdquant(root / "svdq-int8.safetensors", "int8", 64)
+        write_safetensors(
+            root / "other.safetensors",
+            {
+                "model_class": "Other",
+                "config": json.dumps({"_class_name": "ZImageTransformer2DModel"}),
+                "quantization_config": json.dumps({"method": "hqq"}),
+            },
+        )
+        with patch.dict(sys.modules, fake_nunchaku("int4")):
+            with self.assertRaises(ModelLoadRefusal) as refused:
+                select_transformer(root, SimpleNamespace(type="cuda"))
         reason = str(refused.exception)
-        self.assertIn("FP4 SVDQ kernels need a CUDA sm_120 GPU", reason)
-        self.assertIn("INT4 SVDQ kernels need a CUDA GPU", reason)
-        self.assertIn("this preset does not run on a CUDA GPU", reason)
+        self.assertIn("other.safetensors declares hqq quantization", reason)
+        self.assertIn("svdq-int8.safetensors declares SVDQuant weights the installed", reason)
+        self.assertIn("Unsupported quantization dtype: int8", reason)
+
+    def test_a_device_the_kernels_do_not_run_on_is_refused_before_the_backend_loads(self):
+        root = self.package()
+        with self.assertRaisesRegex(ModelLoadRefusal, "only on an NVIDIA CUDA GPU; this preset"):
+            select_transformer(root, SimpleNamespace(type="cpu"))
+        version = SimpleNamespace(hip="6.4", cuda=None)
+        with patch.object(torch, "version", version, create=True):
+            with self.assertRaisesRegex(ModelLoadRefusal, "this Torch build runs ROCm"):
+                select_transformer(root, SimpleNamespace(type="cuda"))
 
     def test_a_package_with_no_declaration_is_refused(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -350,21 +445,20 @@ class SingleFileTransformerTests(unittest.TestCase):
         with self.assertRaisesRegex(ModelLoadRefusal, "declares its quantization"):
             select_transformer(root, SimpleNamespace(type="cuda"))
 
-    def test_the_base_pipeline_must_declare_the_same_transformer(self):
-        transformers = self.package()
+    def base(self, transformer="ZImageTransformer2DModel"):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (base / "model_index.json").write_text(
             json.dumps(
-                sd_index(_class_name="ZImagePipeline", transformer=["diffusers", "OtherModel"])
+                sd_index(_class_name="ZImagePipeline", transformer=["diffusers", transformer])
             )
         )
+        return base
+
+    def test_the_base_pipeline_must_declare_the_same_transformer(self):
+        transformers = self.package()
+        base = self.base("OtherModel")
         with (
-            patch.object(
-                torch,
-                "cuda",
-                SimpleNamespace(get_device_capability=lambda _d: (12, 0)),
-                create=True,
-            ),
+            patch.dict(sys.modules, fake_nunchaku("fp4")),
             patch.object(image_generation, "validate_image_index", return_value=object),
         ):
             with self.assertRaisesRegex(
@@ -374,15 +468,7 @@ class SingleFileTransformerTests(unittest.TestCase):
 
     def test_the_declared_transformer_replaces_the_base_one(self):
         transformers = self.package()
-        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (base / "model_index.json").write_text(
-            json.dumps(
-                sd_index(
-                    _class_name="ZImagePipeline",
-                    transformer=["diffusers", "ZImageTransformer2DModel"],
-                )
-            )
-        )
+        base = self.base()
         loaded_transformer = object()
         calls = {}
 
@@ -399,13 +485,11 @@ class SingleFileTransformerTests(unittest.TestCase):
         def required(_base, index):
             calls["checked"] = sorted(index)
 
+        cuda = SimpleNamespace(is_bf16_supported=lambda: False)
         with (
-            patch.object(
-                torch,
-                "cuda",
-                SimpleNamespace(get_device_capability=lambda _d: (12, 0)),
-                create=True,
-            ),
+            patch.dict(sys.modules, fake_nunchaku("fp4")),
+            patch.object(torch, "cuda", cuda, create=True),
+            patch.object(torch, "float16", "float16", create=True),
             patch.object(image_generation, "validate_image_index", return_value=Pipeline),
             patch.object(image_generation, "require_safetensors_components", required),
             patch.object(image_generation, "prepare_declared_quantization", return_value=[]),
@@ -415,14 +499,33 @@ class SingleFileTransformerTests(unittest.TestCase):
         ):
             load_image_pipeline(transformers, SimpleNamespace(type="cuda"), base)
         self.assertEqual(backend.call_args.args[0].name, "svdq-fp4_r128.safetensors")
+        # A GPU without native bfloat16 (Turing) loads float16.
+        self.assertEqual(backend.call_args.args[2], "float16")
+        self.assertEqual(calls["kwargs"]["torch_dtype"], "float16")
         self.assertIs(calls["kwargs"]["transformer"], loaded_transformer)
         self.assertIs(calls["kwargs"]["low_cpu_mem_usage"], False)
         # The base package's own transformer is neither checked nor loaded.
         self.assertNotIn("transformer", calls["checked"])
 
+    def test_a_base_package_that_is_refused_never_loads_the_transformer(self):
+        transformers = self.package()
+        base = self.base()
+
+        def refused(_base, _index):
+            raise ModelLoadRefusal("Component vae is missing")
+
+        with (
+            patch.dict(sys.modules, fake_nunchaku("fp4")),
+            patch.object(image_generation, "validate_image_index", return_value=object),
+            patch.object(image_generation, "require_safetensors_components", refused),
+            patch.object(image_generation.SvdQuant, "load") as backend,
+        ):
+            with self.assertRaisesRegex(ModelLoadRefusal, "vae is missing"):
+                load_image_pipeline(transformers, SimpleNamespace(type="cuda"), base)
+        backend.assert_not_called()
+
     def test_a_runtime_without_the_backend_extra_names_it(self):
         root = self.package()
-        declaration = transformer_declaration(root / "svdq-fp4_r128.safetensors")
 
         def missing(name):
             raise ModelLoadRefusal(f"{name} is not installed in this Torch runtime")
@@ -431,7 +534,26 @@ class SingleFileTransformerTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 ModelLoadRefusal, "declares svdquant quantization.*nunchaku extra"
             ):
-                image_generation.SvdQuant.load(declaration["path"], declaration)
+                select_transformer(root, SimpleNamespace(type="cuda"))
+
+    def test_a_bridge_that_no_longer_imports_refuses_only_its_class(self):
+        import nunchaku_compat
+
+        def broken(_declared):
+            raise ImportError("cannot import name 'ZImageTransformer2DModel'")
+
+        class Declared:
+            pass
+
+        with patch.dict(nunchaku_compat.BRIDGES, {"NunchakuZImageTransformer2DModel": broken}):
+            with self.assertRaisesRegex(
+                ModelLoadRefusal, "NunchakuZImageTransformer2DModel needs a compatibility bridge"
+            ):
+                nunchaku_compat.declared_class("NunchakuZImageTransformer2DModel", Declared)
+            # Any other declared class loads as declared, without importing a bridge.
+            self.assertIs(
+                nunchaku_compat.declared_class("NunchakuFluxTransformer2dModel", Declared), Declared
+            )
 
     def test_a_whole_pipeline_is_not_loaded_over_a_base(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

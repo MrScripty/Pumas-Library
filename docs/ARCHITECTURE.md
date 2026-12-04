@@ -146,6 +146,12 @@ runtime-profile, serving, and status-telemetry changes. Events are invalidation
 or snapshot coordination signals; consumers must recover from missed events
 using the corresponding snapshot/feed contract.
 
+A managed runtime-profile session publishes its own status transitions: a
+`status_changed` event when its process is running, and another when it
+reaches a terminal state, including an exit or crash nobody requested
+(`Failed`, with the exit as `last_error`). Consumers learn of a runtime's exit
+from that push and reload the profile snapshot; they do not poll status.
+
 The frontend may display a decoded startup snapshot while the backend loads,
 but freshness, provenance, and degraded refresh outcomes must be explicit.
 
@@ -243,6 +249,6 @@ build.
 
 The [standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) track
 the open gaps: closed contracts for every RPC method, desktop stream ownership,
-runtime exit events, legacy launch/stop lifecycle, download teardown, release
-evidence and binding removal. Those findings supersede optimistic claims in removed plans or
+legacy launch/stop lifecycle, download teardown, release evidence and binding
+removal. Those findings supersede optimistic claims in removed plans or
 older documentation.

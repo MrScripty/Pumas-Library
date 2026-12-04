@@ -322,17 +322,21 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
     assert_eq!(status.ollama_running, singleton_ollama_running);
 }
 
-// Linux owns every binary runtime process; macOS and Windows launch only Torch
-// and ONNX Runtime and must reject other providers explicitly. In-process profiles still run.
+// Linux owns every binary runtime process. Windows and macOS launch only the
+// runtimes qualified there (`platform_launch_refusal`) and refuse the others
+// (these tests use Ollama and llama.cpp) with a reason naming the platform and
+// the runtimes it qualifies. In-process profiles still run.
 fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
 ) -> Option<pumas_library::models::LaunchResponse> {
     if cfg!(target_os = "linux") {
         Some(result.unwrap())
     } else {
+        let platform = if cfg!(windows) { "Windows" } else { "macOS" };
         assert!(
             matches!(&result, Err(PumasError::Other(message))
-                if message == "Only Torch and ONNX Runtime binary profiles are supported on this platform"),
+                if message.contains(&format!(" profiles cannot be launched as managed processes on {platform}; "))
+                    && message.contains("the managed runtimes qualified there are: Torch, ONNX Runtime")),
             "expected unsupported binary launch, got {result:?}"
         );
         None

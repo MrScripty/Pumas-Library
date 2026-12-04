@@ -1,6 +1,9 @@
 //! Release metadata, sizing, and cache handlers.
 
-use crate::handlers::{get_bool_param, get_i64_param, get_version_manager, require_str_param};
+use crate::contract::{
+    CalculateReleaseSizeParams, GetAvailableVersionsParams, RuntimeAppParams, RuntimeVersionParams,
+};
+use crate::handlers::{get_i64_param, get_version_manager, parse_params, require_str_param};
 use crate::server::AppState;
 use serde_json::{json, Value};
 use tracing::warn;
@@ -9,8 +12,10 @@ pub async fn get_available_versions(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::AvailableVersionsOutcome> {
-    let force_refresh = get_bool_param(params, "force_refresh", "forceRefresh").unwrap_or(false);
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let GetAvailableVersionsParams {
+        app_id: app_id_str,
+        force_refresh,
+    } = parse_params("get_available_versions", params)?;
 
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         // Handle rate limit errors specially to return structured response
@@ -49,7 +54,7 @@ pub async fn get_version_status(
         RuntimeVersionDependencies, RuntimeVersionEntry, RuntimeVersionStatus, VersionStatusOutcome,
     };
 
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_version_status", params)?.app_id;
     let Some(vm) = get_version_manager(state, app_id_str).await else {
         return VersionStatusOutcome::new(RuntimeVersionStatus::default());
     };
@@ -83,8 +88,10 @@ pub async fn get_version_info(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::VersionInfoOutcome> {
-    let tag = require_str_param(params, "tag", "tag")?;
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let RuntimeVersionParams {
+        app_id: app_id_str,
+        tag,
+    } = parse_params("get_version_info", params)?;
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let installed = vm.get_installed_versions().await?;
         let is_installed = installed.contains(&tag);
@@ -131,14 +138,11 @@ pub async fn calculate_release_size(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let tag = require_str_param(params, "tag", "tag")?;
-    let archive_size = get_i64_param(params, "archive_size", "archiveSize").unwrap_or(0) as u64;
-
-    // Parse optional requirements array
-    let requirements: Option<Vec<String>> = params
-        .get("requirements")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-
+    let CalculateReleaseSizeParams {
+        tag,
+        archive_size,
+        requirements,
+    } = parse_params("calculate_release_size", params)?;
     let mut calc = state.size_calculator.lock().await;
     let result = calc
         .calculate_release_size(&tag, archive_size, requirements.as_deref())
@@ -201,7 +205,7 @@ pub async fn get_github_cache_status(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::GithubCacheStatusOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_github_cache_status", params)?.app_id;
     // Return cache status in format expected by frontend
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let cache_status = vm.get_github_cache_status().await;

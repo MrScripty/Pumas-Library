@@ -1,6 +1,7 @@
 import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from '../../../electron/src/library-upgrade-contract';
 import type {
   ModelImportSelection,
+  ReleaseSize,
   StaleInstanceReleaseConfirmation,
   StaleInstanceReleaseResult,
 } from '@pumas/desktop-contract';
@@ -28,15 +29,7 @@ export interface DesktopBridgeUtilityAPI {
   // ========================================
   // Size Calculation
   // ========================================
-  calculate_release_size(
-    tag: string,
-    forceRefresh?: boolean,
-    appId?: string
-  ): Promise<{
-    success: boolean;
-    total_bytes?: number;
-    error?: string;
-  }>;
+  calculate_release_size(tag: string): Promise<ReleaseSize>;
 
   // ========================================
   // Launcher Updates
@@ -61,7 +54,7 @@ export interface DesktopBridgeUtilityAPI {
     presentation: LauncherRootCommittedPresentation
   ) => Promise<void>;
   onLauncherRootPresentationTimeout: (callback: () => void) => () => void;
-  open_active_install(appId?: string): Promise<OpenActiveInstallResponse>;
+  open_active_install(appId: string): Promise<OpenActiveInstallResponse>;
   close_window(): Promise<CloseWindowResponse>;
 
   // Model Import

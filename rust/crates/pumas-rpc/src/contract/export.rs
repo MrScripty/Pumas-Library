@@ -27,6 +27,23 @@ use pumas_library::models::{
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
 
+// System status, runtime profiles, serving, model operations, generated
+// artifacts, Ollama, plugins and runtime versions.
+mod runtime_family;
+use super::generated_artifacts::{
+    DeleteGeneratedArtifactParams, DeleteGeneratedArtifactReply, GeneratedArtifactsReply,
+};
+use super::model_operations::{
+    ModelCapabilitiesReply, ModelOperationReply, RunModelOperationParams,
+};
+use pumas_library::models::{
+    DiskSpaceResponse, LaunchResponse, ModelServeValidationResponse, ReleaseSize,
+    RuntimeProfileMutationResponse, ServeModelResponse, UnserveModelResponse,
+};
+
+/// `get_model_capabilities` request: the `GET /v1/capabilities` query.
+type GetModelCapabilitiesParams = super::model_operations::CapabilityQuery;
+
 /// `import_batch` request. The handler reads `imports` as
 /// `Vec<ModelImportSpec>` (`handlers/models/imports.rs`); this names that
 /// shape for the desktop decoder and has no other use.
@@ -574,6 +591,13 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     for (key, value) in pull_snapshot_fixtures()?.as_object().into_iter().flatten() {
         fixtures[key] = value.clone();
     }
+    for (key, value) in runtime_family::fixtures()?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        fixtures[key] = value.clone();
+    }
     for (key, value) in super::torch_runtime_fixtures()?
         .as_object()
         .into_iter()
@@ -1086,7 +1110,50 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         BaseResponse,
         AppIdParams,
         LinkExclusionsResponse,
+        // System status, runtime profiles, serving, model operations,
+        // generated artifacts, Ollama, plugins and runtime versions (SF-01).
+        DiskSpaceResponse,
+        LauncherVersionOutcome,
+        CheckLauncherUpdatesParams,
+        UpdateCheckResult,
+        PluginsOutcome,
+        OpenPathParams,
+        OperationStatusOutcome,
+        RuntimeAppParams,
+        UpsertRuntimeProfileParams,
+        DeleteRuntimeProfileParams,
+        SetModelRuntimeRouteParams,
+        ClearModelRuntimeRouteParams,
+        RuntimeProfileMutationResponse,
+        LaunchRuntimeProfileParams,
+        LaunchResponse,
+        StopRuntimeProfileParams,
+        RuntimeProfileStopOutcome,
+        ValidateModelServingConfigParams,
+        ModelServeValidationResponse,
+        ServeModelParams,
+        ServeModelResponse,
+        UnserveModelParams,
+        UnserveModelResponse,
+        RunModelOperationParams,
+        ModelOperationReply,
+        GetModelCapabilitiesParams,
+        ModelCapabilitiesReply,
+        GeneratedArtifactsReply,
+        DeleteGeneratedArtifactParams,
+        DeleteGeneratedArtifactReply,
+        OllamaConnectionParams,
+        OllamaModelsOutcome,
+        OllamaRunningModelsOutcome,
+        OllamaCreateModelParams,
+        OllamaCreateModelOutcome,
+        OllamaModelNameParams,
+        GetAvailableVersionsParams,
+        RuntimeVersionParams,
+        CalculateReleaseSizeParams,
+        ReleaseSize,
     );
+    runtime_family::separate_request_definitions(&mut schemas);
     Ok(serde_json::json!({
         "format": "pumas-desktop-contract-1",
         "dialect": "http://json-schema.org/draft-07/schema#",
@@ -1376,6 +1443,7 @@ fn schema<T: JsonSchema>() -> Result<Value, serde_json::Error> {
             | "UpdateInferenceSettingsParams"
             | "EmbeddedMetadataOutcome"
     ) || model_library::uses_desktop_json_value(&T::schema_name())
+        || runtime_family::uses_desktop_json_value(&T::schema_name())
     {
         schema["definitions"]["DesktopJsonValue"] = serde_json::json!({
             "anyOf":[
@@ -1424,6 +1492,7 @@ fn sdk_size_pattern() -> String {
 // authorization. The generator owns their executable TypeScript projection.
 fn refine_named(name: &str, schema: &mut Value) {
     model_library::refine(name, schema);
+    runtime_family::refine(name, schema);
     if name == "S3ImportParams" {
         let definitions = schema.get("definitions").cloned();
         let mut versioned = schema.clone();
@@ -2123,6 +2192,7 @@ fn constrain_representation(value: &mut Value) {
                 Some("uint16") => Some((0.0, f64::from(u16::MAX))),
                 Some("uint32") => Some((0.0, f64::from(u32::MAX))),
                 Some("uint64") => Some((0.0, MAX_JS_SAFE_INTEGER as f64)),
+                Some("int64") => Some((-(MAX_JS_SAFE_INTEGER as f64), MAX_JS_SAFE_INTEGER as f64)),
                 Some("int32") => Some((f64::from(i32::MIN), f64::from(i32::MAX))),
                 Some("float") => Some((-f64::from(f32::MAX), f64::from(f32::MAX))),
                 Some("double") => Some((-f64::MAX, f64::MAX)),

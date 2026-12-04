@@ -31,11 +31,12 @@ describe('runtime state refresh failures', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not refresh Ollama state: connection refused');
   });
 
-  it('shows an unsuccessful Ollama refresh with the backend reason', async () => {
-    apiMock.ollama_list_running.mockResolvedValueOnce({ success: false, error: 'ps endpoint timed out', models: [] });
+  it('shows a refused running-model refresh with the backend reason', async () => {
+    // The backend refuses with an RPC error; its reply has no failure shape.
+    apiMock.ollama_list_running.mockRejectedValueOnce(new Error('ps endpoint timed out'));
     render(<OllamaModelSection connectionUrl="http://127.0.0.1:11434" isRunning={true} modelGroups={[]} />);
 
     expect(await screen.findByRole('alert'))
-      .toHaveTextContent('Could not refresh Ollama running models: ps endpoint timed out');
+      .toHaveTextContent('Could not refresh Ollama state: ps endpoint timed out');
   });
 });

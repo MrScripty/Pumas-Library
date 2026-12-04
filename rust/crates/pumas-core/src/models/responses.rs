@@ -35,6 +35,7 @@ impl BaseResponse {
 /// Disk space response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct DiskSpaceResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,6 +488,7 @@ pub struct CheckLauncherUpdatesResponse {
 /// Commit information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct CommitInfo {
     pub hash: String,
     pub message: String,
@@ -498,6 +500,7 @@ pub struct CommitInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct LaunchResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

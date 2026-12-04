@@ -269,7 +269,7 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
     try {
       const response = await electronAPI.stop_runtime_profile(selectedProfileId);
       if (!response.success) {
-        setSaveError(response.error ?? 'Failed to stop runtime profile');
+        setSaveError('Failed to stop runtime profile');
         return;
       }
       await refreshRuntimeProfiles();

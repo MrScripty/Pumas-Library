@@ -1,5 +1,5 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 eef5dd6079b022cf3b32e6c6e24b2e7b54101a9e393009cae25b1f6423139df7. DO NOT EDIT.
-import { validateAppIdParams, validateAvailableVersionsOutcome, validateBackendStatusOutcome, validateBackfillLibraryCompanionFilesParams, validateBackfillModelCompanionFilesParams, validateBaseResponse, validateBundleDirectoryParams, validateCancelInstallationOutcome, validateCatalogSearchOutcome, validateCheckVersionDependenciesOutcome, validateCheckVersionDependenciesParams, validateClassifyModelImportPathsParams, validateCleanBrokenLinksResponse, validateCompanionBackfillReport, validateConversionCancelledOutcome, validateConversionEnvironmentOutcome, validateConversionIdParams, validateConversionListOutcome, validateConversionProgressResponse, validateConversionSetupStartedOutcome, validateConversionSetupStatusOutcome, validateConversionStartedOutcome, validateDeleteModelMigrationReportParams, validateDeleteModelResponse, validateDetectShardedSetsParams, validateDownloadIdParams, validateDownloadListOutcome, validateDownloadLocationReport, validateDownloadModelFromHfParams, validateDownloadMutationOutcome, validateDownloadResolutionRequest, validateDownloadStartedOutcome, validateDownloadStatusOutcome, validateEmbeddedMetadataOutcome, validateEmptyParams, validateExternalDiffusersImportParams, validateFileLinkCountOutcome, validateFilePathParams, validateFilePathsParams, validateFileTypeValidationResponse, validateFilesWritableOutcome, validateFindTorchAlternativesParams, validateFinishRetainedImportOutcome, validateGetBackendSetupParams, validateGetHfDownloadDetailsParams, validateGetLinkHealthParams, validateGetRelatedModelsParams, validateGetReleaseDependenciesOutcome, validateGetReleaseDependenciesParams, validateGetTorchReleaseOptionsParams, validateGetTorchRuntimeProbeParams, validateGithubCacheStatusOutcome, validateHfAuthOutcome, validateHfDownloadDetailsOutcome, validateHfMetadataLookupOutcome, validateHfModelSearchOutcome, validateImportBatchOutcome, validateImportBatchParams, validateImportModelParams, validateImportPathClassificationsOutcome, validateInferenceSettingsOutcome, validateInstallVersionDependenciesOutcome, validateInstallVersionDependenciesParams, validateInstallVersionOutcome, validateInstallVersionParams, validateInstallationProgressOutcome, validateInstalledVersionsOutcome, validateLauncherRootSelectionResult, validateLauncherRootStartupState, validateLibraryModelMetadataOutcome, validateLibraryStatusResponse, validateLibraryUpgradeConfirmation, validateLibraryUpgradeResult, validateLinkExclusionsResponse, validateLinkHealthOutcome, validateMigrationDryRunOutcome, validateMigrationExecutionOutcome, validateMigrationReportDeletedOutcome, validateMigrationReportsOutcome, validateMigrationReportsPrunedOutcome, validateModelCategoryOutcome, validateModelDocumentsResponse, validateModelDownloadUpdateOutcome, validateModelFileParams, validateModelIdParams, validateModelImportPlansOutcome, validateModelImportResult, validateModelImportSelection, validateModelIndexRefreshOutcome, validateModelLibraryUpdateNotification, validateModelLibraryUpdatesSinceParams, validateModelLookupOutcome, validateModelLookupParams, validateModelPackageFactsSummaryResult, validateModelPackageFactsSummarySnapshot, validateModelPackageFactsSummarySnapshotParams, validateModelRunOptionsOutcome, validateModelsOutcome, validateNetworkStatusResponse, validatePartialDownloadOutcome, validatePlanModelImportParams, validatePreviewTorchRuntimeParams, validatePruneModelMigrationReportsParams, validatePublicError, validatePumasModelRef, validateRecoverDownloadParams, validateRefetchModelMetadataOutcome, validateReidentificationOutcome, validateReidentifyImportedModelsParams, validateRelatedModelsOutcome, validateRemoveOrphanedLinksOutcome, validateRemoveVersionOutcome, validateResolvePumasModelRefParams, validateResolvedModelPackageFacts, validateRouterProfileSyncStatus, validateRuntimeLaunchOutcome, validateRuntimeLaunchParams, validateRuntimeProfileUpdateFeed, validateRuntimeProfilesSnapshotResponse, validateRuntimeProvidersOutcome, validateRuntimeRunningOutcome, validateRuntimeStopOutcome, validateS3AuthenticatedBundleImportParams, validateS3AuthenticatedDiscoveryParams, validateS3AuthenticatedImportParams, validateS3BundleImportObservation, validateS3BundleImportParams, validateS3ConditionalFileParams, validateS3CredentialParams, validateS3DiscoveryOutcome, validateS3DiscoveryParams, validateS3ImportCancelOutcome, validateS3ImportCancelParams, validateS3ImportOutcome, validateS3ImportParams, validateS3ImportStatusParams, validateS3PersistedImportsWire, validateS3PinnedFileParams, validateS3ReadMode, validateS3SelectedFileParams, validateS3TransferRetryParams, validateS3TransferRetryState, validateSearchCatalogParams, validateSearchHfModelsParams, validateSelectedVersionOutcome, validateServingStatusResponse, validateServingStatusUpdateFeed, validateSetDefaultVersionOutcome, validateSetDefaultVersionParams, validateSetHfTokenParams, validateSetModelCategoryParams, validateSetModelLinkExclusionParams, validateShardedSetsOutcome, validateSharedStorageScanOutcome, validateSourceImportStartedOutcome, validateSourceLookupStatusOutcome, validateStaleInstanceReleaseConfirmation, validateStaleInstanceReleaseResult, validateStartBackendSetupParams, validateStartConversionSetupParams, validateStartModelConversionParams, validateStartSourceImportParams, validateStartupFailureFrame, validateStatusTelemetrySnapshot, validateStatusTelemetryUpdateNotification, validateStopRuntimeProfileGenerationOutcome, validateStopRuntimeProfileGenerationParams, validateSuccessOutcome, validateSupportedQuantTypesOutcome, validateSwitchVersionOutcome, validateSwitchVersionParams, validateTorchAdapterRequirement, validateTorchAlternativeMatch, validateTorchAlternativesOutcome, validateTorchAlternativesStatus, validateTorchCapabilityProbe, validateTorchDriverAvailability, validateTorchGpuVendor, validateTorchInstalledRuntime, validateTorchProbeAdapterStatus, validateTorchProbeCoreStatus, validateTorchProbeStatus, validateTorchPythonChoice, validateTorchReleaseCombination, validateTorchReleaseDriverStatus, validateTorchReleaseOptionsOutcome, validateTorchReleaseOptionsStatus, validateTorchReleaseRecommendation, validateTorchRuntimeAutomaticBuilds, validateTorchRuntimeHostDriver, validateTorchRuntimeHostDriverState, validateTorchRuntimeOptionsOutcome, validateTorchRuntimePreview, validateTorchRuntimePreviewArtifact, validateTorchRuntimePreviewOutcome, validateTorchRuntimePreviewQualification, validateTorchRuntimePreviewRejectionReason, validateTorchRuntimeProbeOutcome, validateTorchTrialCleanup, validateTorchTrialHealthStatus, validateTorchTrialStartupStatus, validateTorchVerifiedPackage, validateTorchVerifiedRuntime, validateTrialTorchRuntimeOutcome, validateTrialTorchRuntimeParams, validateUpdateInferenceSettingsOutcome, validateUpdateInferenceSettingsParams, validateUpdateModelNotesOutcome, validateUpdateModelNotesParams, validateUpdateStreamError, validateValidateInstallationsOutcome, validateVersionInfoOutcome, validateVersionStatusOutcome, validateVersionTagParams } from "./desktop-contract.validators.js";
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 5b1b9edc109080f46b944f6c7243dc5f3b1bee13e3cda1e825fe258f674c595e. DO NOT EDIT.
+import { validateAppIdParams, validateAvailableVersionsOutcome, validateBackendStatusOutcome, validateBackfillLibraryCompanionFilesParams, validateBackfillModelCompanionFilesParams, validateBaseResponse, validateBundleDirectoryParams, validateCalculateReleaseSizeParams, validateCancelInstallationOutcome, validateCatalogSearchOutcome, validateCheckLauncherUpdatesParams, validateCheckVersionDependenciesOutcome, validateCheckVersionDependenciesParams, validateClassifyModelImportPathsParams, validateCleanBrokenLinksResponse, validateClearModelRuntimeRouteParams, validateCompanionBackfillReport, validateConversionCancelledOutcome, validateConversionEnvironmentOutcome, validateConversionIdParams, validateConversionListOutcome, validateConversionProgressResponse, validateConversionSetupStartedOutcome, validateConversionSetupStatusOutcome, validateConversionStartedOutcome, validateDeleteGeneratedArtifactParams, validateDeleteGeneratedArtifactReply, validateDeleteModelMigrationReportParams, validateDeleteModelResponse, validateDeleteRuntimeProfileParams, validateDetectShardedSetsParams, validateDiskSpaceResponse, validateDownloadIdParams, validateDownloadListOutcome, validateDownloadLocationReport, validateDownloadModelFromHfParams, validateDownloadMutationOutcome, validateDownloadResolutionRequest, validateDownloadStartedOutcome, validateDownloadStatusOutcome, validateEmbeddedMetadataOutcome, validateEmptyParams, validateExternalDiffusersImportParams, validateFileLinkCountOutcome, validateFilePathParams, validateFilePathsParams, validateFileTypeValidationResponse, validateFilesWritableOutcome, validateFindTorchAlternativesParams, validateFinishRetainedImportOutcome, validateGeneratedArtifactsReply, validateGetAvailableVersionsParams, validateGetBackendSetupParams, validateGetHfDownloadDetailsParams, validateGetLinkHealthParams, validateGetModelCapabilitiesParams, validateGetRelatedModelsParams, validateGetReleaseDependenciesOutcome, validateGetReleaseDependenciesParams, validateGetTorchReleaseOptionsParams, validateGetTorchRuntimeProbeParams, validateGithubCacheStatusOutcome, validateHfAuthOutcome, validateHfDownloadDetailsOutcome, validateHfMetadataLookupOutcome, validateHfModelSearchOutcome, validateImportBatchOutcome, validateImportBatchParams, validateImportModelParams, validateImportPathClassificationsOutcome, validateInferenceSettingsOutcome, validateInstallVersionDependenciesOutcome, validateInstallVersionDependenciesParams, validateInstallVersionOutcome, validateInstallVersionParams, validateInstallationProgressOutcome, validateInstalledVersionsOutcome, validateLaunchResponse, validateLaunchRuntimeProfileParams, validateLauncherRootSelectionResult, validateLauncherRootStartupState, validateLauncherVersionOutcome, validateLibraryModelMetadataOutcome, validateLibraryStatusResponse, validateLibraryUpgradeConfirmation, validateLibraryUpgradeResult, validateLinkExclusionsResponse, validateLinkHealthOutcome, validateMigrationDryRunOutcome, validateMigrationExecutionOutcome, validateMigrationReportDeletedOutcome, validateMigrationReportsOutcome, validateMigrationReportsPrunedOutcome, validateModelCapabilitiesReply, validateModelCategoryOutcome, validateModelDocumentsResponse, validateModelDownloadUpdateOutcome, validateModelFileParams, validateModelIdParams, validateModelImportPlansOutcome, validateModelImportResult, validateModelImportSelection, validateModelIndexRefreshOutcome, validateModelLibraryUpdateNotification, validateModelLibraryUpdatesSinceParams, validateModelLookupOutcome, validateModelLookupParams, validateModelOperationReply, validateModelPackageFactsSummaryResult, validateModelPackageFactsSummarySnapshot, validateModelPackageFactsSummarySnapshotParams, validateModelRunOptionsOutcome, validateModelServeValidationResponse, validateModelsOutcome, validateNetworkStatusResponse, validateOllamaConnectionParams, validateOllamaCreateModelOutcome, validateOllamaCreateModelParams, validateOllamaModelNameParams, validateOllamaModelsOutcome, validateOllamaRunningModelsOutcome, validateOpenPathParams, validateOperationStatusOutcome, validatePartialDownloadOutcome, validatePlanModelImportParams, validatePluginsOutcome, validatePreviewTorchRuntimeParams, validatePruneModelMigrationReportsParams, validatePublicError, validatePumasModelRef, validateRecoverDownloadParams, validateRefetchModelMetadataOutcome, validateReidentificationOutcome, validateReidentifyImportedModelsParams, validateRelatedModelsOutcome, validateReleaseSize, validateRemoveOrphanedLinksOutcome, validateRemoveVersionOutcome, validateResolvePumasModelRefParams, validateResolvedModelPackageFacts, validateRouterProfileSyncStatus, validateRunModelOperationParams, validateRuntimeAppParams, validateRuntimeLaunchOutcome, validateRuntimeLaunchParams, validateRuntimeProfileMutationResponse, validateRuntimeProfileStopOutcome, validateRuntimeProfileUpdateFeed, validateRuntimeProfilesSnapshotResponse, validateRuntimeProvidersOutcome, validateRuntimeRunningOutcome, validateRuntimeStopOutcome, validateRuntimeVersionParams, validateS3AuthenticatedBundleImportParams, validateS3AuthenticatedDiscoveryParams, validateS3AuthenticatedImportParams, validateS3BundleImportObservation, validateS3BundleImportParams, validateS3ConditionalFileParams, validateS3CredentialParams, validateS3DiscoveryOutcome, validateS3DiscoveryParams, validateS3ImportCancelOutcome, validateS3ImportCancelParams, validateS3ImportOutcome, validateS3ImportParams, validateS3ImportStatusParams, validateS3PersistedImportsWire, validateS3PinnedFileParams, validateS3ReadMode, validateS3SelectedFileParams, validateS3TransferRetryParams, validateS3TransferRetryState, validateSearchCatalogParams, validateSearchHfModelsParams, validateSelectedVersionOutcome, validateServeModelParams, validateServeModelResponse, validateServingStatusResponse, validateServingStatusUpdateFeed, validateSetDefaultVersionOutcome, validateSetDefaultVersionParams, validateSetHfTokenParams, validateSetModelCategoryParams, validateSetModelLinkExclusionParams, validateSetModelRuntimeRouteParams, validateShardedSetsOutcome, validateSharedStorageScanOutcome, validateSourceImportStartedOutcome, validateSourceLookupStatusOutcome, validateStaleInstanceReleaseConfirmation, validateStaleInstanceReleaseResult, validateStartBackendSetupParams, validateStartConversionSetupParams, validateStartModelConversionParams, validateStartSourceImportParams, validateStartupFailureFrame, validateStatusTelemetrySnapshot, validateStatusTelemetryUpdateNotification, validateStopRuntimeProfileGenerationOutcome, validateStopRuntimeProfileGenerationParams, validateStopRuntimeProfileParams, validateSuccessOutcome, validateSupportedQuantTypesOutcome, validateSwitchVersionOutcome, validateSwitchVersionParams, validateTorchAdapterRequirement, validateTorchAlternativeMatch, validateTorchAlternativesOutcome, validateTorchAlternativesStatus, validateTorchCapabilityProbe, validateTorchDriverAvailability, validateTorchGpuVendor, validateTorchInstalledRuntime, validateTorchProbeAdapterStatus, validateTorchProbeCoreStatus, validateTorchProbeStatus, validateTorchPythonChoice, validateTorchReleaseCombination, validateTorchReleaseDriverStatus, validateTorchReleaseOptionsOutcome, validateTorchReleaseOptionsStatus, validateTorchReleaseRecommendation, validateTorchRuntimeAutomaticBuilds, validateTorchRuntimeHostDriver, validateTorchRuntimeHostDriverState, validateTorchRuntimeOptionsOutcome, validateTorchRuntimePreview, validateTorchRuntimePreviewArtifact, validateTorchRuntimePreviewOutcome, validateTorchRuntimePreviewQualification, validateTorchRuntimePreviewRejectionReason, validateTorchRuntimeProbeOutcome, validateTorchTrialCleanup, validateTorchTrialHealthStatus, validateTorchTrialStartupStatus, validateTorchVerifiedPackage, validateTorchVerifiedRuntime, validateTrialTorchRuntimeOutcome, validateTrialTorchRuntimeParams, validateUnserveModelParams, validateUnserveModelResponse, validateUpdateCheckResult, validateUpdateInferenceSettingsOutcome, validateUpdateInferenceSettingsParams, validateUpdateModelNotesOutcome, validateUpdateModelNotesParams, validateUpdateStreamError, validateUpsertRuntimeProfileParams, validateValidateInstallationsOutcome, validateValidateModelServingConfigParams, validateVersionInfoOutcome, validateVersionStatusOutcome, validateVersionTagParams } from "./desktop-contract.validators.js";
 class InvalidJsonRepresentation extends Error {
 }
 function copyJson(value, ancestors, budget) {
@@ -58,11 +58,17 @@ function decodeBaseResponse(input) {
 function decodeBundleDirectoryParams(input) {
   return decode(input, validateBundleDirectoryParams);
 }
+function decodeCalculateReleaseSizeParams(input) {
+  return decode(input, validateCalculateReleaseSizeParams);
+}
 function decodeCancelInstallationOutcome(input) {
   return decode(input, validateCancelInstallationOutcome);
 }
 function decodeCatalogSearchOutcome(input) {
   return decode(input, validateCatalogSearchOutcome);
+}
+function decodeCheckLauncherUpdatesParams(input) {
+  return decode(input, validateCheckLauncherUpdatesParams);
 }
 function decodeCheckVersionDependenciesOutcome(input) {
   return decode(input, validateCheckVersionDependenciesOutcome);
@@ -75,6 +81,9 @@ function decodeClassifyModelImportPathsParams(input) {
 }
 function decodeCleanBrokenLinksResponse(input) {
   return decode(input, validateCleanBrokenLinksResponse);
+}
+function decodeClearModelRuntimeRouteParams(input) {
+  return decode(input, validateClearModelRuntimeRouteParams);
 }
 function decodeCompanionBackfillReport(input) {
   return decode(input, validateCompanionBackfillReport);
@@ -103,14 +112,26 @@ function decodeConversionSetupStatusOutcome(input) {
 function decodeConversionStartedOutcome(input) {
   return decode(input, validateConversionStartedOutcome);
 }
+function decodeDeleteGeneratedArtifactParams(input) {
+  return decode(input, validateDeleteGeneratedArtifactParams);
+}
+function decodeDeleteGeneratedArtifactReply(input) {
+  return decode(input, validateDeleteGeneratedArtifactReply);
+}
 function decodeDeleteModelMigrationReportParams(input) {
   return decode(input, validateDeleteModelMigrationReportParams);
 }
 function decodeDeleteModelResponse(input) {
   return decode(input, validateDeleteModelResponse);
 }
+function decodeDeleteRuntimeProfileParams(input) {
+  return decode(input, validateDeleteRuntimeProfileParams);
+}
 function decodeDetectShardedSetsParams(input) {
   return decode(input, validateDetectShardedSetsParams);
+}
+function decodeDiskSpaceResponse(input) {
+  return decode(input, validateDiskSpaceResponse);
 }
 function decodeDownloadIdParams(input) {
   return decode(input, validateDownloadIdParams);
@@ -166,6 +187,12 @@ function decodeFindTorchAlternativesParams(input) {
 function decodeFinishRetainedImportOutcome(input) {
   return decode(input, validateFinishRetainedImportOutcome);
 }
+function decodeGeneratedArtifactsReply(input) {
+  return decode(input, validateGeneratedArtifactsReply);
+}
+function decodeGetAvailableVersionsParams(input) {
+  return decode(input, validateGetAvailableVersionsParams);
+}
 function decodeGetBackendSetupParams(input) {
   return decode(input, validateGetBackendSetupParams);
 }
@@ -174,6 +201,9 @@ function decodeGetHfDownloadDetailsParams(input) {
 }
 function decodeGetLinkHealthParams(input) {
   return decode(input, validateGetLinkHealthParams);
+}
+function decodeGetModelCapabilitiesParams(input) {
+  return decode(input, validateGetModelCapabilitiesParams);
 }
 function decodeGetRelatedModelsParams(input) {
   return decode(input, validateGetRelatedModelsParams);
@@ -238,11 +268,20 @@ function decodeInstallationProgressOutcome(input) {
 function decodeInstalledVersionsOutcome(input) {
   return decode(input, validateInstalledVersionsOutcome);
 }
+function decodeLaunchResponse(input) {
+  return decode(input, validateLaunchResponse);
+}
+function decodeLaunchRuntimeProfileParams(input) {
+  return decode(input, validateLaunchRuntimeProfileParams);
+}
 function decodeLauncherRootSelectionResult(input) {
   return decode(input, validateLauncherRootSelectionResult);
 }
 function decodeLauncherRootStartupState(input) {
   return decode(input, validateLauncherRootStartupState);
+}
+function decodeLauncherVersionOutcome(input) {
+  return decode(input, validateLauncherVersionOutcome);
 }
 function decodeLibraryModelMetadataOutcome(input) {
   return decode(input, validateLibraryModelMetadataOutcome);
@@ -276,6 +315,9 @@ function decodeMigrationReportsOutcome(input) {
 }
 function decodeMigrationReportsPrunedOutcome(input) {
   return decode(input, validateMigrationReportsPrunedOutcome);
+}
+function decodeModelCapabilitiesReply(input) {
+  return decode(input, validateModelCapabilitiesReply);
 }
 function decodeModelCategoryOutcome(input) {
   return decode(input, validateModelCategoryOutcome);
@@ -316,6 +358,9 @@ function decodeModelLookupOutcome(input) {
 function decodeModelLookupParams(input) {
   return decode(input, validateModelLookupParams);
 }
+function decodeModelOperationReply(input) {
+  return decode(input, validateModelOperationReply);
+}
 function decodeModelPackageFactsSummaryResult(input) {
   return decode(input, validateModelPackageFactsSummaryResult);
 }
@@ -328,17 +373,47 @@ function decodeModelPackageFactsSummarySnapshotParams(input) {
 function decodeModelRunOptionsOutcome(input) {
   return decode(input, validateModelRunOptionsOutcome);
 }
+function decodeModelServeValidationResponse(input) {
+  return decode(input, validateModelServeValidationResponse);
+}
 function decodeModelsOutcome(input) {
   return decode(input, validateModelsOutcome);
 }
 function decodeNetworkStatusResponse(input) {
   return decode(input, validateNetworkStatusResponse);
 }
+function decodeOllamaConnectionParams(input) {
+  return decode(input, validateOllamaConnectionParams);
+}
+function decodeOllamaCreateModelOutcome(input) {
+  return decode(input, validateOllamaCreateModelOutcome);
+}
+function decodeOllamaCreateModelParams(input) {
+  return decode(input, validateOllamaCreateModelParams);
+}
+function decodeOllamaModelNameParams(input) {
+  return decode(input, validateOllamaModelNameParams);
+}
+function decodeOllamaModelsOutcome(input) {
+  return decode(input, validateOllamaModelsOutcome);
+}
+function decodeOllamaRunningModelsOutcome(input) {
+  return decode(input, validateOllamaRunningModelsOutcome);
+}
+function decodeOpenPathParams(input) {
+  return decode(input, validateOpenPathParams);
+}
+function decodeOperationStatusOutcome(input) {
+  return decode(input, validateOperationStatusOutcome);
+}
 function decodePartialDownloadOutcome(input) {
   return decode(input, validatePartialDownloadOutcome);
 }
 function decodePlanModelImportParams(input) {
   return decode(input, validatePlanModelImportParams);
+}
+function decodePluginsOutcome(input) {
+  return decode(input, validatePluginsOutcome);
 }
 function decodePreviewTorchRuntimeParams(input) {
   return decode(input, validatePreviewTorchRuntimeParams);
@@ -367,6 +442,9 @@ function decodeReidentifyImportedModelsParams(input) {
 function decodeRelatedModelsOutcome(input) {
   return decode(input, validateRelatedModelsOutcome);
 }
+function decodeReleaseSize(input) {
+  return decode(input, validateReleaseSize);
+}
 function decodeRemoveOrphanedLinksOutcome(input) {
   return decode(input, validateRemoveOrphanedLinksOutcome);
 }
@@ -382,11 +460,23 @@ function decodeResolvedModelPackageFacts(input) {
 function decodeRouterProfileSyncStatus(input) {
   return decode(input, validateRouterProfileSyncStatus);
 }
+function decodeRunModelOperationParams(input) {
+  return decode(input, validateRunModelOperationParams);
+}
+function decodeRuntimeAppParams(input) {
+  return decode(input, validateRuntimeAppParams);
+}
 function decodeRuntimeLaunchOutcome(input) {
   return decode(input, validateRuntimeLaunchOutcome);
 }
 function decodeRuntimeLaunchParams(input) {
   return decode(input, validateRuntimeLaunchParams);
+}
+function decodeRuntimeProfileMutationResponse(input) {
+  return decode(input, validateRuntimeProfileMutationResponse);
+}
+function decodeRuntimeProfileStopOutcome(input) {
+  return decode(input, validateRuntimeProfileStopOutcome);
 }
 function decodeRuntimeProfileUpdateFeed(input) {
   return decode(input, validateRuntimeProfileUpdateFeed);
@@ -402,6 +492,9 @@ function decodeRuntimeRunningOutcome(input) {
 }
 function decodeRuntimeStopOutcome(input) {
   return decode(input, validateRuntimeStopOutcome);
+}
+function decodeRuntimeVersionParams(input) {
+  return decode(input, validateRuntimeVersionParams);
 }
 function decodeS3AuthenticatedBundleImportParams(input) {
   return decode(input, validateS3AuthenticatedBundleImportParams);
@@ -472,6 +565,12 @@ function decodeSearchHfModelsParams(input) {
 function decodeSelectedVersionOutcome(input) {
   return decode(input, validateSelectedVersionOutcome);
 }
+function decodeServeModelParams(input) {
+  return decode(input, validateServeModelParams);
+}
+function decodeServeModelResponse(input) {
+  return decode(input, validateServeModelResponse);
+}
 function decodeServingStatusResponse(input) {
   return decode(input, validateServingStatusResponse);
 }
@@ -492,6 +591,9 @@ function decodeSetModelCategoryParams(input) {
 }
 function decodeSetModelLinkExclusionParams(input) {
   return decode(input, validateSetModelLinkExclusionParams);
+}
+function decodeSetModelRuntimeRouteParams(input) {
+  return decode(input, validateSetModelRuntimeRouteParams);
 }
 function decodeShardedSetsOutcome(input) {
   return decode(input, validateShardedSetsOutcome);
@@ -537,6 +639,9 @@ function decodeStopRuntimeProfileGenerationOutcome(input) {
 }
 function decodeStopRuntimeProfileGenerationParams(input) {
   return decode(input, validateStopRuntimeProfileGenerationParams);
+}
+function decodeStopRuntimeProfileParams(input) {
+  return decode(input, validateStopRuntimeProfileParams);
 }
 function decodeSuccessOutcome(input) {
   return decode(input, validateSuccessOutcome);
@@ -652,6 +757,15 @@ function decodeTrialTorchRuntimeOutcome(input) {
 function decodeTrialTorchRuntimeParams(input) {
   return decode(input, validateTrialTorchRuntimeParams);
 }
+function decodeUnserveModelParams(input) {
+  return decode(input, validateUnserveModelParams);
+}
+function decodeUnserveModelResponse(input) {
+  return decode(input, validateUnserveModelResponse);
+}
+function decodeUpdateCheckResult(input) {
+  return decode(input, validateUpdateCheckResult);
+}
 function decodeUpdateInferenceSettingsOutcome(input) {
   return decode(input, validateUpdateInferenceSettingsOutcome);
 }
@@ -667,8 +781,14 @@ function decodeUpdateModelNotesParams(input) {
 function decodeUpdateStreamError(input) {
   return decode(input, validateUpdateStreamError);
 }
+function decodeUpsertRuntimeProfileParams(input) {
+  return decode(input, validateUpsertRuntimeProfileParams);
+}
 function decodeValidateInstallationsOutcome(input) {
   return decode(input, validateValidateInstallationsOutcome);
+}
+function decodeValidateModelServingConfigParams(input) {
+  return decode(input, validateValidateModelServingConfigParams);
 }
 function decodeVersionInfoOutcome(input) {
   return decode(input, validateVersionInfoOutcome);
@@ -687,12 +807,15 @@ export {
   decodeBackfillModelCompanionFilesParams,
   decodeBaseResponse,
   decodeBundleDirectoryParams,
+  decodeCalculateReleaseSizeParams,
   decodeCancelInstallationOutcome,
   decodeCatalogSearchOutcome,
+  decodeCheckLauncherUpdatesParams,
   decodeCheckVersionDependenciesOutcome,
   decodeCheckVersionDependenciesParams,
   decodeClassifyModelImportPathsParams,
   decodeCleanBrokenLinksResponse,
+  decodeClearModelRuntimeRouteParams,
   decodeCompanionBackfillReport,
   decodeConversionCancelledOutcome,
   decodeConversionEnvironmentOutcome,
@@ -702,9 +825,13 @@ export {
   decodeConversionSetupStartedOutcome,
   decodeConversionSetupStatusOutcome,
   decodeConversionStartedOutcome,
+  decodeDeleteGeneratedArtifactParams,
+  decodeDeleteGeneratedArtifactReply,
   decodeDeleteModelMigrationReportParams,
   decodeDeleteModelResponse,
+  decodeDeleteRuntimeProfileParams,
   decodeDetectShardedSetsParams,
+  decodeDiskSpaceResponse,
   decodeDownloadIdParams,
   decodeDownloadListOutcome,
   decodeDownloadLocationReport,
@@ -723,9 +850,12 @@ export {
   decodeFilesWritableOutcome,
   decodeFindTorchAlternativesParams,
   decodeFinishRetainedImportOutcome,
+  decodeGeneratedArtifactsReply,
+  decodeGetAvailableVersionsParams,
   decodeGetBackendSetupParams,
   decodeGetHfDownloadDetailsParams,
   decodeGetLinkHealthParams,
+  decodeGetModelCapabilitiesParams,
   decodeGetRelatedModelsParams,
   decodeGetReleaseDependenciesOutcome,
   decodeGetReleaseDependenciesParams,
@@ -747,8 +877,11 @@ export {
   decodeInstallVersionParams,
   decodeInstallationProgressOutcome,
   decodeInstalledVersionsOutcome,
+  decodeLaunchResponse,
+  decodeLaunchRuntimeProfileParams,
   decodeLauncherRootSelectionResult,
   decodeLauncherRootStartupState,
+  decodeLauncherVersionOutcome,
   decodeLibraryModelMetadataOutcome,
   decodeLibraryStatusResponse,
   decodeLibraryUpgradeConfirmation,
@@ -760,6 +893,7 @@ export {
   decodeMigrationReportDeletedOutcome,
   decodeMigrationReportsOutcome,
   decodeMigrationReportsPrunedOutcome,
+  decodeModelCapabilitiesReply,
   decodeModelCategoryOutcome,
   decodeModelDocumentsResponse,
   decodeModelDownloadUpdateOutcome,
@@ -773,14 +907,25 @@ export {
   decodeModelLibraryUpdatesSinceParams,
   decodeModelLookupOutcome,
   decodeModelLookupParams,
+  decodeModelOperationReply,
   decodeModelPackageFactsSummaryResult,
   decodeModelPackageFactsSummarySnapshot,
   decodeModelPackageFactsSummarySnapshotParams,
   decodeModelRunOptionsOutcome,
+  decodeModelServeValidationResponse,
   decodeModelsOutcome,
   decodeNetworkStatusResponse,
+  decodeOllamaConnectionParams,
+  decodeOllamaCreateModelOutcome,
+  decodeOllamaCreateModelParams,
+  decodeOllamaModelNameParams,
+  decodeOllamaModelsOutcome,
+  decodeOllamaRunningModelsOutcome,
+  decodeOpenPathParams,
+  decodeOperationStatusOutcome,
   decodePartialDownloadOutcome,
   decodePlanModelImportParams,
+  decodePluginsOutcome,
   decodePreviewTorchRuntimeParams,
   decodePruneModelMigrationReportsParams,
   decodePublicError,
@@ -790,18 +935,24 @@ export {
   decodeReidentificationOutcome,
   decodeReidentifyImportedModelsParams,
   decodeRelatedModelsOutcome,
+  decodeReleaseSize,
   decodeRemoveOrphanedLinksOutcome,
   decodeRemoveVersionOutcome,
   decodeResolvePumasModelRefParams,
   decodeResolvedModelPackageFacts,
   decodeRouterProfileSyncStatus,
+  decodeRunModelOperationParams,
+  decodeRuntimeAppParams,
   decodeRuntimeLaunchOutcome,
   decodeRuntimeLaunchParams,
+  decodeRuntimeProfileMutationResponse,
+  decodeRuntimeProfileStopOutcome,
   decodeRuntimeProfileUpdateFeed,
   decodeRuntimeProfilesSnapshotResponse,
   decodeRuntimeProvidersOutcome,
   decodeRuntimeRunningOutcome,
   decodeRuntimeStopOutcome,
+  decodeRuntimeVersionParams,
   decodeS3AuthenticatedBundleImportParams,
   decodeS3AuthenticatedDiscoveryParams,
   decodeS3AuthenticatedImportParams,
@@ -825,6 +976,8 @@ export {
   decodeSearchCatalogParams,
   decodeSearchHfModelsParams,
   decodeSelectedVersionOutcome,
+  decodeServeModelParams,
+  decodeServeModelResponse,
   decodeServingStatusResponse,
   decodeServingStatusUpdateFeed,
   decodeSetDefaultVersionOutcome,
@@ -832,6 +985,7 @@ export {
   decodeSetHfTokenParams,
   decodeSetModelCategoryParams,
   decodeSetModelLinkExclusionParams,
+  decodeSetModelRuntimeRouteParams,
   decodeShardedSetsOutcome,
   decodeSharedStorageScanOutcome,
   decodeSourceImportStartedOutcome,
@@ -847,6 +1001,7 @@ export {
   decodeStatusTelemetryUpdateNotification,
   decodeStopRuntimeProfileGenerationOutcome,
   decodeStopRuntimeProfileGenerationParams,
+  decodeStopRuntimeProfileParams,
   decodeSuccessOutcome,
   decodeSupportedQuantTypesOutcome,
   decodeSwitchVersionOutcome,
@@ -885,12 +1040,17 @@ export {
   decodeTorchVerifiedRuntime,
   decodeTrialTorchRuntimeOutcome,
   decodeTrialTorchRuntimeParams,
+  decodeUnserveModelParams,
+  decodeUnserveModelResponse,
+  decodeUpdateCheckResult,
   decodeUpdateInferenceSettingsOutcome,
   decodeUpdateInferenceSettingsParams,
   decodeUpdateModelNotesOutcome,
   decodeUpdateModelNotesParams,
   decodeUpdateStreamError,
+  decodeUpsertRuntimeProfileParams,
   decodeValidateInstallationsOutcome,
+  decodeValidateModelServingConfigParams,
   decodeVersionInfoOutcome,
   decodeVersionStatusOutcome,
   decodeVersionTagParams

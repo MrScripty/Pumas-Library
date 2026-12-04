@@ -12,6 +12,7 @@ const MODEL_LOOKUP_ID_PATTERN: &str = r"^(?![A-Za-z]:)(?!.*(?:^|/)\.{1,2}(?:/|$)
 use crate::handlers::ImportModelParams;
 use crate::startup_failure::StartupFailureFrame;
 use pumas_library::model_library::ModelImportSpec;
+use pumas_library::models::{FileTypeValidationResponse, ModelImportResult};
 use pumas_library::models::{
     LibraryStatusResponse, ModelLibraryUpdateNotification, NetworkStatusResponse,
     RouterProfileSyncStatus, RuntimeProfileUpdateFeed, RuntimeProfilesSnapshotResponse,
@@ -581,6 +582,13 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     {
         fixtures[key] = value.clone();
     }
+    for (key, value) in super::model_import_fixtures()?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        fixtures[key] = value.clone();
+    }
     for key in ["version_status_empty", "version_status_no_manager"] {
         fixtures[key] =
             serde_json::to_value(VersionStatusOutcome::new(RuntimeVersionStatus::default())?)?;
@@ -1006,6 +1014,32 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         RuntimeProfilesSnapshotResponse,
         ServingStatusResponse,
         HfModelSearchOutcome,
+        // Model import, Hugging Face auth and search, download start and
+        // conversion (SF-01 family B1).
+        ExternalDiffusersImportParams,
+        ClassifyModelImportPathsParams,
+        PlanModelImportParams,
+        StartSourceImportParams,
+        ReidentifyImportedModelsParams,
+        ModelFileParams,
+        BundleDirectoryParams,
+        DetectShardedSetsParams,
+        SearchHfModelsParams,
+        DownloadModelFromHfParams,
+        StartModelConversionParams,
+        ConversionIdParams,
+        ImportBatchOutcome,
+        ModelImportResult,
+        ImportPathClassificationsOutcome,
+        ModelImportPlansOutcome,
+        SourceImportStartedOutcome,
+        ReidentificationOutcome,
+        SourceLookupStatusOutcome,
+        HfMetadataLookupOutcome,
+        ShardedSetsOutcome,
+        FileTypeValidationResponse,
+        EmbeddedMetadataOutcome,
+        HfAuthOutcome,
     );
     Ok(serde_json::json!({
         "format": "pumas-desktop-contract-1",
@@ -1294,6 +1328,7 @@ fn schema<T: JsonSchema>() -> Result<Value, serde_json::Error> {
             | "LibraryModelMetadataOutcome"
             | "LibraryModelMetadataResponse"
             | "UpdateInferenceSettingsParams"
+            | "EmbeddedMetadataOutcome"
     ) {
         schema["definitions"]["DesktopJsonValue"] = serde_json::json!({
             "anyOf":[
@@ -1706,6 +1741,11 @@ fn refine_named(name: &str, schema: &mut Value) {
             properties.insert("primary_file".into(), serde_json::json!({"type":"string"}));
             properties.insert("component_manifest".into(),serde_json::json!({"type":"array","items":{"$ref":"#/definitions/BundleComponentManifestEntry"}}));
         }
+    }
+    if name == "EmbeddedMetadataRead" {
+        // Metadata as stored in the file: any JSON value.
+        object["properties"]["metadata"] =
+            serde_json::json!({"$ref":"#/definitions/DesktopJsonValue"});
     }
     if name == "EmbeddedMetadataResponse" {
         object.insert(

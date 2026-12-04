@@ -248,6 +248,7 @@ pub enum StorageKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum BundleFormat {
     /// Directory rooted by `model_index.json` for diffusers pipelines.
     DiffusersDirectory,
@@ -899,6 +900,7 @@ pub struct PartialDownloadAction {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SecurityTier {
     Safe,
     Unknown,
@@ -984,6 +986,7 @@ pub struct ExternalDiffusersImportSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelImportResult {
     pub path: String,
     pub success: bool,
@@ -1002,6 +1005,7 @@ pub struct ModelImportResult {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum ImportPathClassificationKind {
     SingleFile,
     SingleBundle,
@@ -1015,6 +1019,7 @@ pub enum ImportPathClassificationKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum ImportPathCandidateKind {
     FileModel,
     DirectoryModel,
@@ -1025,6 +1030,7 @@ pub enum ImportPathCandidateKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ImportPathCandidate {
     pub path: String,
     pub kind: ImportPathCandidateKind,
@@ -1045,6 +1051,7 @@ pub struct ImportPathCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ImportPathClassification {
     pub path: String,
     pub kind: ImportPathClassificationKind,

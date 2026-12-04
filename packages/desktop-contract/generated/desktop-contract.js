@@ -1,5 +1,5 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 9a1964f0907e4400902a5f313c782d1342a2105e942a5847f56bb630eff50bea. DO NOT EDIT.
-import { validateAvailableVersionsOutcome, validateBackendStatusOutcome, validateCancelInstallationOutcome, validateCatalogSearchOutcome, validateCheckVersionDependenciesOutcome, validateCheckVersionDependenciesParams, validateConversionCancelledOutcome, validateConversionEnvironmentOutcome, validateConversionListOutcome, validateConversionProgressResponse, validateConversionSetupStartedOutcome, validateConversionSetupStatusOutcome, validateConversionStartedOutcome, validateDownloadIdParams, validateDownloadListOutcome, validateDownloadLocationReport, validateDownloadMutationOutcome, validateDownloadResolutionRequest, validateDownloadStartedOutcome, validateDownloadStatusOutcome, validateEmptyParams, validateFindTorchAlternativesParams, validateFinishRetainedImportOutcome, validateGetBackendSetupParams, validateGetHfDownloadDetailsParams, validateGetReleaseDependenciesOutcome, validateGetReleaseDependenciesParams, validateGetTorchReleaseOptionsParams, validateGetTorchRuntimeProbeParams, validateGithubCacheStatusOutcome, validateHfDownloadDetailsOutcome, validateHfModelSearchOutcome, validateImportBatchParams, validateImportModelParams, validateInferenceSettingsOutcome, validateInstallVersionDependenciesOutcome, validateInstallVersionDependenciesParams, validateInstallVersionOutcome, validateInstallVersionParams, validateInstallationProgressOutcome, validateInstalledVersionsOutcome, validateLauncherRootSelectionResult, validateLauncherRootStartupState, validateLibraryModelMetadataOutcome, validateLibraryStatusResponse, validateLibraryUpgradeConfirmation, validateLibraryUpgradeResult, validateLinkHealthOutcome, validateModelCategoryOutcome, validateModelDownloadUpdateOutcome, validateModelIdParams, validateModelImportSelection, validateModelIndexRefreshOutcome, validateModelLibraryUpdateNotification, validateModelLookupOutcome, validateModelLookupParams, validateModelRunOptionsOutcome, validateModelsOutcome, validateNetworkStatusResponse, validatePartialDownloadOutcome, validatePreviewTorchRuntimeParams, validatePublicError, validateRecoverDownloadParams, validateRemoveVersionOutcome, validateRouterProfileSyncStatus, validateRuntimeLaunchOutcome, validateRuntimeLaunchParams, validateRuntimeProfileUpdateFeed, validateRuntimeProfilesSnapshotResponse, validateRuntimeProvidersOutcome, validateRuntimeRunningOutcome, validateRuntimeStopOutcome, validateS3AuthenticatedBundleImportParams, validateS3AuthenticatedDiscoveryParams, validateS3AuthenticatedImportParams, validateS3BundleImportObservation, validateS3BundleImportParams, validateS3ConditionalFileParams, validateS3CredentialParams, validateS3DiscoveryOutcome, validateS3DiscoveryParams, validateS3ImportCancelOutcome, validateS3ImportCancelParams, validateS3ImportOutcome, validateS3ImportParams, validateS3ImportStatusParams, validateS3PersistedImportsWire, validateS3PinnedFileParams, validateS3ReadMode, validateS3SelectedFileParams, validateS3TransferRetryParams, validateS3TransferRetryState, validateSearchCatalogParams, validateSelectedVersionOutcome, validateServingStatusResponse, validateServingStatusUpdateFeed, validateSetDefaultVersionOutcome, validateSetDefaultVersionParams, validateSetHfTokenParams, validateStaleInstanceReleaseConfirmation, validateStaleInstanceReleaseResult, validateStartBackendSetupParams, validateStartConversionSetupParams, validateStartupFailureFrame, validateStatusTelemetrySnapshot, validateStatusTelemetryUpdateNotification, validateStopRuntimeProfileGenerationOutcome, validateStopRuntimeProfileGenerationParams, validateSuccessOutcome, validateSupportedQuantTypesOutcome, validateSwitchVersionOutcome, validateSwitchVersionParams, validateTorchAdapterRequirement, validateTorchAlternativeMatch, validateTorchAlternativesOutcome, validateTorchAlternativesStatus, validateTorchCapabilityProbe, validateTorchDriverAvailability, validateTorchGpuVendor, validateTorchInstalledRuntime, validateTorchProbeAdapterStatus, validateTorchProbeCoreStatus, validateTorchProbeStatus, validateTorchPythonChoice, validateTorchReleaseCombination, validateTorchReleaseDriverStatus, validateTorchReleaseOptionsOutcome, validateTorchReleaseOptionsStatus, validateTorchReleaseRecommendation, validateTorchRuntimeAutomaticBuilds, validateTorchRuntimeHostDriver, validateTorchRuntimeHostDriverState, validateTorchRuntimeOptionsOutcome, validateTorchRuntimePreview, validateTorchRuntimePreviewArtifact, validateTorchRuntimePreviewOutcome, validateTorchRuntimePreviewQualification, validateTorchRuntimePreviewRejectionReason, validateTorchRuntimeProbeOutcome, validateTorchTrialCleanup, validateTorchTrialHealthStatus, validateTorchTrialStartupStatus, validateTorchVerifiedPackage, validateTorchVerifiedRuntime, validateTrialTorchRuntimeOutcome, validateTrialTorchRuntimeParams, validateUpdateInferenceSettingsOutcome, validateUpdateInferenceSettingsParams, validateUpdateModelNotesOutcome, validateUpdateModelNotesParams, validateUpdateStreamError, validateValidateInstallationsOutcome, validateVersionInfoOutcome, validateVersionStatusOutcome } from "./desktop-contract.validators.js";
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 0fb1b07b08d200f28c862eeda738131b1fdd688040be7cb3caf89c61bc94ed86. DO NOT EDIT.
+import { validateAvailableVersionsOutcome, validateBackendStatusOutcome, validateBundleDirectoryParams, validateCancelInstallationOutcome, validateCatalogSearchOutcome, validateCheckVersionDependenciesOutcome, validateCheckVersionDependenciesParams, validateClassifyModelImportPathsParams, validateConversionCancelledOutcome, validateConversionEnvironmentOutcome, validateConversionIdParams, validateConversionListOutcome, validateConversionProgressResponse, validateConversionSetupStartedOutcome, validateConversionSetupStatusOutcome, validateConversionStartedOutcome, validateDetectShardedSetsParams, validateDownloadIdParams, validateDownloadListOutcome, validateDownloadLocationReport, validateDownloadModelFromHfParams, validateDownloadMutationOutcome, validateDownloadResolutionRequest, validateDownloadStartedOutcome, validateDownloadStatusOutcome, validateEmbeddedMetadataOutcome, validateEmptyParams, validateExternalDiffusersImportParams, validateFileTypeValidationResponse, validateFindTorchAlternativesParams, validateFinishRetainedImportOutcome, validateGetBackendSetupParams, validateGetHfDownloadDetailsParams, validateGetReleaseDependenciesOutcome, validateGetReleaseDependenciesParams, validateGetTorchReleaseOptionsParams, validateGetTorchRuntimeProbeParams, validateGithubCacheStatusOutcome, validateHfAuthOutcome, validateHfDownloadDetailsOutcome, validateHfMetadataLookupOutcome, validateHfModelSearchOutcome, validateImportBatchOutcome, validateImportBatchParams, validateImportModelParams, validateImportPathClassificationsOutcome, validateInferenceSettingsOutcome, validateInstallVersionDependenciesOutcome, validateInstallVersionDependenciesParams, validateInstallVersionOutcome, validateInstallVersionParams, validateInstallationProgressOutcome, validateInstalledVersionsOutcome, validateLauncherRootSelectionResult, validateLauncherRootStartupState, validateLibraryModelMetadataOutcome, validateLibraryStatusResponse, validateLibraryUpgradeConfirmation, validateLibraryUpgradeResult, validateLinkHealthOutcome, validateModelCategoryOutcome, validateModelDownloadUpdateOutcome, validateModelFileParams, validateModelIdParams, validateModelImportPlansOutcome, validateModelImportResult, validateModelImportSelection, validateModelIndexRefreshOutcome, validateModelLibraryUpdateNotification, validateModelLookupOutcome, validateModelLookupParams, validateModelRunOptionsOutcome, validateModelsOutcome, validateNetworkStatusResponse, validatePartialDownloadOutcome, validatePlanModelImportParams, validatePreviewTorchRuntimeParams, validatePublicError, validateRecoverDownloadParams, validateReidentificationOutcome, validateReidentifyImportedModelsParams, validateRemoveVersionOutcome, validateRouterProfileSyncStatus, validateRuntimeLaunchOutcome, validateRuntimeLaunchParams, validateRuntimeProfileUpdateFeed, validateRuntimeProfilesSnapshotResponse, validateRuntimeProvidersOutcome, validateRuntimeRunningOutcome, validateRuntimeStopOutcome, validateS3AuthenticatedBundleImportParams, validateS3AuthenticatedDiscoveryParams, validateS3AuthenticatedImportParams, validateS3BundleImportObservation, validateS3BundleImportParams, validateS3ConditionalFileParams, validateS3CredentialParams, validateS3DiscoveryOutcome, validateS3DiscoveryParams, validateS3ImportCancelOutcome, validateS3ImportCancelParams, validateS3ImportOutcome, validateS3ImportParams, validateS3ImportStatusParams, validateS3PersistedImportsWire, validateS3PinnedFileParams, validateS3ReadMode, validateS3SelectedFileParams, validateS3TransferRetryParams, validateS3TransferRetryState, validateSearchCatalogParams, validateSearchHfModelsParams, validateSelectedVersionOutcome, validateServingStatusResponse, validateServingStatusUpdateFeed, validateSetDefaultVersionOutcome, validateSetDefaultVersionParams, validateSetHfTokenParams, validateShardedSetsOutcome, validateSourceImportStartedOutcome, validateSourceLookupStatusOutcome, validateStaleInstanceReleaseConfirmation, validateStaleInstanceReleaseResult, validateStartBackendSetupParams, validateStartConversionSetupParams, validateStartModelConversionParams, validateStartSourceImportParams, validateStartupFailureFrame, validateStatusTelemetrySnapshot, validateStatusTelemetryUpdateNotification, validateStopRuntimeProfileGenerationOutcome, validateStopRuntimeProfileGenerationParams, validateSuccessOutcome, validateSupportedQuantTypesOutcome, validateSwitchVersionOutcome, validateSwitchVersionParams, validateTorchAdapterRequirement, validateTorchAlternativeMatch, validateTorchAlternativesOutcome, validateTorchAlternativesStatus, validateTorchCapabilityProbe, validateTorchDriverAvailability, validateTorchGpuVendor, validateTorchInstalledRuntime, validateTorchProbeAdapterStatus, validateTorchProbeCoreStatus, validateTorchProbeStatus, validateTorchPythonChoice, validateTorchReleaseCombination, validateTorchReleaseDriverStatus, validateTorchReleaseOptionsOutcome, validateTorchReleaseOptionsStatus, validateTorchReleaseRecommendation, validateTorchRuntimeAutomaticBuilds, validateTorchRuntimeHostDriver, validateTorchRuntimeHostDriverState, validateTorchRuntimeOptionsOutcome, validateTorchRuntimePreview, validateTorchRuntimePreviewArtifact, validateTorchRuntimePreviewOutcome, validateTorchRuntimePreviewQualification, validateTorchRuntimePreviewRejectionReason, validateTorchRuntimeProbeOutcome, validateTorchTrialCleanup, validateTorchTrialHealthStatus, validateTorchTrialStartupStatus, validateTorchVerifiedPackage, validateTorchVerifiedRuntime, validateTrialTorchRuntimeOutcome, validateTrialTorchRuntimeParams, validateUpdateInferenceSettingsOutcome, validateUpdateInferenceSettingsParams, validateUpdateModelNotesOutcome, validateUpdateModelNotesParams, validateUpdateStreamError, validateValidateInstallationsOutcome, validateVersionInfoOutcome, validateVersionStatusOutcome } from "./desktop-contract.validators.js";
 class InvalidJsonRepresentation extends Error {
 }
 function copyJson(value, ancestors, budget) {
@@ -43,6 +43,9 @@ function decodeAvailableVersionsOutcome(input) {
 function decodeBackendStatusOutcome(input) {
   return decode(input, validateBackendStatusOutcome);
 }
+function decodeBundleDirectoryParams(input) {
+  return decode(input, validateBundleDirectoryParams);
+}
 function decodeCancelInstallationOutcome(input) {
   return decode(input, validateCancelInstallationOutcome);
 }
@@ -55,11 +58,17 @@ function decodeCheckVersionDependenciesOutcome(input) {
 function decodeCheckVersionDependenciesParams(input) {
   return decode(input, validateCheckVersionDependenciesParams);
 }
+function decodeClassifyModelImportPathsParams(input) {
+  return decode(input, validateClassifyModelImportPathsParams);
+}
 function decodeConversionCancelledOutcome(input) {
   return decode(input, validateConversionCancelledOutcome);
 }
 function decodeConversionEnvironmentOutcome(input) {
   return decode(input, validateConversionEnvironmentOutcome);
+}
+function decodeConversionIdParams(input) {
+  return decode(input, validateConversionIdParams);
 }
 function decodeConversionListOutcome(input) {
   return decode(input, validateConversionListOutcome);
@@ -76,6 +85,9 @@ function decodeConversionSetupStatusOutcome(input) {
 function decodeConversionStartedOutcome(input) {
   return decode(input, validateConversionStartedOutcome);
 }
+function decodeDetectShardedSetsParams(input) {
+  return decode(input, validateDetectShardedSetsParams);
+}
 function decodeDownloadIdParams(input) {
   return decode(input, validateDownloadIdParams);
 }
@@ -84,6 +96,9 @@ function decodeDownloadListOutcome(input) {
 }
 function decodeDownloadLocationReport(input) {
   return decode(input, validateDownloadLocationReport);
+}
+function decodeDownloadModelFromHfParams(input) {
+  return decode(input, validateDownloadModelFromHfParams);
 }
 function decodeDownloadMutationOutcome(input) {
   return decode(input, validateDownloadMutationOutcome);
@@ -97,8 +112,17 @@ function decodeDownloadStartedOutcome(input) {
 function decodeDownloadStatusOutcome(input) {
   return decode(input, validateDownloadStatusOutcome);
 }
+function decodeEmbeddedMetadataOutcome(input) {
+  return decode(input, validateEmbeddedMetadataOutcome);
+}
 function decodeEmptyParams(input) {
   return decode(input, validateEmptyParams);
+}
+function decodeExternalDiffusersImportParams(input) {
+  return decode(input, validateExternalDiffusersImportParams);
+}
+function decodeFileTypeValidationResponse(input) {
+  return decode(input, validateFileTypeValidationResponse);
 }
 function decodeFindTorchAlternativesParams(input) {
   return decode(input, validateFindTorchAlternativesParams);
@@ -127,17 +151,29 @@ function decodeGetTorchRuntimeProbeParams(input) {
 function decodeGithubCacheStatusOutcome(input) {
   return decode(input, validateGithubCacheStatusOutcome);
 }
+function decodeHfAuthOutcome(input) {
+  return decode(input, validateHfAuthOutcome);
+}
 function decodeHfDownloadDetailsOutcome(input) {
   return decode(input, validateHfDownloadDetailsOutcome);
 }
+function decodeHfMetadataLookupOutcome(input) {
+  return decode(input, validateHfMetadataLookupOutcome);
+}
 function decodeHfModelSearchOutcome(input) {
   return decode(input, validateHfModelSearchOutcome);
+}
+function decodeImportBatchOutcome(input) {
+  return decode(input, validateImportBatchOutcome);
 }
 function decodeImportBatchParams(input) {
   return decode(input, validateImportBatchParams);
 }
 function decodeImportModelParams(input) {
   return decode(input, validateImportModelParams);
+}
+function decodeImportPathClassificationsOutcome(input) {
+  return decode(input, validateImportPathClassificationsOutcome);
 }
 function decodeInferenceSettingsOutcome(input) {
   return decode(input, validateInferenceSettingsOutcome);
@@ -187,8 +223,17 @@ function decodeModelCategoryOutcome(input) {
 function decodeModelDownloadUpdateOutcome(input) {
   return decode(input, validateModelDownloadUpdateOutcome);
 }
+function decodeModelFileParams(input) {
+  return decode(input, validateModelFileParams);
+}
 function decodeModelIdParams(input) {
   return decode(input, validateModelIdParams);
+}
+function decodeModelImportPlansOutcome(input) {
+  return decode(input, validateModelImportPlansOutcome);
+}
+function decodeModelImportResult(input) {
+  return decode(input, validateModelImportResult);
 }
 function decodeModelImportSelection(input) {
   return decode(input, validateModelImportSelection);
@@ -217,6 +262,9 @@ function decodeNetworkStatusResponse(input) {
 function decodePartialDownloadOutcome(input) {
   return decode(input, validatePartialDownloadOutcome);
 }
+function decodePlanModelImportParams(input) {
+  return decode(input, validatePlanModelImportParams);
+}
 function decodePreviewTorchRuntimeParams(input) {
   return decode(input, validatePreviewTorchRuntimeParams);
 }
@@ -225,6 +273,12 @@ function decodePublicError(input) {
 }
 function decodeRecoverDownloadParams(input) {
   return decode(input, validateRecoverDownloadParams);
+}
+function decodeReidentificationOutcome(input) {
+  return decode(input, validateReidentificationOutcome);
+}
+function decodeReidentifyImportedModelsParams(input) {
+  return decode(input, validateReidentifyImportedModelsParams);
 }
 function decodeRemoveVersionOutcome(input) {
   return decode(input, validateRemoveVersionOutcome);
@@ -316,6 +370,9 @@ function decodeS3TransferRetryState(input) {
 function decodeSearchCatalogParams(input) {
   return decode(input, validateSearchCatalogParams);
 }
+function decodeSearchHfModelsParams(input) {
+  return decode(input, validateSearchHfModelsParams);
+}
 function decodeSelectedVersionOutcome(input) {
   return decode(input, validateSelectedVersionOutcome);
 }
@@ -334,6 +391,15 @@ function decodeSetDefaultVersionParams(input) {
 function decodeSetHfTokenParams(input) {
   return decode(input, validateSetHfTokenParams);
 }
+function decodeShardedSetsOutcome(input) {
+  return decode(input, validateShardedSetsOutcome);
+}
+function decodeSourceImportStartedOutcome(input) {
+  return decode(input, validateSourceImportStartedOutcome);
+}
+function decodeSourceLookupStatusOutcome(input) {
+  return decode(input, validateSourceLookupStatusOutcome);
+}
 function decodeStaleInstanceReleaseConfirmation(input) {
   return decode(input, validateStaleInstanceReleaseConfirmation);
 }
@@ -345,6 +411,12 @@ function decodeStartBackendSetupParams(input) {
 }
 function decodeStartConversionSetupParams(input) {
   return decode(input, validateStartConversionSetupParams);
+}
+function decodeStartModelConversionParams(input) {
+  return decode(input, validateStartModelConversionParams);
+}
+function decodeStartSourceImportParams(input) {
+  return decode(input, validateStartSourceImportParams);
 }
 function decodeStartupFailureFrame(input) {
   return decode(input, validateStartupFailureFrame);
@@ -502,25 +574,33 @@ function decodeVersionStatusOutcome(input) {
 export {
   decodeAvailableVersionsOutcome,
   decodeBackendStatusOutcome,
+  decodeBundleDirectoryParams,
   decodeCancelInstallationOutcome,
   decodeCatalogSearchOutcome,
   decodeCheckVersionDependenciesOutcome,
   decodeCheckVersionDependenciesParams,
+  decodeClassifyModelImportPathsParams,
   decodeConversionCancelledOutcome,
   decodeConversionEnvironmentOutcome,
+  decodeConversionIdParams,
   decodeConversionListOutcome,
   decodeConversionProgressResponse,
   decodeConversionSetupStartedOutcome,
   decodeConversionSetupStatusOutcome,
   decodeConversionStartedOutcome,
+  decodeDetectShardedSetsParams,
   decodeDownloadIdParams,
   decodeDownloadListOutcome,
   decodeDownloadLocationReport,
+  decodeDownloadModelFromHfParams,
   decodeDownloadMutationOutcome,
   decodeDownloadResolutionRequest,
   decodeDownloadStartedOutcome,
   decodeDownloadStatusOutcome,
+  decodeEmbeddedMetadataOutcome,
   decodeEmptyParams,
+  decodeExternalDiffusersImportParams,
+  decodeFileTypeValidationResponse,
   decodeFindTorchAlternativesParams,
   decodeFinishRetainedImportOutcome,
   decodeGetBackendSetupParams,
@@ -530,10 +610,14 @@ export {
   decodeGetTorchReleaseOptionsParams,
   decodeGetTorchRuntimeProbeParams,
   decodeGithubCacheStatusOutcome,
+  decodeHfAuthOutcome,
   decodeHfDownloadDetailsOutcome,
+  decodeHfMetadataLookupOutcome,
   decodeHfModelSearchOutcome,
+  decodeImportBatchOutcome,
   decodeImportBatchParams,
   decodeImportModelParams,
+  decodeImportPathClassificationsOutcome,
   decodeInferenceSettingsOutcome,
   decodeInstallVersionDependenciesOutcome,
   decodeInstallVersionDependenciesParams,
@@ -550,7 +634,10 @@ export {
   decodeLinkHealthOutcome,
   decodeModelCategoryOutcome,
   decodeModelDownloadUpdateOutcome,
+  decodeModelFileParams,
   decodeModelIdParams,
+  decodeModelImportPlansOutcome,
+  decodeModelImportResult,
   decodeModelImportSelection,
   decodeModelIndexRefreshOutcome,
   decodeModelLibraryUpdateNotification,
@@ -560,9 +647,12 @@ export {
   decodeModelsOutcome,
   decodeNetworkStatusResponse,
   decodePartialDownloadOutcome,
+  decodePlanModelImportParams,
   decodePreviewTorchRuntimeParams,
   decodePublicError,
   decodeRecoverDownloadParams,
+  decodeReidentificationOutcome,
+  decodeReidentifyImportedModelsParams,
   decodeRemoveVersionOutcome,
   decodeRouterProfileSyncStatus,
   decodeRuntimeLaunchOutcome,
@@ -593,16 +683,22 @@ export {
   decodeS3TransferRetryParams,
   decodeS3TransferRetryState,
   decodeSearchCatalogParams,
+  decodeSearchHfModelsParams,
   decodeSelectedVersionOutcome,
   decodeServingStatusResponse,
   decodeServingStatusUpdateFeed,
   decodeSetDefaultVersionOutcome,
   decodeSetDefaultVersionParams,
   decodeSetHfTokenParams,
+  decodeShardedSetsOutcome,
+  decodeSourceImportStartedOutcome,
+  decodeSourceLookupStatusOutcome,
   decodeStaleInstanceReleaseConfirmation,
   decodeStaleInstanceReleaseResult,
   decodeStartBackendSetupParams,
   decodeStartConversionSetupParams,
+  decodeStartModelConversionParams,
+  decodeStartSourceImportParams,
   decodeStartupFailureFrame,
   decodeStatusTelemetrySnapshot,
   decodeStatusTelemetryUpdateNotification,

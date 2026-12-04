@@ -883,3 +883,88 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
   assert.equal(contract.decodeServingStatusResponse({...fixtures.serving_status,
     snapshot: {...serving, served_models: [{...serving.served_models[0], extra: 1}]}}).status, 'invalid');
 });
+
+// SF-01 family B1: model import, Hugging Face auth and search requests,
+// download start and conversion requests.
+test('model-import and Hugging Face auth replies decode every producer variant', () => {
+  for (const [key, decode] of [
+    ['import_batch', contract.decodeImportBatchOutcome],
+    ['import_batch_empty', contract.decodeImportBatchOutcome],
+    ['import_external_diffusers', contract.decodeModelImportResult],
+    ['import_path_classifications', contract.decodeImportPathClassificationsOutcome],
+    ['model_import_plans', contract.decodeModelImportPlansOutcome],
+    ['source_import_started', contract.decodeSourceImportStartedOutcome],
+    ['reidentification', contract.decodeReidentificationOutcome],
+    ['source_lookup_status', contract.decodeSourceLookupStatusOutcome],
+    ['source_lookup_status_idle', contract.decodeSourceLookupStatusOutcome],
+    ['hf_metadata_lookup_found', contract.decodeHfMetadataLookupOutcome],
+    ['hf_metadata_lookup_not_found', contract.decodeHfMetadataLookupOutcome],
+    ['hf_metadata_lookup_failed', contract.decodeHfMetadataLookupOutcome],
+    ['sharded_sets', contract.decodeShardedSetsOutcome],
+    ['file_type_valid', contract.decodeFileTypeValidationResponse],
+    ['file_type_error', contract.decodeFileTypeValidationResponse],
+    ['embedded_metadata_gguf', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_safetensors', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_failed', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_unsupported', contract.decodeEmbeddedMetadataOutcome],
+    ['hf_auth_authenticated', contract.decodeHfAuthOutcome],
+    ['hf_auth_anonymous', contract.decodeHfAuthOutcome],
+    ['hf_token_mutation', contract.decodeSuccessOutcome],
+  ]) {
+    const value = fixtures[key];
+    assert.ok(value !== undefined, key);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value);
+    if (!Array.isArray(value)) assert.equal(decode({...value, extra: true}).status, 'invalid', key);
+  }
+  // The real classifier and shard detector ran on temporary files.
+  assert.ok(fixtures.import_path_classifications.length >= 4);
+  assert.ok(Object.values(fixtures.sharded_sets.sets).some((files) => files.length === 2));
+  assert.equal(contract.decodeImportPathClassificationsOutcome([]).status, 'invalid');
+  // Variants keep their discriminants: a lookup cannot be found without metadata.
+  const found = fixtures.hf_metadata_lookup_found;
+  const failed = fixtures.hf_metadata_lookup_failed;
+  for (const value of [{...found, metadata: null}, {...found, found: false}, {...failed, success: true},
+    {...fixtures.hf_metadata_lookup_not_found, metadata: found.metadata}]) {
+    assert.equal(contract.decodeHfMetadataLookupOutcome(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  const read = fixtures.embedded_metadata_safetensors;
+  for (const value of [{...read, metadata: {n: Number.MAX_SAFE_INTEGER + 2}}, {...read, file_type: 'bin'},
+    {...fixtures.embedded_metadata_failed, metadata: {}}, {...read, success: false}]) {
+    assert.equal(contract.decodeEmbeddedMetadataOutcome(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  // The auth status names the account, never the token.
+  for (const key of ['hf_auth_authenticated', 'hf_auth_anonymous']) {
+    assert.deepEqual(Object.keys(fixtures[key]).sort(), ['authenticated', 'success', 'token_source', 'username']);
+  }
+  assert.equal(contract.decodeHfAuthOutcome({...fixtures.hf_auth_authenticated, token: 'hf_x'}).status, 'invalid');
+});
+
+test('model-import, search, download-start and conversion requests match the Rust request types', () => {
+  const decoders = {
+    import_external_diffusers_directory: contract.decodeExternalDiffusersImportParams,
+    classify_model_import_paths: contract.decodeClassifyModelImportPathsParams,
+    plan_model_import: contract.decodePlanModelImportParams,
+    start_source_import: contract.decodeStartSourceImportParams,
+    reidentify_imported_models: contract.decodeReidentifyImportedModelsParams,
+    lookup_hf_metadata_for_file: contract.decodeModelFileParams,
+    validate_file_type: contract.decodeModelFileParams,
+    lookup_hf_metadata_for_bundle_directory: contract.decodeBundleDirectoryParams,
+    detect_sharded_sets: contract.decodeDetectShardedSetsParams,
+    search_hf_models: contract.decodeSearchHfModelsParams,
+    start_model_download_from_hf: contract.decodeDownloadModelFromHfParams,
+    start_model_conversion: contract.decodeStartModelConversionParams,
+    cancel_model_conversion: contract.decodeConversionIdParams,
+  };
+  const probes = fixtures.model_import_request_probes;
+  assert.ok(probes.some((probe) => probe.accepted) && probes.some((probe) => !probe.accepted));
+  for (const probe of probes) {
+    const result = decoders[probe.method](probe.params);
+    assert.equal(result.status, probe.accepted ? 'valid' : 'invalid', JSON.stringify(probe));
+    if (probe.accepted) assert.deepEqual(JSON.parse(JSON.stringify(result.value)), probe.params);
+  }
+  assert.equal(contract.decodePlanModelImportParams({items: []}).status, 'invalid');
+  assert.equal(contract.decodeClassifyModelImportPathsParams({paths: []}).status, 'invalid');
+  assert.equal(contract.decodeModelFileParams({file_path: '/m/a.gguf', filename: 'a.gguf'}).status, 'invalid');
+});

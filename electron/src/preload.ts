@@ -602,8 +602,9 @@ const electronAPI = {
   delete_generated_artifact: (id: string) => apiCall('delete_generated_artifact', { id }),
   save_generated_artifact: (id: string, name?: string | null) =>
     ipcRenderer.invoke('artifact:save', id, name ?? null),
-  lookup_hf_metadata_for_file: (filename: string, filePath?: string | null) =>
-    apiCall('lookup_hf_metadata_for_file', { filename, file_path: filePath }),
+  // The backend identifies the file by its path; `filename` is not sent.
+  lookup_hf_metadata_for_file: (_filename: string, filePath?: string | null) =>
+    apiCall('lookup_hf_metadata_for_file', { file_path: filePath }),
   lookup_hf_metadata_for_bundle_directory: (directoryPath: string) =>
     apiCall('lookup_hf_metadata_for_bundle_directory', { directory_path: directoryPath }),
   detect_sharded_sets: (filePaths: string[]) =>

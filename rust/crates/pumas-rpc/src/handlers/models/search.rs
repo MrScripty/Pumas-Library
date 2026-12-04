@@ -1,20 +1,26 @@
 //! Model search handlers.
 
-use crate::handlers::{get_i64_param, get_str_param, require_str_param};
+use crate::contract::SearchHfModelsParams;
+use crate::handlers::{get_i64_param, parse_params, require_str_param};
 use crate::server::AppState;
 use serde_json::{json, Value};
 
+/// Results returned when a search names no `limit`.
+const DEFAULT_HF_SEARCH_LIMIT: usize = 25;
+
 pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let query = require_str_param(params, "query", "query")?;
-    let kind = get_str_param(params, "kind", "kind");
-    let limit = get_i64_param(params, "limit", "limit").unwrap_or(25) as usize;
-    let hydrate_limit = get_i64_param(params, "hydrate_limit", "hydrateLimit")
-        .map(|value| value.max(0) as usize)
-        .unwrap_or(limit);
+    let params: SearchHfModelsParams = parse_params("search_hf_models", params)?;
+    let limit = params.limit.unwrap_or(DEFAULT_HF_SEARCH_LIMIT);
+    let hydrate_limit = params.hydrate_limit.unwrap_or(limit);
 
     let outcome = match state
         .api
-        .search_hf_models_with_hydration(&query, kind, limit, hydrate_limit)
+        .search_hf_models_with_hydration(
+            &params.query,
+            params.kind.as_deref(),
+            limit,
+            hydrate_limit,
+        )
         .await
     {
         Ok(models) => crate::contract::HfModelSearchOutcome::found(models),

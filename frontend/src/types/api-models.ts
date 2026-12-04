@@ -1,3 +1,4 @@
+import type { HfAuthOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type {
   DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfDownloadDetailsOutcome, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
@@ -83,11 +84,7 @@ export interface HuggingFaceModel {
   cached?: boolean;
 }
 
-export interface HfAuthStatusResponse extends BaseResponse {
-  authenticated: boolean;
-  username?: string;
-  token_source?: string;
-}
+export type HfAuthStatusResponse = HfAuthOutcome;
 
 // ============================================================================
 // Inference Settings Types

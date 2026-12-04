@@ -1316,6 +1316,7 @@ test('preload decodes credential, import and delete requests before IPC', async 
   harness.respondWith({ success: true });
   await harness.api.set_hf_token('hf_synthetic');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_hf_token', { token: 'hf_synthetic' }]);
+  harness.respondWith({ success: true, imported: 0, failed: 0, results: [] });
   await harness.api.import_batch([{ path: '/m/a.gguf', family: 'llama', official_name: 'A', repo_id: undefined }]);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
     ['api:call', 'import_batch', { imports: [{ path: '/m/a.gguf', family: 'llama', official_name: 'A' }] }]);

@@ -37,6 +37,8 @@ use std::path::Path;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3;
 pub(crate) use s3::*;
+mod model_import;
+pub(crate) use model_import::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
@@ -1210,7 +1212,9 @@ impl HfModelSearchOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct HfAuthOutcome {
+    #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
     success: bool,
     authenticated: bool,
     username: Option<String>,
@@ -7048,6 +7052,7 @@ struct AppIdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct StartModelConversionParams {
     #[serde(alias = "modelId")]
     model_id: String,
@@ -7064,6 +7069,7 @@ struct StartModelConversionParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct ConversionIdParams {
     #[serde(alias = "conversionId")]
     conversion_id: String,
@@ -7168,6 +7174,7 @@ struct OpenUrlParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct DownloadModelFromHfParams {
     #[serde(alias = "repoId")]
     repo_id: String,

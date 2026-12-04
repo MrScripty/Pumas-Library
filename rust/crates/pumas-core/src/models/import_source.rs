@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 /// Outcome of a reverse search from local files to their source repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SourceIdentificationStatus {
     /// Every local weight file equals a published file of one repository at
     /// a resolved revision (SHA-256). Strongest evidence selects one source.
@@ -31,6 +32,7 @@ pub enum SourceIdentificationStatus {
 /// Where a candidate repository came from. Ordered from strongest to weakest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SourceCandidateOrigin {
     /// The caller named the repository.
     Claimed,
@@ -47,6 +49,7 @@ pub enum SourceCandidateOrigin {
 /// How well a candidate repository's published files match the local files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SourceMatchKind {
     /// Every local weight file equals a published LFS file by SHA-256.
     AllFilesMatch,
@@ -65,6 +68,7 @@ pub enum SourceMatchKind {
 
 /// One local file considered by the reverse search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct LocalSourceFile {
     pub path: String,
     /// The file name it was published or copied under. For library records
@@ -81,6 +85,7 @@ pub struct LocalSourceFile {
 
 /// A local file that equals a published repository file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceFileMatch {
     pub local_path: String,
     pub repo_path: String,
@@ -96,6 +101,7 @@ pub struct SourceFileMatch {
 
 /// A local file that is a shorter copy of a published file of the same name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceFileShortfall {
     pub local_path: String,
     pub repo_path: String,
@@ -105,6 +111,7 @@ pub struct SourceFileShortfall {
 
 /// One repository considered as the source of the local files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceCandidate {
     pub repo_id: String,
     /// Immutable commit the comparison was made against.
@@ -127,6 +134,7 @@ pub struct SourceCandidate {
 
 /// The backend's answer to "where did these files come from".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceIdentification {
     pub status: SourceIdentificationStatus,
     /// The confirmed source. Present only when `status` is `confirmed`.
@@ -150,6 +158,7 @@ pub struct SourceIdentification {
 /// State of one file of the planned package relative to the local files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum PlannedPackageFileState {
     /// Local bytes equal the published file; they are ingested, not fetched.
     Local,
@@ -162,6 +171,7 @@ pub enum PlannedPackageFileState {
 /// How a local copy of a package file was verified against the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum PlannedFileVerification {
     /// SHA-256 equals the published LFS digest.
     LfsSha256,
@@ -171,6 +181,7 @@ pub enum PlannedFileVerification {
 
 /// One file of the package a download of the confirmed source selects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct PlannedPackageFile {
     pub repo_path: String,
     #[serde(default)]
@@ -189,6 +200,7 @@ pub struct PlannedPackageFile {
 
 /// The download a user would have made to obtain the local files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ImportPackagePlan {
     pub repo_id: String,
     pub revision: String,
@@ -214,6 +226,7 @@ pub struct ImportPackagePlan {
 /// How a planned import will be ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum ImportIngestMode {
     /// Through the download pipeline at the confirmed source's revision.
     /// Requires consent when `missing_files` is not empty.
@@ -225,6 +238,7 @@ pub enum ImportIngestMode {
 
 /// Backend plan for importing one local path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelImportPlan {
     pub path: String,
     pub identification: SourceIdentification,
@@ -240,6 +254,7 @@ pub struct ModelImportPlan {
 
 /// One path to plan, with an optional caller-claimed source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelImportPlanItem {
     /// A file or a directory. With `paths`, the name the plan is reported under.
     pub path: String,
@@ -253,6 +268,7 @@ pub struct ModelImportPlanItem {
 
 /// Start ingesting a local path through the download pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceImportRequest {
     pub path: String,
     /// The source the caller accepted from `plan_model_import`.
@@ -272,6 +288,7 @@ pub struct SourceImportRequest {
 
 /// A started source import. Completion is observed like any download.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceImportStarted {
     pub path: String,
     pub download_id: String,
@@ -285,6 +302,7 @@ pub struct SourceImportStarted {
 /// The answer a reverse lookup reached for one library record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SourceLookupState {
     /// A byte-confirmed source was applied to the record.
     Applied,
@@ -298,6 +316,7 @@ pub enum SourceLookupState {
 
 /// Persisted outcome of a reverse lookup (`ModelMetadata::source_lookup`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct SourceLookupRecord {
     pub state: SourceLookupState,
     /// When the lookup reached this answer (RFC 3339).
@@ -315,6 +334,7 @@ pub struct SourceLookupRecord {
 /// The lookup answer a library record holds (`ModelMetadata::source_lookup`),
 /// with the record it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct RecordedSourceLookup {
     pub model_id: String,
     pub lookup: SourceLookupRecord,
@@ -322,6 +342,7 @@ pub struct RecordedSourceLookup {
 
 /// One existing record considered for re-identification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ReidentificationItem {
     pub model_id: String,
     pub identification: SourceIdentification,
@@ -340,6 +361,7 @@ pub struct ReidentificationItem {
 
 /// Report of a re-identification pass over existing records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ReidentificationReport {
     pub dry_run: bool,
     pub items: Vec<ReidentificationItem>,
@@ -348,6 +370,7 @@ pub struct ReidentificationReport {
 /// Where one record stands in the automatic background lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum BackgroundLookupState {
     Queued,
     Running,
@@ -362,6 +385,7 @@ pub enum BackgroundLookupState {
 
 /// One record's progress in the background lookup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct BackgroundLookupModel {
     pub model_id: String,
     pub state: BackgroundLookupState,
@@ -375,6 +399,7 @@ pub struct BackgroundLookupModel {
 
 /// Counts per state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct BackgroundLookupCounts {
     pub queued: usize,
     pub running: usize,
@@ -387,6 +412,7 @@ pub struct BackgroundLookupCounts {
 
 /// Snapshot of the automatic background source lookup.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct BackgroundLookupStatus {
     /// The background lookup runs in this instance.
     pub enabled: bool,

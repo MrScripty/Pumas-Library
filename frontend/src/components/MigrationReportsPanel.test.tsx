@@ -56,6 +56,8 @@ const successfulExecutionReport: MigrationExecutionReport = {
   index_metadata_model_count: 9,
   index_partial_download_count: 0,
   index_stale_model_count: 0,
+  orphan_payload_dir_count: 0,
+  orphan_payload_dirs: [],
   referential_integrity_ok: true,
   referential_integrity_errors: [],
   machine_readable_report_path: null,

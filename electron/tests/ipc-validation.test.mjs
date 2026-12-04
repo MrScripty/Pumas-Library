@@ -25,8 +25,8 @@ test('RPC method registry has stable unique method names', () => {
 });
 
 test('methods Rust decodes as empty refuse any parameter at the IPC boundary', () => {
-  for (const method of ['clear_hf_token', 'clean_broken_links', 'get_network_status', 'get_library_status',
-    'get_torch_runtime_options', 'get_models', 'get_disk_space', 'list_model_downloads']) {
+  for (const method of ['clear_hf_token', 'clean_broken_links', 'get_torch_runtime_options', 'get_models',
+    'get_disk_space', 'list_model_downloads']) {
     assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, {}).params)), {});
     assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, undefined).params)), {});
     assert.throws(() => validateApiCallPayload(method, { force: true }),
@@ -71,7 +71,6 @@ test('partial recovery admits model tickets and rejects retired recovery request
 });
 
 for (const method of [
-  'get_model_download_status',
   'pause_model_download',
   'resume_model_download',
   'cancel_model_download',

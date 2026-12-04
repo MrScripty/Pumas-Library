@@ -968,3 +968,108 @@ test('model-import, search, download-start and conversion requests match the Rus
   assert.equal(contract.decodeClassifyModelImportPathsParams({paths: []}).status, 'invalid');
   assert.equal(contract.decodeModelFileParams({file_path: '/m/a.gguf', filename: 'a.gguf'}).status, 'invalid');
 });
+
+test('model-library and link replies decode the actual producer values (SF-01 family B2)', () => {
+  const cases = {
+    related_models: contract.decodeRelatedModelsOutcome,
+    related_models_empty: contract.decodeRelatedModelsOutcome,
+    resolved_model_package_facts: contract.decodeResolvedModelPackageFacts,
+    model_package_facts_summary: contract.decodeModelPackageFactsSummaryResult,
+    model_package_facts_summary_missing: contract.decodeModelPackageFactsSummaryResult,
+    model_package_facts_summary_snapshot: contract.decodeModelPackageFactsSummarySnapshot,
+    model_library_updates_feed: contract.decodeModelLibraryUpdateNotification,
+    model_library_updates_feed_stale: contract.decodeModelLibraryUpdateNotification,
+    pumas_model_ref: contract.decodePumasModelRef,
+    pumas_model_ref_minimal: contract.decodePumasModelRef,
+    refetch_model_metadata: contract.decodeRefetchModelMetadataOutcome,
+    model_documents: contract.decodeModelDocumentsResponse,
+    model_documents_empty: contract.decodeModelDocumentsResponse,
+    companion_backfill: contract.decodeCompanionBackfillReport,
+    companion_backfill_dry_run_empty: contract.decodeCompanionBackfillReport,
+    scan_shared_storage: contract.decodeSharedStorageScanOutcome,
+    migration_dry_run: contract.decodeMigrationDryRunOutcome,
+    migration_execution: contract.decodeMigrationExecutionOutcome,
+    migration_reports: contract.decodeMigrationReportsOutcome,
+    migration_reports_empty: contract.decodeMigrationReportsOutcome,
+    migration_report_deleted: contract.decodeMigrationReportDeletedOutcome,
+    migration_report_not_deleted: contract.decodeMigrationReportDeletedOutcome,
+    migration_reports_pruned: contract.decodeMigrationReportsPrunedOutcome,
+    delete_model_with_cascade: contract.decodeDeleteModelResponse,
+    clean_broken_links: contract.decodeCleanBrokenLinksResponse,
+    remove_orphaned_links: contract.decodeRemoveOrphanedLinksOutcome,
+    file_link_count: contract.decodeFileLinkCountOutcome,
+    files_writable: contract.decodeFilesWritableOutcome,
+    set_model_link_exclusion: contract.decodeBaseResponse,
+    set_model_link_exclusion_refused: contract.decodeBaseResponse,
+    link_exclusions: contract.decodeLinkExclusionsResponse,
+  };
+  for (const [key, decode] of Object.entries(cases)) {
+    const value = fixtures[key];
+    assert.ok(value !== undefined, `producer fixture ${key}`);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value, key);
+    assert.equal(decode({...value, extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // The real link-count and writability handlers produced these values.
+  assert.equal(fixtures.file_link_count.count, 2);
+  assert.deepEqual(fixtures.files_writable.results.map((entry) => entry.writable), [true, true, false]);
+  // Variants keep their meaning: a refusal carries its reason, success none.
+  assert.equal(fixtures.set_model_link_exclusion_refused.success, false);
+  for (const value of [{success: true, error: 'contradiction'}, {success: false}]) {
+    assert.equal(contract.decodeBaseResponse(value).status, 'invalid', JSON.stringify(value));
+  }
+  // Nested records are closed; free-form JSON stays free-form.
+  const facts = fixtures.resolved_model_package_facts;
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    artifact: {...facts.artifact, extra: true}}).status, 'invalid');
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    artifact: {...facts.artifact, artifact_kind: 'tarball'}}).status, 'invalid');
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    generation_defaults: {...facts.generation_defaults, defaults: {any: [1, {deep: null}]}}}).status, 'valid');
+  const refetched = fixtures.refetch_model_metadata;
+  assert.equal(contract.decodeRefetchModelMetadataOutcome({...refetched, metadata: [1]}).status, 'invalid');
+  assert.equal(contract.decodeRefetchModelMetadataOutcome({...refetched, success: false}).status, 'invalid');
+  assert.equal(contract.decodeModelLibraryUpdateNotification({...fixtures.model_library_updates_feed,
+    events: [{...fixtures.model_library_updates_feed.events[0], change_kind: 'renamed'}]}).status, 'invalid');
+  assert.equal(contract.decodeSharedStorageScanOutcome({success: true,
+    result: {...fixtures.scan_shared_storage.result, modelsFound: -1}}).status, 'invalid');
+});
+
+test('model-library and link requests never admit what the backend refuses (SF-01 family B2)', () => {
+  const decoders = {
+    set_model_category: contract.decodeSetModelCategoryParams,
+    get_link_health: contract.decodeGetLinkHealthParams,
+    remove_orphaned_links: contract.decodeVersionTagParams,
+    get_file_link_count: contract.decodeFilePathParams,
+    check_files_writable: contract.decodeFilePathsParams,
+    set_model_link_exclusion: contract.decodeSetModelLinkExclusionParams,
+    get_link_exclusions: contract.decodeAppIdParams,
+    get_related_models: contract.decodeGetRelatedModelsParams,
+    model_package_facts_summary_snapshot: contract.decodeModelPackageFactsSummarySnapshotParams,
+    list_model_library_updates_since: contract.decodeModelLibraryUpdatesSinceParams,
+    resolve_pumas_model_ref: contract.decodeResolvePumasModelRefParams,
+    backfill_model_companion_files: contract.decodeBackfillModelCompanionFilesParams,
+    backfill_library_companion_files: contract.decodeBackfillLibraryCompanionFilesParams,
+    delete_model_migration_report: contract.decodeDeleteModelMigrationReportParams,
+    prune_model_migration_reports: contract.decodePruneModelMigrationReportsParams,
+  };
+  const probes = fixtures.model_library_request_probes;
+  assert.ok(Array.isArray(probes) && probes.length > 0);
+  const admittedByDesktop = new Set();
+  for (const probe of probes) {
+    const decode = decoders[probe.method];
+    assert.ok(decode, `decoder for ${probe.method}`);
+    const result = decode(probe.params);
+    // A declaration may be stricter than the backend (canonical spelling
+    // only), never looser; for these canonical probes the two agree exactly.
+    assert.equal(result.status === 'valid', probe.accepted, JSON.stringify(probe).slice(0, 160));
+    if (result.status === 'valid') {
+      assert.deepEqual(JSON.parse(JSON.stringify(result.value)), probe.params);
+      assert.equal(decode({...probe.params, extra: true}).status, 'invalid', `${probe.method} is closed`);
+      admittedByDesktop.add(probe.method);
+    }
+  }
+  assert.deepEqual([...admittedByDesktop].sort(), Object.keys(decoders).sort(),
+    'every method has an admitted canonical request');
+});

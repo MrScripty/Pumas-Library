@@ -421,8 +421,6 @@ const electronAPI = {
       quant,
       filenames,
     }),
-  get_model_download_status: (downloadId: string) =>
-    apiCall('get_model_download_status', { download_id: downloadId }),
   cancel_model_download: (downloadId: string) =>
     apiCall('cancel_model_download', { download_id: downloadId }),
   pause_model_download: (downloadId: string) =>
@@ -451,14 +449,6 @@ const electronAPI = {
     apiCall('backfill_library_companion_files', { dry_run: dryRun }),
   resolve_model_package_facts: (modelId: string) =>
     apiCall('resolve_model_package_facts', { model_id: modelId }),
-  list_model_library_updates_since: (cursor?: string | null, limit?: number) =>
-    apiCall('list_model_library_updates_since', { cursor, limit }),
-  resolve_model_package_facts_summary: (modelId: string) =>
-    apiCall('resolve_model_package_facts_summary', { model_id: modelId }),
-  model_package_facts_summary_snapshot: (limit?: number, offset?: number) =>
-    apiCall('model_package_facts_summary_snapshot', { limit, offset }),
-  resolve_pumas_model_ref: (input: string) =>
-    apiCall('resolve_pumas_model_ref', { input }),
 
   // Inference Settings
   get_inference_settings: (modelId: string) =>
@@ -519,8 +509,6 @@ const electronAPI = {
         ? importSpecs.map((spec) => (spec && typeof spec === 'object' ? withoutUndefined(spec) : spec))
         : importSpecs,
     }), 'import_batch request')),
-  import_external_diffusers_directory: (spec: Record<string, unknown>) =>
-    apiCall('import_external_diffusers_directory', spec),
   classify_model_import_paths: (paths: string[]) =>
     apiCall('classify_model_import_paths', { paths }),
   plan_model_import: (items: Array<{ path: string; repo_id?: string | null; paths?: string[] }>) =>
@@ -538,7 +526,6 @@ const electronAPI = {
     claims?: Record<string, string>
   ) => apiCall('reidentify_imported_models', { model_ids: modelIds, dry_run: dryRun, claims }),
   get_source_lookup_status: () => apiCall('get_source_lookup_status', {}),
-  get_network_status: () => apiCall('get_network_status'),
 
   // ========================================
   // Model Import (Phase 2)
@@ -610,10 +597,6 @@ const electronAPI = {
   detect_sharded_sets: (filePaths: string[]) =>
     apiCall('detect_sharded_sets', { files: filePaths }),
   validate_file_type: (filePath: string) => apiCall('validate_file_type', { file_path: filePath }),
-  get_library_status: () => apiCall('get_library_status'),
-  get_file_link_count: (filePath: string) => apiCall('get_file_link_count', { file_path: filePath }),
-  check_files_writable: (filePaths: string[]) =>
-    apiCall('check_files_writable', { file_paths: filePaths }),
   get_embedded_metadata: (filePath: string) =>
     apiCall('get_embedded_metadata', { file_path: filePath }),
 

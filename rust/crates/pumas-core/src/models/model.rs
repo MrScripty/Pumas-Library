@@ -235,6 +235,7 @@ pub struct MetadataArtifactRef {
 
 /// Ownership/storage classification for a model asset.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum StorageKind {
@@ -326,6 +327,7 @@ impl ModelMetadata {
 
 /// Current validation health of an external asset reference.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AssetValidationState {
@@ -339,6 +341,7 @@ pub enum AssetValidationState {
 
 /// Current-state validation finding for an external asset.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AssetValidationError {

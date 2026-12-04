@@ -17,6 +17,7 @@ import type {
   SourceLookupStatusOutcome,
   StartSourceImportParams,
 } from '@pumas/desktop-contract';
+import type { FileLinkCountOutcome, FilesWritableOutcome } from '@pumas/desktop-contract';
 
 // ============================================================================
 // Model Library Types (Phase 1A - Part 6)
@@ -205,12 +206,9 @@ export interface FileWritableResponse extends BaseResponse {
 }
 
 /**
- * File link count response (for NTFS hard link detection)
+ * File link count response (hard links to the file; 1 when unknown)
  */
-export interface FileLinkCountResponse extends BaseResponse {
-  link_count: number;
-  is_hard_linked: boolean;
-}
+export type FileLinkCountResponse = FileLinkCountOutcome;
 
 /**
  * HuggingFace metadata lookup result (Phase 2 - Model Import)
@@ -284,14 +282,7 @@ export type GetLibraryStatusResponse = DesktopLibraryStatusResponse;
 /**
  * Check files writable response
  */
-export interface CheckFilesWritableResponse extends BaseResponse {
-  all_writable: boolean;
-  details: Array<{
-    path: string;
-    writable: boolean;
-    reason?: string;
-  }>;
-}
+export type CheckFilesWritableResponse = FilesWritableOutcome;
 
 // ============================================================================
 // Import as download (backend-owned identification and planning)

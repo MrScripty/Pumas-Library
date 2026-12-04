@@ -1,9 +1,13 @@
 //! Model catalog and mapping handlers.
 
-use crate::contract::{ModelIndexRefreshOutcome, ModelLookupOutcome, ModelsOutcome};
-use crate::handlers::require_str_param;
+use crate::contract::{
+    BackfillLibraryCompanionFilesParams, BackfillModelCompanionFilesParams,
+    ModelIndexRefreshOutcome, ModelLookupOutcome, ModelsOutcome, RefetchModelMetadataOutcome,
+    SharedStorageScanOutcome,
+};
+use crate::handlers::{parse_params, require_str_param};
 use crate::server::AppState;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub async fn get_models(state: &AppState) -> pumas_library::Result<ModelsOutcome> {
     let library_root = state
@@ -30,11 +34,9 @@ pub async fn scan_shared_storage(
 ) -> pumas_library::Result<Value> {
     // Rebuild the model index from metadata files on disk
     let count = state.api.rebuild_model_index().await?;
-    Ok(json!({
-        "modelsFound": count,
-        "scanned": count,
-        "indexed": count
-    }))
+    Ok(serde_json::to_value(SharedStorageScanOutcome::indexed(
+        count,
+    ))?)
 }
 
 pub async fn refetch_model_metadata_from_hf(
@@ -44,11 +46,9 @@ pub async fn refetch_model_metadata_from_hf(
     let model_id = require_str_param(params, "model_id", "modelId")?;
 
     let updated = state.api.refetch_metadata_from_hf(&model_id).await?;
-    Ok(json!({
-        "success": true,
-        "model_id": model_id,
-        "metadata": serde_json::to_value(&updated)?
-    }))
+    Ok(serde_json::to_value(RefetchModelMetadataOutcome::new(
+        model_id, updated,
+    ))?)
 }
 
 /// The model card, license documents and code stored with a library model.
@@ -59,34 +59,34 @@ pub async fn get_model_documents(state: &AppState, params: &Value) -> pumas_libr
     )?)
 }
 
-/// `dry_run` defaults to true: fetching and writing must be asked for.
-fn companion_backfill_dry_run(params: &Value) -> bool {
-    crate::handlers::get_bool_param(params, "dry_run", "dryRun").unwrap_or(true)
-}
-
-/// Fetch the companion files one library model is missing.
+/// Fetch the companion files one library model is missing. `dry_run`
+/// defaults to true: fetching and writing must be asked for.
 pub async fn backfill_model_companion_files(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let model_id = require_str_param(params, "model_id", "modelId")?;
+    let params: BackfillModelCompanionFilesParams =
+        parse_params("backfill_model_companion_files", params)?;
     Ok(serde_json::to_value(
         state
             .api
-            .backfill_model_companion_files(&model_id, companion_backfill_dry_run(params))
+            .backfill_model_companion_files(&params.model_id, params.dry_run.unwrap_or(true))
             .await?,
     )?)
 }
 
-/// Fetch the companion files every library model is missing.
+/// Fetch the companion files every library model is missing; `dry_run`
+/// defaults to true.
 pub async fn backfill_library_companion_files(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
+    let params: BackfillLibraryCompanionFilesParams =
+        parse_params("backfill_library_companion_files", params)?;
     Ok(serde_json::to_value(
         state
             .api
-            .backfill_library_companion_files(companion_backfill_dry_run(params))
+            .backfill_library_companion_files(params.dry_run.unwrap_or(true))
             .await?,
     )?)
 }

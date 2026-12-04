@@ -58,6 +58,8 @@ pub(crate) use s3_prefix::*;
 pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
+mod model_library;
+pub(crate) use model_library::*;
 
 const MAX_METHOD_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 4 * 1024;
@@ -1233,6 +1235,7 @@ impl From<HfAuthStatus> for HfAuthOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
@@ -1277,6 +1280,7 @@ impl RemoveOrphanedLinksOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileLinkCountOutcome {
     success: bool,
     count: u64,
@@ -1292,6 +1296,7 @@ impl FileLinkCountOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FilesWritableOutcome {
     success: bool,
     results: Vec<FileWritableOutcome>,
@@ -1307,6 +1312,7 @@ impl FilesWritableOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileWritableOutcome {
     path: String,
     writable: bool,
@@ -6988,6 +6994,7 @@ struct SetHfTokenParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct GetLinkHealthParams {
     #[serde(default, alias = "versionTag")]
@@ -6995,6 +7002,7 @@ struct GetLinkHealthParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct VersionTagParams {
     #[serde(alias = "versionTag")]
@@ -7019,6 +7027,7 @@ struct ResolveModelDeclarationsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathParams {
     #[serde(alias = "filePath")]
@@ -7026,6 +7035,7 @@ struct FilePathParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathsParams {
     #[serde(alias = "filePaths")]
@@ -7033,6 +7043,7 @@ struct FilePathsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct SetModelLinkExclusionParams {
     #[serde(alias = "modelId")]
@@ -7044,6 +7055,7 @@ struct SetModelLinkExclusionParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct AppIdParams {
     #[serde(alias = "appId")]

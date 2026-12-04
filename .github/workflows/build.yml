@@ -709,6 +709,36 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08): the built desktop entry with this
+      # job's backend and renderer, driven through Playwright for Electron.
+      # Linux runs under its own X server; the sysctl lets Chromium keep its
+      # user-namespace sandbox on Ubuntu 24.04 instead of --no-sandbox.
+      - name: Prepare Linux display and sandbox for GUI acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Accept desktop GUI workflows (default renderer)
+        shell: bash
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ github.workspace }}/frontend/dist
+          PUMAS_GUI_ACCEPTANCE_VARIANT: default
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" pnpm --dir electron test:gui-acceptance
+          else
+            pnpm --dir electron test:gui-acceptance
+          fi
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-${{ matrix.platform }}
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -787,6 +817,38 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08): the built desktop entry with this
+      # job's backend and renderer, driven through Playwright for Electron.
+      # Linux runs under its own X server; the sysctl lets Chromium keep its
+      # user-namespace sandbox on Ubuntu 24.04 instead of --no-sandbox.
+      - name: Prepare Linux display and sandbox for GUI acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build library-only renderer for GUI acceptance
+        run: pnpm --dir frontend build:library-only --outDir "${{ runner.temp }}/frontend-library-only" --emptyOutDir
+      - name: Accept desktop GUI workflows (library-only renderer)
+        shell: bash
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ runner.temp }}/frontend-library-only
+          PUMAS_GUI_ACCEPTANCE_VARIANT: library-only
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" pnpm --dir electron test:gui-acceptance
+          else
+            pnpm --dir electron test:gui-acceptance
+          fi
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-${{ matrix.platform }}-library-only
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       # The config file carries the distinct application identity and installer
       # names that keep this line installable alongside the full desktop.
       - name: Package Linux desktop without inference
@@ -875,6 +937,22 @@ jobs:
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
       - run: python scripts/release/stage-rpc.py
       - run: python scripts/release/smoke-rpc.py electron/resources/bin
+      # Real-run GUI acceptance (SF-08) on the Windows desktop session.
+      - name: Accept desktop GUI workflows (default renderer)
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc.exe
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ github.workspace }}/frontend/dist
+          PUMAS_GUI_ACCEPTANCE_VARIANT: default
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: pnpm --dir electron test:gui-acceptance
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-win
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package Windows installers
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -943,6 +1021,24 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08) on the Windows desktop session.
+      - name: Build library-only renderer for GUI acceptance
+        run: pnpm --dir frontend build:library-only --outDir "${{ runner.temp }}/frontend-library-only" --emptyOutDir
+      - name: Accept desktop GUI workflows (library-only renderer)
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc.exe
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ runner.temp }}/frontend-library-only
+          PUMAS_GUI_ACCEPTANCE_VARIANT: library-only
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: pnpm --dir electron test:gui-acceptance
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-win-library-only
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package Windows installers without inference
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'

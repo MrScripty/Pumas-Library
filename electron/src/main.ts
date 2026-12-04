@@ -39,7 +39,7 @@ import {
   validateExternalUrl,
 } from './ipc-validation';
 import { isIgnoredPackagedOverride, resolveBackendBinaryPath } from './backend-path';
-import { PythonBridge } from './python-bridge';
+import { BACKEND_READINESS_TIMEOUT_MS, PythonBridge } from './python-bridge';
 import { LibraryUpgradeCoordinator, runLibraryMetadataUpgrade } from './library-upgrade';
 import { StaleInstanceReleaseCoordinator, runStaleInstanceRelease } from './stale-instance-release';
 import { isS3ImportMethod, receiveS3ImportRpc } from './s3-import-rpc';
@@ -107,7 +107,13 @@ const LAUNCHER_ROOT_PRESENTATION_COMMITTED_CHANNEL =
 const LAUNCHER_ROOT_PRESENTATION_TIMEOUT_CHANNEL =
   'launcher-root:presentation-timeout';
 const DEV_SERVER_URL = 'http://127.0.0.1:3000';
-const WINDOW_PRESENTATION_DEADLINE_MS = 30_000;
+// The presentation watchdog is for a renderer that cannot commit. It runs
+// after the backend's own readiness deadline, plus time for the renderer to
+// commit and paint that outcome, so a slow or hung backend is shown as its
+// typed startup failure, not as a reasonless bridge-unavailable screen.
+const PRESENTATION_COMMIT_GRACE_MS = 15_000;
+const WINDOW_PRESENTATION_DEADLINE_MS =
+  BACKEND_READINESS_TIMEOUT_MS + PRESENTATION_COMMIT_GRACE_MS;
 const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;
 
 // Python sidecar bridge

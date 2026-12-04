@@ -100,17 +100,6 @@ export interface DesktopBridgeModelAPI {
     quant?: string | null,
     filenames?: string[] | null
   ): Promise<ModelDownloadResponse>;
-  download_model_from_hf(
-    repoId: string,
-    family: string,
-    officialName: string,
-    modelType?: string | null,
-    pipelineTag?: string | null,
-    releaseDate?: string | null,
-    downloadUrl?: string | null,
-    quant?: string | null,
-    filenames?: string[] | null
-  ): Promise<ModelDownloadResponse>;
   get_model_download_status(downloadId: string): Promise<ModelDownloadStatusResponse>;
   cancel_model_download(downloadId: string): Promise<BaseResponse>;
   pause_model_download(downloadId: string): Promise<BaseResponse>;

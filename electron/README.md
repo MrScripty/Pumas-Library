@@ -26,8 +26,8 @@ React renderer
 
 Renderer windows use context isolation and sandboxing. Do not enable direct
 Node access or add a generic IPC/RPC escape hatch. The executable RPC method
-and request registry is `src/rpc-method-registry.ts`; `src/ipc-validation.ts`
-applies it before dispatch.
+contract (request and reply decoders) is `src/rpc-method-registry.ts`;
+`src/ipc-validation.ts` applies it before dispatch.
 
 The preload exposes the whole desktop bridge to any document it runs in, so
 `src/window-security.ts` keeps every renderer on the bundled application
@@ -96,22 +96,26 @@ by Electron's registry and Rust. They do not promise every standalone Rust
 deserialization alias; methods still dispatched through the `Legacy` command
 remain outside the generated contract.
 
-Main decodes a request with its exported declaration even when preload already
-did, because a renderer can bypass preload: credential (`set_hf_token`),
-import (`import_model`, `import_batch`), deletion (`delete_model_with_cascade`,
-`get_links_for_model`), the Torch runtime requests, HF download details,
-catalog search, notes/settings mutations and conversion setup. Methods Rust
-decodes as empty are `empty-record` in the registry. `torch_configure` has no
-exported declaration (`TorchServerConfig` lives in `pumas-app-manager`, which
-the inference-disabled contract export does not build), so `ipc-validation.ts`
-mirrors its complete shape by hand. The remaining
-shape-only methods (54 of 178, listed by probing `validateApiCallPayload` with
-an unknown field) accept any object until their Rust request types are
-exported. The status-telemetry, network and library pull snapshots decode with
-the declarations their push notification already uses; the runtime-profiles
-snapshot (`RuntimeProfilesSnapshotResponse`), serving status
-(`ServingStatusResponse`) and HuggingFace search (`HfModelSearchOutcome`) decode
-with their exported Rust declarations too.
+`src/rpc-method-registry.ts` is the renderer's RPC contract: one entry per
+method a preload bridge method calls, each with the decoder for its request
+and for its reply. Main refuses any other method, and a bridge method with no
+renderer caller is deleted together with its entry (the backend keeps the RPC
+method for its other consumers). Preload decodes the request before IPC and the
+reply before the renderer sees it; a value that fails either is a
+`DesktopContractError`, never a fallback value. Main decodes the request again,
+because a renderer can bypass preload. Methods that take no parameters decode
+with `EmptyParams`. Saved S3 sources use the closed Electron decoders in
+`src/s3-sources-contract.ts`; every other decoder is generated from the Rust
+export.
+
+Methods still waiting for an exported Rust declaration are explicit in the
+registry: a `shapeOnly` request (field names and JSON types only) or a `null`
+reply (passed through undecoded). `undeclaredRpcContracts()` lists them, and
+`tests/rpc-contract-coverage.test.mjs` pins that list (SF-01 in the
+[standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md)).
+The same test calls every registered method through the compiled preload once
+and, for each declared reply, proves a malformed reply is refused without a
+retry.
 
 `pnpm --dir electron run generate:desktop-contract` rebuilds that exporter and
 writes the one checked-in copy of the generated contract to

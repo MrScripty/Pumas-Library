@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e4a40b817bbbff1345df24327bded7bb2441a5e332a8c0336bfa39be1f654c86. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 9a1964f0907e4400902a5f313c782d1342a2105e942a5847f56bb630eff50bea. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -54,6 +54,7 @@ export type DownloadStatusFoundOutcome = { "downloadId": string; "downloadedByte
 export type DownloadStatusMissingOutcome = { "error": string; "success": false };
 export type DownloadStatusOutcome = (DownloadStatusFoundOutcome) | (DownloadStatusMissingOutcome);
 export type EmbeddedMetadataResponse = { "file_type": string; "metadata": { readonly [key: string]: DesktopJsonValue } };
+export type EmptyParams = Readonly<Record<string, never>>;
 export type ExecutableArtifactFormat = "safetensors" | "gguf" | "onnx" | "basalt";
 export type FileGroup = { "filenames": ReadonlyArray<string>; "label": string; "shardCount": number };
 export type FindTorchAlternativesParams = { "build": string; "python": string; "tag": string };
@@ -314,6 +315,7 @@ export declare function decodeDownloadMutationOutcome(input: unknown): DecodeOut
 export declare function decodeDownloadResolutionRequest(input: unknown): DecodeOutcome<DownloadResolutionRequest>;
 export declare function decodeDownloadStartedOutcome(input: unknown): DecodeOutcome<DownloadStartedOutcome>;
 export declare function decodeDownloadStatusOutcome(input: unknown): DecodeOutcome<DownloadStatusOutcome>;
+export declare function decodeEmptyParams(input: unknown): DecodeOutcome<EmptyParams>;
 export declare function decodeFindTorchAlternativesParams(input: unknown): DecodeOutcome<FindTorchAlternativesParams>;
 export declare function decodeFinishRetainedImportOutcome(input: unknown): DecodeOutcome<FinishRetainedImportOutcome>;
 export declare function decodeGetBackendSetupParams(input: unknown): DecodeOutcome<GetBackendSetupParams>;

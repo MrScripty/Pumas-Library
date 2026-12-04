@@ -43,16 +43,35 @@ const DOWNLOAD_SHUTDOWN_INTERRUPTED: &str = "Download interrupted by library shu
 
 /// A selected-set denominator exists only when every file has a known size.
 /// Unknown files must not turn the known subset into the overall transfer total.
-fn selected_download_total_bytes(files: &[FileToDownload]) -> std::result::Result<Option<u64>, ()> {
+///
+/// A file selected without a size (a README, a license, a config stored as a
+/// plain Git file) still has the size its pinned tree publishes for it; that
+/// size counts toward the total. It does not change how the file is verified.
+fn selected_download_total_bytes(
+    files: &[FileToDownload],
+    tree: Option<&crate::model_library::RepoFileTree>,
+) -> std::result::Result<Option<u64>, ()> {
     let mut total = 0_u64;
     let mut has_unknown_size = false;
     for file in files {
-        match file.size {
+        let size = file
+            .size
+            .or_else(|| tree.and_then(|tree| published_file_size(tree, &file.filename)));
+        match size {
             Some(size) => total = total.checked_add(size).ok_or(())?,
             None => has_unknown_size = true,
         }
     }
     Ok((!has_unknown_size && total > 0).then_some(total))
+}
+
+/// The size a repository tree publishes for one of its files, LFS or not.
+fn published_file_size(tree: &crate::model_library::RepoFileTree, filename: &str) -> Option<u64> {
+    tree.lfs_files
+        .iter()
+        .find(|file| file.filename == filename)
+        .map(|file| file.size)
+        .or_else(|| tree.regular_file_detail(filename).map(|detail| detail.size))
 }
 
 struct PendingDownloadPublication {
@@ -1073,7 +1092,7 @@ impl PreparedDownloadTask {
     async fn revalidate_pinned_execution_tree(
         &self,
         context: &TaskContext,
-    ) -> Result<Option<Vec<FileToDownload>>> {
+    ) -> Result<Option<(Vec<FileToDownload>, Option<u64>)>> {
         if self.revision.as_persisted().is_none() {
             return Ok(None);
         }
@@ -1089,7 +1108,13 @@ impl PreparedDownloadTask {
                         let tree = client
                             .get_repo_files_at_revision(&repo_id, &revision)
                             .await?;
-                        validate_pinned_execution_tree(&repo_id, &files, &tree).map(Some)
+                        let files = validate_pinned_execution_tree(&repo_id, &files, &tree)?;
+                        // The selection's total, from the sizes the tree
+                        // publishes: a download admitted without one (an
+                        // earlier release counted only LFS sizes) gets it.
+                        let total =
+                            selected_download_total_bytes(&files, Some(&tree)).unwrap_or(None);
+                        Ok(Some((files, total)))
                     }
                     .await;
                     // Rejected evidence is an observed domain result, not a
@@ -1143,6 +1168,7 @@ impl PreparedDownloadTask {
         &self,
         context: &TaskContext,
         files: &[FileToDownload],
+        total_bytes: Option<u64>,
     ) -> Result<()> {
         let verified_primary_sha256 = files
             .iter()
@@ -1173,6 +1199,9 @@ impl PreparedDownloadTask {
             }
         }
         state.files = files.to_vec();
+        if state.total_bytes.is_none() {
+            state.total_bytes = total_bytes;
+        }
         Ok(())
     }
 
@@ -1491,8 +1520,9 @@ impl PreparedDownloadTask {
             publish_download_snapshot_from_parts(&self.download_publications).await;
             return Ok(());
         }
-        if let Some(files) = self.revalidate_pinned_execution_tree(context).await? {
-            self.install_validated_pinned_files(context, &files).await?;
+        if let Some((files, total_bytes)) = self.revalidate_pinned_execution_tree(context).await? {
+            self.install_validated_pinned_files(context, &files, total_bytes)
+                .await?;
             self.files = files;
             manifest = super::acquisition_source::manifest_for_download(
                 &self.repo_id,
@@ -1803,8 +1833,8 @@ impl PreparedDownloadTask {
         // refusals enter the ordinary owned error settlement, preserving custody.
         let evidence_result = if acquired == Some(true) && self.restore_finalization.is_none() {
             match self.revalidate_pinned_execution_tree(&task_context).await {
-                Ok(Some(files)) => match self
-                    .install_validated_pinned_files(&task_context, &files)
+                Ok(Some((files, total_bytes))) => match self
+                    .install_validated_pinned_files(&task_context, &files, total_bytes)
                     .await
                 {
                     Ok(()) => {
@@ -2746,7 +2776,19 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
             .as_ref()
             .and_then(|request| request.model_type.clone()),
         status: state.status,
-        progress: Some(state.progress),
+        // The bytes downloaded as a fraction of the total, whenever the total
+        // is known (a download restored with retained bytes reports them at
+        // once). With no known total there is none, and the bytes downloaded
+        // and the speed say how far it has come: a percentage is never
+        // invented (it read 0% while bytes arrived).
+        progress: if state.status == DownloadStatus::Completed {
+            Some(1.0)
+        } else {
+            state
+                .total_bytes
+                .filter(|total| *total > 0)
+                .map(|total| (state.downloaded_bytes as f64 / total as f64).min(1.0) as f32)
+        },
         downloaded_bytes: Some(state.downloaded_bytes),
         total_bytes: state.total_bytes,
         speed: Some(state.speed),
@@ -4224,7 +4266,7 @@ impl HuggingFaceClient {
                 return Ok(existing_id);
             }
 
-            let total_bytes = selected_download_total_bytes(&files).unwrap_or(None);
+            let total_bytes = selected_download_total_bytes(&files, Some(&tree)).unwrap_or(None);
             let first_filename = files[0].filename.clone();
             let final_filenames = files
                 .iter()
@@ -6194,7 +6236,7 @@ impl HuggingFaceClient {
             .expect("verified recovery file set is nonempty")
             .filename
             .clone();
-        let total_bytes = match selected_download_total_bytes(&files) {
+        let total_bytes = match selected_download_total_bytes(&files, Some(&tree)) {
             Ok(total) => total,
             Err(()) => return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable),
         };
@@ -9901,27 +9943,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(4), Some(6)])),
+            selected_download_total_bytes(&files(&[Some(4), Some(6)]), None),
             Ok(Some(10))
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(0), Some(0)])),
+            selected_download_total_bytes(&files(&[Some(0), Some(0)]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(4), None])),
+            selected_download_total_bytes(&files(&[Some(4), None]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[None, Some(4)])),
+            selected_download_total_bytes(&files(&[None, Some(4)]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1)])),
+            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1)]), None),
             Err(())
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1), None])),
+            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1), None]), None),
             Err(())
         );
     }
@@ -10100,7 +10142,7 @@ mod tests {
         let id = "mixed-size-progress";
         let mut state = recovery_test_state(&verified, id, DownloadStatus::Downloading, true);
         state.files[0].size = None;
-        state.total_bytes = selected_download_total_bytes(&state.files).unwrap();
+        state.total_bytes = selected_download_total_bytes(&state.files, None).unwrap();
         let cancel_flag = state.cancel_flag.clone();
         let pause_flag = state.pause_flag.clone();
         client.downloads.write().await.insert(id.into(), state);
@@ -10151,13 +10193,13 @@ mod tests {
         assert_eq!(progress.downloaded_bytes, Some(12));
         assert_eq!(progress.total_bytes, None);
         assert_eq!(progress.eta_seconds, None);
-        let fraction = progress.progress.unwrap();
-        assert!(fraction.is_finite() && (0.0..=1.0).contains(&fraction));
+        // No total, no invented percentage: the bytes say how far it is.
+        assert_eq!(progress.progress, None);
         let serialized = serde_json::to_value(&progress).unwrap();
         assert_eq!(serialized["totalBytes"], serde_json::Value::Null);
         assert_eq!(serialized["downloadedBytes"], json!(12));
         assert_eq!(serialized["etaSeconds"], serde_json::Value::Null);
-        assert_eq!(serialized["progress"], json!(fraction));
+        assert_eq!(serialized["progress"], serde_json::Value::Null);
     }
 
     #[test]
@@ -23286,7 +23328,10 @@ mod tests {
         assert!(selection.files[1..]
             .iter()
             .all(|file| file.size.is_none() && file.sha256.is_none()));
-        assert_eq!(selected_download_total_bytes(&selection.files), Ok(None));
+        assert_eq!(
+            selected_download_total_bytes(&selection.files, None),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -24478,6 +24523,243 @@ mod tests {
         let persisted = client.persistence.as_ref().unwrap().load_all();
         assert_eq!(persisted[0].revision.as_deref(), Some(COMMIT));
         assert_eq!(persisted[0].status, DownloadStatus::Error);
+    }
+
+    /// A GGUF repository as the Hub publishes it: two quantizations in LFS,
+    /// and a README, a license and a config stored as plain Git files, each
+    /// with the size the tree publishes for it.
+    fn quantized_tree(contents: &[(&str, &[u8])]) -> RepoFileTree {
+        use sha2::Digest as _;
+        let (lfs, regular): (Vec<_>, Vec<_>) = contents
+            .iter()
+            .partition(|(name, _)| name.ends_with(".gguf"));
+        RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: lfs
+                .iter()
+                .map(|(name, bytes)| LfsFileInfo {
+                    filename: (*name).into(),
+                    size: bytes.len() as u64,
+                    sha256: hex::encode(sha2::Sha256::digest(bytes)),
+                })
+                .collect(),
+            regular_files: regular.iter().map(|(name, _)| (*name).into()).collect(),
+            regular_file_details: Some(
+                regular
+                    .iter()
+                    .map(
+                        |(name, bytes)| crate::model_library::types::RegularFileInfo {
+                            filename: (*name).into(),
+                            size: bytes.len() as u64,
+                            git_oid: "c".repeat(40),
+                        },
+                    )
+                    .collect(),
+            ),
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        }
+    }
+
+    const QUANTIZED: &[(&str, &[u8])] = &[
+        ("model-Q4_K_M.gguf", b"four-bit weights"),
+        ("model-Q8_0.gguf", b"eight-bit weights, larger"),
+        ("README.md", b"# Model\n"),
+        ("LICENSE", b"MIT\n"),
+        ("config.json", b"{}\n"),
+    ];
+
+    #[test]
+    fn every_selection_kind_has_a_total_from_the_published_sizes() {
+        let tree = quantized_tree(QUANTIZED);
+        let revision =
+            DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap();
+        let explicit = recovery_test_request(
+            "acme/model",
+            &["model-Q4_K_M.gguf".into(), "config.json".into()],
+        );
+        let mut single = recovery_test_request("acme/model", &[]);
+        single.filenames = None;
+        single.filename = Some("model-Q4_K_M.gguf".into());
+        let mut quant = recovery_test_request("acme/model", &[]);
+        quant.filenames = None;
+        quant.quant = Some("Q4_K_M".into());
+        let mut whole = recovery_test_request("acme/model", &[]);
+        whole.filenames = None;
+        for (kind, request) in [
+            ("explicit filenames", explicit),
+            ("single filename", single),
+            ("quant pick", quant),
+            ("whole repository", whole),
+        ] {
+            let selection = resolve_download_selection(&request, revision.clone(), tree.clone())
+                .unwrap_or_else(|error| panic!("{kind}: {error}"));
+            let expected: u64 = selection
+                .files
+                .iter()
+                .map(|file| published_file_size(&tree, &file.filename).unwrap())
+                .sum();
+            assert_eq!(
+                selected_download_total_bytes(&selection.files, Some(&tree)),
+                Ok(Some(expected)),
+                "{kind}: {:?}",
+                selection.files
+            );
+        }
+
+        // A tree cached before regular sizes were recorded leaves the total
+        // unknown, never a short subtotal.
+        let mut older = tree.clone();
+        older.regular_file_details = None;
+        let request = recovery_test_request(
+            "acme/model",
+            &["model-Q4_K_M.gguf".into(), "config.json".into()],
+        );
+        let selection = resolve_download_selection(&request, revision, older.clone()).unwrap();
+        assert_eq!(
+            selected_download_total_bytes(&selection.files, Some(&older)),
+            Ok(None)
+        );
+    }
+
+    /// A download admitted with no total (an earlier release counted only
+    /// LFS sizes) gets its total when its worker revalidates the pinned tree,
+    /// and reports progress against it.
+    #[tokio::test]
+    async fn a_download_admitted_without_a_total_gets_it_on_resume() {
+        use tokio::io::AsyncWriteExt;
+        const COMMIT: &str = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
+
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let request = read_pinned_test_request(&mut socket).await;
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                let name = path.rsplit('/').next().unwrap_or("");
+                let body = QUANTIZED
+                    .iter()
+                    .find(|(file, _)| *file == name)
+                    .map(|(_, bytes)| bytes.to_vec());
+                let response = match body {
+                    Some(body) => {
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        response.extend(body);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response).await;
+            }
+        });
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
+        let revision = DownloadRevision::from_commit(COMMIT).unwrap();
+        let tree = quantized_tree(QUANTIZED);
+        std::fs::write(
+            client.get_cache_path(&format!("acme/model@{COMMIT}"), "files"),
+            serde_json::to_vec(&tree).unwrap(),
+        )
+        .unwrap();
+        let destination = temp.path().join("library/model");
+        let mut request = recovery_test_request("acme/model", &[]);
+        request.filenames = None;
+        request.quant = Some("Q4_K_M".into());
+
+        // Held before it starts: the total is known at admission.
+        let destination_guard = client
+            .destination_lock(&destination_identity(&client, &destination))
+            .await
+            .lock_owned()
+            .await;
+        let download_id = client
+            .start_download_at_revision(&request, &destination, None, revision)
+            .await
+            .unwrap();
+        let (admitted_total, files) = {
+            let states = client.downloads.read().await;
+            let state = states.get(&download_id).unwrap();
+            (state.total_bytes, state.files.clone())
+        };
+        let expected: u64 = files
+            .iter()
+            .map(|file| published_file_size(&tree, &file.filename).unwrap())
+            .sum();
+        assert_eq!(admitted_total, Some(expected));
+        assert!(
+            files.iter().any(|file| file.size.is_none()),
+            "a companion stored as a plain Git file: {files:?}"
+        );
+
+        // As an earlier release admitted it: no total.
+        assert!(client.pause_download(&download_id).await.unwrap());
+        drop(destination_guard);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while client.get_download_status(&download_id).await != Some(DownloadStatus::Paused)
+                || client.download_tasks.contains(&download_id)
+            {
+                client.observe_finished_download_tasks().await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pause settles");
+        client
+            .downloads
+            .write()
+            .await
+            .get_mut(&download_id)
+            .unwrap()
+            .total_bytes = None;
+        let paused = progress_from_state(client.downloads.read().await.get(&download_id).unwrap());
+        assert_eq!(paused.progress, None, "no total, no percentage");
+        // With a total, retained bytes read as their fraction of it at once.
+        {
+            let mut states = client.downloads.write().await;
+            let state = states.get_mut(&download_id).unwrap();
+            state.total_bytes = Some(expected);
+            state.downloaded_bytes = expected / 2;
+            state.progress = 0.0;
+            let fraction = progress_from_state(state).progress.unwrap();
+            let retained = ((expected / 2) as f64 / expected as f64) as f32;
+            assert!(
+                (fraction - retained).abs() < 1e-6,
+                "{fraction} != {retained}"
+            );
+            state.total_bytes = None;
+            state.downloaded_bytes = 0;
+        }
+
+        assert!(client.resume_download(&download_id).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while client.get_download_status(&download_id).await != Some(DownloadStatus::Completed)
+                || client.download_tasks.contains(&download_id)
+            {
+                client.observe_finished_download_tasks().await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the resumed download completes");
+        let completed =
+            progress_from_state(client.downloads.read().await.get(&download_id).unwrap());
+        assert_eq!(completed.total_bytes, Some(expected));
+        assert_eq!(completed.downloaded_bytes, Some(expected));
+        assert_eq!(completed.progress, Some(1.0));
+        server.abort();
     }
 
     #[tokio::test]

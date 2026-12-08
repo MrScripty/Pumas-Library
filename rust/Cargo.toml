@@ -118,7 +118,7 @@ cap-primitives = { version = "4.0.3", default-features = false }
 notify = "7"
 
 # Cross-language bindings
-uniffi = "0.28"
+uniffi = "0.33"
 rustler = "0.39"
 
 # Platform-specific process management (used conditionally in crates)

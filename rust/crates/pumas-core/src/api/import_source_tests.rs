@@ -13,6 +13,8 @@ const README: &[u8] = b"---\nlicense: apache-2.0\n---\n# Model\n";
 /// Appended to a file's path where [`FixtureHub`] counts its ranged
 /// (resumed) transfers.
 const RANGED: &str = " (ranged)";
+/// Appended to a withheld path to withhold only its whole transfers.
+const WHOLE: &str = " (whole)";
 
 /// The key under which [`FixtureHub`] counts repository listing requests.
 const MODEL_INFO: &str = "<model info>";
@@ -202,7 +204,14 @@ async fn fixture_hub_withholding(
                         )
                     } else if let Some(file) = path
                         .strip_prefix(&resolve)
-                        .filter(|name| !withheld.iter().any(|path| path == name))
+                        .filter(|name| {
+                            // `<path>` withholds every transfer of a file;
+                            // `<path> (whole)` only its whole transfers.
+                            !withheld.iter().any(|path| {
+                                path == name
+                                    || (range_from.is_none() && *path == format!("{name}{WHOLE}"))
+                            })
+                        })
                         .and_then(|name| files.iter().find(|file| file.path == name))
                     {
                         if !head {
@@ -2130,19 +2139,22 @@ async fn a_truncated_file_whose_bytes_are_not_the_start_is_fetched_whole_with_a_
     let dir = library.library_root().join(&started.model_id);
     assert_eq!(std::fs::read(dir.join(WEIGHTS)).unwrap(), published);
     assert_eq!(imported["repo_id"], serde_json::json!(REPO));
-    // The reason stays on the download.
+    // The reason is a notice on the completed download, never an error,
+    // and it is kept with the saved download.
     let progress = api
         .get_hf_download_progress(&started.download_id)
         .await
         .unwrap()
         .unwrap();
-    let reason = progress.error.unwrap_or_default();
-    assert!(
-        reason.contains(&format!(
-            "bytes of {WEIGHTS} already on disk were not the start"
-        )) && reason.contains("fetched whole"),
-        "{reason}"
-    );
+    assert_eq!(progress.error, None);
+    let says_why = |notices: &[String]| {
+        notices.iter().any(|notice| {
+            notice.contains(&format!(
+                "bytes of {WEIGHTS} already on disk were not the start"
+            )) && notice.contains("fetched whole")
+        })
+    };
+    assert!(says_why(&progress.notices), "{:?}", progress.notices);
     // The original is never touched.
     assert_eq!(std::fs::read(&local).unwrap(), wrong);
     api.shutdown_downloads().await.unwrap();
@@ -2230,5 +2242,62 @@ async fn a_truncated_import_that_fails_leaves_the_original_untouched() {
         .join(&started.model_id)
         .join(WEIGHTS)
         .exists());
+    api.shutdown_downloads().await.unwrap();
+}
+
+/// The notice is kept with the saved download: here the whole fetch after
+/// a wrong prefix fails, so the download stays saved, in error, with the
+/// notice beside its error.
+#[tokio::test]
+async fn a_download_notice_is_kept_with_the_saved_download() {
+    let hub = fixture_hub_withholding(
+        REPO,
+        Some("text-generation"),
+        &[],
+        vec![
+            hub_file(WEIGHTS, &weights(), true),
+            hub_file("README.md", README, false),
+        ],
+        &[&format!("{WEIGHTS}{WHOLE}")],
+    )
+    .await;
+    let wrong = vec![0x5a_u8; weights().len() / 2];
+    let (api, _root, _source, _local, _plan, started) = import_truncated(&hub, &wrong).await;
+    let failed = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let progress = api
+                .get_hf_download_progress(&started.download_id)
+                .await
+                .unwrap();
+            if let Some(progress) =
+                progress.filter(|progress| progress.status == DownloadStatus::Error)
+            {
+                break progress;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the whole fetch is refused");
+    let says_why = |notices: &[String]| {
+        notices
+            .iter()
+            .any(|notice| notice.contains("were not the start of the published file"))
+    };
+    assert!(says_why(&failed.notices), "{:?}", failed.notices);
+    assert!(failed.error.is_some());
+    let saved = api
+        .try_primary()
+        .unwrap()
+        .hf_client
+        .as_ref()
+        .unwrap()
+        .persistence()
+        .unwrap()
+        .load_all()
+        .into_iter()
+        .find(|entry| entry.download_id == started.download_id)
+        .expect("a failed download stays saved");
+    assert!(says_why(&saved.notices), "{:?}", saved.notices);
     api.shutdown_downloads().await.unwrap();
 }

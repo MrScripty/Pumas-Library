@@ -128,7 +128,7 @@ each now a regression test:
   `93c2ba8c…`, and the truncated original kept its own (`262d89ae…`).
 - **Wrong prefix.** The same with 500 000 other bytes: the resumed file
   failed the published SHA-256, so the bytes were discarded and the file was
-  fetched whole. The download completed with the reason on it ("The 500000
+  fetched whole. The download completed with the reason on it (then in `error`; now a notice, "The 500000
   bytes of mmproj-tinygemma3.gguf already on disk were not the start of the
   published file (expected SHA-256 93c2ba8c… of mmproj-tinygemma3.gguf, got
   SHA-256 a4998116…); they were discarded and the file is fetched whole").
@@ -237,7 +237,8 @@ Owner decision of 2026-12-09:
   after them with an HTTP Range request. The published SHA-256 checks the
   assembled file. If it fails, the prefix was not the file's start: the
   bytes are discarded and the file is fetched whole once, with the reason
-  on the download (`error`, kept until it ends). Plain Git files are small
+  as a notice on the download (`notices`, kept with the saved download
+  across pause, resume and restart; never an `error`). Plain Git files are small
   and are fetched whole. The Hub's LFS publishes no chunk digests Pumas
   reads today, so no prefix is verified up front.
 - **D5 (accepted).** Apply re-identification to the real library after

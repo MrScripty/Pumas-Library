@@ -848,6 +848,13 @@ pub struct ModelDownloadProgress {
     pub next_retry_delay_seconds: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Non-fatal events the user should know about, oldest first: a file
+    /// whose bytes on disk were not its start was fetched whole, for
+    /// example. They never mean the download failed (`error` does), and
+    /// they are kept with the saved download across pause, resume and
+    /// restart.
+    #[serde(default)]
+    pub notices: Vec<String>,
 }
 
 impl ModelDownloadProgress {
@@ -1215,6 +1222,7 @@ mod tests {
                     retrying: None,
                     next_retry_delay_seconds: None,
                     error: None,
+                    notices: Vec::new(),
                 }],
             },
             stale_cursor: false,

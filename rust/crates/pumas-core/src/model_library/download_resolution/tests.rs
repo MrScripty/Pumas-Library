@@ -59,6 +59,7 @@ pub(crate) async fn fixture_faulted(
         known_sha256: None,
         huggingface_evidence: None,
         error: None,
+        notices: Vec::new(),
     };
     let admission = DownloadAdmissionRequest {
         snapshot: original.clone(),

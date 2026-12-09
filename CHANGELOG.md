@@ -44,7 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the download after the local bytes (a copy of them; the original is never
   touched), and the published SHA-256 checks the assembled file. If the local
   bytes were not the file's start, they are discarded and the file is
-  fetched whole, with the reason on the download.
+  fetched whole, with the reason as a notice on the download.
+- Download progress carries `notices`: non-fatal events, such as a file
+  whose bytes on disk were not its start being fetched whole. A notice is
+  never a failure (that is `error`), it is kept with the saved download
+  across pause, resume and restart, and the library row shows it.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

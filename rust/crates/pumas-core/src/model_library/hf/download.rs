@@ -2807,6 +2807,7 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         retrying: Some(state.retrying),
         next_retry_delay_seconds: state.next_retry_delay_seconds,
         error: state.displayed_error(),
+        notices: state.notices.clone(),
     }
 }
 
@@ -4303,6 +4304,7 @@ impl HuggingFaceClient {
                 known_sha256: known_sha256.clone(),
                 huggingface_evidence: huggingface_evidence.clone(),
                 error: None,
+                notices: Vec::new(),
             });
             let marker_contents = serialize_download_marker(
                 request,
@@ -4373,6 +4375,7 @@ impl HuggingFaceClient {
                 known_sha256: known_sha256.clone(),
                 huggingface_evidence,
                 restored_failure: None,
+                notices: Vec::new(),
             };
             let owner = self.download_tasks.clone();
             let states = self.downloads.clone();
@@ -5127,10 +5130,6 @@ impl HuggingFaceClient {
         let mut bytes_offset: u64 = 0;
         let mut aux_callback_fired = false;
 
-        // Why a file was fetched whole after its bytes on disk proved not to
-        // be its start. It stays on the download until it ends, so the
-        // reason is never lost behind a later file's progress.
-        let mut fetched_whole_notice: Option<String> = None;
         for (file_idx, file_info) in files.iter().enumerate() {
             let filename = &file_info.filename;
             let artifact_file =
@@ -5393,18 +5392,40 @@ impl HuggingFaceClient {
                             retained_prefix.unwrap_or_default()
                         );
                         warn!("{reason}");
-                        let mut states = downloads.write().await;
-                        let state = current_worker_state(
-                            &mut states,
-                            download_id,
-                            &task_context,
-                            &[DownloadStatus::Downloading],
-                        )?;
-                        state.error = Some(reason.clone());
-                        fetched_whole_notice = Some(match fetched_whole_notice.take() {
-                            Some(earlier) => format!("{earlier}; {reason}"),
-                            None => reason,
-                        });
+                        // A notice, not an error: the download goes on. It
+                        // is kept with the saved download, so a pause,
+                        // resume or restart does not lose it.
+                        let attempt = {
+                            let mut states = downloads.write().await;
+                            let state = current_worker_state(
+                                &mut states,
+                                download_id,
+                                &task_context,
+                                &[DownloadStatus::Downloading],
+                            )?;
+                            if !state.notices.contains(&reason) {
+                                state.notices.push(reason.clone());
+                            }
+                            state
+                                .admission
+                                .as_ref()
+                                .map(|admission| admission.attempt_id.clone())
+                        };
+                        if let (Some(store), Some(attempt)) = (persistence.clone(), attempt) {
+                            let id = download_id.to_string();
+                            let notice = reason.clone();
+                            let kept = task_context
+                                .run_fallible_blocking_named("keep download notice", move || {
+                                    store.record_admitted_notice(&id, &attempt, &notice)
+                                })
+                                .await;
+                            if !matches!(kept, Ok(Ok(true))) {
+                                warn!(
+                                    "The notice for download {download_id} could not be saved; \
+                                     it is shown until the owner stops"
+                                );
+                            }
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -5425,7 +5446,7 @@ impl HuggingFaceClient {
                 state.retry_attempt = 0;
                 state.retrying = false;
                 state.next_retry_delay_seconds = None;
-                state.error = fetched_whole_notice.clone();
+                state.error = None;
             }
             #[cfg(test)]
             if file_idx + 1 == files.len() {
@@ -6728,6 +6749,7 @@ impl HuggingFaceClient {
                             known_sha256,
                             huggingface_evidence: None,
                             restored_failure: None,
+                            notices: Vec::new(),
                         },
                     );
                     Some(installed)
@@ -7772,6 +7794,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             &root,
         );
@@ -8443,6 +8466,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             temp.path(),
         );
@@ -9267,6 +9291,7 @@ mod tests {
                 known_sha256: Some("a".repeat(64)),
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             domain: DownloadAdmissionDomain::Ambient,
             destination: client
@@ -9752,6 +9777,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             };
             let attempt = admit_snapshot_at_root(persistence, &snapshot, temp.path());
             let before = std::fs::read(temp.path().join("downloads.json")).unwrap();
@@ -10379,6 +10405,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             restored_failure: None,
+            notices: Vec::new(),
         }
     }
 
@@ -10494,6 +10521,7 @@ mod tests {
             known_sha256: state.known_sha256.clone(),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         }
     }
 
@@ -13451,6 +13479,7 @@ mod tests {
             known_sha256: Some("b".repeat(64)),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         admit_snapshot_fixture(&persistence, &original, &verified.destination);
         let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
@@ -14549,6 +14578,7 @@ mod tests {
             known_sha256: Some(SHA256.into()),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -14811,6 +14841,7 @@ mod tests {
             known_sha256: Some(SHA256.into()),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -20673,6 +20704,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 restored_failure: None,
+                notices: Vec::new(),
             },
         );
 
@@ -20763,6 +20795,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 restored_failure: None,
+                notices: Vec::new(),
             },
         );
         assert!(matches!(
@@ -20800,6 +20833,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             root,
         );
@@ -21468,6 +21502,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let mut follower = head.clone();
         follower.download_id = "verified-cleanup-follower".into();
@@ -21785,6 +21820,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -21876,6 +21912,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -21964,6 +22001,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -22025,6 +22063,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -22076,6 +22115,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -22368,6 +22408,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -22432,6 +22473,7 @@ mod tests {
                 ),
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -22624,6 +22666,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     error: None,
+                    notices: Vec::new(),
                 },
                 temp.path(),
             );
@@ -22724,6 +22767,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }

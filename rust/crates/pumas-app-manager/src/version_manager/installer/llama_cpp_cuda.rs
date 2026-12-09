@@ -11,16 +11,23 @@
 //! the CUDA toolkit the build was compiled with, which upstream's asset name
 //! states (`...-cuda-12.8-x64.tar.gz`). Nothing is pinned. Only the shared
 //! libraries go into `cuda/lib` of the installed version, with a record of
-//! what filled it, and the server's library search path is its own directory
-//! and that one. After extraction, every CUDA library any file of the build
-//! (or of the installed libraries) needs is checked to be there, and the
-//! install is refused with the missing names otherwise.
+//! what filled it, and the server's library search path puts its own
+//! directory and that one first. After extraction, every CUDA toolkit library
+//! (`libcu*`, `libnv*`, `libnccl*`, apart from the driver's) that any file of
+//! the build or of the installed libraries links is checked to be there, and
+//! the install is refused with the missing names otherwise.
 //!
 //! On Windows, upstream publishes the CUDA runtime DLLs beside each CUDA build
 //! as `cudart-llama-bin-win-cuda-<toolkit>-<arch>.zip`; it is downloaded with
 //! the build and its DLLs are placed next to the server, where Windows looks
-//! first.
+//! first. The import tables of every DLL and executable there are then checked
+//! the same way, so no CUDA toolkit DLL resolves from the host's `PATH`.
+//!
+//! A CUDA build an earlier Pumas installed without its libraries is repaired
+//! in place: the same wheels, verification, extraction, record and check, with
+//! the CUDA major version read from the `libcudart.so.N` its backend links.
 
+use super::native_links;
 use super::onnx_cuda::{
     resolve_library_wheels, CudaWheelSelection, CudaWheelSources, InstallSet, LibrarySubject,
     RequirementsSource, SELECTION_SCHEMA,
@@ -28,8 +35,7 @@ use super::onnx_cuda::{
 use super::python_index::{PackageIndex, Requirement, WheelPlatform};
 use pumas_library::llama_cpp_distribution::{cuda_backend_library, CudaToolkit};
 use pumas_library::{PumasError, Result};
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The download set of a llama.cpp build with its CUDA libraries.
@@ -42,27 +48,6 @@ pub(super) const LLAMA_CPP_CUDA_SET: InstallSet = InstallSet {
 /// The NVIDIA library families the CUDA backend links: the CUDA runtime and
 /// cuBLAS (whose wheel also carries cuBLASLt).
 const LINKED_FAMILIES: [&str; 2] = ["nvidia-cuda-runtime", "nvidia-cublas"];
-
-/// The sonames of NVIDIA's CUDA toolkit libraries, by prefix. A file of the
-/// build that needs one of these must find it in the install. The driver's
-/// libraries (`libcuda.so.1`, `libnvidia-*`) are the host's and are not here.
-const TOOLKIT_LIBRARY_PREFIXES: [&str; 15] = [
-    "libcudart.",
-    "libcublas.",
-    "libcublasLt.",
-    "libcufft",
-    "libcurand.",
-    "libcusparse",
-    "libcusolver",
-    "libcudnn",
-    "libnccl.",
-    "libnvrtc",
-    "libnvJitLink.",
-    "libnvblas.",
-    "libcupti.",
-    "libnpp",
-    "libnvjpeg.",
-];
 
 fn refused(message: impl Into<String>) -> PumasError {
     PumasError::InstallationFailed {
@@ -161,166 +146,108 @@ pub(super) fn backend_dir(stage: &Path) -> Result<PathBuf> {
         })
 }
 
-fn is_toolkit_library(soname: &str) -> bool {
-    TOOLKIT_LIBRARY_PREFIXES
-        .iter()
-        .any(|prefix| soname.starts_with(prefix))
-}
-
 /// Check that every NVIDIA CUDA toolkit library a file of the build in
-/// `binary_dir`, or a library in `library_dir`, needs is one of those two
-/// directories' files. Refuses with the missing names and who needs them.
+/// `binary_dir`, or a library in `library_dir`, links (`DT_NEEDED`) is one of
+/// those two directories' files. Refuses with the missing names and who needs
+/// them, and refuses a damaged ELF file by name.
 pub(super) fn check_linked_libraries(binary_dir: &Path, library_dir: &Path) -> Result<()> {
-    let mut present = BTreeSet::new();
-    let mut elf_files = Vec::new();
-    for directory in [binary_dir, library_dir] {
-        let entries = std::fs::read_dir(directory)
-            .map_err(|error| PumasError::io_with_path(error, directory))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| PumasError::io_with_path(error, directory))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let kind = entry
-                .file_type()
+    native_links::check_toolkit_closure(
+        &[binary_dir, library_dir],
+        native_links::NativeFormat::Elf,
+        "its installed NVIDIA wheels",
+    )
+}
+
+/// The CUDA major version the CUDA backend in `binary_dir` links: the `N` of
+/// the `libcudart.so.N` it needs. `None` when it links no CUDA runtime.
+pub(super) fn linked_cuda_major(binary_dir: &Path) -> Result<Option<u32>> {
+    let backend = binary_dir.join(cuda_backend_library());
+    let mut file =
+        std::fs::File::open(&backend).map_err(|error| PumasError::io_with_path(error, &backend))?;
+    let native_links::Links::Libraries(needed) = native_links::elf_links(&mut file) else {
+        return Err(refused(format!(
+            "{} is a damaged or unreadable ELF library",
+            backend.display()
+        )));
+    };
+    Ok(needed.iter().find_map(|soname| {
+        soname
+            .strip_prefix("libcudart.so.")
+            .and_then(|major| major.parse().ok())
+    }))
+}
+
+/// The prefix of the directory a repair stages its libraries in, inside the
+/// version it repairs.
+const REPAIR_STAGE_PREFIX: &str = ".cuda-repair-";
+
+/// Add the CUDA libraries of `wheels` (verified files, opened in `selection`
+/// order) to the installed CUDA build at `version_dir`, whose backend is in
+/// `binary_dir`: extract and check them in a staging directory inside the
+/// version, then move the finished `cuda` directory into place in one rename.
+/// A version that gained its libraries meanwhile is left as it is. Staging
+/// left by an interrupted repair is removed first.
+pub(super) fn install_repaired_libraries(
+    wheels: Vec<std::fs::File>,
+    selection: &super::onnx_cuda::CudaWheelSelection,
+    version_dir: &Path,
+    binary_dir: &Path,
+    platform: WheelPlatform,
+) -> Result<()> {
+    use pumas_library::cuda_libraries::{join_relative, CUDA_LIBRARY_DIR};
+    let entries = std::fs::read_dir(version_dir)
+        .map_err(|error| PumasError::io_with_path(error, version_dir))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| PumasError::io_with_path(error, version_dir))?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(REPAIR_STAGE_PREFIX)
+        {
+            std::fs::remove_dir_all(entry.path())
                 .map_err(|error| PumasError::io_with_path(error, entry.path()))?;
-            if kind.is_file() {
-                elf_files.push((name.clone(), entry.path()));
-            }
-            present.insert(name);
         }
     }
-    let mut missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, path) in elf_files {
-        let mut file =
-            std::fs::File::open(&path).map_err(|error| PumasError::io_with_path(error, &path))?;
-        let Some(needed) = elf_needed(&mut file) else {
-            continue;
-        };
-        for soname in needed {
-            if is_toolkit_library(&soname) && !present.contains(&soname) {
-                missing.entry(soname).or_default().insert(name.clone());
-            }
+    let stage = version_dir.join(format!("{REPAIR_STAGE_PREFIX}{:016x}", rand_suffix()));
+    std::fs::create_dir(&stage).map_err(|error| PumasError::io_with_path(error, &stage))?;
+    let staged = (|| {
+        super::onnx_cuda::extract_libraries(wheels, selection, &stage, platform)?;
+        check_linked_libraries(binary_dir, &join_relative(&stage, CUDA_LIBRARY_DIR))?;
+        let destination = version_dir.join("cuda");
+        if pumas_library::cuda_libraries::installed_cuda_library_dir(version_dir).is_some() {
+            return Ok(());
         }
-    }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let described: Vec<String> = missing
-        .iter()
-        .map(|(soname, needed_by)| {
-            format!(
-                "{soname} (needed by {})",
-                needed_by.iter().cloned().collect::<Vec<_>>().join(", ")
-            )
-        })
-        .collect();
-    Err(refused(format!(
-        "The llama.cpp CUDA build needs CUDA libraries that its installed NVIDIA wheels do not \
-         provide: {}. Pumas does not load the host's CUDA toolkit; install another build or \
-         release of llama.cpp",
-        described.join("; ")
-    )))
+        if destination.exists() {
+            // An incomplete directory without its record is not an install.
+            std::fs::remove_dir_all(&destination)
+                .map_err(|error| PumasError::io_with_path(error, &destination))?;
+        }
+        std::fs::rename(stage.join("cuda"), &destination)
+            .map_err(|error| PumasError::io_with_path(error, &destination))?;
+        std::fs::File::open(version_dir)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| PumasError::io_with_path(error, version_dir))
+    })();
+    let cleanup =
+        std::fs::remove_dir_all(&stage).map_err(|error| PumasError::io_with_path(error, &stage));
+    staged.and(cleanup)
 }
 
-/// The bound on one ELF section Pumas reads: a dynamic section and its string
-/// table are a few KiB, so a larger declared section is malformed.
-const MAX_ELF_SECTION_BYTES: u64 = 16 * 1024 * 1024;
-/// The bound on the section headers Pumas reads.
-const MAX_ELF_SECTIONS: u64 = 4096;
-
-/// The libraries (`DT_NEEDED` entries) a 64-bit little-endian ELF file links,
-/// read from its dynamic section. `None` when the file is not such an ELF
-/// file or is malformed; an ELF file without a dynamic section needs none.
-/// Every size and offset in the file is checked before it is used.
-pub(super) fn elf_needed(file: &mut (impl Read + Seek)) -> Option<Vec<String>> {
-    const SHT_DYNAMIC: u32 = 6;
-    const DT_NULL: u64 = 0;
-    const DT_NEEDED: u64 = 1;
-    let mut header = [0u8; 64];
-    file.seek(SeekFrom::Start(0)).ok()?;
-    file.read_exact(&mut header).ok()?;
-    if &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
-        return None;
-    }
-    let u16_at = |bytes: &[u8], offset: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(
-            bytes.get(offset..offset + 2)?.try_into().ok()?,
-        ))
-    };
-    let u32_at = |bytes: &[u8], offset: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(
-            bytes.get(offset..offset + 4)?.try_into().ok()?,
-        ))
-    };
-    let u64_at = |bytes: &[u8], offset: usize| -> Option<u64> {
-        Some(u64::from_le_bytes(
-            bytes.get(offset..offset + 8)?.try_into().ok()?,
-        ))
-    };
-    let section_offset = u64_at(&header, 0x28)?;
-    let entry_size = u64::from(u16_at(&header, 0x3a)?);
-    let count = u64::from(u16_at(&header, 0x3c)?);
-    if entry_size < 64 || count > MAX_ELF_SECTIONS {
-        return None;
-    }
-    let mut table = vec![0u8; usize::try_from(entry_size.checked_mul(count)?).ok()?];
-    file.seek(SeekFrom::Start(section_offset)).ok()?;
-    file.read_exact(&mut table).ok()?;
-    let entry = usize::try_from(entry_size).ok()?;
-    // (type, offset, size, link) of section `index`.
-    let section = |index: usize| -> Option<(u32, u64, u64, u32)> {
-        let base = index.checked_mul(entry)?;
-        Some((
-            u32_at(&table, base + 4)?,
-            u64_at(&table, base + 0x18)?,
-            u64_at(&table, base + 0x20)?,
-            u32_at(&table, base + 0x28)?,
-        ))
-    };
-    let mut read_section = |offset: u64, size: u64| -> Option<Vec<u8>> {
-        if size > MAX_ELF_SECTION_BYTES {
-            return None;
-        }
-        let mut bytes = vec![0u8; usize::try_from(size).ok()?];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    };
-    let mut needed = Vec::new();
-    for index in 0..usize::try_from(count).ok()? {
-        let (kind, offset, size, link) = section(index)?;
-        if kind != SHT_DYNAMIC {
-            continue;
-        }
-        let (_, strings_offset, strings_size, _) = section(usize::try_from(link).ok()?)?;
-        let strings = read_section(strings_offset, strings_size)?;
-        let dynamic = read_section(offset, size)?;
-        for record in dynamic.chunks_exact(16) {
-            let tag = u64_at(record, 0)?;
-            if tag == DT_NULL {
-                break;
-            }
-            if tag != DT_NEEDED {
-                continue;
-            }
-            let start = usize::try_from(u64_at(record, 8)?).ok()?;
-            let tail = strings.get(start..)?;
-            let end = tail.iter().position(|byte| *byte == 0)?;
-            needed.push(String::from_utf8(tail[..end].to_vec()).ok()?);
-        }
-    }
-    Some(needed)
+fn rand_suffix() -> u64 {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).unwrap_or_default();
+    u64::from_le_bytes(bytes)
+        ^ std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos() as u64)
 }
-
-/// Upstream's Windows CUDA runtime DLLs, by name prefix: the CUDA runtime,
-/// cuBLAS and cuBLASLt the CUDA backend loads.
-const WINDOWS_RUNTIME_PREFIXES: [&str; 3] = ["cudart64_", "cublas64_", "cublaslt64_"];
 
 /// Place the DLLs of upstream's Windows CUDA runtime archive, extracted at
-/// `extracted`, beside the server in `binary_dir`, and check that the CUDA
-/// runtime, cuBLAS and cuBLASLt are among them. A DLL the build already ships
-/// is not replaced.
+/// `extracted`, beside the server in `binary_dir`. Then check, from the import
+/// tables of every DLL and executable there, that each CUDA toolkit DLL the
+/// build imports is beside the server, so none resolves from the host's
+/// `PATH`. A DLL the build already ships is not replaced.
 pub(super) fn place_windows_runtime(extracted: &Path, binary_dir: &Path) -> Result<()> {
-    let mut placed = Vec::new();
     for entry in walkdir::WalkDir::new(extracted).follow_links(false) {
         let entry = entry.map_err(|error| {
             refused(format!("Could not read the CUDA runtime archive: {error}"))
@@ -338,27 +265,15 @@ pub(super) fn place_windows_runtime(extracted: &Path, binary_dir: &Path) -> Resu
         }
         std::fs::rename(entry.path(), &destination)
             .map_err(|error| PumasError::io_with_path(error, &destination))?;
-        placed.push(name.to_ascii_lowercase());
     }
-    let missing: Vec<&str> = WINDOWS_RUNTIME_PREFIXES
-        .iter()
-        .copied()
-        .filter(|prefix| !placed.iter().any(|name| name.starts_with(prefix)))
-        .collect();
-    if !missing.is_empty() {
-        return Err(refused(format!(
-            "The llama.cpp CUDA runtime archive has no {} DLL; the CUDA backend cannot load \
-             without it",
-            missing
-                .iter()
-                .map(|prefix| format!("{prefix}*"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
+    native_links::check_toolkit_closure(
+        &[binary_dir],
+        native_links::NativeFormat::Pe,
+        "upstream's CUDA runtime archive and the build",
+    )?;
     std::fs::remove_dir_all(extracted).map_err(|error| PumasError::io_with_path(error, extracted))
 }
 
 #[cfg(test)]
 #[path = "llama_cpp_cuda_tests.rs"]
-pub(super) mod tests;
+mod tests;

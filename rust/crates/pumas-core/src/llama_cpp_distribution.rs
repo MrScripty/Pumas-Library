@@ -98,8 +98,9 @@ pub fn missing_cuda_libraries(binary_dir: &Path, version_dir: &Path) -> Option<S
             .then(|| {
                 "This llama.cpp CUDA build was installed without its own CUDA libraries, so \
                  its CUDA backend would load the host's CUDA toolkit or fall back to the CPU. \
-                 Remove this version and install it again; the install now brings NVIDIA's \
-                 CUDA runtime and cuBLAS with it."
+                 Repair the version to add NVIDIA's CUDA runtime and cuBLAS to it \
+                 (`get_version_repair` reports what the repair downloads and its size, and \
+                 `repair_version` runs it). Pumas downloads nothing at launch."
                     .to_owned()
             })
     } else {
@@ -178,7 +179,11 @@ mod tests {
 
         std::fs::write(binary_dir.join(cuda_backend_library()), b"backend").unwrap();
         let reason = missing_cuda_libraries(&binary_dir, &version_dir).unwrap();
-        assert!(reason.contains("install it again"), "{reason}");
+        if cfg!(windows) {
+            assert!(reason.contains("install it again"), "{reason}");
+        } else {
+            assert!(reason.contains("repair_version"), "{reason}");
+        }
 
         if cfg!(windows) {
             std::fs::write(binary_dir.join("cudart64_12.dll"), b"runtime").unwrap();

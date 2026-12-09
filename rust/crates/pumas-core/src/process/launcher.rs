@@ -354,9 +354,11 @@ fn llama_cpp_server_binary_path(version_dir: &Path) -> PathBuf {
 
 /// The library search path of a llama.cpp server: the directory of the server
 /// itself, which holds its ggml and llama libraries, then the CUDA libraries
-/// Pumas installed with a CUDA build. A CUDA build's path holds only those
-/// two directories, so its CUDA backend loads the CUDA runtime and cuBLAS of
-/// its own install and never the host's toolkit.
+/// Pumas installed with a CUDA build, then the path Pumas inherited. The
+/// version's own directories come first, and the install checked that they
+/// hold every CUDA toolkit library the build links, so the host's toolkit is
+/// never loaded. The inherited path stays last because some hosts reach the
+/// driver's `libcuda.so.1` only through it (NixOS, some containers).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn llama_cpp_runtime_env(binary_path: &Path, version_dir: &Path) -> HashMap<String, String> {
     let mut env_vars = HashMap::new();
@@ -371,8 +373,8 @@ fn llama_cpp_runtime_env(binary_path: &Path, version_dir: &Path) -> HashMap<Stri
         if let Some(cuda) = crate::cuda_libraries::installed_cuda_library_dir(version_dir) {
             value.push(':');
             value.push_str(&cuda.to_string_lossy());
-        } else if let Some(existing) = std::env::var_os(key).filter(|existing| !existing.is_empty())
-        {
+        }
+        if let Some(existing) = std::env::var_os(key).filter(|existing| !existing.is_empty()) {
             value.push(':');
             value.push_str(&existing.to_string_lossy());
         }
@@ -818,16 +820,19 @@ mod tests {
         );
 
         assert_eq!(config.binary_path, archive_dir.join("llama-server"));
-        assert_eq!(
-            config.env_vars.get("LD_LIBRARY_PATH"),
-            Some(&format!("{}:{}", archive_dir.display(), cuda.display()))
+        // The version's directories first; whatever path Pumas inherited
+        // (the driver's, on some hosts) after them.
+        let path = config.env_vars.get("LD_LIBRARY_PATH").unwrap();
+        assert!(
+            path.starts_with(&format!("{}:{}", archive_dir.display(), cuda.display())),
+            "{path}"
         );
         assert_eq!(llama_cpp_launch_refusal(&version_dir), None);
 
         // Installed before Pumas brought the CUDA libraries: not launched.
         fs::remove_file(version_dir.join("cuda").join("libraries.json")).unwrap();
         let reason = llama_cpp_launch_refusal(&version_dir).unwrap();
-        assert!(reason.contains("install it again"), "{reason}");
+        assert!(reason.contains("repair_version"), "{reason}");
     }
 
     #[test]

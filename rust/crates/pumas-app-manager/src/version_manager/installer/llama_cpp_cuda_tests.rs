@@ -1,60 +1,10 @@
 //! The CUDA libraries of llama.cpp CUDA builds: what a build requires, how
-//! its linked libraries are read and checked, and where upstream's Windows
-//! CUDA runtime DLLs go.
+//! its linked libraries are checked, where upstream's Windows CUDA runtime
+//! DLLs go, and how an installed build is repaired.
 
 use super::*;
 
-/// A minimal 64-bit little-endian ELF shared object whose dynamic section
-/// needs `needed`, laid out as header, `.dynstr`, `.dynamic`, then the
-/// section headers (null, `.dynstr`, `.dynamic`).
-pub(in crate::version_manager::installer) fn elf_needing(needed: &[&str]) -> Vec<u8> {
-    const SHT_STRTAB: u32 = 3;
-    const SHT_DYNAMIC: u32 = 6;
-    let mut strings = vec![0u8];
-    let mut dynamic = Vec::new();
-    for name in needed {
-        dynamic.extend_from_slice(&1u64.to_le_bytes());
-        dynamic.extend_from_slice(&(strings.len() as u64).to_le_bytes());
-        strings.extend_from_slice(name.as_bytes());
-        strings.push(0);
-    }
-    // DT_SONAME and DT_NULL: other tags are skipped, and the list ends at DT_NULL.
-    dynamic.extend_from_slice(&14u64.to_le_bytes());
-    dynamic.extend_from_slice(&0u64.to_le_bytes());
-    dynamic.extend_from_slice(&[0u8; 16]);
-    let strings_offset = 64u64;
-    let dynamic_offset = strings_offset + strings.len() as u64;
-    let sections_offset = dynamic_offset + dynamic.len() as u64;
-    let mut file = vec![0u8; 64];
-    file[..4].copy_from_slice(b"\x7fELF");
-    file[4] = 2; // 64-bit
-    file[5] = 1; // little-endian
-    file[6] = 1; // version
-    file[0x10..0x12].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
-    file[0x12..0x14].copy_from_slice(&62u16.to_le_bytes()); // x86-64
-    file[0x28..0x30].copy_from_slice(&sections_offset.to_le_bytes());
-    file[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
-    file[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
-    let (strings_len, dynamic_len) = (strings.len() as u64, dynamic.len() as u64);
-    file.extend(strings);
-    file.extend(dynamic);
-    let section = |kind: u32, offset: u64, size: u64, link: u32| {
-        let mut header = vec![0u8; 64];
-        header[4..8].copy_from_slice(&kind.to_le_bytes());
-        header[0x18..0x20].copy_from_slice(&offset.to_le_bytes());
-        header[0x20..0x28].copy_from_slice(&size.to_le_bytes());
-        header[0x28..0x2c].copy_from_slice(&link.to_le_bytes());
-        header
-    };
-    file.extend(section(0, 0, 0, 0));
-    file.extend(section(SHT_STRTAB, strings_offset, strings_len, 0));
-    file.extend(section(SHT_DYNAMIC, dynamic_offset, dynamic_len, 1));
-    file
-}
-
-fn needed_of(bytes: &[u8]) -> Option<Vec<String>> {
-    elf_needed(&mut std::io::Cursor::new(bytes))
-}
+use super::super::native_links::tests::{elf_needing, pe_importing};
 
 #[test]
 fn a_build_requires_its_cuda_runtime_and_cublas_at_its_toolkit_or_newer() {
@@ -76,31 +26,6 @@ fn a_build_requires_its_cuda_runtime_and_cublas_at_its_toolkit_or_newer() {
     assert_eq!(
         texts(13, 5),
         ["nvidia-cuda-runtime>=13.5,<14", "nvidia-cublas>=13.5,<14"]
-    );
-}
-
-#[test]
-fn the_libraries_an_elf_file_links_are_read_from_its_dynamic_section() {
-    assert_eq!(
-        needed_of(&elf_needing(&["libcudart.so.12", "libc.so.6"])),
-        Some(vec!["libcudart.so.12".to_owned(), "libc.so.6".to_owned()])
-    );
-    assert_eq!(needed_of(&elf_needing(&[])), Some(Vec::new()));
-    assert_eq!(needed_of(b"#!/bin/sh\necho not a library\n"), None);
-    let truncated = elf_needing(&["libcublas.so.12"]);
-    assert_eq!(needed_of(&truncated[..truncated.len() - 70]), None);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_libraries_a_real_executable_links_are_read() {
-    // This test binary is linked by the system toolchain, not by the fixture
-    // writer above, and links the C library.
-    let mut file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
-    let needed = elf_needed(&mut file).expect("the test binary is an ELF file");
-    assert!(
-        needed.iter().any(|name| name.starts_with("libc.so")),
-        "{needed:?}"
     );
 }
 
@@ -154,6 +79,32 @@ fn a_build_is_checked_for_every_cuda_library_it_and_its_libraries_link() {
     .unwrap();
     check_linked_libraries(&build, &libraries).unwrap();
 
+    // A damaged library is refused by name, not skipped.
+    let damaged = elf_needing(&["libcudart.so.12"]);
+    std::fs::write(libraries.join("libcufft.so.11"), &damaged[..90]).unwrap();
+    let refused = check_linked_libraries(&build, &libraries)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("libcufft.so.11 is a damaged or unreadable ELF file"),
+        "{refused}"
+    );
+    std::fs::remove_file(libraries.join("libcufft.so.11")).unwrap();
+
+    // A library outside any fixed list (cuFile) is still a toolkit library.
+    std::fs::write(
+        build.join("libggml-cuda.so"),
+        elf_needing(&["libcudart.so.12", "libcufile.so.0"]),
+    )
+    .unwrap();
+    let refused = check_linked_libraries(&build, &libraries)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("libcufile.so.0 (needed by libggml-cuda.so)"),
+        "{refused}"
+    );
+
     // A build that also links NCCL names it.
     std::fs::write(
         build.join("libggml-cuda.so"),
@@ -187,25 +138,63 @@ fn upstream_windows_cuda_runtime_dlls_go_beside_the_server() {
     let unpacked = root.path().join(".cuda-runtime");
     std::fs::create_dir_all(&build).unwrap();
     std::fs::create_dir_all(&unpacked).unwrap();
-    for name in ["cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"] {
-        std::fs::write(unpacked.join(name), name.as_bytes()).unwrap();
-    }
+    std::fs::write(
+        build.join("ggml-cuda.dll"),
+        pe_importing(&["cudart64_12.dll", "cublas64_12.dll", "nvcuda.dll"], &[]),
+    )
+    .unwrap();
+    std::fs::write(build.join("cudart64_12.dll.txt"), b"not a dll").unwrap();
+    std::fs::write(unpacked.join("cudart64_12.dll"), pe_importing(&[], &[])).unwrap();
+    std::fs::write(
+        unpacked.join("cublas64_12.dll"),
+        pe_importing(&["cublasLt64_12.dll"], &[]),
+    )
+    .unwrap();
+    std::fs::write(unpacked.join("cublasLt64_12.dll"), pe_importing(&[], &[])).unwrap();
     place_windows_runtime(&unpacked, &build).unwrap();
     for name in ["cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"] {
         assert!(build.join(name).is_file(), "{name}");
     }
     assert!(!unpacked.exists());
 
-    // An archive without cuBLASLt is refused with the missing name.
-    let partial = root.path().join(".partial");
-    std::fs::create_dir_all(&partial).unwrap();
-    std::fs::write(partial.join("cudart64_13.dll"), b"runtime").unwrap();
-    std::fs::write(partial.join("cublas64_13.dll"), b"cublas").unwrap();
+    // An archive without the cuBLASLt its cuBLAS imports is refused by name.
     let other = root.path().join("other");
+    let partial = root.path().join(".partial");
     std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(&partial).unwrap();
+    std::fs::write(
+        other.join("ggml-cuda.dll"),
+        pe_importing(&["cudart64_13.dll", "cublas64_13.dll"], &[]),
+    )
+    .unwrap();
+    std::fs::write(partial.join("cudart64_13.dll"), pe_importing(&[], &[])).unwrap();
+    std::fs::write(
+        partial.join("cublas64_13.dll"),
+        pe_importing(&["cublasLt64_13.dll"], &[]),
+    )
+    .unwrap();
     let refused = place_windows_runtime(&partial, &other)
         .map(|_| ())
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("cublaslt64_*"), "{refused}");
+    assert!(
+        refused.contains("cublasLt64_13.dll (needed by cublas64_13.dll)"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_cuda_major_is_read_from_the_runtime_the_backend_links() {
+    let root = tempfile::TempDir::new().unwrap();
+    let backend = root.path().join(cuda_backend_library());
+    std::fs::write(
+        &backend,
+        elf_needing(&["libcublas.so.13", "libcudart.so.13"]),
+    )
+    .unwrap();
+    assert_eq!(linked_cuda_major(root.path()).unwrap(), Some(13));
+    std::fs::write(&backend, elf_needing(&["libcublas.so.12"])).unwrap();
+    assert_eq!(linked_cuda_major(root.path()).unwrap(), None);
+    std::fs::write(&backend, &elf_needing(&["libcudart.so.12"])[..50]).unwrap();
+    assert!(linked_cuda_major(root.path()).is_err());
 }

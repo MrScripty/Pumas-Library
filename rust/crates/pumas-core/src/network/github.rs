@@ -559,6 +559,34 @@ struct ReleasePagePolicy {
     require_complete: bool,
 }
 
+/// The asset a llama.cpp versioned release publishes instead of binaries: the
+/// tag of its build release.
+pub(crate) const LLAMA_CPP_BUILD_POINTER: &str = "nightly-tag.txt";
+/// A release tag is short; a larger pointer is not one.
+const LLAMA_CPP_BUILD_POINTER_MAX_BYTES: usize = 256;
+
+/// A response body of at most `limit` bytes; a longer body is refused.
+async fn read_bounded_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| PumasError::Network {
+            message: "Could not read a response body".into(),
+            cause: Some(error.to_string()),
+        })?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(PumasError::GitHubApi {
+                message: format!("response body is longer than {limit} bytes"),
+                status_code: None,
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Whether a release's `target_commitish` names one commit (a full SHA-1 or
 /// SHA-256 object id) rather than a branch, whose commit moves.
 fn is_commit_sha(target: &str) -> bool {
@@ -1172,13 +1200,39 @@ impl GitHubClient {
                 if !variants.is_empty() {
                     return variants.clone();
                 }
-                let Some((build, build_variants)) = release
+                let commit = release
                     .target_commitish
                     .as_deref()
-                    .filter(|commit| is_commit_sha(commit))
-                    .and_then(|commit| builds.get(commit))
+                    .filter(|commit| is_commit_sha(commit));
+                let Some((build, build_variants)) = commit.and_then(|commit| builds.get(commit))
                 else {
-                    return Vec::new();
+                    // A versioned release whose build release could not be
+                    // found is listed with the reason it cannot install.
+                    let pointer = release
+                        .assets
+                        .iter()
+                        .any(|asset| asset.name == LLAMA_CPP_BUILD_POINTER);
+                    return match commit {
+                        Some(commit) if pointer => vec![GitHubRelease {
+                            unavailable_reason: Some(format!(
+                                "llama.cpp {} publishes no binaries of its own; they are in \
+                                 the build release made from the same commit ({}), which its \
+                                 {LLAMA_CPP_BUILD_POINTER} names, and that release could not \
+                                 be found on GitHub. Refresh the version list, or install a \
+                                 build release",
+                                release.tag_name,
+                                &commit[..commit.len().min(12)]
+                            )),
+                            install_availability: Some(
+                                crate::models::InstallAvailability::Unavailable,
+                            ),
+                            assets: Vec::new(),
+                            archive_size: None,
+                            total_size: None,
+                            ..release.clone()
+                        }],
+                        _ => Vec::new(),
+                    };
                 };
                 build_variants
                     .iter()
@@ -1569,7 +1623,7 @@ impl GitHubClient {
     }
 
     async fn do_fetch_releases(&self, repo: &str) -> Result<Vec<GitHubRelease>> {
-        let all_releases = collect_release_pages(
+        let mut all_releases = collect_release_pages(
             NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize,
             page_policy(repo),
             |page| self.fetch_release_page(repo, page),
@@ -1580,7 +1634,118 @@ impl GitHubClient {
             all_releases.len(),
             repo
         );
+        if repo == AppId::LlamaCpp.github_repo() {
+            self.complete_llama_cpp_build_releases(repo, &mut all_releases)
+                .await;
+        }
         Ok(all_releases)
+    }
+
+    /// Add the build release of each llama.cpp versioned release whose build
+    /// release is older than the fetched pages. A versioned release
+    /// (`v1.1.1`) publishes no binaries, only [`LLAMA_CPP_BUILD_POINTER`]
+    /// naming its build release (`b12977`), which was made from the same
+    /// commit. That release is fetched by the tag the pointer names, and kept
+    /// only when GitHub reports the same commit for it. A pointer that cannot
+    /// be read or names a release of another commit adds nothing; the listing
+    /// then gives the versioned release the reason it cannot install.
+    async fn complete_llama_cpp_build_releases(
+        &self,
+        repo: &str,
+        releases: &mut Vec<GitHubRelease>,
+    ) {
+        let mut found = Vec::new();
+        for release in releases.iter() {
+            let Some(commit) = release
+                .target_commitish
+                .as_deref()
+                .filter(|commit| is_commit_sha(commit))
+            else {
+                continue;
+            };
+            let Some(pointer) = release
+                .assets
+                .iter()
+                .find(|asset| asset.name == LLAMA_CPP_BUILD_POINTER)
+            else {
+                continue;
+            };
+            let paired = releases.iter().chain(found.iter()).any(|other| {
+                other.tag_name != release.tag_name
+                    && other.target_commitish.as_deref() == Some(commit)
+            });
+            if paired {
+                continue;
+            }
+            match self.fetch_build_release(repo, &pointer.download_url).await {
+                Ok(build) if build.target_commitish.as_deref() == Some(commit) => {
+                    found.push(build);
+                }
+                Ok(build) => warn!(
+                    "{repo} {} names build release {}, which was made from another commit",
+                    release.tag_name, build.tag_name
+                ),
+                Err(error) => warn!(
+                    "Could not read the build release of {repo} {}: {error}",
+                    release.tag_name
+                ),
+            }
+        }
+        releases.extend(found);
+    }
+
+    /// The release the build pointer at `pointer_url` names.
+    async fn fetch_build_release(&self, repo: &str, pointer_url: &str) -> Result<GitHubRelease> {
+        let response = self.http.get_with_headers(pointer_url, &[]).await?;
+        if !response.status().is_success() {
+            return Err(PumasError::GitHubApi {
+                message: format!("{LLAMA_CPP_BUILD_POINTER} answered {}", response.status()),
+                status_code: Some(response.status().as_u16()),
+            });
+        }
+        let body = read_bounded_body(response, LLAMA_CPP_BUILD_POINTER_MAX_BYTES).await?;
+        let tag = std::str::from_utf8(&body)
+            .ok()
+            .map(str::trim)
+            .filter(|tag| {
+                !tag.is_empty()
+                    && tag
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            })
+            .ok_or_else(|| PumasError::GitHubApi {
+                message: format!("{LLAMA_CPP_BUILD_POINTER} does not name a release tag"),
+                status_code: None,
+            })?
+            .to_owned();
+        let url = build_release_tag_url(&self.api_base, repo, &tag)
+            .map_err(|error| PumasError::GitHubApi {
+                message: error.to_string(),
+                status_code: None,
+            })?
+            .to_string();
+        let what = format!("{repo} release {tag}");
+        let headers = self.api_headers();
+        let (result, _) = retry_async(
+            &self.api_retry,
+            || async {
+                let response = self.http.get_with_headers(&url, &headers).await?;
+                let status = response.status();
+                if let Some(error) = github_rate_limit_error(&response) {
+                    return Err(error);
+                }
+                if !status.is_success() {
+                    return Err(PumasError::GitHubApi {
+                        message: format!("GitHub API returned {status}"),
+                        status_code: Some(status.as_u16()),
+                    });
+                }
+                read_api_json::<GitHubRelease>(response, &what, self.stall_timeout).await
+            },
+            |error| error.is_retryable(),
+        )
+        .await;
+        result
     }
 
     async fn fetch_release_page(&self, repo: &str, page: u32) -> Result<Vec<GitHubRelease>> {
@@ -2474,7 +2639,8 @@ mod tests {
                 builds("b12978"),
             ),
             release("b12977", COMMIT, true, builds("b12977")),
-            // No build release of its commit in the listing: not listed.
+            // No build release of its commit in the listing: listed with
+            // the reason it cannot install.
             release(
                 "v1.0.0",
                 "3333333333333333333333333333333333333333",
@@ -2496,8 +2662,18 @@ mod tests {
                 "b12978+cpu",
                 "b12978+cuda-12",
                 "b12977+cpu",
-                "b12977+cuda-12"
+                "b12977+cuda-12",
+                "v1.0.0"
             ]
+        );
+        // Its build release could not be found: listed with the reason.
+        let unpaired = listed.last().unwrap();
+        assert!(unpaired.assets.is_empty());
+        let reason = unpaired.unavailable_reason.as_deref().unwrap();
+        assert!(
+            reason.contains("llama.cpp v1.0.0 publishes no binaries")
+                && reason.contains("333333333333"),
+            "{reason}"
         );
         let cuda = &listed[1];
         assert_eq!(cuda.name, "v1.1.1 (CUDA 12)");

@@ -48,7 +48,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: [1, 2, 3, 4]
+        include:
+          - slot: single-1
+            filter: 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt'
+            exact: true
+            threads: 1
+            iterations: 250
+          - slot: single-2
+            filter: 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt'
+            exact: true
+            threads: 1
+            iterations: 250
+          - slot: module-1
+            filter: 's3_acquisition::manifest::'
+            exact: false
+            threads: 0
+            iterations: 80
+          - slot: module-2
+            filter: 's3_acquisition::'
+            exact: false
+            threads: 0
+            iterations: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +77,7 @@ jobs:
         with:
           name: integration-windows
           path: debug-bin
-      - name: Run the whole integration binary repeatedly, dumping stacks on a hang
+      - name: Run ${{ matrix.slot }} repeatedly, dumping stacks on a hang
         shell: pwsh
         env:
           PUMAS_TEST_PHASE_DEADLINE_SECS: "1800"
@@ -65,10 +85,5 @@ jobs:
         working-directory: rust/crates/pumas-core
         run: |
           $exe = (Resolve-Path ../../../debug-bin/integration.exe).Path
-          for ($i = 1; $i -le 4; $i++) {
-            Write-Host "::group::iteration $i"
-            ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Threads 0 -WaitSeconds 900
-            $code = $LASTEXITCODE
-            Write-Host "::endgroup::"
-            if ($code -ne 0) { Write-Host "::error::iteration $i exited $code"; exit $code }
-          }
+          $exact = '${{ matrix.exact }}' -eq 'true'
+          ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Filter '${{ matrix.filter }}' -Exact:$exact -Threads ${{ matrix.threads }} -WaitSeconds 180 -Iterations ${{ matrix.iterations }}

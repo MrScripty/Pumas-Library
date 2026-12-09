@@ -11,8 +11,10 @@ if ($Filter) { $arguments = @($Filter, '--nocapture') }
 if ($Threads -gt 0) { $arguments += "--test-threads=$Threads" }
 $out = Join-Path $env:RUNNER_TEMP 'test-out.txt'
 $err = Join-Path $env:RUNNER_TEMP 'test-err.txt'
-$process = Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru -NoNewWindow `
-    -RedirectStandardOutput $out -RedirectStandardError $err
+$start = @{ FilePath = $Exe; PassThru = $true; NoNewWindow = $true
+    RedirectStandardOutput = $out; RedirectStandardError = $err }
+if ($arguments.Count -gt 0) { $start.ArgumentList = $arguments }
+$process = Start-Process @start
 $finished = $process.WaitForExit($WaitSeconds * 1000)
 if (-not $finished) {
     Write-Host "::warning::$Filter still running after $WaitSeconds s; dumping stacks of process $($process.Id)"

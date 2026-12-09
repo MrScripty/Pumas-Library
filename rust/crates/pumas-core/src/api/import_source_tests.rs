@@ -10,6 +10,10 @@ const REPO: &str = "acme/model-GGUF";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const WEIGHTS: &str = "model-q4_0.gguf";
 const README: &[u8] = b"---\nlicense: apache-2.0\n---\n# Model\n";
+/// Appended to a file's path where [`FixtureHub`] counts its ranged
+/// (resumed) transfers.
+const RANGED: &str = " (ranged)";
+
 /// The key under which [`FixtureHub`] counts repository listing requests.
 const MODEL_INFO: &str = "<model info>";
 
@@ -96,6 +100,23 @@ async fn fixture_hub_listing(
     tags: &[&str],
     files: Vec<HubFile>,
 ) -> FixtureHub {
+    fixture_hub_withholding(repo, pipeline_tag, tags, files, &[]).await
+}
+
+/// A fixture Hub that lists `withheld` files but refuses to transfer them.
+async fn fixture_hub_withholding(
+    repo: &str,
+    pipeline_tag: Option<&str>,
+    tags: &[&str],
+    files: Vec<HubFile>,
+    withheld: &[&str],
+) -> FixtureHub {
+    let withheld = Arc::new(
+        withheld
+            .iter()
+            .map(|path| path.to_string())
+            .collect::<Vec<_>>(),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let transfers = Arc::new(std::sync::Mutex::new(HashMap::new()));
@@ -133,6 +154,7 @@ async fn fixture_hub_listing(
     let files = Arc::new(files);
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
+            let withheld = withheld.clone();
             let (model_info, tree, files, counter, repo) = (
                 model_info.clone(),
                 tree.clone(),
@@ -153,6 +175,13 @@ async fn fixture_hub_listing(
                 let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
                 let head = request.starts_with("HEAD ");
                 let resolve = format!("/{repo}/resolve/{COMMIT}/");
+                // A resume asks for the rest of a file from a byte offset.
+                let range_from = request
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|range| range.trim().trim_end_matches('-').parse::<usize>().ok());
+                let mut content_range = None;
                 let (status, content_type, body): (&str, &str, Vec<u8>) =
                     if path.starts_with(&format!("/api/models/{repo}/tree/")) {
                         ("200 OK", "application/json", tree.into_bytes())
@@ -173,21 +202,40 @@ async fn fixture_hub_listing(
                         )
                     } else if let Some(file) = path
                         .strip_prefix(&resolve)
+                        .filter(|name| !withheld.iter().any(|path| path == name))
                         .and_then(|name| files.iter().find(|file| file.path == name))
                     {
                         if !head {
-                            *counter
-                                .lock()
-                                .unwrap()
-                                .entry(file.path.clone())
-                                .or_insert(0) += 1;
+                            // A ranged transfer is counted apart from a whole one.
+                            let key = match range_from {
+                                Some(_) => format!("{}{RANGED}", file.path),
+                                None => file.path.clone(),
+                            };
+                            *counter.lock().unwrap().entry(key).or_insert(0) += 1;
                         }
-                        ("200 OK", "application/octet-stream", file.bytes.clone())
+                        match range_from.filter(|from| *from < file.bytes.len()) {
+                            Some(from) => {
+                                content_range = Some(format!(
+                                    "bytes {from}-{}/{}",
+                                    file.bytes.len() - 1,
+                                    file.bytes.len()
+                                ));
+                                (
+                                    "206 Partial Content",
+                                    "application/octet-stream",
+                                    file.bytes[from..].to_vec(),
+                                )
+                            }
+                            None => ("200 OK", "application/octet-stream", file.bytes.clone()),
+                        }
                     } else {
                         ("404 Not Found", "text/plain", Vec::new())
                     };
+                let content_range = content_range
+                    .map(|range| format!("content-range: {range}\r\n"))
+                    .unwrap_or_default();
                 let header = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n{content_range}etag: \"fixture\"\r\naccept-ranges: bytes\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = socket.write_all(header.as_bytes()).await;
@@ -399,7 +447,9 @@ async fn a_source_whose_bytes_differ_is_refused_without_effects() {
     let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
     let source_dir = tempfile::TempDir::new().unwrap();
     let local = source_dir.path().join(WEIGHTS);
-    std::fs::write(&local, b"not the published bytes").unwrap();
+    // The published file's name, other bytes, and not a truncated copy of
+    // it (a smaller file is planned as one and resumed; see A2b).
+    std::fs::write(&local, vec![b'x'; weights().len() + 16]).unwrap();
 
     let plan = api
         .plan_model_import(vec![ModelImportPlanItem {
@@ -1969,5 +2019,216 @@ async fn an_in_place_import_with_the_hub_offline_records_why_in_its_own_write() 
         "every write of the record carries the reason: {} writes",
         writes.len()
     );
+    api.shutdown_downloads().await.unwrap();
+}
+
+// ---------------------------------------------------------------------
+// A2b: a truncated local file is completed by resuming, not refetching.
+// ---------------------------------------------------------------------
+
+/// A local copy of `prefix` under the published weight file's name, planned
+/// and started as an import of [`REPO`] (claimed), with consent to fetch.
+async fn import_truncated(
+    hub: &FixtureHub,
+    prefix: &[u8],
+) -> (
+    PumasApi,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    std::path::PathBuf,
+    ModelImportPlan,
+    SourceImportStarted,
+) {
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let source_dir = tempfile::TempDir::new().unwrap();
+    let local = source_dir.path().join(WEIGHTS);
+    std::fs::write(&local, prefix).unwrap();
+    let plan = api
+        .plan_model_import(vec![ModelImportPlanItem {
+            path: local.display().to_string(),
+            repo_id: Some(REPO.into()),
+            paths: Vec::new(),
+        }])
+        .await
+        .unwrap()
+        .remove(0);
+    let started = api
+        .start_source_import(SourceImportRequest {
+            path: local.display().to_string(),
+            repo_id: REPO.into(),
+            revision: Some(COMMIT.into()),
+            fetch_missing: true,
+            paths: Vec::new(),
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{error}: {plan:#?}"));
+    (api, root, source_dir, local, plan, started)
+}
+
+#[tokio::test]
+async fn a_truncated_local_file_is_completed_by_resuming_it() {
+    let hub = fixture_hub().await;
+    let published = weights();
+    let prefix = published[..published.len() / 2].to_vec();
+    let (api, _root, _source, local, plan, started) = import_truncated(&hub, &prefix).await;
+
+    // The plan resumes the file: the bytes on disk are reused, only the rest
+    // is fetched, and consent covers only that rest.
+    let package = plan.package.clone().unwrap();
+    let truncated = package
+        .files
+        .iter()
+        .find(|file| file.repo_path == WEIGHTS)
+        .unwrap();
+    assert_eq!(truncated.state, PlannedPackageFileState::Truncated);
+    assert_eq!(truncated.reused_bytes, Some(prefix.len() as u64));
+    assert_eq!(
+        truncated.fetch_bytes,
+        Some((published.len() - prefix.len()) as u64)
+    );
+    assert!(plan.requires_fetch_consent);
+    assert_eq!(
+        package.missing_bytes,
+        Some((published.len() - prefix.len() + README.len()) as u64)
+    );
+    assert!(
+        plan.reasons
+            .iter()
+            .any(|reason| reason.starts_with(&format!("{WEIGHTS}: "))
+                && reason.contains("on disk reused")),
+        "{:?}",
+        plan.reasons
+    );
+
+    let imported = wait_for_model(&api, &started.download_id, &started.model_id).await;
+    // Resumed from the local bytes: one ranged transfer, no whole one.
+    assert_eq!(hub.transfers(&format!("{WEIGHTS}{RANGED}")), 1);
+    assert_eq!(hub.transfers(WEIGHTS), 0);
+    let library = api.try_primary().unwrap().model_library.clone();
+    let dir = library.library_root().join(&started.model_id);
+    assert_eq!(std::fs::read(dir.join(WEIGHTS)).unwrap(), published);
+    assert_eq!(imported["repo_id"], serde_json::json!(REPO));
+    // The original is never touched.
+    assert_eq!(std::fs::read(&local).unwrap(), prefix);
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_truncated_file_whose_bytes_are_not_the_start_is_fetched_whole_with_a_reason() {
+    let hub = fixture_hub().await;
+    let published = weights();
+    // As long as half the file, but other bytes.
+    let wrong = vec![0x5a_u8; published.len() / 2];
+    let (api, _root, _source, local, _plan, started) = import_truncated(&hub, &wrong).await;
+
+    let imported = wait_for_model(&api, &started.download_id, &started.model_id).await;
+    // Resumed, refused by the published SHA-256, then fetched whole.
+    assert_eq!(hub.transfers(&format!("{WEIGHTS}{RANGED}")), 1);
+    assert_eq!(hub.transfers(WEIGHTS), 1);
+    let library = api.try_primary().unwrap().model_library.clone();
+    let dir = library.library_root().join(&started.model_id);
+    assert_eq!(std::fs::read(dir.join(WEIGHTS)).unwrap(), published);
+    assert_eq!(imported["repo_id"], serde_json::json!(REPO));
+    // The reason stays on the download.
+    let progress = api
+        .get_hf_download_progress(&started.download_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = progress.error.unwrap_or_default();
+    assert!(
+        reason.contains(&format!(
+            "bytes of {WEIGHTS} already on disk were not the start"
+        )) && reason.contains("fetched whole"),
+        "{reason}"
+    );
+    // The original is never touched.
+    assert_eq!(std::fs::read(&local).unwrap(), wrong);
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_truncated_file_is_planned_only_for_its_claimed_repository() {
+    let hub = fixture_hub().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.url.clone())).await;
+    let source_dir = tempfile::TempDir::new().unwrap();
+    let local = source_dir.path().join(WEIGHTS);
+    let published = weights();
+    std::fs::write(&local, &published[..published.len() / 2]).unwrap();
+    // Without a claim, a truncated copy is a weak match: it needs a person
+    // to choose the repository, and nothing is planned.
+    let plan = api
+        .plan_model_import(vec![ModelImportPlanItem {
+            path: local.display().to_string(),
+            repo_id: None,
+            paths: Vec::new(),
+        }])
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        plan.identification.status,
+        SourceIdentificationStatus::NeedsConfirmation,
+        "{plan:#?}"
+    );
+    assert!(plan.package.is_none());
+    let refused = api
+        .start_source_import(SourceImportRequest {
+            path: local.display().to_string(),
+            repo_id: "someone/else".into(),
+            revision: None,
+            fetch_missing: true,
+            paths: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("someone/else"), "{refused}");
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_truncated_import_that_fails_leaves_the_original_untouched() {
+    // The Hub lists the weights but will not transfer them.
+    let hub = fixture_hub_withholding(
+        REPO,
+        Some("text-generation"),
+        &[],
+        vec![
+            hub_file(WEIGHTS, &weights(), true),
+            hub_file("README.md", README, false),
+        ],
+        &[WEIGHTS],
+    )
+    .await;
+    let published = weights();
+    let prefix = published[..published.len() / 2].to_vec();
+    let (api, _root, _source, local, _plan, started) = import_truncated(&hub, &prefix).await;
+    let failed = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let progress = api
+                .get_hf_download_progress(&started.download_id)
+                .await
+                .unwrap();
+            if let Some(progress) =
+                progress.filter(|progress| progress.status == DownloadStatus::Error)
+            {
+                break progress;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the import's download fails");
+    assert!(failed.error.is_some());
+    // The local file is exactly as it was, and no weight file was published.
+    assert_eq!(std::fs::read(&local).unwrap(), prefix);
+    let library = api.try_primary().unwrap().model_library.clone();
+    assert!(!library
+        .library_root()
+        .join(&started.model_id)
+        .join(WEIGHTS)
+        .exists());
     api.shutdown_downloads().await.unwrap();
 }

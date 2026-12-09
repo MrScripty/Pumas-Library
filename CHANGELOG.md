@@ -35,6 +35,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   profile that sets its own number of GPU layers keeps layer offload. A GGUF
   header with an out-of-range block index, block count or alignment is
   refused, and its attention sizes cannot overflow the estimate.
+- Importing a truncated copy of a published file completes it instead of
+  downloading the whole file again. Planned against the repository it is
+  claimed from (`plan_model_import` with `repo_id`), the file is listed
+  `truncated` with the bytes reused from disk and the bytes to fetch
+  (`reused_bytes`, `fetch_bytes`, and "N GB on disk reused, M GB to fetch"
+  in the plan's reasons). Consent covers only the rest. The import resumes
+  the download after the local bytes (a copy of them; the original is never
+  touched), and the published SHA-256 checks the assembled file. If the local
+  bytes were not the file's start, they are discarded and the file is
+  fetched whole, with the reason on the download.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

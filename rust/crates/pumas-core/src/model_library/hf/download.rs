@@ -5127,6 +5127,10 @@ impl HuggingFaceClient {
         let mut bytes_offset: u64 = 0;
         let mut aux_callback_fired = false;
 
+        // Why a file was fetched whole after its bytes on disk proved not to
+        // be its start. It stays on the download until it ends, so the
+        // reason is never lost behind a later file's progress.
+        let mut fetched_whole_notice: Option<String> = None;
         for (file_idx, file_info) in files.iter().enumerate() {
             let filename = &file_info.filename;
             let artifact_file =
@@ -5324,50 +5328,86 @@ impl HuggingFaceClient {
             )?
             .to_string();
 
-            let acquired_size = {
-                let mut host = HuggingFaceHttpAttemptHost {
-                    downloads: &downloads,
-                    publications: &download_publications,
-                    destination_lock: &destination_lock,
-                    destination_guard: &mut destination_guard,
-                    download_id,
-                    destination,
-                    cancel_flag: &cancel_flag,
-                    pause_flag: &pause_flag,
-                    task_context: &task_context,
-                    bytes_offset,
-                    started_at: Instant::now(),
-                    last_publish: Instant::now(),
-                    retry_limit,
-                };
-                acquisition
-                    .acquire_file(
-                        &task_context,
-                        &operation,
-                        &workspace,
-                        file_idx,
-                        &client,
-                        &url,
-                        auth_header.as_deref(),
-                        &retry_policy,
-                        &mut host,
-                    )
-                    .await
-            };
-            let actual_size = match acquired_size {
-                Ok(size) => size,
-                Err(PumasError::DownloadPaused) => {
-                    return Self::settle_worker_pause(
-                        &downloads,
-                        &download_publications,
+            // Bytes already in the partial file (retained from an earlier
+            // attempt, or seeded from a truncated local copy by an import)
+            // are resumed after; the published digest checks the assembled
+            // file. If they were not the file's start, they are discarded and
+            // the file is fetched whole, once, with the reason shown.
+            let retained_prefix = destination
+                .part_len(&task_context, filename)
+                .await?
+                .filter(|length| *length > 0);
+            let mut fetched_whole = false;
+            let actual_size = loop {
+                let acquired_size = {
+                    let mut host = HuggingFaceHttpAttemptHost {
+                        downloads: &downloads,
+                        publications: &download_publications,
+                        destination_lock: &destination_lock,
+                        destination_guard: &mut destination_guard,
                         download_id,
-                        &task_context,
-                        persistence.as_ref(),
-                        &mut destination_guard,
-                    )
-                    .await;
+                        destination,
+                        cancel_flag: &cancel_flag,
+                        pause_flag: &pause_flag,
+                        task_context: &task_context,
+                        bytes_offset,
+                        started_at: Instant::now(),
+                        last_publish: Instant::now(),
+                        retry_limit,
+                    };
+                    acquisition
+                        .acquire_file(
+                            &task_context,
+                            &operation,
+                            &workspace,
+                            file_idx,
+                            &client,
+                            &url,
+                            auth_header.as_deref(),
+                            &retry_policy,
+                            &mut host,
+                        )
+                        .await
+                };
+                match acquired_size {
+                    Ok(size) => break size,
+                    Err(PumasError::DownloadPaused) => {
+                        return Self::settle_worker_pause(
+                            &downloads,
+                            &download_publications,
+                            download_id,
+                            &task_context,
+                            persistence.as_ref(),
+                            &mut destination_guard,
+                        )
+                        .await;
+                    }
+                    Err(PumasError::HashMismatch { expected, actual })
+                        if !fetched_whole && retained_prefix.is_some() =>
+                    {
+                        fetched_whole = true;
+                        let reason = format!(
+                            "The {} bytes of {filename} already on disk were not the start of \
+                             the published file (expected {expected}, got {actual}); they were \
+                             discarded and the file is fetched whole",
+                            retained_prefix.unwrap_or_default()
+                        );
+                        warn!("{reason}");
+                        let mut states = downloads.write().await;
+                        let state = current_worker_state(
+                            &mut states,
+                            download_id,
+                            &task_context,
+                            &[DownloadStatus::Downloading],
+                        )?;
+                        state.error = Some(reason.clone());
+                        fetched_whole_notice = Some(match fetched_whole_notice.take() {
+                            Some(earlier) => format!("{earlier}; {reason}"),
+                            None => reason,
+                        });
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
             };
 
             // File completed -- use actual file size for accurate offset
@@ -5385,7 +5425,7 @@ impl HuggingFaceClient {
                 state.retry_attempt = 0;
                 state.retrying = false;
                 state.next_retry_delay_seconds = None;
-                state.error = None;
+                state.error = fetched_whole_notice.clone();
             }
             #[cfg(test)]
             if file_idx + 1 == files.len() {
@@ -24131,8 +24171,31 @@ mod tests {
         const GOOD_SHA256: &str =
             "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c";
 
+        use tokio::io::AsyncWriteExt;
+
         let temp = TempDir::new().unwrap();
-        let client = configured_download_client(temp.path().join("cache")).unwrap();
+        // The retained part is refused, so the file is fetched whole, once:
+        // here the source sends the same wrong bytes, and that is refused too.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_pinned_test_request(&mut socket).await;
+            assert!(
+                !request.to_ascii_lowercase().contains("range:"),
+                "fetched whole: {request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad!")
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                .await
+                .is_err()
+        });
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
         let revision = DownloadRevision::from_commit(COMMIT).unwrap();
         cache_pinned_weight(&client, &revision, GOOD_SHA256);
         let destination = temp.path().join("library/model");
@@ -24147,6 +24210,7 @@ mod tests {
         let error = await_pinned_integrity_error(&client, &download_id).await;
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
+        assert!(server.await.unwrap(), "fetched whole once, never again");
         // Bytes that are not the published ones are discarded, never
         // promoted, so a resume fetches the file again.
         assert!(!destination.join("weights.gguf.part").exists());

@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 5b1b9edc109080f46b944f6c7243dc5f3b1bee13e3cda1e825fe258f674c595e. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 db002fa9fee6e70093d022db1210b56db557bdb1f7f19dd5e9af176cdd4d8a3e. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };

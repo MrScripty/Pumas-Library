@@ -52,9 +52,17 @@ match source manifests exactly; the manifests identify `0.8.2`.
    five full desktop installers (GUI with inference plugins), five
    no-inference desktop installers (GUI with an inference-disabled backend),
    three headless no-inference RPC archives, and three inference headless RPC
-   archives for embedding. It also carries
-   checksums over those final bytes. "Inference" means the inference plugins
-   (adapter code and the Torch sidecar source) are compiled in. No artifact
+   archives for embedding. With them come one SPDX SBOM per artifact
+   (`<artifact>.spdx.json`), the in-toto provenance
+   (`PumasLibrary_X.Y.Z_Provenance.jsonl`), the third-party notices,
+   `LICENSE.txt`, and checksums over every other file: 36 assets in all,
+   as the artifact plan's `release_metadata` lists them. The Build workflow
+   refuses a candidate that does not carry exactly those, bound to the
+   artifact bytes and the built commit, and the Draft release workflow
+   refuses a draft whose asset bytes (by GitHub's stored SHA-256) differ
+   from that candidate. Before publishing, run the
+   [release-artifact check](#complete-candidate-metadata) on the draft
+   itself. "Inference" means the inference plugins (adapter code and the Torch sidecar source) are compiled in. No artifact
    includes a runtime: llama.cpp, ONNX Runtime and Torch are managed downloads
    that users install through the Pumas version manager.
 
@@ -351,6 +359,28 @@ After collecting the sixteen exact artifacts into a fresh directory, run:
 node scripts/release/check-artifacts.mjs candidate-input required release-candidate
 python3 scripts/release/write-release-metadata.py release-candidate --build-id local-candidate-rehearsal
 ```
+
+Then run the release-artifact check on the result:
+
+```bash
+node scripts/release/check-artifacts.mjs release-candidate release-assets "$(git rev-parse HEAD)"
+```
+
+It requires exactly the plan's assets, checksums that cover every other file
+with its current digest, an SPDX 2.3 SBOM per artifact that describes that
+artifact's SHA-256, and one provenance statement whose subjects are exactly the
+artifacts with their digests and whose source is the given commit. CI runs the
+same check on every candidate it assembles, with the built commit.
+
+Run the same check on the draft (or a published release) before publishing:
+
+```bash
+node scripts/release/check-artifacts.mjs gh-release:vX.Y.Z release-assets "$(git rev-parse vX.Y.Z^{commit})"
+```
+
+Instead of the artifacts' bytes it uses GitHub's stored SHA-256 of each asset,
+so only the metadata assets are downloaded, and each must match its stored
+digest before it is read. Set `GH_REPO` to check a fork.
 
 CI invokes the same generator with its actual run/attempt build identity. It
 requires unchanged tracked source and both generated attribution profiles for

@@ -183,9 +183,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keeps, its size and age limits (or why one is not in force) and recent
   evictions, with play, save and delete. New JSON-RPC methods
   `list_generated_artifacts` and `delete_generated_artifact`.
+- `PumasApiBuilder::with_model_library_watcher(bool)` turns off the file
+  watcher that reconciles the model library in the background (on by
+  default), for a host that drives the library itself and needs consecutive
+  operations to see only its own changes.
 
 ### Changed
 
+- Torch image generation is generic: any Diffusers image package loads from
+  what it declares (its `model_index.json` pipeline and component classes,
+  each component's `quantization_config`, its weight variant and its pipeline
+  call defaults), with placement from the preset, including the CPU. A
+  package of single-file transformers, such as Nunchaku SVDQuant, loads over
+  the base pipeline its record declares (`base_model`), and the Nunchaku
+  backend decides which precision a GPU runs. The sidecar load type for
+  images is now `diffusers-image`. The fixed GPU-memory and system-RAM floors
+  are gone; a refusal names the actual requirement.
+- In `get_torch_runtime_options`, `installed[].capabilities[].name` reports
+  `svdquant` for the Nunchaku extra's backend where 0.8.2 reported
+  `nunchaku_z_image`, and no longer reports `flux2_klein`.
 - A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
   is now refused with `capability_unavailable` and the reason, instead of
   `unsupported_modality`.
@@ -227,6 +243,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
 
+### Removed
+
+- Torch no longer serves FLUX.2 Klein 9B KV FP8, which 0.8.2 still served. Its
+  ComfyUI checkpoint declares no architecture or base pipeline, and Pumas holds
+  no per-model code. A stable-diffusion.cpp runtime for FLUX models is
+  proposed separately (#235).
+
+### Known limitations
+
+- The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
+  with its reasons live, but has not yet generated an image on a runtime with
+  the Nunchaku extra installed.
+
 ### Fixed
 
 - The launcher update notice now appears when a newer release exists. The
@@ -238,6 +267,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   desktop no longer calls were removed from the renderer; the backend RPC
   methods remain.
 
+- Releasing a library's store lease (on Linux and macOS) frees it at once. A
+  child process started at the same moment by another thread kept the lock
+  until its exec, so the next owner, or the confirmation step of
+  `--release-stale-instance`, could be refused as if a Pumas process still
+  held the library.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds
@@ -275,6 +309,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   downloads and S3 finalization pick the primary file the same way: a safe
   format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
   the largest.
+- A copied import that names its Hugging Face repository (`import_model`
+  or `import_models_batch` with `repo_id`, over the API or IPC) is
+  classified and recorded as a download of that repository: Pumas reads the
+  repository's task tag and evidence (once per repository in a batch) and
+  classifies the files with them, so placement, category, `pipeline_tag`,
+  task and modalities agree with the download. `ilintar/trellis2-gguf` was
+  recorded as an `llm` with an unknown task; it is now an image-to-3D
+  `diffusion` model. The repository's card, license, date and URL are
+  recorded too, a copied diffusers folder included. An in-place import that
+  names its repository without its declarations takes them from the Hub the
+  same way, over the API and IPC. A copied folder is classified by the same
+  rules as a staged download, after it has been vetted (links and anything
+  but regular files are refused before any of it is read). When the Hub
+  cannot be read, the import is classified from its files, stays marked for
+  the online lookup, and records the reason as the review reason
+  `source-declarations-unavailable: …` in the import's own write (copied
+  and in-place alike).
+- `refetch_model_metadata_from_hf` records the repository's task tag and
+  evidence and re-detects the model from its files with them, in one write,
+  so the task follows (it left `image-to-3d` models with an unknown task).
+  A refetch is not a confirmation: a person's chosen category is kept, and
+  when only weak evidence (a fallback or a lone task tag) gives another
+  category, the record keeps its category and asks for a person's choice
+  with a `needs-confirmation: …` review reason (`set_model_category`). Only
+  strong evidence changes the category; a person's choice or strong
+  evidence drops the request. Before, the listing's kind alone set it.
 - A full-repository download includes weights the repository commits as
   plain Git files instead of LFS (a small model's `model.safetensors`, for
   example). They were left out, so such a package was recorded with its
@@ -467,6 +527,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A copied import, and the metadata written while a download's auxiliary
   files are stored, now set `requires_custom_code` and `custom_code_sources`
   from the stored `config.json` `auto_map` instead of recording `false`.
+- The Torch engine's description no longer says it has an
+  "OpenAI-compatible API". The sidecar's own `/v1` routes are a private,
+  OpenAI-shaped text subset; clients use the Pumas `/v1` gateway.
+
+### Security
+
+- `install_version` refuses a version tag that is not one directory name
+  (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
+  with a `tag` validation error before it looks up the release or writes
+  anything. The check runs for every runtime, both when the version manager
+  admits the install and in the installer that all runtimes share. Before,
+  only removal, dependency and launch checked the tag at that level, and
+  each installer relied on its own check.
 
 ## [0.8.2] - 2026-12-01
 

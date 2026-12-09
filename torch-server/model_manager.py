@@ -11,6 +11,7 @@ from typing import Any, Optional
 import torch
 
 from device_manager import DeviceManager
+from image_generation import DIFFUSERS_IMAGE
 from video_generation import DIFFUSERS_VIDEO
 
 logger = logging.getLogger(__name__)
@@ -23,8 +24,7 @@ NON_TEXT_MODEL_TYPES = frozenset(
         "speech-recognition",
         "speech-synthesis",
         "speech",
-        "nunchaku-z-image-turbo",
-        "flux2-klein-9b-kv-fp8",
+        DIFFUSERS_IMAGE,
         DIFFUSERS_VIDEO,
         "text-embedding",
         "text-rerank",
@@ -133,7 +133,6 @@ class ModelManager:
         device_str: str = "auto",
         model_type: Optional[str] = None,
         pipeline_path: Optional[str] = None,
-        vae_path: Optional[str] = None,
         declarations: Optional[dict] = None,
     ) -> ModelSlot:
         """Load and publish a slot while retaining device custody through cancellation.
@@ -176,15 +175,10 @@ class ModelManager:
                         worker = asyncio.create_task(
                             asyncio.to_thread(self._load_video, model_path, resolved_device)
                         )
-                    elif pipeline_path is not None:
+                    elif model_type == DIFFUSERS_IMAGE:
                         worker = asyncio.create_task(
                             asyncio.to_thread(
-                                self._load_diffusion,
-                                model_path,
-                                pipeline_path,
-                                resolved_device,
-                                model_type,
-                                vae_path,
+                                self._load_image, model_path, pipeline_path, resolved_device
                             )
                         )
                     else:
@@ -281,23 +275,20 @@ class ModelManager:
         return owner_cancellation
 
     @staticmethod
-    def _load_diffusion(
-        model_path, pipeline_path, device, model_type, vae_path=None
-    ) -> LoadedModel:
-        from diffusion import FLUX2_KLEIN, NUNCHAKU_Z_IMAGE, NunchakuZImage, finish_device_work
-        from validation import ModelLoadRefusal
+    def _load_image(model_path, pipeline_path, device) -> LoadedModel:
+        from pathlib import Path
+
+        from diffusion import finish_device_work
+        from image_generation import load_image_pipeline
 
         failure = None
         try:
-            if model_type == NUNCHAKU_Z_IMAGE:
-                adapter = NunchakuZImage(model_path, pipeline_path, device)
-            elif model_type == FLUX2_KLEIN:
-                from flux2 import Flux2Klein
-
-                adapter = Flux2Klein(model_path, pipeline_path, vae_path, device)
-            else:
-                raise ModelLoadRefusal("Unsupported diffusion adapter")
-            return LoadedModel(adapter, None, device, model_type)
+            adapter = load_image_pipeline(
+                Path(model_path),
+                device,
+                Path(pipeline_path) if pipeline_path is not None else None,
+            )
+            return LoadedModel(adapter, None, device, DIFFUSERS_IMAGE)
         except BaseException as error:
             failure = error
             raise
@@ -326,12 +317,10 @@ class ModelManager:
     @asynccontextmanager
     async def image_lease(self, model_name: str):
         """Reject queued work and retain the same device lease used by loading."""
-        from diffusion import IMAGE_ADAPTERS
-
         slot = next((s for s in self.slots.values() if s.model_name == model_name), None)
         if slot is None or slot.state != SlotState.READY or slot._loaded is None:
             raise KeyError("Image model is unavailable")
-        if slot.model_type not in IMAGE_ADAPTERS:
+        if slot.model_type != DIFFUSERS_IMAGE:
             raise ValueError("Selected model does not support image generation")
         lock = self._get_device_lock(slot.device)
         if lock.locked():

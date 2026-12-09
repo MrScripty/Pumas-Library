@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from test_model_manager import _FakeDeviceManager, _TestModelManager
 from model_manager import SlotState
-from diffusion import GenerationCancelled, NUNCHAKU_Z_IMAGE
+from diffusion import GenerationCancelled
+from image_generation import DIFFUSERS_IMAGE
 
 
 class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
@@ -26,7 +27,7 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_busy_generation_rejects_unload_and_second_generation(self):
         manager = _TestModelManager(_FakeDeviceManager())
-        slot = await manager.load("/fixture", "image", model_type=NUNCHAKU_Z_IMAGE)
+        slot = await manager.load("/fixture", "image", model_type=DIFFUSERS_IMAGE)
         async with manager.image_lease("image"):
             with self.assertRaisesRegex(RuntimeError, "busy"):
                 await manager.unload(slot.slot_id)
@@ -54,12 +55,12 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
             from model_manager import LoadedModel
 
             worker_started.set()
-            return LoadedModel(object(), object(), None, NUNCHAKU_Z_IMAGE)
+            return LoadedModel(object(), object(), None, DIFFUSERS_IMAGE)
 
-        manager._load_diffusion = load
+        manager._load_image = load
         task = asyncio.create_task(
             manager.load(
-                "/fixture", "image", model_type=NUNCHAKU_Z_IMAGE, pipeline_path="/components"
+                "/fixture", "image", model_type=DIFFUSERS_IMAGE, pipeline_path="/components"
             )
         )
         await asyncio.sleep(0)
@@ -89,16 +90,16 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
         def load(*_args):
             from model_manager import LoadedModel
 
-            loaded = LoadedModel(model_ref, tokenizer_ref, None, NUNCHAKU_Z_IMAGE)
+            loaded = LoadedModel(model_ref, tokenizer_ref, None, DIFFUSERS_IMAGE)
             worker_result.append(loaded)
             started.set()
             release.wait(5)
             return loaded
 
-        manager._load_diffusion = load
+        manager._load_image = load
         task = asyncio.create_task(
             manager.load(
-                "/fixture", "image", model_type=NUNCHAKU_Z_IMAGE, pipeline_path="/components"
+                "/fixture", "image", model_type=DIFFUSERS_IMAGE, pipeline_path="/components"
             )
         )
         try:
@@ -160,14 +161,14 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
         def load(*_args):
             from model_manager import LoadedModel
 
-            loaded = LoadedModel(model_ref, tokenizer_ref, None, NUNCHAKU_Z_IMAGE)
+            loaded = LoadedModel(model_ref, tokenizer_ref, None, DIFFUSERS_IMAGE)
             worker_result.append(loaded)
             return loaded
 
-        manager._load_diffusion = load
+        manager._load_image = load
         task = asyncio.create_task(
             manager.load(
-                "/fixture", "image", model_type=NUNCHAKU_Z_IMAGE, pipeline_path="/components"
+                "/fixture", "image", model_type=DIFFUSERS_IMAGE, pipeline_path="/components"
             )
         )
         registry_locked = False
@@ -239,7 +240,7 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
         manager = _TestModelManager(_FakeDeviceManager())
-        slot = await manager.load("/fixture", "image", model_type=NUNCHAKU_Z_IMAGE)
+        slot = await manager.load("/fixture", "image", model_type=DIFFUSERS_IMAGE)
         self._use_owned_thread_executor(max_workers=2)
 
         async def run():

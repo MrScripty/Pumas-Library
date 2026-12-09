@@ -11,6 +11,8 @@
 mod category_tests;
 mod consistency;
 #[cfg(test)]
+pub(crate) use consistency::is_weak_category_source;
+#[cfg(test)]
 mod consistency_tests;
 pub use consistency::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
@@ -2938,8 +2940,23 @@ impl ModelLibrary {
         if !force && metadata.match_source.as_deref() == Some("manual") {
             return Ok(());
         }
+        self.apply_hf_result(model_id, &mut metadata, hf_metadata)
+            .await?;
 
-        // Update fields from HF metadata
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await?;
+
+        Ok(())
+    }
+
+    /// The fields a Hugging Face lookup result sets on a record, including
+    /// marking its online lookup done.
+    async fn apply_hf_result(
+        &self,
+        model_id: &str,
+        metadata: &mut ModelMetadata,
+        hf_metadata: &crate::model_library::types::HfMetadataResult,
+    ) -> Result<()> {
         if let Some(ref name) = hf_metadata.official_name {
             metadata.official_name = Some(name.clone());
         }
@@ -2992,11 +3009,113 @@ impl ModelLibrary {
             metadata.download_url = Some(download_url.clone());
         }
         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
-
-        self.save_metadata(&model_dir, &metadata).await?;
-        self.index_model_dir(&model_dir).await?;
-
         Ok(())
+    }
+
+    /// Record a refetch of a model's source repository in one write: the
+    /// lookup's fields, the repository's task tag and Hugging Face evidence,
+    /// and the model re-detected from its files with them, as a download of
+    /// the repository is classified. Indexing re-projects the task from the
+    /// tag.
+    ///
+    /// A refetch is not a confirmation. A person's chosen category survives;
+    /// and when only weak evidence (a fallback or a lone task tag) gives
+    /// another category, the record keeps its category and asks for a
+    /// person's choice (`set_model_category`) with a review reason. Only
+    /// strong evidence changes the category.
+    pub(crate) async fn record_source_refetch(
+        &self,
+        model_id: &str,
+        hf_metadata: crate::model_library::types::HfMetadataResult,
+        pipeline_tag: Option<String>,
+        evidence: crate::model_library::types::HuggingFaceEvidence,
+    ) -> Result<()> {
+        // An owned task of its own: re-detection and indexing then run from
+        // the root of a task's stack instead of below an RPC call's (debug
+        // builds overflowed it), and shutdown drains them.
+        let tasks = self.mutation_authority()?.tasks();
+        let library = self.clone();
+        let model_id = model_id.to_string();
+        tasks
+            .run_owned("record source refetch", move |_context| async move {
+                owned_mutation_outcome(
+                    library
+                        .record_source_refetch_owned(&model_id, hf_metadata, pipeline_tag, evidence)
+                        .await,
+                )
+            })
+            .await?
+    }
+
+    async fn record_source_refetch_owned(
+        &self,
+        model_id: &str,
+        hf_metadata: crate::model_library::types::HfMetadataResult,
+        pipeline_tag: Option<String>,
+        evidence: crate::model_library::types::HuggingFaceEvidence,
+    ) -> Result<()> {
+        let model_dir = self.library_root.join(model_id);
+        if !tokio::fs::try_exists(&model_dir).await? {
+            return Err(PumasError::ModelNotFound {
+                model_id: model_id.to_string(),
+            });
+        }
+        let mut metadata = load_model_metadata_async(self.clone(), model_dir.clone())
+            .await?
+            .unwrap_or_default();
+        self.apply_hf_result(model_id, &mut metadata, &hf_metadata)
+            .await?;
+        metadata.pipeline_tag = pipeline_tag;
+        metadata.huggingface_evidence = Some(evidence);
+        if !is_external_reference(&metadata) {
+            let recorded_type = metadata.model_type.clone();
+            let recorded_subtype = metadata.subtype.clone();
+            let recorded_source = metadata.model_type_resolution_source.clone();
+            let recorded_confidence = metadata.model_type_resolution_confidence;
+            let redetected = self
+                .redetected_metadata(model_id, &model_dir, metadata.clone())
+                .await?;
+            let category_changes = recorded_type
+                .as_deref()
+                .is_some_and(|recorded| Some(recorded) != redetected.model_type.as_deref());
+            if category_changes
+                && consistency::is_weak_category_source(
+                    redetected.model_type_resolution_source.as_deref(),
+                )
+            {
+                // Weak evidence never restates a recorded category.
+                let mut kept = redetected;
+                let declared = kept.model_type.clone().unwrap_or_default();
+                kept.model_type = recorded_type.clone();
+                kept.subtype = recorded_subtype;
+                kept.model_type_resolution_source = recorded_source;
+                kept.model_type_resolution_confidence = recorded_confidence;
+                push_review_reason(
+                    &mut kept,
+                    &format!(
+                        "{CATEGORY_CONFIRMATION_REASON} only weak evidence says {declared}; the \
+                         record keeps {} until a person chooses the category \
+                         (set_model_category)",
+                        recorded_type.unwrap_or_default()
+                    ),
+                );
+                kept.metadata_needs_review = Some(true);
+                kept.review_status = Some("pending".to_string());
+                metadata = kept;
+            } else {
+                metadata = redetected;
+                // Strong evidence (or a person's choice) settles the category.
+                if !consistency::is_weak_category_source(
+                    metadata.model_type_resolution_source.as_deref(),
+                ) {
+                    settle_category_confirmation(&mut metadata);
+                }
+            }
+        }
+        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+        validate_metadata_v2_with_index(&metadata, self.index())?;
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await
     }
 
     // ========================================
@@ -3201,7 +3320,7 @@ impl ModelLibrary {
             });
         }
 
-        let mut metadata = match load_model_metadata_async(self.clone(), model_dir.clone()).await? {
+        let metadata = match load_model_metadata_async(self.clone(), model_dir.clone()).await? {
             Some(m) => m,
             None => return Ok(None),
         };
@@ -3219,6 +3338,56 @@ impl ModelLibrary {
         let current_metadata_needs_review = metadata.metadata_needs_review;
         let current_review_status = metadata.review_status.clone();
 
+        let metadata = self
+            .redetected_metadata(model_id, &model_dir, metadata)
+            .await?;
+        let new_type = metadata.model_type.clone().unwrap_or_default();
+        let mut metadata = metadata;
+
+        let type_or_family_changed = metadata.model_type.as_deref().unwrap_or_default()
+            != current_type
+            || metadata.family != current_family
+            || metadata.subtype != current_subtype;
+        if !type_or_family_changed
+            && metadata.model_type_resolution_source == current_resolution_source
+            && metadata.model_type_resolution_confidence == current_resolution_confidence
+            && metadata.review_reasons == current_review_reasons
+            && metadata.metadata_needs_review == current_metadata_needs_review
+            && metadata.review_status == current_review_status
+        {
+            return Ok(None);
+        }
+
+        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+        validate_metadata_v2_with_index(&metadata, self.index())?;
+
+        // Save and re-index
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await?;
+
+        tracing::info!(
+            "Re-detected model type for {}: {} -> {}",
+            model_id,
+            current_type,
+            new_type
+        );
+
+        if type_or_family_changed {
+            Ok(Some(new_type))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// A record re-detected from its model's files and its persisted hints:
+    /// category, family, subtype and resolution. Nothing is written.
+    async fn redetected_metadata(
+        &self,
+        model_id: &str,
+        model_dir: &Path,
+        mut metadata: ModelMetadata,
+    ) -> Result<ModelMetadata> {
+        let model_dir = model_dir.to_path_buf();
         // Keep file-signature detection independent from resolver rules and use it as fallback.
         let library_for_type = self.clone();
         let model_id_for_type = model_id.to_owned();
@@ -3278,42 +3447,8 @@ impl ModelLibrary {
             metadata.family = Some(family);
         }
         metadata.subtype = new_subtype;
-        let resolution_changed = apply_model_type_resolution(&mut metadata, &resolved);
-
-        let type_or_family_changed = metadata.model_type.as_deref().unwrap_or_default()
-            != current_type
-            || metadata.family != current_family
-            || metadata.subtype != current_subtype;
-        if !type_or_family_changed
-            && !resolution_changed
-            && metadata.model_type_resolution_source == current_resolution_source
-            && metadata.model_type_resolution_confidence == current_resolution_confidence
-            && metadata.review_reasons == current_review_reasons
-            && metadata.metadata_needs_review == current_metadata_needs_review
-            && metadata.review_status == current_review_status
-        {
-            return Ok(None);
-        }
-
-        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
-        validate_metadata_v2_with_index(&metadata, self.index())?;
-
-        // Save and re-index
-        self.save_metadata(&model_dir, &metadata).await?;
-        self.index_model_dir(&model_dir).await?;
-
-        tracing::info!(
-            "Re-detected model type for {}: {} -> {}",
-            model_id,
-            current_type,
-            new_type
-        );
-
-        if type_or_family_changed {
-            Ok(Some(new_type))
-        } else {
-            Ok(None)
-        }
+        apply_model_type_resolution(&mut metadata, &resolved);
+        Ok(metadata)
     }
 
     /// Re-detect types for all models in the library.
@@ -4618,6 +4753,7 @@ impl ModelLibrary {
         chosen.model_type = Some(category.as_str().to_string());
         chosen.model_type_resolution_source = Some(USER_CATEGORY_SOURCE.to_string());
         chosen.model_type_resolution_confidence = Some(1.0);
+        settle_category_confirmation(&mut chosen);
         chosen.updated_date = Some(chrono::Utc::now().to_rfc3339());
         validate_metadata_v2_with_index(&chosen, self.index())?;
         self.write_reclassification_metadata_owned(
@@ -6802,6 +6938,23 @@ fn metadata_object_is_download_incomplete(obj: &serde_json::Map<String, Value>) 
             .get("match_source")
             .and_then(Value::as_str)
             .is_some_and(|source| source == "download_partial")
+}
+
+/// The review reason that asks a person to choose a model's category.
+const CATEGORY_CONFIRMATION_REASON: &str = "needs-confirmation:";
+
+/// The category is settled (a person chose it, or strong evidence gave it):
+/// the request to choose it is dropped, and review follows what remains.
+fn settle_category_confirmation(metadata: &mut ModelMetadata) {
+    let Some(reasons) = metadata.review_reasons.as_mut() else {
+        return;
+    };
+    let before = reasons.len();
+    reasons.retain(|reason| !reason.starts_with(CATEGORY_CONFIRMATION_REASON));
+    if reasons.len() != before && reasons.is_empty() {
+        metadata.metadata_needs_review = Some(false);
+        metadata.review_status = Some("not_required".to_string());
+    }
 }
 
 /// Apply resolver provenance/review fields and report whether resolution metadata changed.

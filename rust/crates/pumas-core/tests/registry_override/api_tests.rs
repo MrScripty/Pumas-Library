@@ -322,21 +322,26 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
     assert_eq!(status.ollama_running, singleton_ollama_running);
 }
 
-// Linux owns every binary runtime process; macOS and Windows launch only Torch
-// and ONNX Runtime and must reject other providers explicitly. In-process profiles still run.
+// Linux owns every binary runtime process. Windows and macOS refuse the
+// providers not qualified there before anything is spawned, with a reason that
+// names the provider and the platform (the exact qualified list is unit-tested
+// in `process_owner_platform_tests`). In-process profiles still run.
 fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
+    provider: &str,
 ) -> Option<pumas_library::models::LaunchResponse> {
     if cfg!(target_os = "linux") {
-        Some(result.unwrap())
-    } else {
-        assert!(
-            matches!(&result, Err(PumasError::Other(message))
-                if message == "Only Torch and ONNX Runtime binary profiles are supported on this platform"),
-            "expected unsupported binary launch, got {result:?}"
-        );
-        None
+        return Some(result.unwrap());
     }
+    let platform = if cfg!(windows) { "Windows" } else { "macOS" };
+    let refusal =
+        format!("{provider} profiles cannot be launched as managed processes on {platform};");
+    assert!(
+        matches!(&result, Err(PumasError::Other(message))
+            if message.starts_with(&refusal) && message.contains("the managed runtimes qualified there are: ")),
+        "expected the {platform} refusal for {provider} profiles, got {result:?}"
+    );
+    None
 }
 
 #[tokio::test]
@@ -361,7 +366,7 @@ async fn test_launch_runtime_profile_reports_profile_scoped_failure() {
             &version_dir,
         )
         .await;
-    let Some(response) = expect_binary_launch_result(response) else {
+    let Some(response) = expect_binary_launch_result(response, "Ollama") else {
         return;
     };
 
@@ -417,7 +422,7 @@ async fn test_launch_llama_cpp_router_profile_reports_profile_scoped_failure() {
             &version_dir,
         )
         .await;
-    let Some(response) = expect_binary_launch_result(response) else {
+    let Some(response) = expect_binary_launch_result(response, "llama.cpp") else {
         return;
     };
 
@@ -490,7 +495,7 @@ async fn test_launch_llama_cpp_dedicated_profile_requires_model_binding() {
             Some("llm/test/dedicated-model"),
         )
         .await;
-    let Some(response) = expect_binary_launch_result(response) else {
+    let Some(response) = expect_binary_launch_result(response, "llama.cpp") else {
         return;
     };
 

@@ -45,7 +45,7 @@ assert serve.TORCH_CAPABILITIES == ("image_generation", "audio_transcription", "
 for name in (
     "serve", "control_api", "device_manager", "model_manager", "audio_api",
     "audio_input", "audio_contract", "image_api", "openai_api", "diffusion", "validation",
-    "video_api", "video_generation",
+    "video_api", "video_generation", "image_generation", "diffusers_package",
 ):
     module = sys.modules[name]
     assert Path(module.__file__).resolve().is_relative_to(root), (name, module.__file__)
@@ -86,6 +86,8 @@ class EmbeddedRuntimeImportTests(unittest.TestCase):
             "probe_runtime.py",
             "video_api.py",
             "video_generation.py",
+            "image_generation.py",
+            "diffusers_package.py",
         ):
             self.assertIn(name, actual_python)
         # Every sidecar source is embedded; none is left behind.

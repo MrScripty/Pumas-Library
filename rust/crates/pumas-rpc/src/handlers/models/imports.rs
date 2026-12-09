@@ -590,6 +590,7 @@ pub async fn import_model_in_place(
         download_url,
         model_card_json,
         license_status,
+        source_unavailable: None,
     };
 
     let result = state.api.import_model_in_place(&spec).await?;

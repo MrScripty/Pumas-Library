@@ -1013,7 +1013,7 @@ async fn record_torch_image_model(state: &AppState, endpoint_url: &str) {
 
 const TORCH_PROTOCOL_3_HANDSHAKE: &str =
     r#"{"status":"ok","protocol":3,"capabilities":["image_generation"]}"#;
-const TORCH_READY_IMAGE_SLOTS: &str = r#"{"slots":[{"slot_id":"image","model_name":"image","model_path":"/fixture","device":"cpu","state":"ready","model_type":"nunchaku-z-image-turbo"}]}"#;
+const TORCH_READY_IMAGE_SLOTS: &str = r#"{"slots":[{"slot_id":"image","model_name":"image","model_path":"/fixture","device":"cpu","state":"ready","model_type":"diffusers-image"}]}"#;
 
 /// A Torch sidecar stub: answers `/health` with the given handshake body and
 /// holds `/api/images/generate` open until the gateway disconnects, counting

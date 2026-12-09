@@ -72,6 +72,7 @@ impl ModelImporter {
                 download_url: None,
                 model_card_json: None,
                 license_status: None,
+                source_unavailable: None,
             };
 
             match self.import_in_place(&spec).await {

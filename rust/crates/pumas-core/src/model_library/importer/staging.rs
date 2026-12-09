@@ -56,6 +56,7 @@ impl ModelImporter {
         &self,
         spec: &ModelImportSpec,
         progress: Option<mpsc::Sender<ImportProgress>>,
+        source: Option<SourceDeclarations>,
     ) -> Result<ModelImportResult> {
         // No per-call runtime: this is deliberately unavailable on standalone
         // ModelLibrary instances, before any workspace or other effect exists.
@@ -69,7 +70,12 @@ impl ModelImporter {
             .run_owned("copied model import", move |context| async move {
                 let result = context
                     .run_blocking("prepare and settle copied import", move || {
-                        importer.import_staged(&spec, &authority, progress.as_ref())
+                        importer.import_staged(
+                            &spec,
+                            &authority,
+                            progress.as_ref(),
+                            source.as_ref(),
+                        )
                     })
                     .await?;
                 // Ordinary input/collision refusals are results, not owner failures.
@@ -90,6 +96,7 @@ impl ModelImporter {
         spec: &ModelImportSpec,
         authority: &LibraryMutationAuthority,
         progress: Option<&mpsc::Sender<ImportProgress>>,
+        source: Option<&SourceDeclarations>,
     ) -> Result<ModelImportResult> {
         report(
             progress,
@@ -119,6 +126,27 @@ impl ModelImporter {
             .then(|| validate_diffusers_directory_for_import(&source_path))
             .filter(|value| value.validation_state == crate::models::AssetValidationState::Valid);
         let diffusers = validation.is_some();
+        // Preflight the whole filename mapping before a stage is created, and
+        // before anything inside the source is read for its declarations:
+        // the plan refuses links and anything but regular files and
+        // directories. File names and layout inside a package are part of
+        // its format (`model.safetensors.index.json`, `tokenizer/...`, shard
+        // names), so a directory is copied exactly as it is; only a lone
+        // file's name is normalized.
+        let plan = match CopyPlan::open(&source_path, diffusers || source_metadata.is_dir()) {
+            Err(PumasError::Validation { message, .. }) => {
+                return Ok(refused(spec, &message, security_tier))
+            }
+            other => other?,
+        };
+        // Any other package is classified the way a download is: from its
+        // files, its source repository's declarations and the requester's
+        // hint. Placement and record use this one classification.
+        let classification = if diffusers {
+            None
+        } else {
+            Some(self.classify_copy_source(&source_path, spec, source, &type_info)?)
+        };
         // A diffusers package is filed under what its declared pipeline
         // generates; its record states the same category.
         let model_type = if let Some(class) = validation
@@ -126,11 +154,8 @@ impl ModelImporter {
             .and_then(|validation| validation.classification.as_ref())
         {
             class.model_type.as_str().to_string()
-        } else if let Some(hint) = spec.model_type.as_deref() {
-            self.library
-                .index()
-                .resolve_model_type_hint(hint)?
-                .unwrap_or_else(|| type_info.model_type.as_str().to_string())
+        } else if let Some((resolution, _)) = classification.as_ref() {
+            resolution.model_type.as_str().to_string()
         } else {
             type_info.model_type.as_str().to_string()
         };
@@ -148,17 +173,6 @@ impl ModelImporter {
             &family,
             &normalize_name(&spec.official_name),
         );
-        // Preflight the whole filename mapping before a stage is created.
-        // File names and layout inside a package are part of its format
-        // (`model.safetensors.index.json`, `tokenizer/...`, shard names), so a
-        // directory is copied exactly as it is; only a lone file's name is
-        // normalized.
-        let plan = match CopyPlan::open(&source_path, diffusers || source_metadata.is_dir()) {
-            Err(PumasError::Validation { message, .. }) => {
-                return Ok(refused(spec, &message, security_tier))
-            }
-            other => other?,
-        };
         let grant = Arc::new(authority.root().try_acquire_execution_grant()?);
         let target = authority.root().resolve(&target_path)?;
         let model_id = target.library_model_id();
@@ -223,6 +237,9 @@ impl ModelImporter {
                     build_diffusers_bundle_metadata(&metadata_spec, &staged_validation, &model_id);
                 metadata.entry_path = Some(target_path.display().to_string());
                 metadata.size_bytes = Some(files.iter().filter_map(|file| file.size).sum());
+                // The category stays the pipeline's; what the repository
+                // lookup returned is recorded as for any other package.
+                record_source_lookup(&mut metadata, source);
                 metadata
             } else {
                 let primary = files
@@ -235,7 +252,18 @@ impl ModelImporter {
                     sha256: file.sha256.clone().expect("copy-time SHA256"),
                     blake3: file.blake3.clone().expect("copy-time BLAKE3"),
                 });
-                self.create_metadata(spec, &type_info, &files, hashes)?
+                let mut metadata = self.create_metadata(spec, &type_info, &files, hashes)?;
+                if let Some((resolution, declarations)) = classification.as_ref() {
+                    apply_source_classification(
+                        self.library.index(),
+                        &mut metadata,
+                        declarations.pipeline_tag.clone(),
+                        declarations.evidence.clone(),
+                        resolution,
+                    )?;
+                }
+                record_source_lookup(&mut metadata, source);
+                metadata
             };
             record_copied_custom_code(&stage, &files, &mut metadata);
             // save_metadata would derive the ID from the stage pathname. Keep
@@ -970,6 +998,28 @@ fn invalid_filename(message: &str) -> PumasError {
         field: "import.filename".into(),
         message: message.into(),
     }
+}
+
+/// Record what a copied import's repository lookup returned. Found: its card,
+/// license, date and URL, as a download records them, and the online lookup
+/// is done. Unavailable: the reason, as a review reason, and the record stays
+/// marked for the online lookup.
+fn record_source_lookup(metadata: &mut ModelMetadata, source: Option<&SourceDeclarations>) {
+    let Some(source) = source else {
+        return;
+    };
+    if let Some(reason) = source.unavailable.as_deref() {
+        record_source_unavailable(metadata, reason);
+        return;
+    }
+    metadata.model_card =
+        parse_model_card_json(source.model_card_json.as_deref()).or(metadata.model_card.take());
+    if let Some(license) = source.license.clone() {
+        metadata.license_status = Some(license);
+    }
+    metadata.release_date = source.release_date.clone().or(metadata.release_date.take());
+    metadata.download_url = source.download_url.clone().or(metadata.download_url.take());
+    metadata.pending_online_lookup = Some(false);
 }
 
 mod acquired;

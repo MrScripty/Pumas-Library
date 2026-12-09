@@ -1468,7 +1468,12 @@ impl PumasApi {
     /// Returns the updated metadata on success.
     pub async fn refetch_metadata_from_hf(&self, model_id: &str) -> Result<models::ModelMetadata> {
         self.try_primary()?;
-        super::state_hf::refetch_metadata_from_hf(self.primary(), model_id).await
+        // Boxed: the refetch re-detects the model, a large future.
+        Box::pin(super::state_hf::refetch_metadata_from_hf(
+            self.primary(),
+            model_id,
+        ))
+        .await
     }
 
     /// Look up HuggingFace metadata for a local file. A byte-confirmed source

@@ -150,8 +150,9 @@ never dropped silently. Its reason, naming the failed rule and location, goes
 to `onError`, and the renderer reloads from the RPC snapshot. Decoders never
 put a field's value in a rejection reason. Transport loss reaches the same
 `onError`: main forwards each stream's "ended"/"failed" outcome on
-`<stream>:error` (an `UpdateStreamError`), and a refused subscription is
-reported there too.
+`<stream>:error` (an `UpdateStreamError`), and a refused subscribe or
+unsubscribe is reported there too. Who owns a subscription is described under
+[Sidecar and Events](#sidecar-and-events).
 
 The backend's startup diagnostic is the exception to closed declarations. Rust
 writes one `PUMAS_STARTUP_FAILURE=` line holding a `StartupFailureFrame`
@@ -220,6 +221,45 @@ Electron owns process lifecycle and forwards backend event streams to the
 renderer. It must make startup, ready, timeout, exit, and shutdown outcomes
 distinct. Events coordinate or invalidate cached state; they do not transfer
 durable ownership into Electron.
+
+Update-stream subscriptions are owned per window (`src/stream-subscriptions.ts`).
+Each `onXUpdate` in preload sends `<stream>:subscribe`, and its returned
+function sends `<stream>:unsubscribe`; main counts both against the sending
+window's webContents. This holds for all five streams, the model library
+included. A backend stream runs only while some window holds a subscription to
+it. An unsubscribe that the window does not hold is refused with its reason,
+and preload passes that reason to the subscription's `onError`. When a
+window's webContents is destroyed or its renderer process is gone, only that
+window's subscriptions are released, so a reopened window starts from zero.
+
+Within a window the subscriptions belong to the page (document) that made
+them. Both messages carry a page identity that preload generates once per
+document (128 random bits as 32 lowercase hexadecimal characters); a request
+without one is refused with its reason. When a full-page navigation commits
+(Electron's `did-navigate`: main frame, cross-document, such as a reload from
+the development reload keys, a Vite full reload, `location.reload()` or a
+crash-recovery reload), the previous page is retired and its subscriptions are
+released. The new page starts from zero; if it subscribes to nothing, the
+streams stay stopped. Hash and history navigations within the document
+(`did-navigate-in-page`) keep the page and its counts. A subscribe or
+unsubscribe from a retired page is refused with its reason, so a late message
+from the old document cannot release the new page's subscriptions. On
+Electron 45, `did-navigate` reaches main before any message from the new
+document, even one sent while its preload is evaluated, and messages the old
+document sends while it unloads arrive before it; releasing on `did-navigate`
+therefore never drops the new page's first subscription. Should a page the
+window has not seen subscribe without an observed commit, it is still taken
+as the newer page and the previous page is retired first.
+
+Transport loss never releases a subscription. If a stream ends or fails while
+the backend runs, every subscribed window gets `<stream>:error`, and the
+forwarder keeps running while the bridge reconnects it (from its cursor where
+the stream has one). If the backend exits, main stops every forwarder, tells
+each subscribed window on `<stream>:error`, and keeps the counts. Once a
+backend is ready again, including after a crash restart, each stream that
+still has subscribers starts afresh. If the backend does not return, the
+streams stay stopped with their counts held. The renderer resynchronizes from
+its RPC snapshot on every such error.
 
 A ready backend is health-checked every 30 seconds. Three consecutive failed
 checks mark it hung: Electron sends SIGTERM (SIGKILL after the force-wait on

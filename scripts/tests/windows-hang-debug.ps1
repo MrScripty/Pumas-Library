@@ -6,7 +6,8 @@ param(
     [int]$Threads = 1,
     [int]$WaitSeconds = 150
 )
-$arguments = @($Filter, '--nocapture')
+$arguments = @('--nocapture')
+if ($Filter) { $arguments = @($Filter) + $arguments }
 if ($Threads -gt 0) { $arguments += "--test-threads=$Threads" }
 $out = Join-Path $env:RUNNER_TEMP 'test-out.txt'
 $err = Join-Path $env:RUNNER_TEMP 'test-err.txt'
@@ -26,6 +27,8 @@ if (-not $finished) {
     Stop-Process -Id $process.Id -Force
     $process.WaitForExit()
 }
+Write-Host '--- notable lines ---'
+Select-String -Path $out, $err -Pattern 'running for over|FAILED|panicked|test result|made no progress' -ErrorAction SilentlyContinue | Out-Host
 Write-Host '--- stdout ---'
 Get-Content $out -ErrorAction SilentlyContinue | Select-Object -Last 200 | Out-Host
 Write-Host '--- stderr ---'

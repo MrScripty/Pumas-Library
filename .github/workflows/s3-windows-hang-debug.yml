@@ -1,6 +1,7 @@
 # TEMPORARY (issue #274): reproduce the Windows hang in the S3 auxiliary
-# reconcile test and dump every thread's stack while it hangs. Removed before
-# the fix is proposed.
+# reconcile test under the release test configuration (ci-test profile, the
+# whole integration binary in parallel) and dump every thread's stack while it
+# hangs. Removed before the fix is proposed.
 name: S3 Windows hang debug
 
 on:
@@ -11,9 +12,9 @@ permissions:
   contents: read
 
 jobs:
-  debug:
+  build:
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,25 +24,51 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
-          key: s3-windows-hang-debug
-      - name: Build the S3 integration tests
+          key: s3-windows-hang-debug-ci-test
+      - name: Build the integration tests as the release job does
         shell: pwsh
         run: |
-          $events = cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --test integration --no-run --message-format=json
+          $events = cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --features s3 --profile ci-test --test integration --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'integration' -and $_.executable }).executable | Select-Object -Last 1
-          "TEST_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "test executable: $exe"
-      - name: Run the hanging test alone, dumping stacks if it hangs
+          New-Item -ItemType Directory -Force -Path debug-bin | Out-Null
+          Copy-Item $exe debug-bin/integration.exe
+          Copy-Item ([IO.Path]::ChangeExtension($exe, 'pdb')) debug-bin/integration.pdb -ErrorAction SilentlyContinue
+          Get-ChildItem debug-bin | Out-Host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-windows
+          path: debug-bin/
+          if-no-files-found: error
+
+  run:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: integration-windows
+          path: debug-bin
+      - name: Run the whole integration binary repeatedly, dumping stacks on a hang
         shell: pwsh
         env:
-          PUMAS_TEST_PHASE_DEADLINE_SECS: "900"
+          PUMAS_TEST_PHASE_DEADLINE_SECS: "1800"
           RUST_BACKTRACE: "1"
-        run: ./scripts/tests/windows-hang-debug.ps1 -Exe $env:TEST_EXE -Filter 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt' -Threads 1 -WaitSeconds 150
-      - name: Run the manifest module in parallel, dumping stacks if it hangs
-        if: always()
-        shell: pwsh
-        env:
-          PUMAS_TEST_PHASE_DEADLINE_SECS: "900"
-          RUST_BACKTRACE: "1"
-        run: ./scripts/tests/windows-hang-debug.ps1 -Exe $env:TEST_EXE -Filter 's3_acquisition::' -Threads 0 -WaitSeconds 300
+        working-directory: rust/crates/pumas-core
+        run: |
+          $exe = (Resolve-Path ../../../debug-bin/integration.exe).Path
+          for ($i = 1; $i -le 4; $i++) {
+            Write-Host "::group::iteration $i"
+            ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Filter '' -Threads 0 -WaitSeconds 900
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { Write-Host "::error::iteration $i exited $code"; exit $code }
+          }

@@ -165,6 +165,20 @@ GROUPS = (
     ),
     Group(
         "inference-disabled",
+        "S3 acquisition",
+        "pumas-library",
+        ("--test", "integration"),
+        (
+            # Linux runs these in the headless job. Publication, cold reconcile
+            # and stage cleanup rename and reopen files, so Windows handle and
+            # path semantics need their own run on every pull request.
+            f("s3_acquisition::", WINDOWS),
+        ),
+        features=("--no-default-features", "--features", "s3"),
+        test_args=("--test-threads=1",),
+    ),
+    Group(
+        "inference-disabled",
         "Inference-disabled library",
         "pumas-library",
         TESTS,

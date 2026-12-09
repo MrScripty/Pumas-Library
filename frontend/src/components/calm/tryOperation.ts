@@ -81,7 +81,7 @@ export function optionLabel(option: string): string {
 
 /** Options each request's grammar can carry; the descriptor declares their bounds. */
 const REQUEST_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
-  image_generation: ['width', 'height', 'seed'],
+  image_generation: ['width', 'height', 'steps', 'guidance', 'seed'],
   video_generation: ['width', 'height', 'frames', 'fps', 'seed', 'steps', 'guidance'],
   mesh_generation: ['seed', 'resolution'],
   rerank: ['top_n'],
@@ -134,6 +134,11 @@ export function boundHint(bound: OptionBound): string {
 /** The descriptor's choices for the named-value options its request carries. */
 export function choiceOptions(descriptor: CapabilityDescriptor): OptionChoices[] {
   return descriptor.option_choices;
+}
+
+/** The named values chosen in the form; an empty choice means the runtime default. */
+function chosenValues(draft: TryDraft): Record<string, string> {
+  return Object.fromEntries(Object.entries(draft.choices).filter(([, value]) => value));
 }
 
 export function acceptsModality(descriptor: CapabilityDescriptor, modality: string): boolean {
@@ -214,7 +219,7 @@ export function buildRequest(
       const input = image
         ? { kind: 'prompt', parts: [{ kind: 'text', text: draft.text.trim() }, imagePart(image)] }
         : { kind: 'text', text: draft.text.trim() };
-      return { ok: true, request: { ...base, input, output: 'png_base64', options: { kind: 'image_generation', ...numbers } } };
+      return { ok: true, request: { ...base, input, output: 'png_base64', options: { kind: 'image_generation', ...numbers, ...chosenValues(draft) } } };
     }
     case 'video_generation': {
       const image = draft.image && acceptsModality(descriptor, 'image') ? draft.image : null;
@@ -224,15 +229,14 @@ export function buildRequest(
         ...(image ? [imagePart(image)] : []),
       ];
       const input = image ? { kind: 'prompt', parts } : { kind: 'text', text: draft.text.trim() };
-      return { ok: true, request: { ...base, input, output: 'video_artifact', options: { kind: 'video_generation', ...numbers } } };
+      return { ok: true, request: { ...base, input, output: 'video_artifact', options: { kind: 'video_generation', ...numbers, ...chosenValues(draft) } } };
     }
     case 'mesh_generation': {
       const text = acceptsModality(descriptor, 'text') ? draft.text.trim() : '';
       if (!draft.image && !text) return { ok: false, missing: 'Image' };
       const parts = [...(text ? [{ kind: 'text', text }] : []), ...(draft.image ? [imagePart(draft.image)] : [])];
       const input = draft.image && !text ? imagePart(draft.image) : { kind: 'prompt', parts };
-      const choices = Object.fromEntries(Object.entries(draft.choices).filter(([, value]) => value));
-      return { ok: true, request: { ...base, input, output: 'mesh_artifact', options: { kind: 'mesh_generation', ...numbers, ...choices } } };
+      return { ok: true, request: { ...base, input, output: 'mesh_artifact', options: { kind: 'mesh_generation', ...numbers, ...chosenValues(draft) } } };
     }
   }
 }

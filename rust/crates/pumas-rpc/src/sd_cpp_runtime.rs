@@ -90,6 +90,12 @@ pub struct Capabilities {
     pub features_by_mode: HashMap<String, HashMap<String, bool>>,
     #[serde(default)]
     pub limits: Limits,
+    /// The sampling methods this build offers.
+    #[serde(default)]
+    pub samplers: Vec<String>,
+    /// The sigma schedulers this build offers.
+    #[serde(default)]
+    pub schedulers: Vec<String>,
 }
 
 /// A generation mode of `sd-server`.
@@ -146,17 +152,44 @@ impl ServedFacts {
     /// A numeric default the runtime declares for a mode (recipe defaults
     /// first, then the capabilities' mode defaults).
     pub fn default_u32(&self, mode: Mode, key: &str) -> Option<u32> {
-        let recipe = self.recipe.defaults.get(key);
-        let declared = self
-            .capabilities
-            .defaults_by_mode
-            .get(mode.path())
-            .and_then(|defaults| defaults.get(key));
-        recipe
-            .or(declared)
+        self.declared_default(mode, key)
             .and_then(serde_json::Value::as_u64)
             .and_then(|value| u32::try_from(value).ok())
             .filter(|value| *value > 0)
+    }
+
+    fn declared_default(&self, mode: Mode, key: &str) -> Option<&serde_json::Value> {
+        self.recipe.defaults.get(key).or_else(|| {
+            self.capabilities
+                .defaults_by_mode
+                .get(mode.path())
+                .and_then(|defaults| defaults.get(key))
+        })
+    }
+
+    /// A named default the runtime declares for a mode (recipe first).
+    pub fn default_text(&self, mode: Mode, key: &str) -> Option<String> {
+        self.declared_default(mode, key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// A finite non-negative numeric default the runtime declares for a mode.
+    pub fn default_f64(&self, mode: Mode, key: &str) -> Option<f64> {
+        self.declared_default(mode, key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value >= 0.)
+    }
+
+    /// The step count of a fixed sigma schedule the recipe declares
+    /// (`custom_sigmas`, whose count minus one is the steps), if it declares
+    /// one. A fixed schedule replaces the scheduler and the step count.
+    pub fn fixed_schedule_steps(&self, mode: Mode) -> Option<u32> {
+        self.declared_default(mode, "custom_sigmas")
+            .and_then(serde_json::Value::as_array)
+            .filter(|sigmas| sigmas.len() >= 2)
+            .and_then(|sigmas| u32::try_from(sigmas.len() - 1).ok())
     }
 
     /// The width and height increment the recipe declares (8 when absent, as
@@ -499,6 +532,55 @@ mod tests {
         let filled: HashSet<&str> = ["diffusion_model", "llm", "vae", "clip_l"].into();
         assert!(missing_slots(&recipe, &filled).is_empty());
         assert_eq!(unknown_slots(&recipe, &filled), ["clip_l"]);
+    }
+
+    /// Upstream's `minimax-h3-image` recipe, as its server reports it.
+    fn minimax_h3_image() -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": "minimax-h3-image",
+            "size_multiple": 32,
+            "slots": [
+                {"id": "diffusion_model", "required": true},
+                {"id": "llm", "required": true},
+                {"id": "llm_vision", "required": false},
+                {"id": "embeddings_connectors", "required": false},
+                {"id": "vae", "required": true}
+            ],
+            "effective_features": {"ref_images": true},
+            "defaults": {"sampling_method": "euler", "cfg_scale": 1, "steps": 6}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_minimax_declaration_with_the_combined_encoder_fills_the_recipe() {
+        let recipe = minimax_h3_image();
+        // The P-H3 encoder carries the vision tower and the text connector.
+        let filled: HashSet<&str> = ["diffusion_model", "llm", "vae"].into();
+        assert!(missing_slots(&recipe, &filled).is_empty());
+        assert!(unknown_slots(&recipe, &filled).is_empty());
+        // A plain encoder adds the separate pieces.
+        let filled: HashSet<&str> = [
+            "diffusion_model",
+            "llm",
+            "llm_vision",
+            "embeddings_connectors",
+            "vae",
+        ]
+        .into();
+        assert!(unknown_slots(&recipe, &filled).is_empty());
+        // Every slot the recipe names is one Pumas launches with an option.
+        let vocabulary = pumas_library::model_library::components::runtime_slots("sd-cpp").unwrap();
+        for slot in &recipe.slots {
+            assert!(
+                vocabulary
+                    .slot(&slot.id)
+                    .and_then(|spec| spec.option)
+                    .is_some(),
+                "{}",
+                slot.id
+            );
+        }
     }
 
     #[test]

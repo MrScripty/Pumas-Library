@@ -99,6 +99,27 @@ describe('buildRequest', () => {
     expect(built.ok && built.request['options']).toEqual({ kind: 'video_generation', width: 768, height: 512, frames: 25 });
   });
 
+  it('sends the chosen sampler and scheduler with steps and guidance for an image', () => {
+    const image = descriptor({
+      capability: 'image_generation', input_formats: ['text'], output_formats: ['png_base64'], output_modalities: ['image'],
+      option_bounds: [
+        { option: 'width', minimum: 64, maximum: 4096, multiple_of: 32, default: 1024 },
+        { option: 'height', minimum: 64, maximum: 4096, multiple_of: 32, default: 1024 },
+        { option: 'steps', minimum: 1, maximum: 1000, default: 6 },
+        { option: 'guidance', minimum: 0, maximum: 1000, default: 1 },
+      ],
+      option_choices: [
+        { option: 'sampling_method', values: ['euler', 'lcm'], default: 'euler' },
+        { option: 'scheduler', values: ['discrete', 'karras'] },
+      ],
+    });
+    expect(numericOptions(image).map((bound) => bound.option)).toEqual(['width', 'height', 'steps', 'guidance']);
+    const built = buildRequest(image, draft(image, { text: 'a lake', choices: { sampling_method: 'lcm', scheduler: '' } }), target);
+    expect(built.ok && built.request['options']).toEqual({
+      kind: 'image_generation', width: 1024, height: 1024, steps: 6, guidance: 1, sampling_method: 'lcm',
+    });
+  });
+
   it('sends one image for an image-to-3D model with the chosen declared options', () => {
     const mesh = descriptor({
       capability: 'mesh_generation', input_formats: ['png_base64', 'jpeg_base64'], output_formats: ['mesh_artifact'], input_modalities: ['image'],

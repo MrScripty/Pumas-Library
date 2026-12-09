@@ -53,10 +53,17 @@ fn prepare(
         seed,
         steps,
         guidance,
+        ref sampling_method,
+        ref scheduler,
     } = request.options
     else {
         return Err(Rejection::invalid("video_generation options are required"));
     };
+    if sampling_method.is_some() || scheduler.is_some() {
+        return Err(Rejection::invalid(
+            "this video pipeline offers no sampling_method or scheduler choice; omit them",
+        ));
+    }
     let (prompt, image) = match &request.input {
         OperationInput::Text { text } => (text.clone(), None),
         OperationInput::Prompt { parts } => {
@@ -499,6 +506,8 @@ mod tests {
                 seed: Some(1),
                 steps: Some(8),
                 guidance: Some(3.5),
+                sampling_method: None,
+                scheduler: None,
             },
             stream: false,
         }

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- stable-diffusion.cpp generation options: `steps`, `guidance`,
+  `sampling_method` and `scheduler` for `image_generation` and
+  `video_generation`, with the samplers and schedulers the installed build
+  offers reported as `option_choices`, refused with the offered list
+  otherwise, and offered in the **Try it** panel. MiniMax-H3-Image (text to
+  image and reference-image editing) serves through its upstream recipe from a
+  component declaration.
 - stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
   current builds (Linux CUDA from upstream's container image with NVIDIA's
   CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS

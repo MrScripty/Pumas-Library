@@ -8,14 +8,9 @@ use crate::server::AppState;
 use serde_json::{json, Value};
 use tracing::warn;
 
-pub async fn get_available_versions(
-    state: &AppState,
-    params: &Value,
-) -> pumas_library::Result<crate::contract::AvailableVersionsOutcome> {
-    let GetAvailableVersionsParams {
-        app_id: app_id_str,
-        force_refresh,
-    } = parse_params(
+/// v1 read `force_refresh` leniently: a wrong type or `null` meant false.
+fn available_versions_params(params: &Value) -> pumas_library::Result<GetAvailableVersionsParams> {
+    parse_params(
         "get_available_versions",
         &crate::handlers::ignoring_malformed_optionals(
             "get_available_versions",
@@ -25,7 +20,33 @@ pub async fn get_available_versions(
                 ("forceRefresh", crate::handlers::OptionalParam::Bool),
             ],
         ),
-    )?;
+    )
+}
+
+/// v1 read `archive_size` (default 0) and `requirements` leniently.
+fn release_size_params(params: &Value) -> pumas_library::Result<CalculateReleaseSizeParams> {
+    parse_params(
+        "calculate_release_size",
+        &crate::handlers::ignoring_malformed_optionals(
+            "calculate_release_size",
+            params,
+            &[
+                ("archive_size", crate::handlers::OptionalParam::Count),
+                ("archiveSize", crate::handlers::OptionalParam::Count),
+                ("requirements", crate::handlers::OptionalParam::TextList),
+            ],
+        ),
+    )
+}
+
+pub async fn get_available_versions(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<crate::contract::AvailableVersionsOutcome> {
+    let GetAvailableVersionsParams {
+        app_id: app_id_str,
+        force_refresh,
+    } = available_versions_params(params)?;
 
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         // Handle rate limit errors specially to return structured response
@@ -152,18 +173,7 @@ pub async fn calculate_release_size(
         tag,
         archive_size,
         requirements,
-    } = parse_params(
-        "calculate_release_size",
-        &crate::handlers::ignoring_malformed_optionals(
-            "calculate_release_size",
-            params,
-            &[
-                ("archive_size", crate::handlers::OptionalParam::Count),
-                ("archiveSize", crate::handlers::OptionalParam::Count),
-                ("requirements", crate::handlers::OptionalParam::TextList),
-            ],
-        ),
-    )?;
+    } = release_size_params(params)?;
     let mut calc = state.size_calculator.lock().await;
     let result = calc
         .calculate_release_size(&tag, archive_size, requirements.as_deref())
@@ -233,5 +243,57 @@ pub async fn get_github_cache_status(
         crate::contract::GithubCacheStatusOutcome::snapshot(cache_status)
     } else {
         Ok(crate::contract::GithubCacheStatusOutcome::no_manager())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{available_versions_params, release_size_params};
+    use crate::contract::RuntimeAppParams;
+    use crate::handlers::parse_params;
+    use serde_json::json;
+
+    /// Inputs v1 accepted stay accepted (additive-only rule): `null`, a wrong
+    /// type, and both spellings of one field (the snake_case key wins).
+    #[test]
+    fn version_requests_keep_v1_leniency() {
+        for params in [
+            json!({"app_id": "ollama", "force_refresh": null}),
+            json!({"app_id": "ollama", "forceRefresh": "yes"}),
+            json!({"app_id": "ollama", "appId": "torch", "force_refresh": false, "forceRefresh": true}),
+        ] {
+            let decoded = available_versions_params(&params).unwrap();
+            assert_eq!(decoded.app_id, "ollama", "{params}");
+            assert!(!decoded.force_refresh, "{params}");
+        }
+        let both = json!({"app_id": "ollama", "appId": "torch", "force_refresh": true, "forceRefresh": false});
+        assert!(available_versions_params(&both).unwrap().force_refresh);
+
+        for params in [
+            json!({"tag": "v1", "archive_size": null, "requirements": null}),
+            json!({"tag": "v1", "archive_size": -4, "requirements": "torch"}),
+            json!({"tag": "v1", "archiveSize": "big", "requirements": ["torch", 2]}),
+        ] {
+            let decoded = release_size_params(&params).unwrap();
+            assert_eq!(decoded.archive_size, 0, "{params}");
+            assert_eq!(decoded.requirements, None, "{params}");
+        }
+        let both =
+            json!({"tag": "v1", "archive_size": 7, "archiveSize": 9, "requirements": ["torch"]});
+        let decoded = release_size_params(&both).unwrap();
+        assert_eq!(decoded.archive_size, 7);
+        assert_eq!(
+            decoded.requirements.as_deref(),
+            Some(&["torch".to_string()][..])
+        );
+
+        let app: RuntimeAppParams = parse_params(
+            "get_installed_versions",
+            &json!({"app_id": "ollama", "appId": "torch"}),
+        )
+        .unwrap();
+        assert_eq!(app.app_id, "ollama");
+        // A required field is still required.
+        assert!(available_versions_params(&json!({"force_refresh": true})).is_err());
     }
 }

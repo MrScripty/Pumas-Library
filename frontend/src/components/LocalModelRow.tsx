@@ -24,7 +24,7 @@ import { RelatedModelsPanel } from './RelatedModelsPanel';
 import { hueStyle } from './calm/EngineGlyph';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
-import { formatBytes, formatSpeed } from '../utils/formatters';
+import { formatDownloadedBytes } from '../utils/formatters';
 import type { ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
@@ -138,11 +138,7 @@ function downloadPercent(rowState: LocalModelRowState): number {
  * reports instead of a percentage, which would read 0% while bytes arrive.
  */
 export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): string {
-  const downloaded = `${formatBytes(Math.max(0, model.downloadedBytes ?? 0))} downloaded`;
-  const speed = model.downloadSpeed;
-  return withSpeed && typeof speed === 'number' && speed > 0
-    ? `${downloaded} · ${formatSpeed(speed)}`
-    : downloaded;
+  return formatDownloadedBytes(model.downloadedBytes, withSpeed ? model.downloadSpeed : undefined);
 }
 
 function RowStatus({

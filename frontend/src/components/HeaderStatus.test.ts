@@ -17,23 +17,21 @@ describe('getHeaderStatusInfo', () => {
       networkAvailable: true,
       modelLibraryLoaded: true,
       activeModelDownload: { ...active, totalBytes: null },
-      activeModelDownloadCount: 0,
+      activeModelDownloadCount: 1,
     });
-    expect(status.text).toBe('Downloading flux at 183.0 KB/s · 3.83 GB downloaded');
+    expect(status.text).toBe('Downloading 1 model at 183.0 KB/s · 3.83 GB downloaded');
   });
 
-  it('reports the percentage once the total is known', () => {
-    const status = getHeaderStatusInfo({
-      networkAvailable: true,
-      modelLibraryLoaded: true,
-      activeModelDownload: {
-        ...active,
-        progress: 0.5,
-        downloadedBytes: 2048,
-        totalBytes: 4096,
-      },
-      activeModelDownloadCount: 0,
-    });
-    expect(status.text).toContain('· 50%');
+  it('reports no bytes for several downloads or a known total', () => {
+    for (const [count, totalBytes] of [[2, null], [1, 4096]] as const) {
+      const status = getHeaderStatusInfo({
+        networkAvailable: true,
+        modelLibraryLoaded: true,
+        activeModelDownload: { ...active, totalBytes },
+        activeModelDownloadCount: count,
+      });
+      expect(status.text).not.toContain('downloaded');
+    }
   });
+
 });

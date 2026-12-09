@@ -24626,6 +24626,220 @@ mod tests {
     /// A download admitted with no total (an earlier release counted only
     /// LFS sizes) gets its total when its worker revalidates the pinned tree,
     /// and reports progress against it.
+    /// Admit a download of `selected` from a pinned tree publishing
+    /// `contents`, pause it once its worker has begun the transfer (so the
+    /// acquisition is recorded with its manifest) but before any byte is
+    /// retained, restart the owner from its persisted state, resume it and
+    /// wait for completion. Returns the restored total and the final state's
+    /// progress.
+    async fn admit_pause_restart_resume(
+        commit: &'static str,
+        contents: &'static [(&'static str, &'static [u8])],
+        selected: &[&str],
+    ) -> (
+        Option<u64>,
+        ModelDownloadProgress,
+        std::path::PathBuf,
+        TempDir,
+    ) {
+        use tokio::io::AsyncWriteExt;
+
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (requested_tx, requested_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut requested_tx = Some(requested_tx);
+        let server = tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let request = read_pinned_test_request(&mut socket).await;
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                let name = path.rsplit('/').next().unwrap_or("").to_string();
+                if std::mem::take(&mut first) {
+                    // The first transfer stalls before its body, until the
+                    // download is paused.
+                    let body = contents.iter().find(|(file, _)| *file == name).unwrap().1;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    socket.write_all(header.as_bytes()).await.unwrap();
+                    socket.flush().await.unwrap();
+                    if let Some(requested) = requested_tx.take() {
+                        let _ = requested.send(());
+                    }
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        drop(socket);
+                    });
+                    continue;
+                }
+                // A resume asks for the rest of a retained part.
+                let from = request
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|range| range.trim_end_matches('-').parse::<usize>().ok());
+                let response = match contents.iter().find(|(file, _)| *file == name.as_str()) {
+                    Some((_, body)) => {
+                        let mut response = match from {
+                            Some(from) => format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                body.len() - from,
+                                body.len() - 1,
+                                body.len()
+                            ),
+                            None => format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            ),
+                        }
+                        .into_bytes();
+                        response.extend_from_slice(&body[from.unwrap_or(0)..]);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response).await;
+            }
+        });
+        let tree = quantized_tree(contents);
+        let cache = temp.path().join("cache");
+        let destination = temp.path().join("library/model");
+        let request = recovery_test_request(
+            "acme/model",
+            &selected
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>(),
+        );
+        let download_id = {
+            let mut client = configured_download_client(cache.clone()).unwrap();
+            client.set_test_download_base_url(base_url.clone());
+            *client.auth_token.write().await = None;
+            std::fs::write(
+                client.get_cache_path(&format!("acme/model@{commit}"), "files"),
+                serde_json::to_vec(&tree).unwrap(),
+            )
+            .unwrap();
+            let download_id = client
+                .start_download_at_revision(
+                    &request,
+                    &destination,
+                    None,
+                    DownloadRevision::from_commit(commit).unwrap(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), requested_rx)
+                .await
+                .expect("the worker requests its first file")
+                .unwrap();
+            assert!(client.pause_download(&download_id).await.unwrap());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while client.get_download_status(&download_id).await != Some(DownloadStatus::Paused)
+                    || client.download_tasks.contains(&download_id)
+                {
+                    client.observe_finished_download_tasks().await;
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the pause settles");
+            download_id
+        };
+
+        // A fresh owner restores the persisted download, as after an upgrade.
+        let mut client = configured_download_client(cache).unwrap();
+        client.restore_persisted_downloads().await.unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
+        let restored_total = client
+            .downloads
+            .read()
+            .await
+            .get(&download_id)
+            .unwrap()
+            .total_bytes;
+        assert!(client.resume_download(&download_id).await.unwrap());
+        let completed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                client.observe_finished_download_tasks().await;
+                let state = client
+                    .downloads
+                    .read()
+                    .await
+                    .get(&download_id)
+                    .map(|state| (state.status, progress_from_state(state)));
+                match state {
+                    Some((DownloadStatus::Completed, progress))
+                        if !client.download_tasks.contains(&download_id) =>
+                    {
+                        break progress;
+                    }
+                    Some((DownloadStatus::Error, progress))
+                        if !client.download_tasks.contains(&download_id) =>
+                    {
+                        panic!("the restored download failed: {:?}", progress.error);
+                    }
+                    _ => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .expect("the restored download completes");
+        server.abort();
+        (restored_total, completed, destination, temp)
+    }
+
+    const PLAIN_CONFIG: &[(&str, &[u8])] = &[("config.json", b"{\"model_type\": \"llama\"}\n")];
+    const LFS_WEIGHTS: &[(&str, &[u8])] = &[("weights.gguf", b"gguf weights, in LFS")];
+
+    /// Downloads admitted, paused and persisted resume after a restart (as
+    /// after an upgrade), with their total, whatever they select: one plain
+    /// Git file, one LFS file, or weights with plain Git companions.
+    #[tokio::test]
+    async fn persisted_downloads_resume_after_a_restart_with_their_total() {
+        for (commit, contents, selected) in [
+            (
+                "1111111111111111111111111111111111111111",
+                PLAIN_CONFIG,
+                &["config.json"][..],
+            ),
+            (
+                "2222222222222222222222222222222222222222",
+                LFS_WEIGHTS,
+                &["weights.gguf"][..],
+            ),
+            (
+                "3333333333333333333333333333333333333333",
+                QUANTIZED,
+                &["model-Q4_K_M.gguf", "config.json"][..],
+            ),
+        ] {
+            let (restored_total, completed, destination, _temp) =
+                admit_pause_restart_resume(commit, contents, selected).await;
+            let expected: u64 = completed.total_bytes.unwrap();
+            assert_eq!(restored_total, Some(expected), "{selected:?}");
+            assert_eq!(completed.downloaded_bytes, Some(expected), "{selected:?}");
+            assert_eq!(completed.progress, Some(1.0), "{selected:?}");
+            for name in selected {
+                let published = contents.iter().find(|(file, _)| file == name).unwrap().1;
+                assert_eq!(
+                    std::fs::read(destination.join(name)).unwrap(),
+                    published,
+                    "{name}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_download_admitted_without_a_total_gets_it_on_resume() {
         use tokio::io::AsyncWriteExt;

@@ -68,6 +68,13 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
   assert.match(workflow, /permissions:\n  contents: read/);
   assert.doesNotMatch(workflow, /contents: write|gh release|git tag|git push|create-release|publish: always/);
   assert.match(job('release-candidate'), /write-release-metadata.py release-candidate --build-id/);
+  // The candidate passes the release-artifact check (SBOMs, provenance,
+  // checksums) for its own commit after its metadata is written.
+  const candidate = job('release-candidate');
+  const assetCheck = 'check-artifacts.mjs release-candidate release-assets "${{ github.sha }}"';
+  assert.ok(candidate.includes(assetCheck));
+  assert.ok(candidate.indexOf('write-release-metadata.py') < candidate.indexOf(assetCheck));
+  assert.ok(candidate.indexOf(assetCheck) < candidate.indexOf('name: release-candidate\n'));
   for (const name of ['review-inference-linux', 'torch-native-e2e']) {
     assert.ok(job(name).includes("github.event_name == 'workflow_dispatch' && !inputs.build_candidates"));
   }
@@ -385,4 +392,10 @@ test('only the draft-release workflow writes, and only to a draft of a successfu
   assert.match(draft, /gh release create "\$TAG" --draft --verify-tag/);
   assert.match(draft, /already published; its assets are never replaced/);
   assert.ok(draft.indexOf('[ "$tagged" = "$SOURCE" ]') < draft.indexOf('gh release upload'));
+  // After upload, the draft holds exactly the verified candidate's bytes, by
+  // GitHub's stored SHA-256 of each asset.
+  const assetSet = draft.indexOf('select(.draft and .tag_name == env.TAG) | .assets[] | "\\(.name) \\(.digest)"');
+  assert.ok(assetSet > 0 && draft.indexOf('gh release upload') < assetSet);
+  assert.ok(draft.includes(`sha256sum -- * | awk '{print $2 " sha256:" $1}' | sort`));
+  assert.match(draft, /\[ "\$expected" != "\$actual" \]/);
 });

@@ -135,7 +135,7 @@ describe('TorchRuntimeProbePanel', () => {
       recorded_at: '2026-09-23T12:00:00Z', stale: true, staleReasons: ['sidecar changed'],
       capabilities: {
         torch_import: { status: 'passed', scope: null, reason: null, error: null, version: null },
-        flux2_klein: { status: 'unavailable', scope: 'adapter imports', error: 'Pipeline symbol missing', reason: null, version: null },
+        svdquant: { status: 'unavailable', scope: 'adapter imports', error: 'Pipeline symbol missing', reason: null, version: null },
         sidecar_startup: { status: 'not tested', scope: 'socket startup requires an explicit trial', reason: null, error: null, version: null },
       },
     });

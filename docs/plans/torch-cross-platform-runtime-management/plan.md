@@ -205,6 +205,13 @@ The plan-hygiene review (PR #179) moved these into this plan:
   CPU. Owner: runtime integration. Trigger: the next `torch-native-e2e`
   change; pass `--device gpu` on macOS.
 
+- **Nunchaku SVDQuant live check (XP-24)** — the declaration-driven loader
+  is unit-tested and refuses correctly live. No runtime with the Nunchaku
+  extra is installed here, and the multi-GB download waits for a usable
+  network. Owner: runtime integration. Trigger: a Torch install with the
+  `nunchaku` extra on an sm_120 host; serve `nunchaku-ai/nunchaku-z-image-turbo`
+  over `Tongyi-MAI/Z-Image-Turbo` through Pumas.
+
 ## Decisions pending owner
 
 1. *(Decided 2026-12-01: Windows `build=auto` picks CUDA by the Linux

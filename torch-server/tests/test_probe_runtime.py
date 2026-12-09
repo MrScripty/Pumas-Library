@@ -3,7 +3,9 @@
 import importlib.util
 import hashlib
 import json
+import sys
 import tempfile
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -14,6 +16,28 @@ spec = importlib.util.spec_from_file_location(
 )
 probe_runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe_runtime)
+
+
+class SvdquantPrecisionProbeTests(TestCase):
+    def test_the_backend_decides_the_precision_per_nvidia_gpu(self):
+        utils = types.ModuleType("nunchaku.utils")
+        utils.get_precision = lambda precision, device: {"cuda:0": "fp4", "cuda:1": "int4"}[device]
+        hardware = {"cuda": "13.4", "hip": None, "devices": [{}, {}]}
+        modules = {"nunchaku": types.ModuleType("nunchaku"), "nunchaku.utils": utils}
+        with patch.dict(sys.modules, modules):
+            result = probe_runtime.svdquant_precision_probe(hardware, ["nunchaku"])
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["precisions"], ["fp4", "int4"])
+
+    def test_rocm_and_absent_gpus_are_not_reported_as_svdq_capable(self):
+        # A ROCm gfx12 GPU reports compute capability 12.0 too.
+        rocm = {"cuda": None, "hip": "6.4", "devices": [{"capability": [12, 0]}]}
+        result = probe_runtime.svdquant_precision_probe(rocm, ["nunchaku"])
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("ROCm", result["reason"])
+        none = probe_runtime.svdquant_precision_probe({"cuda": "13.4", "devices": []}, ["nunchaku"])
+        self.assertEqual(none["status"], "unavailable")
+        self.assertEqual(probe_runtime.svdquant_precision_probe(rocm, [])["status"], "not selected")
 
 
 class AdapterImportProbeTests(TestCase):
@@ -86,9 +110,9 @@ class AdapterImportProbeTests(TestCase):
         self.assertEqual(len(result["context"]["interpreter_sha256"]), 64)
         self.assertEqual(len(result["context"]["distributions_sha256"]), 64)
         self.assertIn("serve.py", result["context"]["runtime_files_sha256"])
-        # Model families are probed on every install; an extra only on request.
-        self.assertEqual(result["capabilities"]["flux2_klein"]["status"], "unavailable")
-        self.assertEqual(result["capabilities"]["nunchaku_z_image"]["status"], "not selected")
+        # An extra is probed only on request; no model family is probed.
+        self.assertNotIn("flux2_klein", result["capabilities"])
+        self.assertEqual(result["capabilities"]["svdquant"]["status"], "not selected")
         self.assertEqual(result["capabilities"]["text_modality"]["status"], "unavailable")
 
     def test_missing_modality_packages_are_partial_with_passing_core(self):
@@ -139,7 +163,6 @@ class AdapterImportProbeTests(TestCase):
         # No extra was requested; missing modality packages are reported.
         self.assertEqual(result["adapter_status"], "not selected")
         self.assertEqual(result["status"], "partial")
-        self.assertEqual(result["capabilities"]["flux2_klein"]["status"], "unavailable")
         for modality in ("text", "image", "audio"):
             capability = result["capabilities"][f"{modality}_modality"]
             self.assertEqual(capability["status"], "unavailable")
@@ -258,10 +281,9 @@ class AdapterImportProbeTests(TestCase):
                 ):
                     result = probe_runtime.probe(root, root)
                 capabilities = result["capabilities"]
-                # Cohere ASR and FLUX.2 are probed on every install.
+                # Cohere ASR is probed on every install.
                 self.assertEqual(asr.call_count, 1)
                 self.assertEqual(capabilities["cohere_asr"]["status"], "inconclusive")
-                self.assertEqual(capabilities["flux2_klein"]["status"], "inconclusive")
                 self.assertEqual(result["core_status"], "passed")
                 self.assertEqual(capabilities["audio_transcription"]["status"], "not tested")
                 self.assertEqual(capabilities["text_modality"]["status"], "inconclusive")
@@ -272,11 +294,13 @@ class AdapterImportProbeTests(TestCase):
                 probed = [call.args[0] for call in imports.call_args_list]
                 if extras:
                     self.assertIn(probe_runtime.ADAPTER_IMPORTS["nunchaku"][0], probed)
-                    # The extra needs its device, unavailable here.
-                    self.assertEqual(result["adapter_status"], "unavailable")
+                    # The extra's backend imports; the device FP4 checkpoints
+                    # need is reported on its own.
+                    self.assertEqual(result["adapter_status"], "inconclusive")
+                    self.assertEqual(capabilities["svdquant_precision"]["status"], "unavailable")
                 else:
                     self.assertNotIn(probe_runtime.ADAPTER_IMPORTS["nunchaku"][0], probed)
-                    self.assertEqual(capabilities["nunchaku_z_image"]["status"], "not selected")
+                    self.assertEqual(capabilities["svdquant"]["status"], "not selected")
                     self.assertEqual(result["adapter_status"], "not selected")
 
     def test_only_a_requested_extra_that_does_not_import_refuses_publication(self):
@@ -296,7 +320,7 @@ class AdapterImportProbeTests(TestCase):
                         "adapter_status": "inconclusive",
                         "environment": {"extras": extras},
                         "capabilities": {
-                            "nunchaku_z_image": {"status": nunchaku},
+                            "svdquant": {"status": nunchaku},
                             "cohere_asr": {"status": asr},
                         },
                     },

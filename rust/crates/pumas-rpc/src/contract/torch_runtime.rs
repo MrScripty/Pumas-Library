@@ -102,7 +102,8 @@ pub(crate) struct TorchInstalledRuntime {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct TorchRuntimeCapability {
-    /// `text`, `image` or `audio`, or a model family such as `flux2_klein`.
+    /// `text`, `image` or `audio`, `cohere_asr`, or `svdquant` for an extra's
+    /// quantization backend.
     name: String,
     status: TorchRuntimeCapabilityStatus,
     /// Why the capability is unavailable or unknown.

@@ -2,10 +2,11 @@
 //!
 //! On Linux/macOS this locks an independently opened directory, so aliases converge on
 //! one physical object and no replaceable lock-file inode is involved. Clones
-//! share the open file description. Dropping the final share closes this
-//! process's descriptor; a fork-inherited descriptor can extend native exclusion
-//! until it closes (normally on exec). Acquisition does not inspect a PID, create
-//! a marker, or modify a registry.
+//! share the open file description. Dropping the final share unlocks that
+//! description and closes this process's descriptor, so a descriptor a
+//! concurrently forked child inherited until its exec cannot extend native
+//! exclusion past the lease. Acquisition does not inspect a PID, create a
+//! marker, or modify a registry.
 //!
 //! Advisory exclusion covers only cooperating holders on filesystems that honor
 //! native locks. It neither fences arbitrary path-based writes nor establishes
@@ -51,6 +52,20 @@ struct LeaseInner {
     file: File,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     identity: (u64, u64),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for LeaseInner {
+    fn drop(&mut self) {
+        // The lock belongs to the open file description, which a child forked
+        // by another thread shares until its exec closes the close-on-exec
+        // copy. Closing this descriptor alone would leave the store held for
+        // that window, so a successor in this or another process would be
+        // refused as if a live owner remained. The last share ends the lease,
+        // so release the lock on the shared description explicitly, as
+        // `RootExecutionGrant` does for the download root.
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
 }
 
 impl PhysicalStoreLease {

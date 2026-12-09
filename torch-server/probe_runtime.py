@@ -23,15 +23,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+# The optional extra's backend: the module a declared quantization method
+# loads through (Nunchaku serves checkpoints declaring ``svdquant``).
 ADAPTER_IMPORTS = {
-    "flux2": (
-        ("diffusers", "transformers"),
-        (("diffusers", "Flux2KleinPipeline"), ("transformers", "Qwen3ForCausalLM")),
-    ),
-    "nunchaku": (
-        ("diffusers", "nunchaku"),
-        (("diffusers", "ZImagePipeline"), ("nunchaku", "NunchakuZImageTransformer2DModel")),
-    ),
+    "nunchaku": (("diffusers", "nunchaku"), ()),
 }
 # The general modalities' import surface, matching the packages
 # resolve_runtime.py resolves for each (image and audio models use text too).
@@ -150,6 +145,35 @@ def adapter_import_probe(modules: tuple[str, ...], symbols: tuple[tuple[str, str
         "scope": "adapter imports passed; model not loaded",
         "versions": versions,
     }
+
+
+def svdquant_precision_probe(hardware: dict, extras) -> dict:
+    """Which SVDQ precision the Nunchaku extra runs on each visible GPU.
+
+    The backend decides (``nunchaku.utils.get_precision``), not a capability
+    table here. SVDQ kernels are NVIDIA CUDA only, so a ROCm build (whose GPUs
+    can report the same compute capability numbers) is reported as such.
+    """
+    if "nunchaku" not in extras:
+        return {"status": "not selected", "scope": "optional extra"}
+    scope = "SVDQ kernel precision"
+    if hardware.get("hip"):
+        return {
+            "status": "unavailable",
+            "scope": scope,
+            "reason": "SVDQ kernels run only on NVIDIA CUDA GPUs; this Torch build runs ROCm",
+        }
+    if not hardware.get("cuda") or not hardware.get("devices"):
+        return {"status": "unavailable", "scope": scope, "reason": "No NVIDIA CUDA GPU detected"}
+    try:
+        utils = importlib.import_module("nunchaku.utils")
+        precisions = [
+            utils.get_precision("auto", f"cuda:{index}")
+            for index in range(len(hardware["devices"]))
+        ]
+    except Exception as error:
+        return {"status": "unavailable", "scope": scope, "error": str(error)}
+    return {"status": "passed", "scope": scope, "precisions": precisions}
 
 
 def cohere_asr_import_probe() -> dict:
@@ -330,11 +354,10 @@ def probe(runtime: Path, sidecar: Path) -> dict:
         capabilities[capability] = component_probe(
             name, module, omitted_packages, omitted.get("image")
         )
-    # Model families every install can serve are probed on every install;
-    # an extra is probed only when it was requested.
-    capabilities["flux2_klein"] = adapter_import_probe(*ADAPTER_IMPORTS["flux2"])
+    # What every install can serve is probed on every install; an extra is
+    # probed only when it was requested.
     capabilities["cohere_asr"] = cohere_asr_import_probe()
-    capabilities["nunchaku_z_image"] = (
+    capabilities["svdquant"] = (
         adapter_import_probe(*ADAPTER_IMPORTS["nunchaku"])
         if "nunchaku" in extras
         else {"status": "not selected", "scope": "optional extra"}
@@ -343,16 +366,7 @@ def probe(runtime: Path, sidecar: Path) -> dict:
         "status": "not tested",
         "scope": "no model loaded or inference performed",
     }
-    image_device = any(device["capability"] == [12, 0] for device in hardware["devices"])
-    capabilities["image_device"] = (
-        {"status": "passed", "scope": "NVIDIA sm_120 device visible"}
-        if image_device
-        else {
-            "status": "unavailable",
-            "scope": "adapter device requirement",
-            "reason": "No NVIDIA sm_120 CUDA device detected",
-        }
-    )
+    capabilities["svdquant_precision"] = svdquant_precision_probe(hardware, extras)
     capabilities["sidecar_startup"] = {
         "status": "not tested",
         "scope": "socket startup requires an explicit trial",
@@ -373,16 +387,12 @@ def probe(runtime: Path, sidecar: Path) -> dict:
         adapter_status = "not selected"
     else:
         adapter_status = (
-            "unavailable"
-            if capabilities["nunchaku_z_image"]["status"] == "unavailable"
-            or capabilities["image_device"]["status"] != "passed"
-            else "inconclusive"
+            "unavailable" if capabilities["svdquant"]["status"] == "unavailable" else "inconclusive"
         )
     reported = [
         *(f"{modality}_modality" for modality in MODALITY_IMPORTS),
-        "flux2_klein",
         "cohere_asr",
-        *(["nunchaku_z_image"] if "nunchaku" in extras else []),
+        *(["svdquant"] if "nunchaku" in extras else []),
     ]
     status = (
         "failed"
@@ -450,7 +460,7 @@ def main(argv: list[str] | None = None) -> None:
     # the install was made for it.
     if result["core_status"] != "passed" or (
         "nunchaku" in result["environment"].get("extras", ())
-        and result["capabilities"]["nunchaku_z_image"]["status"] == "unavailable"
+        and result["capabilities"]["svdquant"]["status"] == "unavailable"
     ):
         raise SystemExit(1)
 

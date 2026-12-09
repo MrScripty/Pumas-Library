@@ -38,20 +38,11 @@ fn assert_busy(root: &Path) {
     ));
 }
 
-// Parallel process fixtures can fork while another test holds a descriptor.
-// Close-on-exec removes that inherited share, but parent drop alone need not
-// make a concurrent nonblocking acquisition succeed in the same instant.
-fn wait_for_lease(root: &Path) -> PhysicalStoreLease {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match PhysicalStoreLease::try_acquire(root) {
-            Ok(lease) => return lease,
-            Err(StoreLeaseError::Busy(_)) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            result => panic!("physical lease did not become available: {result:?}"),
-        }
-    }
+// Parallel process fixtures fork while other tests hold descriptors. The final
+// share unlocks the shared open file description, so a successor is admitted
+// at once even while a forked child still holds an inherited copy.
+fn acquire_after_release(root: &Path) -> PhysicalStoreLease {
+    PhysicalStoreLease::try_acquire(root).expect("released physical lease is available at once")
 }
 
 #[test]
@@ -64,7 +55,21 @@ fn independent_same_process_opens_exclude_but_clones_extend_the_original_lifetim
     assert_busy(root.path());
     retained.require_current().unwrap();
     drop(retained);
-    wait_for_lease(root.path());
+    acquire_after_release(root.path());
+}
+
+#[test]
+fn a_released_lease_is_free_while_an_inherited_descriptor_remains_open() {
+    let root = tempfile::tempdir().unwrap();
+    let lease = PhysicalStoreLease::try_acquire(root.path()).unwrap();
+    // A child forked by another thread holds a duplicate of the descriptor,
+    // sharing its open file description, until its exec closes it.
+    let inherited = lease.0.file.try_clone().unwrap();
+    drop(lease);
+    acquire_after_release(root.path())
+        .require_current()
+        .unwrap();
+    drop(inherited);
 }
 
 #[test]
@@ -88,7 +93,7 @@ fn aliases_and_different_registries_share_exclusion_without_changing_rows() {
     assert_busy(&alias.join("."));
     assert!(std::fs::read_dir(&root).unwrap().next().is_none());
     drop(lease);
-    wait_for_lease(&root);
+    acquire_after_release(&root);
 
     let first_after = first_registry.get_instance(&root).unwrap().unwrap();
     let second_after = second_registry.get_instance(&alias).unwrap().unwrap();
@@ -113,7 +118,7 @@ fn failed_construction_releases_only_after_its_last_effect_owner_drops() {
     assert!(failure.is_err());
     assert_busy(root.path());
     assert_eq!(effect(), 7);
-    wait_for_lease(root.path());
+    acquire_after_release(root.path());
 }
 
 #[test]
@@ -162,7 +167,7 @@ fn renamed_root_stays_locked_and_replacement_is_a_different_physical_store() {
     replacement.require_current().unwrap();
     assert_busy(&moved);
     drop(original);
-    wait_for_lease(&moved);
+    acquire_after_release(&moved);
     assert_busy(&root);
 }
 
@@ -180,8 +185,13 @@ fn blocking_effect_keeps_lock_after_requester_and_runtime_shutdown() {
     let effect = lease.retain_for_effect(move || {
         entered_tx.send(()).unwrap();
         release_rx.recv().unwrap();
-        finished_tx.send(()).unwrap();
     });
+    // Report completion only once the effect closure, and with it the share
+    // it retained, has been consumed.
+    let effect = move || {
+        effect();
+        finished_tx.send(()).unwrap();
+    };
     let requester = runtime.spawn(async move {
         tokio::task::spawn_blocking(effect).await.unwrap();
     });
@@ -194,7 +204,7 @@ fn blocking_effect_keeps_lock_after_requester_and_runtime_shutdown() {
     assert_busy(root.path());
     release_tx.send(()).unwrap();
     finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    let successor = wait_for_lease(root.path());
+    let successor = acquire_after_release(root.path());
     successor.require_current().unwrap();
 }
 
@@ -206,7 +216,7 @@ fn panicking_effect_releases_its_lifetime_share_after_unwind() {
     drop(lease);
     assert_busy(root.path());
     assert!(std::panic::catch_unwind(effect).is_err());
-    wait_for_lease(root.path());
+    acquire_after_release(root.path());
 }
 
 #[cfg(target_os = "linux")]

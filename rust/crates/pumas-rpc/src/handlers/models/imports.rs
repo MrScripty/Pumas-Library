@@ -415,8 +415,17 @@ pub async fn list_model_library_updates_since(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: crate::contract::ModelLibraryUpdatesSinceParams =
-        parse_params("list_model_library_updates_since", params)?;
+    let params: crate::contract::ModelLibraryUpdatesSinceParams = parse_params(
+        "list_model_library_updates_since",
+        &crate::handlers::ignoring_malformed_optionals(
+            "list_model_library_updates_since",
+            params,
+            &[
+                ("cursor", crate::handlers::OptionalParam::Text),
+                ("limit", crate::handlers::OptionalParam::Count),
+            ],
+        ),
+    )?;
     let limit = params
         .limit
         .unwrap_or(crate::contract::DEFAULT_MODEL_LIBRARY_UPDATES_LIMIT);
@@ -445,8 +454,17 @@ pub async fn model_package_facts_summary_snapshot(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: crate::contract::ModelPackageFactsSummarySnapshotParams =
-        parse_params("model_package_facts_summary_snapshot", params)?;
+    let params: crate::contract::ModelPackageFactsSummarySnapshotParams = parse_params(
+        "model_package_facts_summary_snapshot",
+        &crate::handlers::ignoring_malformed_optionals(
+            "model_package_facts_summary_snapshot",
+            params,
+            &[
+                ("limit", crate::handlers::OptionalParam::Count),
+                ("offset", crate::handlers::OptionalParam::Count),
+            ],
+        ),
+    )?;
     let limit = params
         .limit
         .unwrap_or(crate::contract::DEFAULT_PACKAGE_FACTS_SNAPSHOT_LIMIT);
@@ -569,8 +587,17 @@ pub async fn reidentify_imported_models(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: ReidentifyImportedModelsParams =
-        parse_params("reidentify_imported_models", params)?;
+    let params: ReidentifyImportedModelsParams = parse_params(
+        "reidentify_imported_models",
+        &crate::handlers::ignoring_malformed_optionals(
+            "reidentify_imported_models",
+            params,
+            &[
+                ("dry_run", crate::handlers::OptionalParam::Bool),
+                ("dryRun", crate::handlers::OptionalParam::Bool),
+            ],
+        ),
+    )?;
     let dry_run = params.dry_run.unwrap_or(true);
     let model_ids = params.model_ids;
     let claims = params.claims.unwrap_or_default();

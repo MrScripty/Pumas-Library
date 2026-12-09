@@ -73,9 +73,7 @@ export function rpcRequestTimeoutMs(method: string): number {
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.
   if (method === 'get_torch_runtime_options'
-    || method === 'get_torch_release_options'
-    || method === 'preview_torch_runtime'
-    || method === 'find_torch_alternatives') return 900_000;
+    || method === 'preview_torch_runtime') return 900_000;
   if (method === 'trial_torch_runtime') return 90_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only

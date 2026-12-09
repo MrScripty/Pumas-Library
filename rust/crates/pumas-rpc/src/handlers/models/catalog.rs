@@ -65,8 +65,17 @@ pub async fn backfill_model_companion_files(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: BackfillModelCompanionFilesParams =
-        parse_params("backfill_model_companion_files", params)?;
+    let params: BackfillModelCompanionFilesParams = parse_params(
+        "backfill_model_companion_files",
+        &crate::handlers::ignoring_malformed_optionals(
+            "backfill_model_companion_files",
+            params,
+            &[
+                ("dry_run", crate::handlers::OptionalParam::Bool),
+                ("dryRun", crate::handlers::OptionalParam::Bool),
+            ],
+        ),
+    )?;
     Ok(serde_json::to_value(
         state
             .api
@@ -81,8 +90,17 @@ pub async fn backfill_library_companion_files(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: BackfillLibraryCompanionFilesParams =
-        parse_params("backfill_library_companion_files", params)?;
+    let params: BackfillLibraryCompanionFilesParams = parse_params(
+        "backfill_library_companion_files",
+        &crate::handlers::ignoring_malformed_optionals(
+            "backfill_library_companion_files",
+            params,
+            &[
+                ("dry_run", crate::handlers::OptionalParam::Bool),
+                ("dryRun", crate::handlers::OptionalParam::Bool),
+            ],
+        ),
+    )?;
     Ok(serde_json::to_value(
         state
             .api

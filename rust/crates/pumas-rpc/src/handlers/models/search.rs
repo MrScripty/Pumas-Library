@@ -12,7 +12,19 @@ use serde_json::Value;
 const DEFAULT_HF_SEARCH_LIMIT: usize = 25;
 
 pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let params: SearchHfModelsParams = parse_params("search_hf_models", params)?;
+    let params: SearchHfModelsParams = parse_params(
+        "search_hf_models",
+        &crate::handlers::ignoring_malformed_optionals(
+            "search_hf_models",
+            params,
+            &[
+                ("kind", crate::handlers::OptionalParam::Text),
+                ("limit", crate::handlers::OptionalParam::Count),
+                ("hydrate_limit", crate::handlers::OptionalParam::Count),
+                ("hydrateLimit", crate::handlers::OptionalParam::Count),
+            ],
+        ),
+    )?;
     let limit = params.limit.unwrap_or(DEFAULT_HF_SEARCH_LIMIT);
     let hydrate_limit = params.hydrate_limit.unwrap_or(limit);
 
@@ -33,7 +45,14 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
 }
 
 pub async fn get_related_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let params: GetRelatedModelsParams = parse_params("get_related_models", params)?;
+    let params: GetRelatedModelsParams = parse_params(
+        "get_related_models",
+        &crate::handlers::ignoring_malformed_optionals(
+            "get_related_models",
+            params,
+            &[("limit", crate::handlers::OptionalParam::Count)],
+        ),
+    )?;
     let limit = params.limit.unwrap_or(DEFAULT_RELATED_MODELS_LIMIT);
     let hydrate_limit = limit.min(6);
     // Use the model's name to search for related models on HuggingFace

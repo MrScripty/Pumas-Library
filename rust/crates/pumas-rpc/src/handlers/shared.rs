@@ -21,6 +21,69 @@ where
     })
 }
 
+/// The JSON type an optional v1 request field must have to be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OptionalParam {
+    Bool,
+    Text,
+    /// A non-negative integer.
+    Count,
+    TextList,
+}
+
+impl OptionalParam {
+    fn admits(self, value: &Value) -> bool {
+        match self {
+            Self::Bool => value.is_boolean(),
+            Self::Text => value.is_string(),
+            Self::Count => value.as_u64().is_some(),
+            Self::TextList => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Bool => "a boolean",
+            Self::Text => "a string",
+            Self::Count => "a non-negative integer",
+            Self::TextList => "a list of strings",
+        }
+    }
+}
+
+/// Keep the v1 behaviour of handlers that read an optional field leniently:
+/// a field of the wrong type was ignored (its default applied), not refused.
+/// Typed decoding would refuse it, so such a field is dropped before decoding
+/// and the drop is logged with the method and field name, never the value.
+/// The API stays additive for external clients; the desktop's own request
+/// declarations remain strict. `null` is left for the typed decoder.
+pub(crate) fn ignoring_malformed_optionals(
+    method: &str,
+    params: &Value,
+    fields: &[(&str, OptionalParam)],
+) -> Value {
+    let Some(object) = params.as_object() else {
+        return params.clone();
+    };
+    let mut kept = object.clone();
+    for (field, kind) in fields {
+        if let Some(value) = object.get(*field) {
+            if !value.is_null() && !kind.admits(value) {
+                kept.remove(*field);
+                tracing::warn!(
+                    method,
+                    field,
+                    expected = kind.describe(),
+                    "Ignored an optional RPC parameter of the wrong type; its default applies"
+                );
+            }
+        }
+    }
+    Value::Object(kept)
+}
+
 /// Validate a required string that serde has already parsed.
 pub(crate) fn validate_non_empty(value: String, field: &str) -> pumas_library::Result<String> {
     let trimmed = value.trim();
@@ -456,6 +519,42 @@ pub(crate) async fn detect_sandbox_environment() -> (bool, &'static str, Vec<&'s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_optionals_are_dropped_and_wellformed_kept() {
+        use super::{ignoring_malformed_optionals, OptionalParam::*};
+        let params = serde_json::json!({
+            "force_refresh": "yes", "forceRefresh": true, "limit": -5, "offset": 3,
+            "kind": 7, "requirements": ["torch", 1], "tags": ["a"], "dry_run": null,
+            "app_id": "ollama",
+        });
+        let kept = ignoring_malformed_optionals(
+            "fixture_method",
+            &params,
+            &[
+                ("force_refresh", Bool),
+                ("forceRefresh", Bool),
+                ("limit", Count),
+                ("offset", Count),
+                ("kind", Text),
+                ("requirements", TextList),
+                ("tags", TextList),
+                ("dry_run", Bool),
+            ],
+        );
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "forceRefresh": true, "offset": 3, "tags": ["a"], "dry_run": null,
+                "app_id": "ollama",
+            })
+        );
+        // Not an object: left for the typed decoder to refuse with its reason.
+        assert_eq!(
+            ignoring_malformed_optionals("m", &serde_json::json!([1]), &[]),
+            serde_json::json!([1])
+        );
+    }
+
     use super::*;
     use serde::Deserialize;
     use serde_json::json;

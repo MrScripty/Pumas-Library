@@ -25,7 +25,17 @@ async fn get_primary_model_file(
 }
 
 pub async fn ollama_list_models(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaConnectionParams = parse_params("ollama_list_models", params)?;
+    let command: OllamaConnectionParams = parse_params(
+        "ollama_list_models",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_list_models",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     let client = ollama_client_for_connection_url(state, command.connection_url.as_deref())?;
     let models = client.list_models().await?;
     Ok(serde_json::to_value(OllamaModelsOutcome::new(models))?)
@@ -220,7 +230,19 @@ pub async fn ollama_create_model_for_profile(
 }
 
 pub async fn ollama_create_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaCreateModelParams = parse_params("ollama_create_model", params)?;
+    let command: OllamaCreateModelParams = parse_params(
+        "ollama_create_model",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_create_model",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+                ("model_name", crate::handlers::OptionalParam::Text),
+                ("modelName", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     create_ollama_model(
         state,
         command.model_id,
@@ -303,28 +325,68 @@ async fn create_ollama_model(
 }
 
 pub async fn ollama_delete_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaModelNameParams = parse_params("ollama_delete_model", params)?;
+    let command: OllamaModelNameParams = parse_params(
+        "ollama_delete_model",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_delete_model",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     let client = ollama_client_for_connection_url(state, command.connection_url.as_deref())?;
     client.delete_model(&command.model_name).await?;
     Ok(serde_json::to_value(SuccessOutcome::new())?)
 }
 
 pub async fn ollama_load_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaModelNameParams = parse_params("ollama_load_model", params)?;
+    let command: OllamaModelNameParams = parse_params(
+        "ollama_load_model",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_load_model",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     let client = ollama_client_for_connection_url(state, command.connection_url.as_deref())?;
     client.load_model(&command.model_name).await?;
     Ok(serde_json::to_value(SuccessOutcome::new())?)
 }
 
 pub async fn ollama_unload_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaModelNameParams = parse_params("ollama_unload_model", params)?;
+    let command: OllamaModelNameParams = parse_params(
+        "ollama_unload_model",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_unload_model",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     let client = ollama_client_for_connection_url(state, command.connection_url.as_deref())?;
     client.unload_model(&command.model_name).await?;
     Ok(serde_json::to_value(SuccessOutcome::new())?)
 }
 
 pub async fn ollama_list_running(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let command: OllamaConnectionParams = parse_params("ollama_list_running", params)?;
+    let command: OllamaConnectionParams = parse_params(
+        "ollama_list_running",
+        &crate::handlers::ignoring_malformed_optionals(
+            "ollama_list_running",
+            params,
+            &[
+                ("connection_url", crate::handlers::OptionalParam::Text),
+                ("connectionUrl", crate::handlers::OptionalParam::Text),
+            ],
+        ),
+    )?;
     let client = ollama_client_for_connection_url(state, command.connection_url.as_deref())?;
     let models = client.list_running_models().await?;
     Ok(serde_json::to_value(OllamaRunningModelsOutcome::new(

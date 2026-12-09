@@ -15,7 +15,17 @@ pub async fn get_available_versions(
     let GetAvailableVersionsParams {
         app_id: app_id_str,
         force_refresh,
-    } = parse_params("get_available_versions", params)?;
+    } = parse_params(
+        "get_available_versions",
+        &crate::handlers::ignoring_malformed_optionals(
+            "get_available_versions",
+            params,
+            &[
+                ("force_refresh", crate::handlers::OptionalParam::Bool),
+                ("forceRefresh", crate::handlers::OptionalParam::Bool),
+            ],
+        ),
+    )?;
 
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         // Handle rate limit errors specially to return structured response
@@ -142,7 +152,18 @@ pub async fn calculate_release_size(
         tag,
         archive_size,
         requirements,
-    } = parse_params("calculate_release_size", params)?;
+    } = parse_params(
+        "calculate_release_size",
+        &crate::handlers::ignoring_malformed_optionals(
+            "calculate_release_size",
+            params,
+            &[
+                ("archive_size", crate::handlers::OptionalParam::Count),
+                ("archiveSize", crate::handlers::OptionalParam::Count),
+                ("requirements", crate::handlers::OptionalParam::TextList),
+            ],
+        ),
+    )?;
     let mut calc = state.size_calculator.lock().await;
     let result = calc
         .calculate_release_size(&tag, archive_size, requirements.as_deref())

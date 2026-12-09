@@ -97,7 +97,6 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                 .as_ref()
                 .and_then(|overrides| overrides.context_size),
             operation_guard,
-            #[cfg(target_os = "linux")]
             Some(
                 crate::runtime_profiles::router_observer::RouterObserverContext {
                     owner: std::sync::Arc::downgrade(
@@ -533,7 +532,9 @@ fn apply_device_visibility_override_env(
 }
 
 fn replace_llama_cpp_models_dir_with_preset(args: &[String], preset_path: &Path) -> Vec<String> {
-    let preset_path = preset_path.to_string_lossy().to_string();
+    let preset_path = crate::platform::child_process_path(preset_path)
+        .to_string_lossy()
+        .to_string();
     let mut output = Vec::with_capacity(args.len() + 2);
     let mut inserted = false;
     let mut index = 0;
@@ -560,13 +561,20 @@ fn append_llama_cpp_model_arg(
     model_path: &Path,
     model_id: &str,
 ) -> crate::Result<Vec<String>> {
+    // The server gets the plain form of each path: a canonical Windows path is
+    // verbatim (`\\?\`), which llama-server need not accept.
+    let plain = |path: &Path| {
+        crate::platform::child_process_path(path)
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut output = args.to_vec();
     output.push("--model".to_string());
-    output.push(model_path.to_string_lossy().to_string());
+    output.push(plain(model_path));
     if let Some(projector) = crate::runtime_profiles::mmproj::resolve_sibling_mmproj(model_path)? {
         output.extend([
             "--mmproj".to_string(),
-            projector.to_string_lossy().to_string(),
+            plain(&projector),
             // Vision results must identify the selected library model, rather
             // than an implicit file-name alias. Text-only launches are unchanged.
             "--alias".to_string(),

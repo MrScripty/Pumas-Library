@@ -168,6 +168,21 @@ interpreter and packages of an installed Torch runtime, so every runtime runs
 the sidecar of the running Pumas
 ([layout](../torch-server/README.md#sidecar-and-runtime-layout)).
 
+Pumas owns each managed runtime's process tree and keeps it from outliving a
+crashed Pumas. On Linux, the leader of the tree's process group dies with its
+supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
+kill-on-close Job. On macOS, a watcher joins the tree's process group and kills
+the group when Pumas's end of its pipe closes. Which runtimes are launched
+as managed processes is qualified per platform:
+
+- Linux launches all of them.
+- Windows launches Torch, ONNX Runtime, trellis.cpp and llama.cpp.
+- macOS launches Torch, ONNX Runtime and llama.cpp.
+
+Any other launch is refused with a reason that lists the qualified runtimes
+and says whether the refused one is planned for that platform or out of scope
+there.
+
 A managed runtime profile may pin an installed runtime version
 (`RuntimeProfileConfig.runtime_version`); without one it follows the runtime's
 active version at each launch. Each profile instance is its own process, so

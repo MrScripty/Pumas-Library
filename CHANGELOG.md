@@ -119,6 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `/v1/served-models` and `/v1/capabilities` report the license the library
   records for each model. It serves on Linux and Windows (upstream's
   Windows zips); on macOS it is refused with the reason.
+- llama.cpp runs as a managed runtime on Windows (x64) and macOS (Apple
+  silicon), in both dedicated and router mode, as it does on Linux. Pumas
+  installs upstream's current release:
+  - on Windows, the CPU, Vulkan, ROCm, CUDA 12, CUDA 13 or SYCL zip;
+  - on macOS, the arm64 build, listed as `+metal` because it runs on Metal.
+
+  Pumas starts, restarts and stops the server, and serves through it. On
+  macOS, a watcher in the server's process group ends the group if Pumas
+  crashes, so no `llama-server` is left running. Windows uses its
+  kill-on-close Job for this. Model and projector paths, and the paths in the
+  router's preset, reach the server in plain form, never as `\\?\` paths.
+  Ollama and Basalt are still not launched there; their refusals now say why.
 - Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
   or too old is refused before anything downloads, with the reason (the CUDA
   version the build needs and what the driver supports) and NVIDIA's driver

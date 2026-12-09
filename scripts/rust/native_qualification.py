@@ -108,10 +108,15 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # A trellis.cpp profile's process tree starts, owns its listener,
-            # restarts and stops with nothing left running (Unix process
-            # groups, Windows Jobs); macOS refuses it with the reason.
+            # trellis.cpp and llama.cpp (dedicated and router) profiles'
+            # process trees start, own their listener, restart and stop with
+            # nothing left running (Unix process groups, Windows Jobs); a
+            # router commits a preset edit through its owning worker; macOS
+            # refuses trellis.cpp with the reason.
             f("runtime_profiles::process_owner::platform_tests::"),
+            # Today's upstream Windows and macOS llama.cpp archives list as
+            # the builds Pumas installs.
+            f("network::github::tests::llama_cpp_windows_and_macos_listings"),
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
@@ -152,8 +157,15 @@ GROUPS = (
                 LINUX,
             ),
             f("silent_sse_expires_its_lease_and_retains_rows_without_gateway_authority", LINUX),
-            # Unix process groups and Windows Jobs share one test module.
+            # Unix process groups and Windows Jobs share one test module; on
+            # macOS a bound group ends with its supervisor.
             f("platform::managed_child"),
+            # Binary profile launches through the API: llama.cpp spawns on
+            # every host, and Windows and macOS refuse an unqualified provider
+            # (Ollama) with the platform's reason.
+            f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
+            f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
+            f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
         ),
         test_args=("--nocapture",),
     ),

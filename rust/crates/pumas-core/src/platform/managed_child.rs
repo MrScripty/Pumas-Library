@@ -32,6 +32,10 @@ pub struct ManagedChild {
     force_group_signal_permission_denied: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(windows)]
     job: std::sync::Arc<std::os::windows::io::OwnedHandle>,
+    /// A member of the child's process group that ends the group when Pumas's
+    /// end of its stdin pipe closes (see [`Self::spawn_bound_to_thread`]).
+    #[cfg(target_os = "macos")]
+    parent_watch: Option<Child>,
 }
 
 #[derive(Debug, Default)]
@@ -157,14 +161,40 @@ impl ManagedChild {
     /// whole process. Use this only when the calling thread supervises the
     /// child for its entire life (for example the runtime-profile worker
     /// thread). Only the leader receives the signal; descendants that survive
-    /// it are not covered. macOS has no equivalent; Windows children already
-    /// die with their kill-on-close Job.
+    /// it are not covered. Windows children already die with their
+    /// kill-on-close Job.
+    ///
+    /// macOS has no parent-death signal. There a watcher joins the child's
+    /// process group: a `/bin/sh` that reads its stdin, a pipe whose only
+    /// writer is this process, and kills its own group when the read ends.
+    /// The pipe ends when this process exits or is killed, so a crashed Pumas
+    /// ends the whole group, descendants included. The watcher is a member of
+    /// the group, so the group ID cannot be reused before it acts. A stop
+    /// ends the watcher with the group. If the watcher cannot be started, the
+    /// child is stopped and the spawn fails.
     pub fn spawn_bound_to_thread(
         command: &mut Command,
         custody: Arc<ManagedChildCustodySlot>,
     ) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
         set_parent_death_signal(command);
+        #[cfg(target_os = "macos")]
+        {
+            let mut child = Self::spawn(command, custody)?;
+            match spawn_parent_watch(child.id()) {
+                Ok(watch) => child.parent_watch = Some(watch),
+                Err(error) => {
+                    // A failed drain parks the child in its custody slot.
+                    let _ = child.terminate_and_drain(Duration::from_secs(5));
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("could not start the parent-exit watcher: {error}"),
+                    ));
+                }
+            }
+            Ok(child)
+        }
+        #[cfg(not(target_os = "macos"))]
         Self::spawn(command, custody)
     }
 
@@ -212,6 +242,8 @@ impl ManagedChild {
                 force_group_signal_permission_denied: Arc::new(std::sync::atomic::AtomicBool::new(
                     false,
                 )),
+                #[cfg(target_os = "macos")]
+                parent_watch: None,
             })
         }
         #[cfg(windows)]
@@ -434,6 +466,11 @@ impl ManagedChild {
             }
             std::thread::sleep(POLL_INTERVAL);
         }
+        // The watcher was a member of the drained group: reap it.
+        #[cfg(target_os = "macos")]
+        if let Some(mut watch) = self.parent_watch.take() {
+            watch.wait()?;
+        }
         let status = self
             .child
             .as_mut()
@@ -486,6 +523,9 @@ impl Drop for ManagedChild {
                 incomplete_group_observations,
                 #[cfg(all(test, target_os = "macos"))]
                 force_group_signal_permission_denied,
+                // The parked child keeps the watcher and its pipe.
+                #[cfg(target_os = "macos")]
+                parent_watch: self.parent_watch.take(),
             };
             let mut slot = custody
                 .parked
@@ -531,6 +571,27 @@ fn set_parent_death_signal(command: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// Start the parent-exit watcher in process group `group` (see
+/// [`ManagedChild::spawn_bound_to_thread`]). Its stdin is a pipe whose write
+/// end only this process holds: std creates pipes close-on-exec, so no other
+/// child inherits it. At end of input the shell kills its own group (`kill`
+/// to process 0), itself included.
+#[cfg(target_os = "macos")]
+fn spawn_parent_watch(group: u32) -> io::Result<Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let group = i32::try_from(group).map_err(|_| io::Error::other("Invalid group ID"))?;
+    Command::new("/bin/sh")
+        .args(["-c", "read -r _; kill -KILL 0"])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(group)
+        .spawn()
 }
 
 #[cfg(target_os = "macos")]
@@ -1221,6 +1282,77 @@ mod unix_tests {
         };
         assert_eq!(observed.signal(), Some(libc::SIGKILL));
         child.terminate_and_drain(Duration::from_secs(5)).unwrap();
+        assert!(!custody.is_active());
+    }
+
+    /// The supervisor half of the test below: a no-op unless launched by it.
+    /// It binds a shell and the shell's descendant to itself, records both
+    /// PIDs, and exits without stopping them, as a crashed Pumas would.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn crashing_supervisor_entry() {
+        let Ok(record) = std::env::var("PUMAS_CRASHING_SUPERVISOR_RECORD") else {
+            return;
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "sleep 60 & echo $! > \"$1.descendant\"; wait",
+            "sh",
+            &record,
+        ]);
+        let child =
+            ManagedChild::spawn_bound_to_thread(&mut command, ManagedChildCustodySlot::new())
+                .unwrap();
+        std::fs::write(format!("{record}.leader"), child.id().to_string()).unwrap();
+        wait_for(std::path::Path::new(&format!("{record}.descendant")));
+        std::process::exit(0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bound_group_ends_when_its_supervisor_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join("record");
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::managed_child::unix_tests::crashing_supervisor_entry",
+                "--nocapture",
+            ])
+            .env("PUMAS_CRASHING_SUPERVISOR_RECORD", &record)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let leader = wait_for(&root.path().join("record.leader"));
+        let descendant = wait_for(&root.path().join("record.descendant"));
+        let until = Instant::now() + Duration::from_secs(10);
+        // Orphans are reparented to launchd, which reaps them.
+        while super::super::process::is_process_alive(leader)
+            || super::super::process::is_process_alive(descendant)
+        {
+            assert!(
+                Instant::now() < until,
+                "the bound group outlived its supervisor"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stopping_a_bound_child_ends_and_reaps_its_watcher() {
+        let custody = ManagedChildCustodySlot::new();
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone()).unwrap();
+        let watcher = child.parent_watch.as_ref().expect("watcher started").id();
+        let group = child.id() as i32;
+        assert!(macos_group_has_live_members(group).unwrap());
+        child.terminate_and_drain(Duration::from_secs(5)).unwrap();
+        assert!(child.parent_watch.is_none());
+        assert!(!macos_group_has_live_members(group).unwrap());
+        assert!(!super::super::process::is_process_alive(watcher));
         assert!(!custody.is_active());
     }
 

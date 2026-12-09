@@ -1260,6 +1260,11 @@ impl GitHubClient {
             return None;
         }
         if Self::is_llama_cpp_cpu_asset_name(&name) {
+            // Upstream's one macOS arm64 build (`-bin-macos-arm64`) runs on
+            // the GPU through Metal; its name carries no flavor.
+            if os == "macos" && arch == "arm64" {
+                return Some(LlamaCppReleaseVariant::new("metal", "Metal", 0));
+            }
             return Some(LlamaCppReleaseVariant::new("cpu", "CPU", 0));
         }
         if name.contains("vulkan") {
@@ -2425,6 +2430,92 @@ mod tests {
             variants[1].assets[0].name,
             "llama-b9082-bin-ubuntu-vulkan-x64.tar.gz"
         );
+    }
+
+    /// The Windows and macOS archives of upstream's b12994 release, as named
+    /// on 2026-12-04.
+    #[test]
+    fn llama_cpp_windows_and_macos_listings_follow_upstream_archive_names() {
+        let release = || {
+            github_release(
+                [
+                    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+                    "cudart-llama-bin-win-cuda-13.5-arm64.zip",
+                    "cudart-llama-bin-win-cuda-13.5-x64.zip",
+                    "llama-b12994-bin-linux-arm64-snapdragon.tar.gz",
+                    "llama-b12994-bin-macos-arm64.tar.gz",
+                    "llama-b12994-bin-macos-x64.tar.gz",
+                    "llama-b12994-bin-win-cpu-arm64.zip",
+                    "llama-b12994-bin-win-cpu-x64.zip",
+                    "llama-b12994-bin-win-cuda-12.4-x64.zip",
+                    "llama-b12994-bin-win-cuda-13.5-arm64.zip",
+                    "llama-b12994-bin-win-cuda-13.5-x64.zip",
+                    "llama-b12994-bin-win-opencl-adreno-arm64.zip",
+                    "llama-b12994-bin-win-openvino-2026.5-x64.zip",
+                    "llama-b12994-bin-win-rocm-10.0-x64.zip",
+                    "llama-b12994-bin-win-sycl-x64.zip",
+                    "llama-b12994-bin-win-vulkan-arm64.zip",
+                    "llama-b12994-bin-win-vulkan-x64.zip",
+                    "llama-b12994-ui.tar.gz",
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| github_asset(name, index as u64 + 1))
+                .collect(),
+            )
+        };
+        let listed = |os: &str, arch: &str| {
+            GitHubClient::expand_llama_cpp_release_variants_for_platform(release(), os, arch)
+                .into_iter()
+                .map(|variant| {
+                    (
+                        variant.tag_name.replace("b9082", "b"),
+                        variant.name.replace("b9082", "b"),
+                        variant
+                            .assets
+                            .iter()
+                            .map(|asset| asset.name.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let windows = listed("windows", "x64");
+        let tags = windows
+            .iter()
+            .map(|(tag, _, _)| tag.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tags,
+            [
+                "b+cpu",
+                "b+vulkan",
+                "b+rocm",
+                "b+cuda-13",
+                "b+cuda-12",
+                "b+sycl"
+            ]
+        );
+        let cuda_12 = &windows[4].2;
+        assert_eq!(
+            cuda_12,
+            &[
+                "llama-b12994-bin-win-cuda-12.4-x64.zip",
+                "cudart-llama-bin-win-cuda-12.4-x64.zip"
+            ]
+        );
+        assert_eq!(windows[0].2, ["llama-b12994-bin-win-cpu-x64.zip"]);
+
+        // The one macOS arm64 build runs on Metal.
+        assert_eq!(
+            listed("macos", "arm64"),
+            [(
+                "b+metal".to_string(),
+                "b (Metal)".to_string(),
+                vec!["llama-b12994-bin-macos-arm64.tar.gz".to_string()]
+            )]
+        );
+        assert_eq!(listed("macos", "x64")[0].0, "b+cpu");
     }
 
     #[test]

@@ -82,6 +82,12 @@ async fn api(root: &Path) -> PumasApi {
         .with_hf_client(false)
         .with_connectivity_probe(false)
         .with_process_manager(false)
+        // These tests assert exact placement after each import, migration and
+        // reclassification they perform. The watcher reacts to those same
+        // moves: its pass can reclassify a deliberately non-canonical
+        // migration target (`vision/migrated/...` to `vision/llama/...`) or
+        // hold the library root while the next operation needs it.
+        .with_model_library_watcher(false)
         .build()
         .await
         .unwrap()

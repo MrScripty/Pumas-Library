@@ -127,10 +127,7 @@ impl TorchWork {
     fn supports(self, slot_type: Option<&str>) -> bool {
         use pumas_app_manager::torch_client as torch;
         match self {
-            Self::Image => matches!(
-                slot_type,
-                Some("nunchaku-z-image-turbo" | "flux2-klein-9b-kv-fp8")
-            ),
+            Self::Image => slot_type == Some(torch::TORCH_IMAGE_MODEL_TYPE),
             Self::Video => slot_type == Some(torch::TORCH_VIDEO_MODEL_TYPE),
             Self::Transcription => slot_type == Some(torch::TORCH_SPEECH_RECOGNITION_MODEL_TYPE),
             Self::Speech => slot_type == Some(torch::TORCH_SPEECH_SYNTHESIS_MODEL_TYPE),

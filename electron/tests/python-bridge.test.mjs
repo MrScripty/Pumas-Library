@@ -1583,3 +1583,30 @@ test('a hung backend that exits after SIGTERM is not force-killed', async () => 
   await timers.runNext();
   assert.deepEqual(child.signals, ['SIGTERM']);
 });
+
+test('the lifecycle observer hears every backend ready and exit, including a crash restart', async () => {
+  const events = [];
+  const fixture = stopFixture({ options: {
+    onReady: () => events.push(['ready', fixture.bridge.isRunning()]),
+    onExit: (reason) => events.push(['exit', reason, fixture.bridge.isRunning()]),
+  } });
+  const { bridge, children, timers } = fixture;
+  bridge.process = null;
+  bridge.waitForReady = async () => {};
+  await bridge.start();
+  assert.deepEqual(events, [['ready', true]]);
+
+  children[0].exit(1);
+  assert.deepEqual(events.at(-1), ['exit', 'the backend exited (code=1, signal=null)', false]);
+  assert.equal(timers.nextDelay(), 1000, 'the crash takes the restart path');
+  await timers.runNext();
+  await flushMicrotasks();
+  assert.deepEqual(events.at(-1), ['ready', true], 'the replacement backend is announced');
+
+  bridge.call = () => Promise.resolve({ status: 'shutting_down' });
+  const stopped = bridge.stop();
+  children[1].exit();
+  await stopped;
+  assert.deepEqual(events.at(-1), ['exit', 'the backend exited (code=0, signal=null)', false]);
+  assert.equal(events.length, 4);
+});

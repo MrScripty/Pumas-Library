@@ -207,9 +207,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keeps, its size and age limits (or why one is not in force) and recent
   evictions, with play, save and delete. New JSON-RPC methods
   `list_generated_artifacts` and `delete_generated_artifact`.
+- `PumasApiBuilder::with_model_library_watcher(bool)` turns off the file
+  watcher that reconciles the model library in the background (on by
+  default), for a host that drives the library itself and needs consecutive
+  operations to see only its own changes.
 
 ### Changed
 
+- Torch image generation is generic: any Diffusers image package loads from
+  what it declares (its `model_index.json` pipeline and component classes,
+  each component's `quantization_config`, its weight variant and its pipeline
+  call defaults), with placement from the preset, including the CPU. A
+  package of single-file transformers, such as Nunchaku SVDQuant, loads over
+  the base pipeline its record declares (`base_model`), and the Nunchaku
+  backend decides which precision a GPU runs. The sidecar load type for
+  images is now `diffusers-image`. The fixed GPU-memory and system-RAM floors
+  are gone; a refusal names the actual requirement.
+- In `get_torch_runtime_options`, `installed[].capabilities[].name` reports
+  `svdquant` for the Nunchaku extra's backend where 0.8.2 reported
+  `nunchaku_z_image`, and no longer reports `flux2_klein`.
 - A request for `pcm_s16le`/`pcm_f32le` output to a model that cannot speak
   is now refused with `capability_unavailable` and the reason, instead of
   `unsupported_modality`.
@@ -251,8 +267,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
 
+### Removed
+
+- Torch no longer serves FLUX.2 Klein 9B KV FP8, which 0.8.2 still served. Its
+  ComfyUI checkpoint declares no architecture or base pipeline, and Pumas holds
+  no per-model code. A stable-diffusion.cpp runtime for FLUX models is
+  proposed separately (#235).
+
+### Known limitations
+
+- The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
+  with its reasons live, but has not yet generated an image on a runtime with
+  the Nunchaku extra installed.
+
 ### Fixed
 
+- Releasing a library's store lease (on Linux and macOS) frees it at once. A
+  child process started at the same moment by another thread kept the lock
+  until its exec, so the next owner, or the confirmation step of
+  `--release-stale-instance`, could be refused as if a Pumas process still
+  held the library.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds
@@ -482,6 +516,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A copied import, and the metadata written while a download's auxiliary
   files are stored, now set `requires_custom_code` and `custom_code_sources`
   from the stored `config.json` `auto_map` instead of recording `false`.
+- The Torch engine's description no longer says it has an
+  "OpenAI-compatible API". The sidecar's own `/v1` routes are a private,
+  OpenAI-shaped text subset; clients use the Pumas `/v1` gateway.
+
+### Security
+
+- `install_version` refuses a version tag that is not one directory name
+  (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
+  with a `tag` validation error before it looks up the release or writes
+  anything. The check runs for every runtime, both when the version manager
+  admits the install and in the installer that all runtimes share. Before,
+  only removal, dependency and launch checked the tag at that level, and
+  each installer relied on its own check.
 
 ## [0.8.2] - 2026-12-01
 

@@ -28,6 +28,7 @@ _install_dependency_stubs()
 
 import torch  # noqa: E402
 
+import diffusers_package  # noqa: E402
 import video_generation  # noqa: E402
 from diffusion import GenerationCancelled  # noqa: E402
 from validation import ModelLoadRefusal  # noqa: E402
@@ -230,7 +231,7 @@ class DeclaredQuantizationTests(unittest.TestCase):
 
     def prepare(self, root, modules):
         imported = []
-        real_import = video_generation.importlib.import_module
+        real_import = diffusers_package.importlib.import_module
 
         def recording_import(name):
             imported.append(name)
@@ -238,7 +239,7 @@ class DeclaredQuantizationTests(unittest.TestCase):
 
         with (
             patch.dict(sys.modules, modules),
-            patch.object(video_generation.importlib, "import_module", recording_import),
+            patch.object(diffusers_package.importlib, "import_module", recording_import),
         ):
             methods = video_generation.prepare_declared_quantization(root, wan_index())
         return methods, imported

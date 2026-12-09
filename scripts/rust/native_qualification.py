@@ -154,6 +154,12 @@ GROUPS = (
             f("silent_sse_expires_its_lease_and_retains_rows_without_gateway_authority", LINUX),
             # Unix process groups and Windows Jobs share one test module.
             f("platform::managed_child"),
+            # Binary profile launches through the API: Linux spawns them,
+            # Windows and macOS refuse unqualified providers with the
+            # platform's reason. These otherwise run only in release jobs.
+            f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
+            f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
+            f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
         ),
         test_args=("--nocapture",),
     ),

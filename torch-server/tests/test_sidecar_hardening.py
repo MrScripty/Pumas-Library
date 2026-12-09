@@ -238,7 +238,7 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.choices[0].text, "ok")
 
     async def test_non_text_models_and_unknown_names_are_refused_with_reasons(self):
-        manager = _manager_with_text_model(_ControlledModel(), model_type="flux2-klein-9b-kv-fp8")
+        manager = _manager_with_text_model(_ControlledModel(), model_type="diffusers-image")
         with self.assertRaises(HTTPException) as unsupported:
             await openai_api.completions(_completion(), _request(manager))
         self.assertEqual(unsupported.exception.status_code, 400)
@@ -294,26 +294,23 @@ class ControlBoundaryTests(unittest.TestCase):
         os.environ.pop(validation.MODEL_ROOTS_ENV, None)
         self.addCleanup(os.environ.pop, validation.MODEL_ROOTS_ENV, None)
 
-    def test_component_paths_outside_model_roots_are_refused(self):
+    def test_base_pipeline_paths_outside_model_roots_are_refused(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
             os.environ[validation.MODEL_ROOTS_ENV] = root
-            model = Path(root) / "checkpoint.safetensors"
-            model.write_bytes(b"")
-            for field in ("pipeline_path", "vae_path"):
-                with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
-                    control_api.LoadModelRequest(
-                        model_path=str(model),
-                        model_name="image",
-                        model_type="flux2-klein-9b-kv-fp8",
-                        pipeline_path=outside if field == "pipeline_path" else root,
-                        vae_path=outside if field == "vae_path" else None,
-                    )
+            package = Path(root) / "transformer-package"
+            package.mkdir()
+            with self.assertRaisesRegex(ValueError, "pipeline_path"):
+                control_api.LoadModelRequest(
+                    model_path=str(package),
+                    model_name="image",
+                    model_type="diffusers-image",
+                    pipeline_path=outside,
+                )
             accepted = control_api.LoadModelRequest(
-                model_path=str(model),
+                model_path=str(package),
                 model_name="image",
-                model_type="flux2-klein-9b-kv-fp8",
+                model_type="diffusers-image",
                 pipeline_path=root,
-                vae_path=str(model),
             )
             self.assertEqual(accepted.pipeline_path, str(Path(root).resolve()))
 
@@ -321,9 +318,12 @@ class ControlBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             for options in (
                 {"model_type": "arbitrary"},
+                # Former per-model image types are no longer accepted.
                 {"model_type": "nunchaku-z-image-turbo"},
+                {"model_type": "flux2-klein-9b-kv-fp8"},
                 {"pipeline_path": root},
-                {"model_type": "nunchaku-z-image-turbo", "pipeline_path": root, "vae_path": root},
+                {"model_type": "diffusers-video", "pipeline_path": root},
+                {"model_type": "diffusers-image", "pipeline_path": root, "vae_path": root},
             ):
                 with self.subTest(options=options), self.assertRaises(ValueError):
                     control_api.LoadModelRequest(model_path=root, model_name="m", **options)
@@ -405,51 +405,6 @@ class DeviceSynchronizeTests(unittest.TestCase):
         cuda.synchronize.assert_not_called()
 
 
-class PipelineIndexAllowlistTests(unittest.TestCase):
-    def index(self, payload):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        path = Path(directory) / "model_index.json"
-        path.write_text(json.dumps(payload))
-        return path
-
-    def z_image_index(self, **overrides):
-        payload = {
-            "_class_name": "ZImagePipeline",
-            "_diffusers_version": "0.36.0.dev0",
-            "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
-            "text_encoder": ["transformers", "Qwen3Model"],
-            "tokenizer": ["transformers", "Qwen2Tokenizer"],
-            "transformer": ["diffusers", "ZImageTransformer2DModel"],
-            "vae": ["diffusers", "AutoencoderKL"],
-        }
-        payload.update(overrides)
-        return payload
-
-    def validate(self, payload):
-        diffusion.validate_pipeline_index(
-            self.index(payload), diffusion.Z_IMAGE_PIPELINE_CLASS, diffusion.Z_IMAGE_COMPONENTS
-        )
-
-    def test_published_z_image_index_is_accepted(self):
-        self.validate(self.z_image_index())
-
-    def test_unlisted_library_class_or_component_is_refused(self):
-        for overrides in (
-            {"text_encoder": ["os", "system"]},
-            {"vae": ["diffusers", "SomeOtherAutoencoder"]},
-            {"safety_checker": ["transformers", "CLIPModel"]},
-            {"scheduler": None},
-            {"_class_name": "OtherPipeline"},
-        ):
-            with self.subTest(overrides=overrides):
-                with self.assertRaises(validation.ModelLoadRefusal):
-                    self.validate(self.z_image_index(**overrides))
-        payload = self.z_image_index()
-        del payload["vae"]
-        with self.assertRaisesRegex(validation.ModelLoadRefusal, "missing: vae"):
-            self.validate(payload)
-
-
 class ImageAdmissionTests(unittest.TestCase):
     def adapter(self, **facts):
         return types.SimpleNamespace(
@@ -473,17 +428,6 @@ class ImageAdmissionTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 507)
         self.assertEqual(caught.exception.detail["code"], "out_of_memory")
         self.assertIn("1024 MiB is free", caught.exception.detail["message"])
-
-    def test_adapters_declare_their_admission_facts(self):
-        safetensors = types.ModuleType("safetensors")
-        safetensors.safe_open = None
-        with patch.dict(sys.modules, {"safetensors": sys.modules.get("safetensors", safetensors)}):
-            from flux2 import Flux2Klein
-
-        for adapter in (diffusion.NunchakuZImage, Flux2Klein):
-            with self.subTest(adapter=adapter.__name__):
-                self.assertGreater(adapter.max_pixels, 0)
-                self.assertGreater(adapter.peak_bytes_per_pixel, 0)
 
 
 class TextWeightFormatTests(unittest.TestCase):

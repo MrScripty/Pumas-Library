@@ -960,7 +960,8 @@ fn validate_pinned_execution_tree(
                 }
             }
             // A weight published outside LFS carries the size the pinned
-            // tree records for it, and nothing else.
+            // tree records for it and its Git blob id, as every selection
+            // selects it (a restored one comes back with its size only).
             (Some(expected_size), None)
                 if matching_lfs.is_empty()
                     && matching_regular == 1
@@ -968,7 +969,7 @@ fn validate_pinned_execution_tree(
                         .regular_file_detail(&file.filename)
                         .is_some_and(|detail| detail.size == expected_size) =>
             {
-                validated.push(file.clone());
+                validated.push(regular_file_to_download(tree, &file.filename));
             }
             // A file published outside LFS carries a SHA-256 only when an
             // import attested it: a local copy matched the file's published
@@ -24551,7 +24552,13 @@ mod tests {
                         |(name, bytes)| crate::model_library::types::RegularFileInfo {
                             filename: (*name).into(),
                             size: bytes.len() as u64,
-                            git_oid: "c".repeat(40),
+                            git_oid: {
+                                use sha1::Digest as _;
+                                let mut blob = sha1::Sha1::new();
+                                blob.update(format!("blob {}\0", bytes.len()).as_bytes());
+                                blob.update(bytes);
+                                hex::encode(blob.finalize())
+                            },
                         },
                     )
                     .collect(),
@@ -24623,9 +24630,6 @@ mod tests {
         );
     }
 
-    /// A download admitted with no total (an earlier release counted only
-    /// LFS sizes) gets its total when its worker revalidates the pinned tree,
-    /// and reports progress against it.
     /// Admit a download of `selected` from a pinned tree publishing
     /// `contents`, pause it once its worker has begun the transfer (so the
     /// acquisition is recorded with its manifest) but before any byte is
@@ -24800,10 +24804,13 @@ mod tests {
 
     const PLAIN_CONFIG: &[(&str, &[u8])] = &[("config.json", b"{\"model_type\": \"llama\"}\n")];
     const LFS_WEIGHTS: &[(&str, &[u8])] = &[("weights.gguf", b"gguf weights, in LFS")];
+    const PLAIN_WEIGHT: &[(&str, &[u8])] =
+        &[("model.safetensors", b"small weights, a plain Git file")];
 
     /// Downloads admitted, paused and persisted resume after a restart (as
     /// after an upgrade), with their total, whatever they select: one plain
-    /// Git file, one LFS file, or weights with plain Git companions.
+    /// Git file, one LFS file, one weight stored as a plain Git file
+    /// (verified by its Git blob id), or weights with plain Git companions.
     #[tokio::test]
     async fn persisted_downloads_resume_after_a_restart_with_their_total() {
         for (commit, contents, selected) in [
@@ -24816,6 +24823,11 @@ mod tests {
                 "2222222222222222222222222222222222222222",
                 LFS_WEIGHTS,
                 &["weights.gguf"][..],
+            ),
+            (
+                "4444444444444444444444444444444444444444",
+                PLAIN_WEIGHT,
+                &["model.safetensors"][..],
             ),
             (
                 "3333333333333333333333333333333333333333",
@@ -24840,6 +24852,9 @@ mod tests {
         }
     }
 
+    /// A download admitted with no total (an earlier release counted only
+    /// LFS sizes) gets its total when its worker revalidates the pinned tree,
+    /// and reports progress against it.
     #[tokio::test]
     async fn a_download_admitted_without_a_total_gets_it_on_resume() {
         use tokio::io::AsyncWriteExt;

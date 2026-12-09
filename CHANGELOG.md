@@ -183,6 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keeps, its size and age limits (or why one is not in force) and recent
   evictions, with play, save and delete. New JSON-RPC methods
   `list_generated_artifacts` and `delete_generated_artifact`.
+- `PumasApiBuilder::with_model_library_watcher(bool)` turns off the file
+  watcher that reconciles the model library in the background (on by
+  default), for a host that drives the library itself and needs consecutive
+  operations to see only its own changes.
 
 ### Changed
 
@@ -254,6 +258,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Releasing a library's store lease (on Linux and macOS) frees it at once. A
+  child process started at the same moment by another thread kept the lock
+  until its exec, so the next owner, or the confirmation step of
+  `--release-stale-instance`, could be refused as if a Pumas process still
+  held the library.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

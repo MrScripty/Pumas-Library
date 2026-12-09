@@ -17,8 +17,8 @@ is `satisfied` or `accepted` and the release-artifact claim R-REL passes.
 **Composed-design review:** `not-applicable`. This plan is a release index and
 owns no design. Each owning plan carries its own review.
 
-**Current phase:** most feature work has merged (status refreshed 2026-12-04
-against `main` at `d898881a`). What remains: the open runtime PRs, the
+**Current phase:** most feature work has merged (status refreshed 2026-12-09
+against `main` at `470c9e3d`). What remains: the open runtime PRs, the
 gating follow-ups, owning plans recording their last claims, and the release
 candidate.
 
@@ -26,8 +26,8 @@ candidate.
 its remaining claim against `main` Build
 [47210615468](https://github.com/MrScripty/Pumas-Library/actions/runs/47210615468)
 (push, `d898881a`, success), or against a later green Build. Then rerun
-the candidate rehearsal now that #253 (the Windows release-test fix) is on
-`main`, after #246 (the release-artifact check) merges.
+the candidate rehearsal on `main`, which now has #253 (the Windows
+release-test fix) and #246 (the release-artifact check).
 
 ## Acceptance
 
@@ -50,10 +50,10 @@ Status values: `pending` (work not merged), `in review` (open PR),
 | R-QWEN4 | Qwen4-35B-A3B GGUF serves on the latest llama.cpp (v1.x tags) with MoE expert offload | #240 (CUDA builds bring their own CUDA libraries; versioned release listing), #252 (offload MoE expert weights instead of whole layers) | Yes | `in review` (#240 and #252 open). The live run waits on the owner's Hugging Face login and on the bandwidth pause ending. |
 | R-STRATA | Strata as a supported plugin (managed source build) | #236 (ADR 0012 in that PR) | Yes | `in review` (#236 open). Looped Qwen3.8-Flash-Next is dropped from scope. Live serving has not been measured (see limitations). |
 | R-GUI | The new "calm" GUI | [Calm GUI](../calm-gui/plan.md). Mockups in [docs/mockups/calm-gui](../../mockups/calm-gui/README.md) | Yes | `verifying`. #187 (shell, run panel, engine pages), #227 (try served models, Torch build plan, S3 sources, source lookup, generated files) and #230 are merged. The plan is still `Active` at M6 (Find models result rows) and needs the owner's review on the real library. |
-| R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `in review`. SF-02 #244, SF-03 #245, SF-04 #243, SF-05 #246 and SF-07 copy #247 are open. SF-01 and SF-08 are `pending` with their owners. Per-row state is in the SF table. |
+| R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `in review`. Merged: SF-04 (#243), SF-05 (#246) and SF-07 copy (#247). Open: SF-01 (#249, folded into #255, which targets `main` and lands as one), SF-02 (#244), SF-03 (#245) and SF-08 (#250). Per-row state is in the SF table. |
 | R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18, and the SF-07 `usage`/`finish_reason` part | No | — |
 | R-DLR | Download-location reconciliation C1/C6 composed probes | [Download-location reconciliation](../download-location-reconciliation/plan.md) | No (shipped in 0.8.0; evidence only) | `pending` (C1 and C6 probes not run) |
-| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. #246 adds the release-artifact check (`check-artifacts.mjs … release-assets`): Build runs it on every candidate, the draft workflow compares the draft's stored digests with the candidate, and `gh-release:vX.Y.Z` checks the draft itself. It passes on the published v0.8.2 (36 assets, source `e3417555`). The candidate rehearsal on `d898881a` (run 47391626337, workflow_dispatch) **failed**. Rust release (windows-2025) failed three `registry_override` launch-refusal tests, which still expected the message that #229 replaced. Fail-fast then cancelled the macOS release jobs and skipped Assemble release candidate, so no candidate was produced. The test fix, #253, has merged. After #246 merges, rerun the candidate; that run also exercises the new check. The release notes must carry the limitations below. |
+| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. The release-artifact check from #246 is on `main` (`check-artifacts.mjs … release-assets`): Build runs it on every candidate, the draft workflow compares the draft's stored digests with the candidate, and `gh-release:vX.Y.Z` checks the draft itself. It passes on the published v0.8.2 (36 assets, source `e3417555`). The candidate rehearsal on `d898881a` (run 47391626337, workflow_dispatch) **failed**. Rust release (windows-2025) failed three `registry_override` launch-refusal tests, which still expected the message that #229 replaced. Fail-fast then cancelled the macOS release jobs and skipped Assemble release candidate, so no candidate was produced. The test fix, #253, and #246 have merged, so the next candidate run on `main` also runs the new check in CI. The release notes must carry the limitations below. |
 
 Not in 0.9.0: [runtime installations and model adapters](../runtime-installations-and-model-adapters/plan.md)
 (R1 is gated by AQ-HTTP), the shared/bulk
@@ -83,9 +83,11 @@ Looped Qwen3.8-Flash-Next.
 ## Open pull requests in scope (2026-12-09)
 
 #235 and #256 (sd.cpp), #236 (Strata), #238 (import classification), #240
-and #252 (llama.cpp), and the follow-up PRs #243, #244, #245, #246 and #247.
-#239 (Torch generic Diffusers image adapter) and #253 (Windows release-test
-fix) have merged.
+and #252 (llama.cpp), #251 (download totals), and the follow-up PRs #249
+and #255 (SF-01, landing as one), #244 (SF-02), #245 (SF-03) and #250
+(SF-08). Merged since the previous refresh: #239 (Torch generic Diffusers
+image adapter), #242 (#237 test races; store-lease release), #243 (SF-04),
+#246 (SF-05), #247 (SF-07 copy) and #253 (Windows release-test fix).
 
 ## Constraints
 
@@ -102,7 +104,7 @@ fix) have merged.
   Hugging Face login.
 - The owner has to confirm that R-IMPORT A2b is not gating.
 - #235 and #236 are open. Both add runtimes through the shared install
-  dispatch and inherit the SF-04 tag check (#243).
+  dispatch and inherit the SF-04 tag check (#243, merged).
 
 ## Re-plan triggers
 

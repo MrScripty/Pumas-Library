@@ -158,6 +158,7 @@ export function RuntimeProfileSettingsFields({
       {showsDeviceId && <DeviceIdField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <GpuLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <CpuMoeLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
+      {showsGpuLayers && <FitSettingsFields draft={draft} onUpdateDraft={onUpdateDraft} />}
       <label className="flex items-center gap-2 text-xs text-[hsl(var(--launcher-text-muted))]">
         <input
           type="checkbox"
@@ -295,6 +296,44 @@ function CpuMoeLayersField({ draft, onUpdateDraft }: DraftFieldProps) {
         Empty: Pumas chooses at launch from free GPU memory.
       </span>
     </label>
+  );
+}
+
+const FIT_FIELDS = [
+  {
+    key: 'fit_target_mib',
+    label: 'GPU Memory Margin (MiB)',
+    help: "Kept free on each GPU when Pumas places MoE experts (llama.cpp --fit-target). Empty: the llama.cpp build's default.",
+  },
+  {
+    key: 'fit_min_context',
+    label: 'Minimum Fitted Context',
+    help: "Context reserved when none is requested (llama.cpp --fit-ctx). Empty: the llama.cpp build's default.",
+  },
+  {
+    key: 'ubatch_size',
+    label: 'Physical Batch',
+    help: "Batch llama.cpp reserves compute buffers for (--ubatch-size). Empty: the llama.cpp build's default.",
+  },
+] as const;
+
+function FitSettingsFields({ draft, onUpdateDraft }: DraftFieldProps) {
+  return (
+    <>
+      {FIT_FIELDS.map((field) => (
+        <label key={field.key} className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+          <span>{field.label}</span>
+          <input
+            type="number"
+            min={0}
+            value={draft[field.key]}
+            onChange={(event) => onUpdateDraft(field.key, event.target.value)}
+            className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+          />
+          <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">{field.help}</span>
+        </label>
+      ))}
+    </>
   );
 }
 

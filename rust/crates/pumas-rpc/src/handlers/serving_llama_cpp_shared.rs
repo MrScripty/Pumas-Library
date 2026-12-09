@@ -106,6 +106,9 @@ pub(super) fn llama_cpp_launch_overrides(
             gpu_layers: request.config.gpu_layers,
             tensor_split: request.config.tensor_split.clone(),
             cpu_moe_layers: request.config.cpu_moe_layers,
+            fit_target_mib: None,
+            fit_min_context: None,
+            ubatch_size: None,
         }),
         context_size: request.config.context_size,
     }

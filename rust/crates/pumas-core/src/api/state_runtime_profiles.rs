@@ -56,9 +56,14 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         .runtime_profile_service
         .process_owner
         .ensure_inactive(&profile_id)?;
-    let (spec, model_path) =
-        prepare_runtime_profile_launch_spec(primary, spec, model_id.as_deref(), overrides.as_ref())
-            .await?;
+    let (spec, model_path) = prepare_runtime_profile_launch_spec(
+        primary,
+        spec,
+        model_id.as_deref(),
+        overrides.as_ref(),
+        version_dir,
+    )
+    .await?;
 
     if matches!(
         spec.launch_strategy,
@@ -232,6 +237,7 @@ async fn prepare_runtime_profile_launch_spec(
     mut launch_spec: RuntimeProfileLaunchSpec,
     model_id: Option<&str>,
     overrides: Option<&RuntimeProfileLaunchOverrides>,
+    version_dir: &Path,
 ) -> std::result::Result<(RuntimeProfileLaunchSpec, Option<std::path::PathBuf>), PumasError> {
     let mut selected_model_path = None;
     match launch_spec.launch_strategy {
@@ -305,6 +311,7 @@ async fn prepare_runtime_profile_launch_spec(
                 &model_path,
                 overrides.and_then(|overrides| overrides.context_size),
                 model_id,
+                version_dir,
             )
             .await?;
             selected_model_path = Some(model_path);
@@ -436,13 +443,16 @@ async fn prepare_runtime_profile_launch_spec(
 /// Place a mixture-of-experts model's routed experts for a GPU or hybrid
 /// llama.cpp launch (see [`crate::runtime_profiles::llama_cpp_placement`]).
 ///
-/// A placement that sets a number of `gpu_layers` is a layer offload and is left as
-/// asked. One that sets `cpu_moe_layers` gets every layer on the GPU beside
-/// it. Otherwise, for a model whose own GGUF header declares experts, the
-/// layers whose experts stay in system memory are chosen from its tensors and
-/// the GPU memory free now, or the launch is refused with the bytes needed
-/// and free. A dense model, a CPU or auto placement, a split across GPUs and
-/// a host without GPU memory telemetry keep llama.cpp's own placement.
+/// A placement that sets a number of `gpu_layers` is a layer offload and is
+/// left as asked. One that sets `cpu_moe_layers` gets every layer on the GPU
+/// beside it. Otherwise, for a model whose own GGUF header declares experts,
+/// the layers whose experts stay in system memory are chosen from its tensors
+/// and the memory free now on the GPUs llama.cpp will see. A GPU placement
+/// that cannot fit is refused with the bytes needed and the devices measured;
+/// a hybrid one keeps llama.cpp's own placement. A dense model, a CPU or auto
+/// placement, a split across GPUs, a build without `--fit`, and GPUs Pumas
+/// cannot measure keep llama.cpp's own placement, with the reason logged.
+#[allow(clippy::too_many_arguments)]
 async fn apply_llama_cpp_expert_placement(
     primary: &PrimaryState,
     launch_spec: &mut RuntimeProfileLaunchSpec,
@@ -450,6 +460,7 @@ async fn apply_llama_cpp_expert_placement(
     model_path: &Path,
     context_size: Option<u32>,
     model_id: &str,
+    version_dir: &Path,
 ) -> std::result::Result<(), PumasError> {
     if !expert_placement_applies(device) {
         return Ok(());
@@ -471,33 +482,179 @@ async fn apply_llama_cpp_expert_placement(
             return Ok(());
         }
     };
-    let vram_free_bytes = if device.cpu_moe_layers.is_some() {
-        None
+    let defaults = match llama_cpp_fit_defaults(version_dir).await {
+        Ok(defaults) => defaults,
+        Err(reason) => {
+            tracing::info!("llama.cpp {model_id}: {reason}; llama.cpp places the weights");
+            return Ok(());
+        }
+    };
+    // The profile's values, else the build's own defaults; a physical batch
+    // the launch arguments already set wins.
+    let profile = &launch_spec.device;
+    let fit = crate::runtime_profiles::llama_cpp_placement::FitSettings {
+        target_mib: profile
+            .fit_target_mib
+            .map_or(defaults.target_mib, u64::from),
+        min_context: profile
+            .fit_min_context
+            .map_or(defaults.min_context, u64::from),
+        ubatch: arg_value(&launch_spec.extra_args, "--ubatch-size")
+            .or(profile.ubatch_size.map(u64::from))
+            .unwrap_or(defaults.ubatch),
+    };
+    let devices = if device.cpu_moe_layers.is_some() {
+        Ok(Vec::new())
     } else {
         let tracker = primary.resource_tracker.clone();
-        tokio::task::spawn_blocking(move || tracker.get_system_resources())
+        let readings = tokio::task::spawn_blocking(move || tracker.gpu_devices())
             .await
-            .ok()
-            .and_then(Result::ok)
-            .filter(|sample| sample.gpu_memory_total > 0)
-            .map(|sample| {
-                sample
-                    .gpu_memory_total
-                    .saturating_sub(sample.gpu_memory_used)
-            })
+            .map_err(|err| err.to_string())
+            .and_then(|result| result.map_err(|err| err.to_string()));
+        let visible = launch_spec
+            .env_vars
+            .get("CUDA_VISIBLE_DEVICES")
+            .cloned()
+            .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
+        let pci_order = launch_spec
+            .env_vars
+            .get("CUDA_DEVICE_ORDER")
+            .cloned()
+            .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
+            .is_some_and(|order| order == "PCI_BUS_ID");
+        readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
     };
     let decision = place_llama_cpp_experts(
         &mut launch_spec.extra_args,
         device,
         &facts,
         context_size,
-        vram_free_bytes,
+        devices,
+        fit,
     )
     .map_err(|reason| PumasError::InvalidParams {
         message: format!("llama.cpp cannot serve {model_id} on this GPU: {reason}"),
     })?;
     tracing::info!("llama.cpp {model_id}: {decision}");
     Ok(())
+}
+
+/// The `--fit` defaults the llama.cpp build installed at `version_dir`
+/// reports in its own `--help`, read once per build file.
+async fn llama_cpp_fit_defaults(
+    version_dir: &Path,
+) -> std::result::Result<crate::runtime_profiles::llama_cpp_placement::LlamaCppFitDefaults, String>
+{
+    use crate::runtime_profiles::llama_cpp_placement::{
+        fit_defaults_from_help, LlamaCppFitDefaults,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Mutex<HashMap<std::path::PathBuf, (std::time::SystemTime, LlamaCppFitDefaults)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    /// How long an installed build may take to print its help before the
+    /// launch keeps llama.cpp's own placement instead.
+    const HELP_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    let config = BinaryLaunchConfig::llama_cpp_dedicated("help", version_dir, "127.0.0.1", 0, "");
+    let binary = config.binary_path.clone();
+    let modified = tokio::fs::metadata(&binary)
+        .await
+        .and_then(|metadata| metadata.modified())
+        .map_err(|err| format!("the llama.cpp server is unreadable ({err})"))?;
+    let cache = CACHE.get_or_init(Mutex::default);
+    if let Some((stamp, defaults)) = cache
+        .lock()
+        .map_err(|_| "the llama.cpp help cache is poisoned".to_string())?
+        .get(&binary)
+    {
+        if *stamp == modified {
+            return Ok(*defaults);
+        }
+    }
+    let mut command = std::process::Command::new(&binary);
+    crate::platform::child_environment::apply_owned_child_environment(&mut command);
+    command
+        .envs(&config.env_vars)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(HELP_RESPONSE_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "the llama.cpp server did not print its --help".to_string())?
+        .map_err(|err| format!("the llama.cpp server could not print its --help ({err})"))?;
+    let defaults = fit_defaults_from_help(&String::from_utf8_lossy(&output.stdout))?;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(binary, (modified, defaults));
+    }
+    Ok(defaults)
+}
+
+/// The GPUs llama.cpp will see among `devices`: those `CUDA_VISIBLE_DEVICES`
+/// names (by UUID, or by index when indices are in PCI bus order as the
+/// readings are, or there is one GPU), or every GPU when it is unset. The
+/// reason when they cannot be told keeps llama.cpp's own placement.
+fn visible_devices(
+    devices: &[crate::system::GpuDeviceMemory],
+    visible: Option<&str>,
+    pci_order: bool,
+) -> std::result::Result<Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>, String>
+{
+    use crate::runtime_profiles::llama_cpp_placement::MeasuredDevice;
+    if devices.is_empty() {
+        return Err("no GPU memory reading".into());
+    }
+    let measured = |device: &crate::system::GpuDeviceMemory| MeasuredDevice {
+        label: format!("GPU {} ({})", device.index, device.name),
+        free_bytes: device.free(),
+    };
+    let Some(visible) = visible.map(str::trim) else {
+        return Ok(devices.iter().map(measured).collect());
+    };
+    if visible.is_empty() {
+        return Err("CUDA_VISIBLE_DEVICES hides every GPU".into());
+    }
+    let mut chosen: Vec<&crate::system::GpuDeviceMemory> = Vec::new();
+    for entry in visible.split(',').map(str::trim) {
+        let device = if entry.starts_with("GPU-") {
+            let matches: Vec<_> = devices
+                .iter()
+                .filter(|device| device.uuid.starts_with(entry))
+                .collect();
+            match matches.as_slice() {
+                [only] => *only,
+                _ => {
+                    return Err(format!(
+                        "CUDA_VISIBLE_DEVICES names {entry}, which matches no single GPU"
+                    ))
+                }
+            }
+        } else if let Ok(index) = entry.parse::<u32>() {
+            if devices.len() > 1 && !pci_order {
+                return Err(format!(
+                    "CUDA_VISIBLE_DEVICES names GPU {index} in CUDA's own device order, which \
+                     differs from the readings' PCI bus order unless CUDA_DEVICE_ORDER is \
+                     PCI_BUS_ID"
+                ));
+            }
+            devices
+                .iter()
+                .find(|device| device.index == index)
+                .ok_or_else(|| {
+                    format!("CUDA_VISIBLE_DEVICES names GPU {index}, which does not exist")
+                })?
+        } else {
+            return Err(format!(
+                "CUDA_VISIBLE_DEVICES names {entry}, which Pumas cannot match to a GPU reading"
+            ));
+        };
+        if !chosen.iter().any(|seen| seen.index == device.index) {
+            chosen.push(device);
+        }
+    }
+    Ok(chosen.into_iter().map(measured).collect())
 }
 
 /// Whether Pumas decides the expert placement of `device`: a GPU or hybrid
@@ -511,29 +668,52 @@ fn expert_placement_applies(device: &RuntimeDeviceSettings) -> bool {
 }
 
 /// Rewrite `args` for the expert placement of the mixture-of-experts model
-/// `facts` on `device`, with `vram_free_bytes` free on the GPU when known.
-/// Returns the placement for the launch log, or the refusal.
+/// `facts` on `device`, given the GPUs llama.cpp will see (or why they cannot
+/// be measured) and the `--fit` values. Returns the placement for the launch
+/// log, or the refusal.
 fn place_llama_cpp_experts(
     args: &mut Vec<String>,
     device: &RuntimeDeviceSettings,
     facts: &crate::model_library::GgufTensorPlacement,
     context_size: Option<u32>,
-    vram_free_bytes: Option<u64>,
+    devices: std::result::Result<
+        Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>,
+        String,
+    >,
+    fit: crate::runtime_profiles::llama_cpp_placement::FitSettings,
 ) -> std::result::Result<String, String> {
     use crate::runtime_profiles::llama_cpp_placement as placement;
-    let set_all_layers = |args: &mut Vec<String>| {
-        *args = remove_arg_with_value(args, "--n-gpu-layers");
+    let fit_args = format!(
+        "--fit-target {} MiB, --fit-ctx {}, --ubatch-size {}",
+        fit.target_mib, fit.min_context, fit.ubatch
+    );
+    let place = |args: &mut Vec<String>, cpu_moe: Option<u32>| {
+        *args = remove_args_with_values(
+            args,
+            &[
+                "--n-gpu-layers",
+                "--fit-target",
+                "--fit-ctx",
+                "--ubatch-size",
+            ],
+        );
         args.extend([
             "--n-gpu-layers".to_string(),
             placement::all_layers_arg(facts),
         ]);
+        args.extend(fit.args());
+        if let Some(layers) = cpu_moe {
+            if !args.iter().any(|arg| arg == "--n-cpu-moe") {
+                args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+            }
+        }
     };
     if let Some(layers) = device.cpu_moe_layers {
         // `--n-cpu-moe` is already among the device arguments.
-        set_all_layers(args);
+        place(args, None);
         return Ok(format!(
             "every layer on the GPU with the routed experts of {layers} of {} layers in system \
-             memory, as the placement sets",
+             memory, as the placement sets ({fit_args})",
             facts.block_count
         ));
     }
@@ -544,22 +724,32 @@ fn place_llama_cpp_experts(
     {
         return Ok("split across GPUs; llama.cpp places the experts".to_string());
     }
-    let Some(vram_free_bytes) = vram_free_bytes else {
-        return Ok("no GPU memory reading; llama.cpp places the experts".to_string());
+    let devices = match devices {
+        Ok(devices) if !devices.is_empty() => devices,
+        Ok(_) => return Ok("no GPU memory reading; llama.cpp places the experts".to_string()),
+        Err(reason) => return Ok(format!("{reason}; llama.cpp places the experts")),
     };
     let request = placement::PlacementRequest {
         context_tokens: context_size
             .map(u64::from)
             .or_else(|| arg_value(args, "--ctx-size")),
-        ubatch_tokens: arg_value(args, "--ubatch-size"),
-        vram_free_bytes,
+        devices,
+        fit,
     };
-    let planned = placement::plan_expert_placement(facts, &request)?;
-    if let placement::ExpertPlacement::CpuExperts { layers, .. } = planned {
-        set_all_layers(args);
-        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+    let planned = match placement::plan_expert_placement(facts, &request) {
+        Ok(planned) => planned,
+        // Hybrid placement lets llama.cpp move whole layers when the experts
+        // alone do not make room.
+        Err(reason) if device.mode == RuntimeDeviceMode::Hybrid => {
+            return Ok(format!("{reason}; llama.cpp places the weights (hybrid)"));
+        }
+        Err(reason) => return Err(reason),
+    };
+    match planned {
+        placement::ExpertPlacement::CpuExperts { layers, .. } => place(args, Some(layers)),
+        placement::ExpertPlacement::AllOnGpu { .. } => place(args, None),
     }
-    Ok(planned.describe())
+    Ok(format!("{} ({fit_args})", planned.describe()))
 }
 
 /// The numeric value of `flag` in `args`, when present.
@@ -955,6 +1145,9 @@ mod tests {
                     gpu_layers: Some(32),
                     tensor_split: Some(vec![3.0, 1.0]),
                     cpu_moe_layers: None,
+                    fit_target_mib: None,
+                    fit_min_context: None,
+                    ubatch_size: None,
                 }),
                 context_size: Some(8192),
             },
@@ -1018,6 +1211,9 @@ mod tests {
                     gpu_layers: None,
                     tensor_split: None,
                     cpu_moe_layers: None,
+                    fit_target_mib: None,
+                    fit_min_context: None,
+                    ubatch_size: None,
                 }),
                 context_size: None,
             },
@@ -1068,6 +1264,9 @@ mod tests {
                     gpu_layers: None,
                     tensor_split: None,
                     cpu_moe_layers: None,
+                    fit_target_mib: None,
+                    fit_min_context: None,
+                    ubatch_size: None,
                 }),
                 context_size: Some(4096),
             },
@@ -1120,26 +1319,60 @@ mod tests {
         }
     }
 
+    /// llama.cpp v1.1.1's own defaults, as its `--help` reports them.
+    const FIT: crate::runtime_profiles::llama_cpp_placement::FitSettings =
+        crate::runtime_profiles::llama_cpp_placement::FitSettings {
+            target_mib: 1024,
+            min_context: 4096,
+            ubatch: 512,
+        };
+
+    fn one_gpu(
+        free: u64,
+    ) -> std::result::Result<
+        Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>,
+        String,
+    > {
+        Ok(vec![
+            crate::runtime_profiles::llama_cpp_placement::MeasuredDevice {
+                label: "GPU 0 (Test GPU)".into(),
+                free_bytes: free,
+            },
+        ])
+    }
+
+    fn value(args: &[String], flag: &str) -> Option<String> {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+    }
+
     #[test]
     fn a_moe_model_too_large_for_the_gpu_keeps_layers_and_moves_experts() {
         const GIB: u64 = 1024 * 1024 * 1024;
         let mut args = vec!["--n-gpu-layers".to_string(), "-1".to_string()];
-        let decision =
-            place_llama_cpp_experts(&mut args, &gpu_device(), &moe_facts(), None, Some(24 * GIB))
-                .unwrap();
-        let value = |flag: &str| {
-            args.windows(2)
-                .find(|pair| pair[0] == flag)
-                .map(|pair| pair[1].clone())
-        };
-        assert_eq!(value("--n-gpu-layers").as_deref(), Some("49"));
-        let layers: u32 = value("--n-cpu-moe").unwrap().parse().unwrap();
+        let decision = place_llama_cpp_experts(
+            &mut args,
+            &gpu_device(),
+            &moe_facts(),
+            None,
+            one_gpu(24 * GIB),
+            FIT,
+        )
+        .unwrap();
+        assert_eq!(value(&args, "--n-gpu-layers").as_deref(), Some("49"));
+        let layers: u32 = value(&args, "--n-cpu-moe").unwrap().parse().unwrap();
         assert!(layers > 0 && layers < 48, "{layers}");
         assert_eq!(
             args.iter().filter(|arg| *arg == "--n-gpu-layers").count(),
             1
         );
+        // The values Pumas sized the placement with are passed explicitly.
+        assert_eq!(value(&args, "--fit-target").as_deref(), Some("1024"));
+        assert_eq!(value(&args, "--fit-ctx").as_deref(), Some("4096"));
+        assert_eq!(value(&args, "--ubatch-size").as_deref(), Some("512"));
         assert!(decision.contains("--n-cpu-moe"), "{decision}");
+        assert!(decision.contains("--fit-target 1024 MiB"), "{decision}");
     }
 
     #[test]
@@ -1148,9 +1381,11 @@ mod tests {
         device.cpu_moe_layers = Some(30);
         let mut args = Vec::new();
         apply_llama_cpp_device_override_args(&mut args, &device);
-        place_llama_cpp_experts(&mut args, &device, &moe_facts(), None, None).unwrap();
+        place_llama_cpp_experts(&mut args, &device, &moe_facts(), None, Ok(Vec::new()), FIT)
+            .unwrap();
         assert!(args.windows(2).any(|pair| pair == ["--n-cpu-moe", "30"]));
         assert!(args.windows(2).any(|pair| pair == ["--n-gpu-layers", "49"]));
+        assert_eq!(args.iter().filter(|arg| *arg == "--n-cpu-moe").count(), 1);
 
         // Whole-layer offload is the caller's choice: Pumas leaves it. Every
         // layer (`-1`, the GPU profile default) is not a layer offload.
@@ -1174,19 +1409,142 @@ mod tests {
             &gpu_device(),
             &moe_facts(),
             Some(8192),
-            Some(2 * 1024 * 1024 * 1024),
+            one_gpu(2 * 1024 * 1024 * 1024),
+            FIT,
         )
         .unwrap_err();
-        assert!(refusal.contains("MiB free"), "{refusal}");
+        assert!(
+            refusal.contains("GPU 0 (Test GPU) has 2048 MiB free"),
+            "{refusal}"
+        );
         assert!(args.is_empty());
+    }
+
+    #[test]
+    fn a_hybrid_placement_that_cannot_fit_lets_llama_cpp_place_whole_layers() {
+        let mut args = vec!["--ctx-size".to_string(), "8192".to_string()];
+        let hybrid = RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::Hybrid,
+            ..Default::default()
+        };
+        let decision = place_llama_cpp_experts(
+            &mut args,
+            &hybrid,
+            &moe_facts(),
+            Some(8192),
+            one_gpu(2 * 1024 * 1024 * 1024),
+            FIT,
+        )
+        .unwrap();
+        assert!(
+            decision.contains("llama.cpp places the weights (hybrid)"),
+            "{decision}"
+        );
+        assert_eq!(args, ["--ctx-size", "8192"]);
     }
 
     #[test]
     fn without_a_gpu_reading_llama_cpp_places_the_experts() {
         let mut args = vec!["--n-gpu-layers".to_string(), "-1".to_string()];
-        let decision =
-            place_llama_cpp_experts(&mut args, &gpu_device(), &moe_facts(), None, None).unwrap();
+        let decision = place_llama_cpp_experts(
+            &mut args,
+            &gpu_device(),
+            &moe_facts(),
+            None,
+            Err("no GPU memory reading".into()),
+            FIT,
+        )
+        .unwrap();
         assert_eq!(args, ["--n-gpu-layers", "-1"]);
         assert!(decision.contains("no GPU memory reading"), "{decision}");
+    }
+
+    fn device(index: u32, uuid: &str, free_mib: u64) -> crate::system::GpuDeviceMemory {
+        crate::system::GpuDeviceMemory {
+            index,
+            uuid: uuid.into(),
+            name: format!("Test GPU {index}"),
+            memory_used: 0,
+            memory_total: free_mib * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn the_gpus_llama_cpp_sees_are_the_ones_measured() {
+        let devices = [
+            device(0, "GPU-aaaa-0000", 8192),
+            device(1, "GPU-bbbb-1111", 24576),
+        ];
+        let labels = |result: std::result::Result<
+            Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>,
+            String,
+        >| {
+            result.map(|devices| {
+                devices
+                    .into_iter()
+                    .map(|device| (device.label, device.free_bytes / (1024 * 1024)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Unset: every GPU, which llama.cpp spreads the layers across.
+        assert_eq!(
+            labels(visible_devices(&devices, None, false)).unwrap(),
+            [
+                ("GPU 0 (Test GPU 0)".to_string(), 8192),
+                ("GPU 1 (Test GPU 1)".to_string(), 24576)
+            ]
+        );
+        // A specific device (`device_id` 1) by index in PCI bus order, or by UUID.
+        assert_eq!(
+            labels(visible_devices(&devices, Some("1"), true)).unwrap(),
+            [("GPU 1 (Test GPU 1)".to_string(), 24576)]
+        );
+        assert_eq!(
+            labels(visible_devices(&devices, Some("GPU-bbbb"), false)).unwrap(),
+            [("GPU 1 (Test GPU 1)".to_string(), 24576)]
+        );
+        // An index in CUDA's own order cannot be matched on a multi-GPU host.
+        let reason = visible_devices(&devices, Some("1"), false).unwrap_err();
+        assert!(reason.contains("CUDA_DEVICE_ORDER"), "{reason}");
+        // One GPU: its index is unambiguous.
+        assert_eq!(
+            labels(visible_devices(&devices[..1], Some("0"), false)).unwrap(),
+            [("GPU 0 (Test GPU 0)".to_string(), 8192)]
+        );
+        assert!(visible_devices(&devices, Some("7"), true).is_err());
+        assert!(visible_devices(&devices, Some(""), true).is_err());
+        assert!(visible_devices(&[], None, true).is_err());
+
+        // Sizing on GPU 1 and not GPU 0: room on 24 GiB, a refusal on 8 GiB
+        // names the device it measured.
+        let facts = moe_facts();
+        let mut args = Vec::new();
+        let specific = RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::SpecificDevice,
+            device_id: Some("1".into()),
+            ..Default::default()
+        };
+        place_llama_cpp_experts(
+            &mut args,
+            &specific,
+            &facts,
+            Some(4096),
+            visible_devices(&devices, Some("1"), true),
+            FIT,
+        )
+        .unwrap();
+        let refusal = place_llama_cpp_experts(
+            &mut Vec::new(),
+            &specific,
+            &facts,
+            Some(4096),
+            visible_devices(&devices[..1], Some("0"), true),
+            FIT,
+        )
+        .unwrap_err();
+        assert!(
+            refusal.contains("GPU 0 (Test GPU 0) has 8192 MiB free"),
+            "{refusal}"
+        );
     }
 }

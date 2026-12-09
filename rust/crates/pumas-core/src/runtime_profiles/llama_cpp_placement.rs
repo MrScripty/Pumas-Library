@@ -10,38 +10,154 @@
 //! N is chosen at launch: the smallest number of leading layers whose expert
 //! weights must leave the GPU so that the rest of the weights (sized from the
 //! GGUF's tensor table), the KV cache and the compute buffers fit in the GPU
-//! memory free at that moment, less llama.cpp's own device margin. When even
-//! every expert in system memory leaves too little room, the launch is
-//! refused with the bytes needed and free. The context llama.cpp finally
-//! uses may be larger: with no context requested, Pumas reserves llama.cpp's
-//! minimum fitted context and llama.cpp's `--fit` then grows the context into
+//! memory free at that moment on every GPU llama.cpp will see, less the
+//! device margin llama.cpp's `--fit` keeps. When even every expert in system
+//! memory leaves too little room, the launch is refused with the bytes needed
+//! and the devices measured. The context llama.cpp finally uses may be
+//! larger: with no context requested, Pumas reserves the minimum context
+//! llama.cpp's `--fit` may set, and `--fit` then grows the context into
 //! whatever memory the placement leaves.
+//!
+//! The device margin, that minimum context and the physical batch are not
+//! assumed: they are the profile's values, or else the defaults the installed
+//! llama.cpp build reports in its own `--help`, and the launch passes them to
+//! llama.cpp explicitly (`--fit-target`, `--fit-ctx`, `--ubatch-size`), so
+//! Pumas and llama.cpp size the placement with the same values.
 
 use crate::model_library::GgufTensorPlacement;
 
-/// llama.cpp's physical batch (`n_ubatch` in `common/common.h`), for which it
-/// reserves compute buffers at startup.
-pub(crate) const LLAMA_CPP_DEFAULT_UBATCH_TOKENS: u64 = 512;
-/// The smallest context llama.cpp's `--fit` reduces an unrequested context
-/// to (`fit_params_min_ctx` in `common/common.h`).
-pub(crate) const LLAMA_CPP_FIT_MIN_CONTEXT_TOKENS: u64 = 4096;
-/// The free memory llama.cpp's `--fit` leaves on each device
-/// (`fit_params_target` in `common/common.h`), for allocations its estimate
-/// does not see.
-pub(crate) const LLAMA_CPP_FIT_TARGET_BYTES: u64 = 1024 * 1024 * 1024;
 /// Bytes per KV cache element at llama.cpp's default cache type (F16).
 const KV_CACHE_ELEMENT_BYTES: u64 = 2;
 /// Bytes per element of llama.cpp's compute activations (F32).
 const ACTIVATION_ELEMENT_BYTES: u64 = 4;
 
-/// What a launch asks for and what the GPU has free.
+/// The values llama.cpp's `--fit` and compute buffers use, passed to it
+/// explicitly so Pumas and llama.cpp agree on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FitSettings {
+    /// Free memory `--fit` leaves on each device (`--fit-target`, MiB).
+    pub target_mib: u64,
+    /// The smallest context `--fit` may set (`--fit-ctx`).
+    pub min_context: u64,
+    /// The physical batch llama.cpp reserves compute buffers for
+    /// (`--ubatch-size`).
+    pub ubatch: u64,
+}
+
+impl FitSettings {
+    /// The llama.cpp arguments that set these values.
+    pub(crate) fn args(&self) -> [String; 6] {
+        [
+            "--fit-target".to_string(),
+            self.target_mib.to_string(),
+            "--fit-ctx".to_string(),
+            self.min_context.to_string(),
+            "--ubatch-size".to_string(),
+            self.ubatch.to_string(),
+        ]
+    }
+
+    fn target_bytes(&self) -> u64 {
+        self.target_mib.saturating_mul(1024 * 1024)
+    }
+}
+
+/// The free memory of one GPU llama.cpp will see, with how to name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MeasuredDevice {
+    /// `GPU 0 (NVIDIA GeForce RTX 5090)`.
+    pub label: String,
+    pub free_bytes: u64,
+}
+
+/// What a launch asks for and what the GPUs it will use have free.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlacementRequest {
     /// The context the launch requests, when it requests one.
     pub context_tokens: Option<u64>,
-    /// The physical batch the launch sets, when it sets one.
-    pub ubatch_tokens: Option<u64>,
-    pub vram_free_bytes: u64,
+    /// Every GPU llama.cpp will see; it spreads the layers across them.
+    pub devices: Vec<MeasuredDevice>,
+    pub fit: FitSettings,
+}
+
+impl PlacementRequest {
+    fn free_bytes(&self) -> u64 {
+        self.devices
+            .iter()
+            .fold(0u64, |sum, device| sum.saturating_add(device.free_bytes))
+    }
+
+    /// The memory the placement may fill: each device's free memory less
+    /// the `--fit` margin llama.cpp keeps on it.
+    fn budget_bytes(&self) -> u64 {
+        self.devices.iter().fold(0u64, |sum, device| {
+            sum.saturating_add(device.free_bytes.saturating_sub(self.fit.target_bytes()))
+        })
+    }
+
+    fn describe_devices(&self) -> String {
+        const MIB: u64 = 1024 * 1024;
+        self.devices
+            .iter()
+            .map(|device| format!("{} has {} MiB free", device.label, device.free_bytes / MIB))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The `--fit` defaults and expert-offload support an installed llama.cpp
+/// build reports in its own `--help`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LlamaCppFitDefaults {
+    pub target_mib: u64,
+    pub min_context: u64,
+    pub ubatch: u64,
+}
+
+/// Read the defaults of `--fit-target`, `--fit-ctx` and `--ubatch-size` from
+/// llama.cpp's `--help` output, and check that it accepts `--n-cpu-moe`. The
+/// refusal names what the build lacks; such a build keeps llama.cpp's own
+/// placement.
+pub(crate) fn fit_defaults_from_help(help: &str) -> Result<LlamaCppFitDefaults, String> {
+    // An option entry starts at the line's first column; its description
+    // continues on indented lines.
+    let mut entries: Vec<String> = Vec::new();
+    for line in help.lines() {
+        if line.starts_with('-') {
+            entries.push(line.to_owned());
+        } else if line.starts_with(char::is_whitespace) {
+            if let Some(entry) = entries.last_mut() {
+                entry.push(' ');
+                entry.push_str(line.trim());
+            }
+        }
+    }
+    let entry = |flag: &str| {
+        entries.iter().find(|entry| {
+            entry
+                .split(|character: char| character.is_whitespace() || character == ',')
+                .take_while(|token| token.is_empty() || token.starts_with('-'))
+                .any(|token| token == flag)
+        })
+    };
+    let default = |flag: &str| -> Result<u64, String> {
+        let entry = entry(flag).ok_or_else(|| format!("this llama.cpp build has no {flag}"))?;
+        let (_, after) = entry
+            .rsplit_once("default: ")
+            .ok_or_else(|| format!("this llama.cpp build reports no default for {flag}"))?;
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        digits
+            .parse()
+            .map_err(|_| format!("this llama.cpp build reports no numeric default for {flag}"))
+    };
+    if entry("--n-cpu-moe").is_none() {
+        return Err("this llama.cpp build has no --n-cpu-moe".into());
+    }
+    Ok(LlamaCppFitDefaults {
+        target_mib: default("--fit-target")?,
+        min_context: default("--fit-ctx")?,
+        ubatch: default("--ubatch-size")?,
+    })
 }
 
 /// Where the weights of a mixture-of-experts model go.
@@ -99,8 +215,8 @@ fn reserved_context(facts: &GgufTensorPlacement, request: &PlacementRequest) -> 
         .unwrap_or_else(|| {
             facts
                 .context_length
-                .map_or(LLAMA_CPP_FIT_MIN_CONTEXT_TOKENS, |trained| {
-                    trained.min(LLAMA_CPP_FIT_MIN_CONTEXT_TOKENS)
+                .map_or(request.fit.min_context, |trained| {
+                    trained.min(request.fit.min_context)
                 })
         })
 }
@@ -114,10 +230,7 @@ fn cache_and_compute_bytes(facts: &GgufTensorPlacement, request: &PlacementReque
         .kv_elements_per_token
         .saturating_mul(reserved_context(facts, request))
         .saturating_mul(KV_CACHE_ELEMENT_BYTES);
-    let ubatch = request
-        .ubatch_tokens
-        .filter(|tokens| *tokens > 0)
-        .unwrap_or(LLAMA_CPP_DEFAULT_UBATCH_TOKENS);
+    let ubatch = request.fit.ubatch;
     let feed_forward = facts
         .feed_forward_length
         .max(u64::from(facts.expert_used_count).saturating_mul(facts.expert_feed_forward_length));
@@ -139,9 +252,7 @@ pub(crate) fn plan_expert_placement(
     request: &PlacementRequest,
 ) -> Result<ExpertPlacement, String> {
     const MIB: u64 = 1024 * 1024;
-    let budget = request
-        .vram_free_bytes
-        .saturating_sub(LLAMA_CPP_FIT_TARGET_BYTES);
+    let budget = request.budget_bytes();
     let resident = facts
         .layers
         .iter()
@@ -150,12 +261,14 @@ pub(crate) fn plan_expert_placement(
         })
         .saturating_add(cache_and_compute_bytes(facts, request));
     let experts: Vec<u64> = facts.layers.iter().map(|layer| layer.experts).collect();
-    let total_experts: u64 = experts.iter().sum();
+    let total_experts = experts
+        .iter()
+        .fold(0u64, |sum, bytes| sum.saturating_add(*bytes));
     let block_count = u32::try_from(experts.len()).unwrap_or(u32::MAX);
     let mut on_gpu = total_experts;
     for layers in 0..=experts.len() {
         if layers > 0 {
-            on_gpu -= experts[layers - 1];
+            on_gpu = on_gpu.saturating_sub(experts[layers - 1]);
         }
         let gpu_bytes = resident.saturating_add(on_gpu);
         if gpu_bytes <= budget {
@@ -170,7 +283,7 @@ pub(crate) fn plan_expert_placement(
                     block_count,
                     gpu_bytes,
                     budget_bytes: budget,
-                    cpu_expert_bytes: total_experts - on_gpu,
+                    cpu_expert_bytes: total_experts.saturating_sub(on_gpu),
                 }
             });
         }
@@ -178,16 +291,17 @@ pub(crate) fn plan_expert_placement(
     Err(format!(
         "this mixture-of-experts model needs {} MiB of GPU memory even with every routed \
          expert in system memory (attention, shared and dense weights {} MiB, KV cache for \
-         {} tokens and compute buffers {} MiB), and the GPU has {} MiB free ({} MiB after \
-         llama.cpp's {} MiB device margin); free GPU memory, request a smaller context, or \
-         serve it on the CPU or with fewer GPU layers",
+         {} tokens and compute buffers {} MiB), and {} ({} MiB in all, {} MiB after the {} \
+         MiB --fit-target margin per device); free GPU memory, request a smaller context, or \
+         serve it on the CPU, in hybrid mode or with fewer GPU layers",
         resident / MIB,
         resident.saturating_sub(cache_and_compute_bytes(facts, request)) / MIB,
         reserved_context(facts, request),
         cache_and_compute_bytes(facts, request) / MIB,
-        request.vram_free_bytes / MIB,
+        request.describe_devices(),
+        request.free_bytes() / MIB,
         budget / MIB,
-        LLAMA_CPP_FIT_TARGET_BYTES / MIB
+        request.fit.target_mib
     ))
 }
 
@@ -230,11 +344,21 @@ mod tests {
         }
     }
 
+    /// llama.cpp v1.1.1's own defaults, as its `--help` reports them.
+    const FIT: FitSettings = FitSettings {
+        target_mib: 1024,
+        min_context: 4096,
+        ubatch: 512,
+    };
+
     fn request(free: u64) -> PlacementRequest {
         PlacementRequest {
             context_tokens: None,
-            ubatch_tokens: None,
-            vram_free_bytes: free,
+            devices: vec![MeasuredDevice {
+                label: "GPU 0 (Test GPU)".into(),
+                free_bytes: free,
+            }],
+            fit: FIT,
         }
     }
 
@@ -253,7 +377,7 @@ mod tests {
         let fixed =
             facts.outside_bytes + 24 * 200 * MIB + cache_and_compute_bytes(&facts, &request(0));
         // Room for 10 blocks of experts beside everything else.
-        let free = LLAMA_CPP_FIT_TARGET_BYTES + fixed + 10 * GIB + 10 * MIB;
+        let free = FIT.target_mib * MIB + fixed + 10 * GIB + 10 * MIB;
         let placement = plan_expert_placement(&facts, &request(free)).unwrap();
         let ExpertPlacement::CpuExperts {
             layers,
@@ -275,10 +399,7 @@ mod tests {
     #[test]
     fn the_reserved_context_follows_the_request_or_llama_cpp_fit_minimum() {
         let facts = model(4);
-        assert_eq!(
-            reserved_context(&facts, &request(0)),
-            LLAMA_CPP_FIT_MIN_CONTEXT_TOKENS
-        );
+        assert_eq!(reserved_context(&facts, &request(0)), FIT.min_context);
         let mut asked = request(0);
         asked.context_tokens = Some(65_536);
         assert_eq!(reserved_context(&facts, &asked), 65_536);
@@ -306,8 +427,78 @@ mod tests {
             refusal.contains("even with every routed expert"),
             "{refusal}"
         );
-        assert!(refusal.contains("4096 MiB free"), "{refusal}");
+        assert!(
+            refusal.contains("GPU 0 (Test GPU) has 4096 MiB free"),
+            "{refusal}"
+        );
         assert!(refusal.contains("3072 MiB after"), "{refusal}");
+    }
+
+    #[test]
+    fn every_gpu_llama_cpp_sees_counts_less_its_margin() {
+        // Two devices of 6 GiB free each hold what one device of 11 GiB
+        // free holds less one extra margin.
+        let facts = model(8);
+        let mut two = request(6 * GIB);
+        two.devices.push(MeasuredDevice {
+            label: "GPU 1 (Test GPU)".into(),
+            free_bytes: 6 * GIB,
+        });
+        let one = request(11 * GIB);
+        assert_eq!(two.budget_bytes(), one.budget_bytes());
+        assert_eq!(
+            plan_expert_placement(&facts, &two).unwrap(),
+            plan_expert_placement(&facts, &one).unwrap()
+        );
+        let refusal = plan_expert_placement(&model(48), &two).unwrap_err();
+        assert!(
+            refusal
+                .contains("GPU 0 (Test GPU) has 6144 MiB free, GPU 1 (Test GPU) has 6144 MiB free"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn the_fit_defaults_come_from_the_build_help() {
+        let help = "\
+-ub,   --ubatch-size N                  physical maximum batch size (default: 512)
+                                        (env: LLAMA_ARG_UBATCH)
+-ncmoe, --n-cpu-moe N                   keep the Mixture of Experts (MoE) weights of the first N layers in the
+                                        CPU
+-fitt, --fit-target MiB0,MiB1,MiB2,...
+                                        target margin per device for --fit, comma-separated list of values,
+                                        single value is broadcast across all devices, default: 1024
+                                        (env: LLAMA_ARG_FIT_TARGET)
+-fitc, --fit-ctx N                      minimum ctx size that can be set by --fit option, default: 4096
+--spec-draft-n-cpu-moe, --n-cpu-moe-draft N
+                                        keep the MoE weights of the first N layers in the CPU, default: 7
+";
+        assert_eq!(
+            fit_defaults_from_help(help).unwrap(),
+            LlamaCppFitDefaults {
+                target_mib: 1024,
+                min_context: 4096,
+                ubatch: 512
+            }
+        );
+        // An older build without --fit keeps llama.cpp's own placement.
+        let old = "-ub,   --ubatch-size N   physical maximum batch size (default: 512)\n\
+                   -ncmoe, --n-cpu-moe N   keep the MoE weights of the first N layers\n";
+        let refusal = fit_defaults_from_help(old).unwrap_err();
+        assert!(refusal.contains("no --fit-target"), "{refusal}");
+        let refusal = fit_defaults_from_help("-ub, --ubatch-size N  (default: 512)\n").unwrap_err();
+        assert!(refusal.contains("no --n-cpu-moe"), "{refusal}");
+        assert_eq!(
+            FIT.args(),
+            [
+                "--fit-target",
+                "1024",
+                "--fit-ctx",
+                "4096",
+                "--ubatch-size",
+                "512"
+            ]
+        );
     }
 
     #[test]

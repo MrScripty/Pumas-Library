@@ -97,32 +97,54 @@ pub(crate) fn gguf_tensor_placement(primary: &Path) -> Result<GgufTensorPlacemen
         )?;
         tensors.extend(shard_tensors);
     }
+    // A file holds at most MAX_TENSOR_COUNT tensors, so no valid block index
+    // reaches it. A declared block count bounds the indices; without one, the
+    // blocks are those the tensor names number.
+    if u64::from(facts.block_count) > MAX_TENSOR_COUNT {
+        return Err(PumasError::Other(format!(
+            "GGUF declares {} blocks, more than a GGUF file can hold tensors for",
+            facts.block_count
+        )));
+    }
+    let block_limit = if facts.block_count > 0 {
+        facts.block_count as usize
+    } else {
+        usize::try_from(MAX_TENSOR_COUNT).unwrap_or(usize::MAX)
+    };
     let mut layers = vec![LayerBytes::default(); facts.block_count as usize];
     let mut token_embedding = 0;
     let mut has_output_head = false;
     for (name, bytes) in &tensors {
-        if let Some(block) = block_index_pattern()
-            .captures(name)
-            .and_then(|captures| captures[1].parse::<usize>().ok())
-        {
+        if let Some(captures) = block_index_pattern().captures(name) {
+            let block = captures[1]
+                .parse::<usize>()
+                .ok()
+                .filter(|block| *block < block_limit)
+                .ok_or_else(|| {
+                    PumasError::Other(format!(
+                        "GGUF tensor {name} names a block outside the model's {} blocks",
+                        facts.block_count
+                    ))
+                })?;
             if block >= layers.len() {
                 layers.resize(block + 1, LayerBytes::default());
             }
+            let layer = &mut layers[block];
             if expert_tensor_pattern().is_match(name) {
-                layers[block].experts += bytes;
+                layer.experts = layer.experts.saturating_add(*bytes);
             } else {
-                layers[block].other += bytes;
+                layer.other = layer.other.saturating_add(*bytes);
             }
         } else if name == "token_embd.weight" {
             token_embedding = *bytes;
         } else {
             has_output_head |= name == "output.weight";
-            facts.outside_bytes += bytes;
+            facts.outside_bytes = facts.outside_bytes.saturating_add(*bytes);
         }
     }
     if !has_output_head {
         // A tied head: llama.cpp offloads a copy of the token embedding.
-        facts.outside_bytes += token_embedding;
+        facts.outside_bytes = facts.outside_bytes.saturating_add(token_embedding);
     }
     facts.layers = layers;
     facts.kv_elements_per_token = shape.kv_elements_per_token(&facts);
@@ -152,12 +174,15 @@ impl AttentionShape {
         // and block (DeepSeek-V2 style).
         let per_head = match self.kv_lora_rank {
             Some(rank) => {
+                let per_block = rank.saturating_add(self.rope_dimension_count.unwrap_or(0));
                 return (0..blocks)
                     .filter(|block| self.keeps_cache(*block))
-                    .map(|_| rank + self.rope_dimension_count.unwrap_or(0))
-                    .sum();
+                    .fold(0u64, |sum, _| sum.saturating_add(per_block));
             }
-            None => self.key_length.unwrap_or(head_dim) + self.value_length.unwrap_or(head_dim),
+            None => self
+                .key_length
+                .unwrap_or(head_dim)
+                .saturating_add(self.value_length.unwrap_or(head_dim)),
         };
         (0..blocks)
             .filter(|block| self.keeps_cache(*block))
@@ -167,9 +192,9 @@ impl AttentionShape {
                     Some(per_block) => per_block.get(block).copied().unwrap_or(0),
                     None => head_count,
                 };
-                heads * per_head
+                heads.saturating_mul(per_head)
             })
-            .sum()
+            .fold(0u64, u64::saturating_add)
     }
 
     /// Whether block `index` has an attention cache: in a hybrid model that
@@ -179,7 +204,7 @@ impl AttentionShape {
             .full_attention_interval
             .filter(|interval| *interval > 0)
         {
-            Some(interval) => (index as u64 + 1).is_multiple_of(interval),
+            Some(interval) => (index as u64).saturating_add(1).is_multiple_of(interval),
             None => true,
         }
     }
@@ -215,9 +240,14 @@ fn read_shard<R: Read + Seek>(
         }
         let value = read_value(&mut cursor, value_type)?;
         if key == "general.alignment" {
-            if let Some(value) = unsigned(&value).filter(|value| *value > 0) {
-                alignment = value;
-            }
+            // The GGUF format declares the alignment as a power-of-two u32.
+            alignment = unsigned(&value)
+                .filter(|value| value.is_power_of_two() && *value <= u64::from(u32::MAX))
+                .ok_or_else(|| {
+                    PumasError::Other(format!(
+                        "GGUF general.alignment {value:?} is not a power-of-two u32"
+                    ))
+                })?;
             continue;
         }
         let Some((facts, shape)) = first.as_mut() else {
@@ -286,7 +316,10 @@ fn read_shard<R: Read + Seek>(
         }
         infos.push((name, offset));
     }
-    let data_start = cursor.position().div_ceil(alignment) * alignment;
+    let data_start = cursor
+        .position()
+        .checked_next_multiple_of(alignment)
+        .ok_or_else(|| PumasError::Other("GGUF tensor data offset overflows".into()))?;
     let data_length = file_length.checked_sub(data_start).ok_or_else(|| {
         PumasError::Other("GGUF tensor data starts past the end of the file".into())
     })?;

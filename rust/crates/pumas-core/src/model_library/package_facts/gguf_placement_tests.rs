@@ -184,3 +184,58 @@ fn a_tensor_past_the_end_of_the_file_is_refused() {
     let error = gguf_tensor_placement(&path).unwrap_err().to_string();
     assert!(error.contains("outside the file's data section"), "{error}");
 }
+
+fn placement_error(bytes: &[u8]) -> String {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model.gguf");
+    std::fs::write(&path, bytes).unwrap();
+    gguf_tensor_placement(&path).unwrap_err().to_string()
+}
+
+#[test]
+fn a_hostile_header_is_refused_or_bounded_without_overflow() {
+    let header = |extra: Vec<(&'static str, Meta)>| {
+        let mut metadata = vec![
+            ("general.architecture", Meta::Str("qwen3moe")),
+            ("qwen3moe.expert_count", Meta::U32(8)),
+        ];
+        metadata.extend(extra);
+        metadata
+    };
+    // A block index past the declared blocks, or past any file's tensors.
+    let error = placement_error(&synthetic_gguf(
+        &header(vec![("qwen3moe.block_count", Meta::U32(2))]),
+        &[("blk.4294967296.ffn_up_exps.weight", &[1], 32)],
+    ));
+    assert!(error.contains("names a block outside"), "{error}");
+    let error = placement_error(&synthetic_gguf(
+        &header(vec![]),
+        &[("blk.99999999999999999999999.attn_q.weight", &[1], 32)],
+    ));
+    assert!(error.contains("names a block outside"), "{error}");
+    // A block count no file can hold.
+    let error = placement_error(&synthetic_gguf(
+        &header(vec![("qwen3moe.block_count", Meta::U32(u32::MAX))]),
+        &[("blk.0.attn_q.weight", &[1], 32)],
+    ));
+    assert!(error.contains("more than a GGUF file can hold"), "{error}");
+    // An alignment that is not a power of two.
+    let error = placement_error(&synthetic_gguf(
+        &header(vec![("general.alignment", Meta::U32(3))]),
+        &[("blk.0.attn_q.weight", &[1], 32)],
+    ));
+    assert!(error.contains("not a power-of-two"), "{error}");
+    // Attention sizes that overflow saturate instead of wrapping small.
+    let facts = placement_of(&synthetic_gguf(
+        &header(vec![
+            ("qwen3moe.block_count", Meta::U32(4)),
+            ("qwen3moe.embedding_length", Meta::U32(u32::MAX)),
+            ("qwen3moe.attention.head_count", Meta::U32(1)),
+            ("qwen3moe.attention.head_count_kv", Meta::U32(u32::MAX)),
+            ("qwen3moe.attention.key_length", Meta::U32(u32::MAX)),
+            ("qwen3moe.attention.value_length", Meta::U32(u32::MAX)),
+        ]),
+        &[("blk.0.ffn_up_exps.weight", &[1], 32)],
+    ));
+    assert_eq!(facts.kv_elements_per_token, u64::MAX);
+}

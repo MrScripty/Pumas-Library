@@ -15,13 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and moves only the routed expert weights of the first N layers to system
   memory (`--n-cpu-moe N`), which generates much faster than moving whole
   layers. N is chosen at each launch from the model's tensor table, the KV
-  cache and compute buffers, and the GPU memory free at that moment; the
-  choice is in the launch log. A model that cannot fit even with every expert
-  in system memory is refused with the memory it needs and the memory free.
-  The new optional `cpu_moe_layers` on a runtime profile's device settings
-  (and on a serve request's config, and in the profile editor) fixes N
-  instead. A profile that sets its own number of GPU layers keeps layer
-  offload.
+  cache and compute buffers, and the memory free at that moment on every GPU
+  llama.cpp will see (the profile's device, or each visible GPU); the choice
+  is in the launch log. A GPU placement that cannot fit even with every expert
+  in system memory is refused with the memory it needs and the free memory of
+  each GPU measured; a hybrid placement then leaves whole-layer placement to
+  llama.cpp. The device margin, minimum fitted context and physical batch are
+  the profile's values (new optional `fit_target_mib`, `fit_min_context` and
+  `ubatch_size`, in the profile editor too) or the installed llama.cpp build's
+  own defaults from its `--help`, and are passed to llama.cpp explicitly
+  (`--fit-target`, `--fit-ctx`, `--ubatch-size`) so both size the placement
+  with the same values; a build without them keeps its own placement. The new
+  optional `cpu_moe_layers` on a runtime profile's device settings (and on a
+  serve request's config, and in the profile editor) fixes N instead. A
+  profile that sets its own number of GPU layers keeps layer offload. A GGUF
+  header with an out-of-range block index, block count or alignment is
+  refused, and its attention sizes cannot overflow the estimate.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

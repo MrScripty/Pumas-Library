@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 7ca38626604d8aab48cd8ed20da80fa3a19ac8429b6a5cf7c85dbe4f6ff720f8. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 09d2a54ac77b1b125417942750e4fcaaea3d75832fde61413d64f2bba61ba24b. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -151,7 +151,7 @@ export type RouterCatalogState = "current" | "pending" | "uncertain";
 export type RouterObservationState = "connecting" | "current" | "unavailable";
 export type RouterProfileSyncStatus = ({ "catalog_state": "current" | "pending"; "generation": number; "last_error": string | null; "observation_state": RouterObservationState; "pending_model_ids": ReadonlyArray<string>; "profile_id": string }) | ({ "catalog_state": "uncertain"; "generation": number; "last_error": string | null; "observation_state": "unavailable"; "pending_model_ids": ReadonlyArray<string>; "profile_id": string });
 export type RuntimeDeviceMode = "auto" | "cpu" | "gpu" | "hybrid" | "specific_device";
-export type RuntimeDeviceSettings = { "cpu_moe_layers"?: number | null; "device_id"?: string | null; "gpu_layers"?: number | null; "mode": RuntimeDeviceMode; "tensor_split"?: ReadonlyArray<number> | null };
+export type RuntimeDeviceSettings = { "cpu_moe_layers"?: number | null; "device_id"?: string | null; "fit_min_context"?: number | null; "fit_target_mib"?: number | null; "gpu_layers"?: number | null; "mode": RuntimeDeviceMode; "tensor_split"?: ReadonlyArray<number> | null; "ubatch_size"?: number | null };
 export type RuntimeInstallationProgress = { "completedAt": string | null; "completedDependencies": number; "completedItems": ReadonlyArray<RuntimeInstallationProgressItem>; "currentItem": string | null; "dependencyCount": number | null; "downloadActive": boolean; "downloadMeasurementAvailable": boolean | null; "downloadSourceUrl": string | null; "downloadSpeed": number | null; "downloadedBytes": number; "error": string | null; "etaSeconds": number | null; "logPath": string | null; "overallProgress": number | null; "stage": RuntimeInstallationStage; "stageProgress": number | null; "startedAt": string; "success": boolean | null; "tag": string; "totalSize": number | null };
 export type RuntimeInstallationProgressItem = { "completedAt": string; "name": string; "size": number | null; "type": string };
 export type RuntimeInstallationStage = "resolving" | "download" | "extract" | "venv" | "dependencies" | "setup";

@@ -192,6 +192,22 @@ pub struct RuntimeDeviceSettings {
     /// GPU memory. `0` keeps every expert on the GPU.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_moe_layers: Option<u32>,
+    /// Free memory, in MiB, llama.cpp's `--fit` leaves on each GPU, which
+    /// Pumas also keeps free when it places a mixture-of-experts model.
+    /// Unset: the installed llama.cpp build's own default. Passed to llama.cpp
+    /// as `--fit-target` whenever Pumas places the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_target_mib: Option<u32>,
+    /// The smallest context llama.cpp's `--fit` may set, which Pumas reserves
+    /// a KV cache for when no context is requested. Unset: the build's own
+    /// default. Passed as `--fit-ctx` whenever Pumas places the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_min_context: Option<u32>,
+    /// The physical batch llama.cpp reserves compute buffers for. Unset: the
+    /// build's own default. Passed as `--ubatch-size` whenever Pumas places
+    /// the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ubatch_size: Option<u32>,
 }
 
 impl Default for RuntimeDeviceSettings {
@@ -202,6 +218,9 @@ impl Default for RuntimeDeviceSettings {
             gpu_layers: None,
             tensor_split: None,
             cpu_moe_layers: None,
+            fit_target_mib: None,
+            fit_min_context: None,
+            ubatch_size: None,
         }
     }
 }

@@ -248,8 +248,10 @@ pub fn cuda_requirement(env: &[String]) -> Result<CudaRequirement, String> {
 }
 
 /// Where an installed version keeps its CUDA libraries (the layout ONNX
-/// Runtime's CUDA builds use). The server is launched with only this directory
-/// on its library path, so the host's CUDA libraries are never loaded.
+/// Runtime's CUDA builds use). The server is launched with this directory first
+/// on its library path, ahead of the host's; the installer's library check
+/// ([`link_refusal`]) refuses a build that would take any library but the
+/// host-owned set from the host.
 pub const CUDA_LIBRARY_DIR: &str = "cuda/lib";
 
 /// The commit abbreviation an upstream release tag carries
@@ -279,7 +281,7 @@ pub fn oci_install_path(path_in_layer: &str) -> Option<PathBuf> {
 }
 
 /// The library path an installed version's server runs with: its own CUDA
-/// libraries when it has them, so the host's CUDA libraries never load.
+/// libraries when it has them, ahead of the host's library path.
 pub fn library_path(version_dir: &Path) -> Option<PathBuf> {
     let dir = version_dir.join(CUDA_LIBRARY_DIR);
     dir.is_dir().then_some(dir)

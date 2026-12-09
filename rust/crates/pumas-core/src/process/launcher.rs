@@ -262,15 +262,12 @@ impl BinaryLaunchConfig {
             tag: tag.into(),
             binary_path: version_dir.join(crate::sd_cpp_distribution::entry_relative_path()),
             pid_file: version_dir.join("sd-server.pid"),
-            // A CUDA build loads only its own CUDA libraries.
-            env_vars: crate::sd_cpp_distribution::library_path(&version_dir)
-                .map(|dir| {
-                    HashMap::from([(
-                        "LD_LIBRARY_PATH".to_string(),
-                        dir.to_string_lossy().into_owned(),
-                    )])
-                })
-                .unwrap_or_default(),
+            env_vars: sd_server_library_path(
+                &version_dir,
+                std::env::var_os("LD_LIBRARY_PATH").as_deref(),
+            )
+            .map(|path| HashMap::from([("LD_LIBRARY_PATH".to_string(), path)]))
+            .unwrap_or_default(),
             version_dir,
             command: None,
             extra_args: vec![],
@@ -664,6 +661,33 @@ impl ProcessLauncher {
     }
 }
 
+/// The library path `sd-server` runs with: the version's own CUDA libraries
+/// first, then the host's `LD_LIBRARY_PATH`. On NixOS and in some containers
+/// the driver's `libcuda.so.1` (and `libvulkan.so.1`) are reachable only
+/// through that path; without it the backend falls back to the CPU. Putting
+/// the version's directory first keeps its CUDA libraries the ones loaded,
+/// and the installer's library check already refused any build that would
+/// take a library other than the host-owned set from the host.
+fn sd_server_library_path(
+    version_dir: &Path,
+    inherited: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    let mut dirs: Vec<PathBuf> = crate::sd_cpp_distribution::library_path(version_dir)
+        .into_iter()
+        .collect();
+    for dir in inherited.map(std::env::split_paths).into_iter().flatten() {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    if dirs.is_empty() {
+        return None;
+    }
+    std::env::join_paths(dirs)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 /// The command that runs `config`: its binary, arguments and working
 /// directory, the allowlisted runtime environment, then the configuration's
 /// own variables on top.
@@ -688,7 +712,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn sd_server_loads_only_its_own_cuda_libraries() {
+    fn sd_server_loads_its_own_cuda_libraries_before_the_hosts_path() {
         let temp_dir = TempDir::new().unwrap();
         let version_dir = temp_dir.path().join("master-1187-5fdf590+cuda");
         std::fs::create_dir_all(&version_dir).unwrap();
@@ -702,22 +726,36 @@ mod tests {
             assert!(paths.next().is_none());
             first
         };
-        // A build without its own CUDA libraries sets no library path, and
-        // none is inherited.
-        let plain = BinaryLaunchConfig::sd_server("master-1187-5fdf590+vulkan", &version_dir);
-        assert!(plain.env_vars.is_empty());
-        assert_eq!(library_path(&plain), None);
+        let host = std::ffi::OsString::from("/run/opengl-driver/lib::/usr/lib/wsl/lib");
+        // A build without its own CUDA libraries passes the host's path on,
+        // and sets none when the host has none.
+        assert_eq!(sd_server_library_path(&version_dir, None), None);
+        assert_eq!(
+            sd_server_library_path(&version_dir, Some(&host)).as_deref(),
+            Some("/run/opengl-driver/lib:/usr/lib/wsl/lib")
+        );
         let cuda = version_dir.join("cuda/lib");
         std::fs::create_dir_all(&cuda).unwrap();
-        let config = BinaryLaunchConfig::sd_server("master-1187-5fdf590+cuda", &version_dir);
+        // The version's CUDA libraries come first; the host's driver
+        // directories stay reachable after them.
+        let ours = cuda.to_string_lossy().into_owned();
         assert_eq!(
-            config.env_vars,
-            HashMap::from([(
-                "LD_LIBRARY_PATH".to_string(),
-                cuda.to_string_lossy().into_owned()
-            )])
+            sd_server_library_path(&version_dir, None),
+            Some(ours.clone())
         );
-        assert_eq!(library_path(&config), Some(Some(cuda.into_os_string())));
+        let repeated = std::ffi::OsString::from(format!("/run/opengl-driver/lib:{ours}"));
+        assert_eq!(
+            sd_server_library_path(&version_dir, Some(&repeated)),
+            Some(format!("{ours}:/run/opengl-driver/lib"))
+        );
+        // The launched child gets exactly the configured path.
+        let config = BinaryLaunchConfig::sd_server("master-1187-5fdf590+cuda", &version_dir);
+        let configured = config.env_vars["LD_LIBRARY_PATH"].clone();
+        assert!(configured.starts_with(&ours), "{configured}");
+        assert_eq!(
+            library_path(&config),
+            Some(Some(std::ffi::OsString::from(configured)))
+        );
         let command = launch_command(&config);
         assert_eq!(command.get_current_dir(), Some(version_dir.as_path()));
         assert!(!command

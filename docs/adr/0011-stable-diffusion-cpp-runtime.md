@@ -62,7 +62,9 @@ which component slots a model has and what it can do (its built-in
   current image 12.6.77, 12.6.4.1 and 2.23.4). The newest such release of each
   is resolved from PyPI with no pin and installed into the version's
   `cuda/lib`, as ONNX Runtime's CUDA builds get theirs. The server runs with
-  only that directory on its library path; the image's 1.4 GB CUDA layer is
+  that directory first on its library path, then the host's `LD_LIBRARY_PATH`
+  (on NixOS and in some containers the driver's `libcuda.so.1` is reachable
+  only through it); the image's 1.4 GB CUDA layer is
   not downloaded.
 - **Host requirements are checked, not assumed.** After extraction the
   installer follows every `DT_NEEDED` library from the version's executables,

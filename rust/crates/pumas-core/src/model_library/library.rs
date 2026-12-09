@@ -6921,7 +6921,6 @@ fn metadata_object_is_download_incomplete(obj: &serde_json::Map<String, Value>) 
             .is_some_and(|source| source == "download_partial")
 }
 
-/// Apply resolver provenance/review fields and report whether resolution metadata changed.
 /// The review reason that asks a person to choose a model's category.
 const CATEGORY_CONFIRMATION_REASON: &str = "needs-confirmation:";
 
@@ -6939,6 +6938,7 @@ fn settle_category_confirmation(metadata: &mut ModelMetadata) {
     }
 }
 
+/// Apply resolver provenance/review fields and report whether resolution metadata changed.
 fn apply_model_type_resolution(
     metadata: &mut ModelMetadata,
     resolution: &ModelTypeResolution,

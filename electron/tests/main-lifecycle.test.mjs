@@ -625,6 +625,10 @@ const UPDATE_STREAM_METHODS = {
 };
 const UPDATE_STREAM_NAMES = Object.keys(UPDATE_STREAM_METHODS);
 
+/** A page identity as preload generates one per document; `n` picks the document. */
+const pageIdentity = (n) => n.toString(16).padStart(32, '0');
+const FIRST_PAGE = pageIdentity(1);
+
 /**
  * The real compiled main with a backend fixture that records which update
  * streams it serves, observed through the real subscription owner main builds.
@@ -680,13 +684,17 @@ async function startStreamDesktop() {
   assert.ok(owner, 'main owns one stream subscription owner');
   assert.equal(backend.bridge?.isRunning(), true);
   const senderOf = (window) => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
-  const invoke = (channel, window = harness.windows[0]) => harness.handlers.get(channel)(senderOf(window));
+  const invoke = (channel, window = harness.windows[0], page = FIRST_PAGE) =>
+    harness.handlers.get(channel)(senderOf(window), page);
   return {
     harness,
     backend,
     owner,
-    subscribe: (stream, window) => invoke(`${stream}:subscribe`, window),
-    unsubscribe: (stream, window) => invoke(`${stream}:unsubscribe`, window),
+    subscribe: (stream, window, page) => invoke(`${stream}:subscribe`, window, page),
+    unsubscribe: (stream, window, page) => invoke(`${stream}:unsubscribe`, window, page),
+    /** A full-page navigation (reload) commits in the window: Electron's `did-navigate`. */
+    reload: (window = harness.windows[0]) =>
+      window.webContents.emit('did-navigate', {}, 'file:///app/index.html', 200, 'OK'),
     running: (stream) => backend.forwarders.has(stream),
     counted: (stream) => ({ ...owner.state(stream) }),
     dispose() {
@@ -846,6 +854,135 @@ test('desktop stream subscriptions: transport loss reaches subscribers and ends 
     desktop.backend.forwarders.get('model-library').onLoss('x'.repeat(5000));
     assert.equal(contents.sent.at(-1)[1].message.length, 1024, 'messages stay within UpdateStreamError');
     assert.deepEqual(desktop.counted('model-library'), counted(1, 1, 'running', 3));
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a reload releases the previous page and the new page counts from zero', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream);
+      desktop.subscribe(stream);
+    }
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), `the reload released ${stream}`);
+      assert.equal(desktop.running(stream), false, `${stream} stops until the new page subscribes`);
+    }
+    const reloadedPage = pageIdentity(2);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream, undefined, reloadedPage);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), 'the new page holds only its own count');
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), 1);
+      assert.equal(desktop.backend.starts.get(stream), 2, `${stream} restarts for the new page`);
+    }
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.unsubscribe(stream, undefined, reloadedPage);
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `the new page's last unsubscribe stops ${stream}`);
+    }
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: several reloads leave only the newest page\'s subscriptions', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    // Each page subscribes to every stream; the last one drops runtime-profile.
+    const pages = [1, 2, 3, 4, 5].map(pageIdentity);
+    for (const [index, page] of pages.entries()) {
+      if (index > 0) desktop.reload();
+      for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, page);
+      desktop.subscribe('model-download', undefined, page);
+    }
+    const newest = pages.at(-1);
+    desktop.unsubscribe('runtime-profile', undefined, newest);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      const expected = stream === 'model-download' ? 2 : stream === 'runtime-profile' ? 0 : 1;
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), expected,
+        `${stream} holds only the newest page's count after ${pages.length - 1} reloads`);
+      assert.deepEqual(desktop.counted(stream),
+        expected === 0 ? counted(0, 0, 'idle') : counted(expected, 1, 'running'));
+      assert.equal(desktop.running(stream), expected > 0);
+      assert.equal(desktop.backend.starts.get(stream), pages.length, `${stream} started once per page`);
+    }
+    desktop.unsubscribe('model-download', undefined, newest);
+    desktop.unsubscribe('model-download', undefined, newest);
+    assert.equal(desktop.running('model-download'), false, 'the newest page alone decides when a stream stops');
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a new page that holds no subscriptions leaves every stream stopped', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const [window] = desktop.harness.windows;
+    const lifecycleEvents = ['destroyed', 'render-process-gone', 'did-navigate'];
+    const listenersBefore = lifecycleEvents.map((event) => window.contents.listenerCount(event));
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    const forwarders = new Map(desktop.backend.forwarders);
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `${stream} stops when the new page holds nothing`);
+    }
+    const sent = window.contents.sent.length;
+    forwarders.get('model-library').onUpdate({ cursor: 'model-library:late' });
+    assert.equal(window.contents.sent.length, sent, 'the stopped forwarder delivers nothing to the new page');
+    assert.deepEqual(lifecycleEvents.map((event) => window.contents.listenerCount(event)), listenersBefore,
+      'a page holding no subscriptions leaves no owner listener on the window');
+    assert.equal(desktop.owner.windowSubscriptions('model-library', window.webContents), 0);
+    assert.equal(desktop.backend.bridge.isRunning(), true, 'the backend outlives the page');
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a late message from the replaced page cannot touch the new page', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    const replaced = FIRST_PAGE;
+    const current = pageIdentity(2);
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, replaced);
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, current);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.throws(() => desktop.unsubscribe(stream, undefined, replaced), new RegExp(
+        `^StreamSubscriptionRefusedError: The page releasing a ${stream} subscription was replaced by a navigation; ` +
+        'its subscriptions were already released\\.$'));
+      assert.throws(() => desktop.subscribe(stream, undefined, replaced), new RegExp(
+        `^StreamSubscriptionRefusedError: The page subscribing to ${stream} updates was replaced by a navigation\\.$`));
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), `the new page keeps its ${stream} count`);
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), 1);
+      assert.equal(desktop.running(stream), true);
+    }
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a same-document navigation keeps the page\'s counts', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    // Hash and history navigations stay in the document: Electron reports them
+    // as in-place navigations and never as `did-navigate`.
+    contents.emit('did-start-navigation', {}, 'file:///app/index.html#models', true, true);
+    contents.emit('did-navigate-in-page', {}, 'file:///app/index.html#models', true);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), `${stream} keeps its count`);
+      assert.equal(desktop.running(stream), true);
+      desktop.unsubscribe(stream);
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), 'the same page still releases its own count');
+    }
   } finally {
     desktop.dispose();
   }

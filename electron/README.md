@@ -231,8 +231,25 @@ it. An unsubscribe that the window does not hold is refused with its reason,
 and preload passes that reason to the subscription's `onError`. When a
 window's webContents is destroyed or its renderer process is gone, only that
 window's subscriptions are released, so a reopened window starts from zero.
-A same-window reload (development builds only) does not release the previous
-document's subscriptions; they are released when the window closes.
+
+Within a window the subscriptions belong to the page (document) that made
+them. Both messages carry a page identity that preload generates once per
+document (128 random bits as 32 lowercase hexadecimal characters); a request
+without one is refused with its reason. When a full-page navigation commits
+(Electron's `did-navigate`: main frame, cross-document, such as a reload from
+the development reload keys, a Vite full reload, `location.reload()` or a
+crash-recovery reload), the previous page is retired and its subscriptions are
+released. The new page starts from zero; if it subscribes to nothing, the
+streams stay stopped. Hash and history navigations within the document
+(`did-navigate-in-page`) keep the page and its counts. A subscribe or
+unsubscribe from a retired page is refused with its reason, so a late message
+from the old document cannot release the new page's subscriptions. On
+Electron 45, `did-navigate` reaches main before any message from the new
+document, even one sent while its preload is evaluated, and messages the old
+document sends while it unloads arrive before it; releasing on `did-navigate`
+therefore never drops the new page's first subscription. Should a page the
+window has not seen subscribe without an observed commit, it is still taken
+as the newer page and the previous page is retired first.
 
 Transport loss never releases a subscription. If a stream ends or fails while
 the backend runs, every subscribed window gets `<stream>:error`, and the

@@ -610,7 +610,7 @@ async function createWindow(): Promise<'shown' | 'fatal' | 'closed'> {
       return;
     }
     // The window's stream subscriptions are released by their owner when its
-    // webContents is destroyed.
+    // webContents is destroyed (and, per page, when a full-page navigation commits).
     mainWindow = null;
   });
 
@@ -762,15 +762,15 @@ function registerIPCHandlers(): void {
     return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
   });
 
-  // Subscriptions are counted per sending window; see stream-subscriptions.ts.
+  // Subscriptions are counted per sending window and page; see stream-subscriptions.ts.
   for (const stream of UPDATE_STREAMS) {
-    ipcMain.handle(`${stream}:subscribe`, (event) => {
+    ipcMain.handle(`${stream}:subscribe`, (event, page: unknown) => {
       requireApplicationSender(`${stream}:subscribe`, event);
-      streamSubscriptions.subscribe(stream, event.sender);
+      streamSubscriptions.subscribe(stream, event.sender, page);
     });
-    ipcMain.handle(`${stream}:unsubscribe`, (event) => {
+    ipcMain.handle(`${stream}:unsubscribe`, (event, page: unknown) => {
       requireApplicationSender(`${stream}:unsubscribe`, event);
-      streamSubscriptions.unsubscribe(stream, event.sender);
+      streamSubscriptions.unsubscribe(stream, event.sender, page);
     });
   }
 

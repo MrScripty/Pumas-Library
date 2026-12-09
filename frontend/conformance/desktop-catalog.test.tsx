@@ -155,7 +155,7 @@ function installActualPreload(
     webUtils: { getPathForFile: () => '' },
   };
   runInNewContext(preload, {
-    exports: module.exports, module,
+    exports: module.exports, module, crypto: globalThis.crypto,
     require: (name: string) => {
       expect(name).toBe('electron');
       return electron;

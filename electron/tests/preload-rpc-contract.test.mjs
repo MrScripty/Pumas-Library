@@ -943,6 +943,7 @@ function loadCompiledPreload() {
   runInNewContext(COMPILED_PRELOAD_SOURCE, {
     exports: module.exports,
     module,
+    crypto: globalThis.crypto,
     require: (specifier) => {
       requiredModules.push(specifier);
       assert.equal(specifier, 'electron');
@@ -1892,4 +1893,33 @@ test('every update stream reports transport loss and refused subscribe or unsubs
     assert.deepEqual(harness.invocations.map(([channel]) => channel), [`${stream}:subscribe`, `${stream}:unsubscribe`]);
     assert.equal(errors.at(-1), `${stream}:unsubscribe refused`, `a refused ${stream} unsubscribe is not swallowed`);
   }
+});
+
+test('every update-stream subscribe and unsubscribe carries the page identity of its document', async () => {
+  const pageOf = (harness) => {
+    const pages = new Set(harness.invocations.map(([, page]) => page));
+    assert.equal(pages.size, 1, 'one document sends one page identity');
+    const [page] = pages;
+    assert.match(page, /^[0-9a-f]{32}$/);
+    return page;
+  };
+  const first = loadCompiledPreload();
+  first.respondWith(undefined);
+  const unsubscribers = [
+    first.api.onModelLibraryUpdate(() => {}, () => {}),
+    first.api.onModelDownloadUpdate(() => {}, () => {}),
+    first.api.onRuntimeProfileUpdate(() => {}, () => {}),
+    first.api.onServingStatusUpdate(() => {}, () => {}),
+    first.api.onStatusTelemetryUpdate(() => {}, () => {}),
+  ];
+  for (const unsubscribe of unsubscribers) unsubscribe();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(first.invocations.length, 10);
+  const firstPage = pageOf(first);
+
+  // A reload evaluates preload again: the new document has its own identity.
+  const reloaded = loadCompiledPreload();
+  reloaded.respondWith(undefined);
+  reloaded.api.onModelLibraryUpdate(() => {}, () => {});
+  assert.notEqual(pageOf(reloaded), firstPage);
 });

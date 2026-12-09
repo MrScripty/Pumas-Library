@@ -8,6 +8,25 @@
  * that window's subscriptions are released, so a reopened window starts from
  * zero.
  *
+ * Within a window, the subscriptions belong to the page (document) that made
+ * them. Every subscribe and unsubscribe carries the page identity preload
+ * generated when the document loaded. When a full-page navigation commits
+ * (Electron's `did-navigate`: main frame, cross-document; a reload is one),
+ * the previous page is retired and its subscriptions are released, so the new
+ * page starts from zero and a page that never subscribes leaves the streams
+ * stopped. Same-document navigations (`did-navigate-in-page`) keep the page
+ * and its counts. A message from a retired page is refused with its reason and
+ * cannot release the current page's subscriptions.
+ *
+ * Ordering (observed on Electron 45 across `webContents.reload()`,
+ * `location.reload()`, `reloadIgnoringCache()` and `loadFile()`): `did-navigate`
+ * reaches main before any IPC from the new document, including an invoke made
+ * while its preload is evaluated, and any IPC the old document sends while it
+ * unloads reaches main before `did-navigate`. Releasing on `did-navigate`
+ * therefore never releases a subscription of the page it committed. If a page
+ * the window has not seen subscribes without an observed commit, it is still
+ * the newer page: the previous page is retired and released first.
+ *
  * Transport loss never releases a subscription; only its window can. The rule:
  * - The stream ended or failed while the backend runs: every subscribed window
  *   gets `<stream>:error`, the loss is counted, and the forwarder stays
@@ -33,8 +52,14 @@ export type UpdateStream = (typeof UPDATE_STREAMS)[number];
 /** The renderer-update error contract (`UpdateStreamError`) bounds the message. */
 const UPDATE_STREAM_ERROR_MESSAGE_LIMIT = 1024;
 
-/** Renderer-window lifecycle events that end the window's subscriptions. */
-const RELEASE_EVENTS = ['destroyed', 'render-process-gone'] as const;
+/**
+ * Renderer-window events that end the current page's subscriptions: the window
+ * closed, its renderer is gone, or a full-page navigation committed a new page.
+ */
+const RELEASE_EVENTS = ['destroyed', 'render-process-gone', 'did-navigate'] as const;
+
+/** The page identity preload generates per document: 128 random bits as hex. */
+const PAGE_IDENTITY = /^[0-9a-f]{32}$/;
 
 /** The part of Electron's WebContents a subscription owner uses. */
 export interface SubscriberContents {
@@ -86,9 +111,22 @@ export function isUpdateStream(value: unknown): value is UpdateStream {
   return typeof value === 'string' && (UPDATE_STREAMS as readonly string[]).includes(value);
 }
 
+function requirePageIdentity(stream: UpdateStream, page: unknown): asserts page is string {
+  if (typeof page !== 'string' || !PAGE_IDENTITY.test(page)) {
+    throw new StreamSubscriptionRefusedError(stream,
+      `A ${stream} subscription request must carry the page identity preload generates (32 lowercase hexadecimal characters).`);
+  }
+}
+
 interface WindowSubscriptions {
   counts: Map<UpdateStream, number>;
   release: () => void;
+}
+
+/** The page a window currently shows, and the pages it has retired. */
+interface WindowPages {
+  current: string | null;
+  retired: Set<string>;
 }
 
 interface StreamRecord {
@@ -105,6 +143,7 @@ function reasonOf(error: unknown): string {
 
 export class StreamSubscriptionOwner {
   private readonly windows = new Map<SubscriberContents, WindowSubscriptions>();
+  private readonly pages = new WeakMap<SubscriberContents, WindowPages>();
   private readonly streams = new Map<UpdateStream, StreamRecord>(
     UPDATE_STREAMS.map((stream) => [stream, { transport: 'idle', transportLosses: 0, generation: 0 }])
   );
@@ -114,10 +153,24 @@ export class StreamSubscriptionOwner {
     private readonly log: { warn(message: string): void }
   ) {}
 
-  /** Count one subscription for `contents`, starting the forwarder if it is the first. */
-  subscribe(stream: UpdateStream, contents: SubscriberContents): void {
+  /**
+   * Count one subscription for page `page` of `contents`, starting the
+   * forwarder if it is the first.
+   */
+  subscribe(stream: UpdateStream, contents: SubscriberContents, page: unknown): void {
+    requirePageIdentity(stream, page);
     if (contents.isDestroyed()) {
       throw new StreamSubscriptionRefusedError(stream, `The window subscribing to ${stream} updates is closed.`);
+    }
+    const pages = this.pagesOf(contents);
+    if (pages.retired.has(page)) {
+      throw new StreamSubscriptionRefusedError(stream,
+        `The page subscribing to ${stream} updates was replaced by a navigation.`);
+    }
+    if (pages.current !== page) {
+      // A page this window has not seen is the newer one; the previous page is gone.
+      this.release(contents);
+      pages.current = page;
     }
     const holder = this.windowFor(contents);
     holder.counts.set(stream, (holder.counts.get(stream) ?? 0) + 1);
@@ -130,18 +183,34 @@ export class StreamSubscriptionOwner {
     }
   }
 
-  /** Release one subscription `contents` holds, stopping the forwarder after the last. */
-  unsubscribe(stream: UpdateStream, contents: SubscriberContents): void {
+  /**
+   * Release one subscription page `page` of `contents` holds, stopping the
+   * forwarder after the last.
+   */
+  unsubscribe(stream: UpdateStream, contents: SubscriberContents, page: unknown): void {
+    requirePageIdentity(stream, page);
+    if (this.pages.get(contents)?.retired.has(page)) {
+      throw new StreamSubscriptionRefusedError(stream,
+        `The page releasing a ${stream} subscription was replaced by a navigation; its subscriptions were already released.`);
+    }
     const holder = this.windows.get(contents);
-    if (!holder || !holder.counts.get(stream)) {
+    if (!holder || this.pages.get(contents)?.current !== page || !holder.counts.get(stream)) {
       throw new StreamSubscriptionRefusedError(stream, `This window holds no ${stream} subscription to release.`);
     }
     this.decrement(contents, holder, stream);
     this.stopIfUnsubscribed(stream);
   }
 
-  /** Release every subscription `contents` holds (its window or renderer is gone). */
+  /**
+   * Retire the page `contents` shows and release every subscription it holds
+   * (the window closed, its renderer is gone, or a new page replaced it).
+   */
   release(contents: SubscriberContents): void {
+    const pages = this.pages.get(contents);
+    if (pages?.current) {
+      pages.retired.add(pages.current);
+      pages.current = null;
+    }
     const holder = this.windows.get(contents);
     if (!holder) return;
     this.windows.delete(contents);
@@ -202,15 +271,28 @@ export class StreamSubscriptionOwner {
     return total;
   }
 
+  private pagesOf(contents: SubscriberContents): WindowPages {
+    let pages = this.pages.get(contents);
+    if (!pages) {
+      pages = { current: null, retired: new Set() };
+      this.pages.set(contents, pages);
+    }
+    return pages;
+  }
+
   private windowFor(contents: SubscriberContents): WindowSubscriptions {
     const existing = this.windows.get(contents);
     if (existing) return existing;
-    const onGone = () => this.release(contents);
-    for (const event of RELEASE_EVENTS) contents.on(event, onGone);
+    // A closed window has no further pages to tell apart; any other release
+    // retires the page so its late messages are refused as replaced.
+    const listeners = RELEASE_EVENTS.map((event) => [event, event === 'destroyed'
+      ? () => { this.release(contents); this.pages.delete(contents); }
+      : () => this.release(contents)] as const);
+    for (const [event, listener] of listeners) contents.on(event, listener);
     const holder: WindowSubscriptions = {
       counts: new Map(),
       release: () => {
-        for (const event of RELEASE_EVENTS) contents.removeListener(event, onGone);
+        for (const [event, listener] of listeners) contents.removeListener(event, listener);
       },
     };
     this.windows.set(contents, holder);

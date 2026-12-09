@@ -257,11 +257,27 @@ function updateListener<T>(
 }
 
 /**
+ * Identifies this document to main's stream-subscription owner, created on the
+ * first subscription. Preload runs once per document, so a reload or full-page
+ * navigation gets a new identity; main releases the previous page's
+ * subscriptions when the new page commits.
+ */
+let streamPageIdentity: string | null = null;
+
+function streamPage(): string {
+  streamPageIdentity ??= Array.from(
+    globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, '0')
+  ).join('');
+  return streamPageIdentity;
+}
+
+/**
  * Subscribe to one update stream: decoded payloads go to `callback`; an
  * undeliverable payload, a transport failure reported by main on
  * `<stream>:error`, or a refused subscribe or unsubscribe goes to `onError`.
- * Main counts each subscription for this window and runs the backend stream
- * only while one is held.
+ * Main counts each subscription for this window's current page and runs the
+ * backend stream only while one is held.
  */
 function subscribeUpdateStream<T>(
   stream: string,
@@ -281,11 +297,12 @@ function subscribeUpdateStream<T>(
   };
   ipcRenderer.on(`${stream}:update`, listener);
   ipcRenderer.on(`${stream}:error`, errorListener);
-  void ipcRenderer.invoke(`${stream}:subscribe`).catch(reportRefusal('subscribe to'));
+  const page = streamPage();
+  void ipcRenderer.invoke(`${stream}:subscribe`, page).catch(reportRefusal('subscribe to'));
   return () => {
     ipcRenderer.removeListener(`${stream}:update`, listener);
     ipcRenderer.removeListener(`${stream}:error`, errorListener);
-    void ipcRenderer.invoke(`${stream}:unsubscribe`).catch(reportRefusal('unsubscribe from'));
+    void ipcRenderer.invoke(`${stream}:unsubscribe`, page).catch(reportRefusal('unsubscribe from'));
   };
 }
 

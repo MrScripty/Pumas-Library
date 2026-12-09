@@ -15,7 +15,7 @@ const requireMain = createRequire(mainUrl);
 const { LibraryUpgradeCoordinator } = requireMain('./library-upgrade.js');
 const { BackendStartupError } = requireMain('./backend-startup.js');
 
-function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = false, argv = [] } = {}) {
+function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = false, argv = [], modules = {} } = {}) {
   const app = new EventEmitter();
   const ipcMain = new EventEmitter();
   const handlers = new Map();
@@ -91,6 +91,7 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
     destroy() {
       this.destroyed = true;
       this.emit('closed');
+      this.contents.emit('destroyed');
     }
   }
   const externalOpens = [];
@@ -122,6 +123,7 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
         app, BrowserWindow, ipcMain, shell, Menu, protocol,
       };
       if (specifier === 'electron-log') return logger;
+      if (Object.hasOwn(modules, specifier)) return modules[specifier];
       if (specifier === './python-bridge' && bridgeRuntime) return bridgeRuntime.module;
       if (specifier === './library-upgrade' && upgradeRuntime) return upgradeRuntime;
       if (specifier === './launcher-root' && root) {
@@ -614,89 +616,374 @@ test('the packaged application menu has no DevTools or reload entries', async ()
   }
 });
 
-test('closing the window releases every renderer stream subscription, including downloads', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'pumas-main-subscriptions-'));
+const UPDATE_STREAM_METHODS = {
+  'model-library': 'ModelLibrary',
+  'model-download': 'ModelDownload',
+  'runtime-profile': 'RuntimeProfile',
+  'serving-status': 'ServingStatus',
+  'status-telemetry': 'StatusTelemetry',
+};
+const UPDATE_STREAM_NAMES = Object.keys(UPDATE_STREAM_METHODS);
+
+/** A page identity as preload generates one per document; `n` picks the document. */
+const pageIdentity = (n) => n.toString(16).padStart(32, '0');
+const FIRST_PAGE = pageIdentity(1);
+
+/**
+ * The real compiled main with a backend fixture that records which update
+ * streams it serves, observed through the real subscription owner main builds.
+ */
+async function startStreamDesktop() {
+  const root = mkdtempSync(join(tmpdir(), 'pumas-main-streams-'));
   mkdirSync(join(root, 'shared-resources', 'models'), { recursive: true });
-  const events = [];
+  const backend = { bridge: null, forwarders: new Map(), starts: new Map() };
   class FixtureBridge {
-    isRunning() { return true; }
-    async start() {}
-    async stop() {}
+    constructor(options) {
+      this.options = options;
+      this.alive = false;
+      backend.bridge = this;
+    }
+    isRunning() { return this.alive; }
+    async start() {
+      this.alive = true;
+      this.options.onReady?.();
+    }
+    async stop() {
+      if (!this.alive) return;
+      this.alive = false;
+      this.options.onExit?.('the backend exited (code=0, signal=null)');
+    }
     async call() { return {}; }
+    getPort() { return null; }
   }
-  for (const stream of ['ModelLibrary', 'ModelDownload', 'RuntimeProfile', 'ServingStatus', 'StatusTelemetry']) {
-    FixtureBridge.prototype[`start${stream}UpdateStream`] = function () { events.push(`start ${stream}`); };
-    FixtureBridge.prototype[`stop${stream}UpdateStream`] = function () { events.push(`stop ${stream}`); };
+  for (const [stream, method] of Object.entries(UPDATE_STREAM_METHODS)) {
+    FixtureBridge.prototype[`start${method}UpdateStream`] = function (onUpdate, onLoss) {
+      if (!this.alive) throw new Error('Backend bridge not running');
+      backend.forwarders.set(stream, { onUpdate, onLoss });
+      backend.starts.set(stream, (backend.starts.get(stream) ?? 0) + 1);
+    };
+    FixtureBridge.prototype[`stop${method}UpdateStream`] = function () {
+      backend.forwarders.delete(stream);
+    };
   }
-  const harness = createMainHarness({ root, bridgeRuntime: { module: { PythonBridge: FixtureBridge } } });
+  const subscriptions = requireMain('./stream-subscriptions.js');
+  let owner = null;
+  class ObservedOwner extends subscriptions.StreamSubscriptionOwner {
+    constructor(...args) {
+      super(...args);
+      owner = this;
+    }
+  }
+  const harness = createMainHarness({
+    root,
+    bridgeRuntime: { module: { PythonBridge: FixtureBridge } },
+    modules: { './stream-subscriptions': { ...subscriptions, StreamSubscriptionOwner: ObservedOwner } },
+  });
+  harness.ready();
+  await setImmediate();
+  assert.ok(owner, 'main owns one stream subscription owner');
+  assert.equal(backend.bridge?.isRunning(), true);
+  const senderOf = (window) => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
+  const invoke = (channel, window = harness.windows[0], page = FIRST_PAGE) =>
+    harness.handlers.get(channel)(senderOf(window), page);
+  return {
+    harness,
+    backend,
+    owner,
+    subscribe: (stream, window, page) => invoke(`${stream}:subscribe`, window, page),
+    unsubscribe: (stream, window, page) => invoke(`${stream}:unsubscribe`, window, page),
+    /** A full-page navigation (reload) commits in the window: Electron's `did-navigate`. */
+    reload: (window = harness.windows[0]) =>
+      window.webContents.emit('did-navigate', {}, 'file:///app/index.html', 200, 'OK'),
+    running: (stream) => backend.forwarders.has(stream),
+    counted: (stream) => ({ ...owner.state(stream) }),
+    dispose() {
+      for (const window of harness.windows) if (!window.destroyed) window.destroy();
+      harness.timers.clear();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const counted = (subscriptions, windows, transport, transportLosses = 0) =>
+  ({ subscriptions, windows, transport, transportLosses });
+
+test('desktop stream subscriptions: subscribe starts each backend stream once, counted for its window', async () => {
+  const desktop = await startStreamDesktop();
   try {
-    harness.ready();
-    await setImmediate();
-    const subscribe = (channel) => harness.handlers.get(channel)(harness.appSender());
-    subscribe('model-download:subscribe');
-    subscribe('status-telemetry:subscribe');
-    assert.deepEqual(events.filter((event) => event === 'start ModelDownload'), ['start ModelDownload']);
-
-    harness.windows[0].destroy();
-    assert.ok(events.includes('stop ModelDownload'), 'window close stops the download stream');
-    assert.ok(events.includes('stop StatusTelemetry'));
-
-    // A replacement window (macOS dock activation) must restart the stream.
-    const activation = harness.app.listeners('activate')[0]();
-    await setImmediate();
-    const replacement = harness.windows[1];
-    const sender = { sender: replacement.webContents, senderFrame: replacement.webContents.mainFrame };
-    harness.handlers.get('model-download:subscribe')(sender);
-    assert.deepEqual(events.filter((event) => event === 'start ModelDownload'),
-      ['start ModelDownload', 'start ModelDownload'], 'a leaked counter would skip this restart');
-    replacement.destroy();
-    await activation;
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `${stream} must not run before a window subscribes`);
+    }
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream);
+      desktop.subscribe(stream);
+    }
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(2, 1, 'running'));
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), 2);
+      assert.equal(desktop.running(stream), true);
+      assert.equal(desktop.backend.starts.get(stream), 1, `${stream} starts once for many subscriptions`);
+      desktop.backend.forwarders.get(stream).onUpdate({ cursor: `${stream}:1` });
+      assert.deepEqual(contents.sent.at(-1), [`${stream}:update`, { cursor: `${stream}:1` }]);
+    }
   } finally {
-    for (const window of harness.windows) if (!window.destroyed) window.destroy();
-    harness.timers.clear();
-    rmSync(root, { recursive: true, force: true });
+    desktop.dispose();
   }
 });
 
-test('main forwards transport loss of every update stream to its renderer error channel', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'pumas-main-stream-errors-'));
-  mkdirSync(join(root, 'shared-resources', 'models'), { recursive: true });
-  const errorListeners = new Map();
-  class FixtureBridge {
-    isRunning() { return true; }
-    async start() {}
-    async stop() {}
-    async call() { return {}; }
-  }
-  const streams = {
-    ModelLibrary: 'model-library', ModelDownload: 'model-download', RuntimeProfile: 'runtime-profile',
-    ServingStatus: 'serving-status', StatusTelemetry: 'status-telemetry',
-  };
-  for (const stream of Object.keys(streams)) {
-    FixtureBridge.prototype[`start${stream}UpdateStream`] = function (_listener, onError) {
-      errorListeners.set(stream, onError);
-    };
-    FixtureBridge.prototype[`stop${stream}UpdateStream`] = function () {};
-  }
-  const harness = createMainHarness({ root, bridgeRuntime: { module: { PythonBridge: FixtureBridge } } });
+test('desktop stream subscriptions: unsubscribe releases one count, stops after the last, and refuses with a reason', async () => {
+  const desktop = await startStreamDesktop();
   try {
-    harness.ready();
-    await setImmediate();
-    for (const channel of ['model-download', 'runtime-profile', 'serving-status', 'status-telemetry']) {
-      harness.handlers.get(`${channel}:subscribe`)(harness.appSender());
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream);
+      desktop.subscribe(stream);
+      desktop.unsubscribe(stream);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'));
+      assert.equal(desktop.running(stream), true);
+      desktop.unsubscribe(stream);
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `${stream} stops with its last subscription`);
+      assert.throws(() => desktop.unsubscribe(stream),
+        new RegExp(`^StreamSubscriptionRefusedError: This window holds no ${stream} subscription to release\\.$`));
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), 'a refused release changes nothing');
     }
-    const contents = harness.windows[0].webContents;
-    for (const [stream, channel] of Object.entries(streams)) {
-      const onError = errorListeners.get(stream);
-      assert.equal(typeof onError, 'function', `${stream} must be started with an error listener`);
-      onError(`${stream} stream ended`);
-      assert.deepEqual(JSON.parse(JSON.stringify(contents.sent.at(-1))), [`${channel}:error`, { message: `${stream} stream ended` }]);
-    }
-    errorListeners.get('ModelLibrary')('x'.repeat(5000));
-    assert.equal(contents.sent.at(-1)[1].message.length, 1024, 'messages stay within the renderer contract');
   } finally {
-    for (const window of harness.windows) if (!window.destroyed) window.destroy();
-    harness.timers.clear();
-    rmSync(root, { recursive: true, force: true });
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: closing the window releases its subscriptions and stops their streams', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    desktop.subscribe('model-download');
+    const [window] = desktop.harness.windows;
+    window.destroy();
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `closing the window stops ${stream}`);
+    }
+    assert.equal(desktop.backend.bridge.isRunning(), true, 'the backend outlives the window');
+    assert.equal(window.contents.listenerCount('destroyed'), 0, 'no listener is left on the closed window');
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a reopened window starts from zero and can subscribe again', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    const [closed] = desktop.harness.windows;
+    closed.destroy();
+    const activation = desktop.harness.app.listeners('activate')[0]();
+    await setImmediate();
+    const reopened = desktop.harness.windows[1];
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), 'the new window inherits nothing');
+      desktop.subscribe(stream, reopened);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'));
+      assert.equal(desktop.owner.windowSubscriptions(stream, reopened.webContents), 1);
+      assert.equal(desktop.backend.starts.get(stream), 2, `${stream} restarts for the new window`);
+      const closedSent = closed.contents.sent.length;
+      desktop.backend.forwarders.get(stream).onUpdate({ cursor: `${stream}:2` });
+      assert.deepEqual(reopened.contents.sent.at(-1), [`${stream}:update`, { cursor: `${stream}:2` }]);
+      assert.equal(closed.contents.sent.length, closedSent, 'the closed window receives nothing');
+    }
+    reopened.destroy();
+    await activation;
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: transport loss reaches subscribers and ends in a counted state', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    desktop.unsubscribe('runtime-profile');
+    const subscribed = UPDATE_STREAM_NAMES.filter((stream) => stream !== 'runtime-profile');
+    const firstForwarders = new Map(desktop.backend.forwarders);
+
+    // The stream ended while the backend runs: told, counted, and the
+    // forwarder is kept for the bridge to reconnect.
+    for (const stream of subscribed) {
+      firstForwarders.get(stream).onLoss(`${stream} stream ended`);
+      assert.deepEqual(contents.sent.at(-1), [`${stream}:error`, { message: `${stream} stream ended` }]);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running', 1));
+      assert.equal(desktop.running(stream), true);
+    }
+
+    // The backend exited: every forwarder stops, subscribers are told, counts are held.
+    const bridge = desktop.backend.bridge;
+    bridge.alive = false;
+    bridge.options.onExit('the backend exited (code=1, signal=null)');
+    for (const stream of subscribed) {
+      assert.equal(desktop.running(stream), false);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'waiting-for-backend', 2));
+      assert.ok(contents.sent.some(([channel, payload]) => channel === `${stream}:error` &&
+        payload.message === `${stream} updates stopped: the backend exited (code=1, signal=null)`));
+    }
+    assert.deepEqual(desktop.counted('runtime-profile'), counted(0, 0, 'idle'));
+    assert.ok(!contents.sent.some(([channel]) => channel === 'runtime-profile:error'),
+      'a stream without subscribers reports nothing');
+
+    // A subscription made while the backend is away is counted and waits.
+    desktop.subscribe('model-download');
+    assert.deepEqual(desktop.counted('model-download'), counted(2, 1, 'waiting-for-backend', 2));
+    assert.equal(desktop.running('model-download'), false);
+
+    // The restarted backend serves every stream that still has subscribers, once.
+    bridge.alive = true;
+    bridge.options.onReady();
+    for (const stream of subscribed) {
+      assert.equal(desktop.running(stream), true);
+      assert.equal(desktop.backend.starts.get(stream), 2);
+      assert.equal(desktop.counted(stream).transport, 'running');
+    }
+    assert.deepEqual(desktop.counted('model-download'), counted(2, 1, 'running', 2));
+    assert.equal(desktop.running('runtime-profile'), false, 'an unsubscribed stream stays stopped');
+
+    // The replaced forwarder can no longer report into the new state.
+    const sent = contents.sent.length;
+    firstForwarders.get('model-library').onLoss('model-library stream failed: late');
+    assert.equal(contents.sent.length, sent);
+    desktop.backend.forwarders.get('model-library').onLoss('x'.repeat(5000));
+    assert.equal(contents.sent.at(-1)[1].message.length, 1024, 'messages stay within UpdateStreamError');
+    assert.deepEqual(desktop.counted('model-library'), counted(1, 1, 'running', 3));
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a reload releases the previous page and the new page counts from zero', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream);
+      desktop.subscribe(stream);
+    }
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), `the reload released ${stream}`);
+      assert.equal(desktop.running(stream), false, `${stream} stops until the new page subscribes`);
+    }
+    const reloadedPage = pageIdentity(2);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.subscribe(stream, undefined, reloadedPage);
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), 'the new page holds only its own count');
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), 1);
+      assert.equal(desktop.backend.starts.get(stream), 2, `${stream} restarts for the new page`);
+    }
+    for (const stream of UPDATE_STREAM_NAMES) {
+      desktop.unsubscribe(stream, undefined, reloadedPage);
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `the new page's last unsubscribe stops ${stream}`);
+    }
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: several reloads leave only the newest page\'s subscriptions', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    // Each page subscribes to every stream; the last one drops runtime-profile.
+    const pages = [1, 2, 3, 4, 5].map(pageIdentity);
+    for (const [index, page] of pages.entries()) {
+      if (index > 0) desktop.reload();
+      for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, page);
+      desktop.subscribe('model-download', undefined, page);
+    }
+    const newest = pages.at(-1);
+    desktop.unsubscribe('runtime-profile', undefined, newest);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      const expected = stream === 'model-download' ? 2 : stream === 'runtime-profile' ? 0 : 1;
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), expected,
+        `${stream} holds only the newest page's count after ${pages.length - 1} reloads`);
+      assert.deepEqual(desktop.counted(stream),
+        expected === 0 ? counted(0, 0, 'idle') : counted(expected, 1, 'running'));
+      assert.equal(desktop.running(stream), expected > 0);
+      assert.equal(desktop.backend.starts.get(stream), pages.length, `${stream} started once per page`);
+    }
+    desktop.unsubscribe('model-download', undefined, newest);
+    desktop.unsubscribe('model-download', undefined, newest);
+    assert.equal(desktop.running('model-download'), false, 'the newest page alone decides when a stream stops');
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a new page that holds no subscriptions leaves every stream stopped', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const [window] = desktop.harness.windows;
+    const lifecycleEvents = ['destroyed', 'render-process-gone', 'did-navigate'];
+    const listenersBefore = lifecycleEvents.map((event) => window.contents.listenerCount(event));
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    const forwarders = new Map(desktop.backend.forwarders);
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'));
+      assert.equal(desktop.running(stream), false, `${stream} stops when the new page holds nothing`);
+    }
+    const sent = window.contents.sent.length;
+    forwarders.get('model-library').onUpdate({ cursor: 'model-library:late' });
+    assert.equal(window.contents.sent.length, sent, 'the stopped forwarder delivers nothing to the new page');
+    assert.deepEqual(lifecycleEvents.map((event) => window.contents.listenerCount(event)), listenersBefore,
+      'a page holding no subscriptions leaves no owner listener on the window');
+    assert.equal(desktop.owner.windowSubscriptions('model-library', window.webContents), 0);
+    assert.equal(desktop.backend.bridge.isRunning(), true, 'the backend outlives the page');
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a late message from the replaced page cannot touch the new page', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    const replaced = FIRST_PAGE;
+    const current = pageIdentity(2);
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, replaced);
+    desktop.reload();
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream, undefined, current);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.throws(() => desktop.unsubscribe(stream, undefined, replaced), new RegExp(
+        `^StreamSubscriptionRefusedError: The page releasing a ${stream} subscription was replaced by a navigation; ` +
+        'its subscriptions were already released\\.$'));
+      assert.throws(() => desktop.subscribe(stream, undefined, replaced), new RegExp(
+        `^StreamSubscriptionRefusedError: The page subscribing to ${stream} updates was replaced by a navigation\\.$`));
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), `the new page keeps its ${stream} count`);
+      assert.equal(desktop.owner.windowSubscriptions(stream, contents), 1);
+      assert.equal(desktop.running(stream), true);
+    }
+  } finally {
+    desktop.dispose();
+  }
+});
+
+test('desktop stream subscriptions: a same-document navigation keeps the page\'s counts', async () => {
+  const desktop = await startStreamDesktop();
+  try {
+    const contents = desktop.harness.windows[0].webContents;
+    for (const stream of UPDATE_STREAM_NAMES) desktop.subscribe(stream);
+    // Hash and history navigations stay in the document: Electron reports them
+    // as in-place navigations and never as `did-navigate`.
+    contents.emit('did-start-navigation', {}, 'file:///app/index.html#models', true, true);
+    contents.emit('did-navigate-in-page', {}, 'file:///app/index.html#models', true);
+    for (const stream of UPDATE_STREAM_NAMES) {
+      assert.deepEqual(desktop.counted(stream), counted(1, 1, 'running'), `${stream} keeps its count`);
+      assert.equal(desktop.running(stream), true);
+      desktop.unsubscribe(stream);
+      assert.deepEqual(desktop.counted(stream), counted(0, 0, 'idle'), 'the same page still releases its own count');
+    }
+  } finally {
+    desktop.dispose();
   }
 });

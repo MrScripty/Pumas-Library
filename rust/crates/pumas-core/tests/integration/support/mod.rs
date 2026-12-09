@@ -112,3 +112,86 @@ where
         other => panic!("{context}: expected the client to close, got {other:?}"),
     }
 }
+
+/// Test-harness deadline for the phases of one test.
+///
+/// A phase that makes no progress within the deadline prints the test and
+/// the phase it stopped in, then ends the test process, so a hang fails with
+/// its place instead of holding a CI job until the job limit. It watches from
+/// its own thread, so a runtime blocked inside the test cannot hide the hang.
+/// This bounds the test harness only; it is not a product limit. The
+/// deadline is 120 s per phase unless `PUMAS_TEST_PHASE_DEADLINE_SECS` says
+/// otherwise.
+#[cfg(feature = "s3")]
+pub struct PhaseWatchdog {
+    state: std::sync::Arc<(std::sync::Mutex<WatchedPhase>, std::sync::Condvar)>,
+}
+
+#[cfg(feature = "s3")]
+struct WatchedPhase {
+    name: String,
+    started: std::time::Instant,
+    finished: bool,
+}
+
+#[cfg(feature = "s3")]
+impl PhaseWatchdog {
+    pub fn start(test: &str) -> Self {
+        let deadline = std::time::Duration::from_secs(
+            std::env::var("PUMAS_TEST_PHASE_DEADLINE_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(120),
+        );
+        let state = std::sync::Arc::new((
+            std::sync::Mutex::new(WatchedPhase {
+                name: "start".into(),
+                started: std::time::Instant::now(),
+                finished: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let watched = state.clone();
+        let test = test.to_owned();
+        std::thread::spawn(move || {
+            let (lock, changed) = &*watched;
+            let mut phase = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            while !phase.finished {
+                let elapsed = phase.started.elapsed();
+                if elapsed >= deadline {
+                    eprintln!(
+                        "{test}: phase `{}` made no progress for {} s; ending the test process",
+                        phase.name,
+                        elapsed.as_secs()
+                    );
+                    std::process::exit(124);
+                }
+                phase = changed
+                    .wait_timeout(phase, deadline - elapsed)
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .0;
+            }
+        });
+        Self { state }
+    }
+
+    /// Enter the next phase; its deadline starts now.
+    pub fn phase(&self, name: &str) {
+        let (lock, changed) = &*self.state;
+        let mut phase = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        phase.name = name.to_owned();
+        phase.started = std::time::Instant::now();
+        changed.notify_all();
+    }
+}
+
+#[cfg(feature = "s3")]
+impl Drop for PhaseWatchdog {
+    fn drop(&mut self) {
+        let (lock, changed) = &*self.state;
+        lock.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .finished = true;
+        changed.notify_all();
+    }
+}

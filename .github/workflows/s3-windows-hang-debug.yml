@@ -1,0 +1,47 @@
+# TEMPORARY (issue #274): reproduce the Windows hang in the S3 auxiliary
+# reconcile test and dump every thread's stack while it hangs. Removed before
+# the fix is proposed.
+name: S3 Windows hang debug
+
+on:
+  push:
+    branches: [fix/s3-windows-auxiliary-hang]
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: s3-windows-hang-debug
+      - name: Build the S3 integration tests
+        shell: pwsh
+        run: |
+          $events = cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --test integration --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'integration' -and $_.executable }).executable | Select-Object -Last 1
+          "TEST_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "test executable: $exe"
+      - name: Run the hanging test alone, dumping stacks if it hangs
+        shell: pwsh
+        env:
+          PUMAS_TEST_PHASE_DEADLINE_SECS: "900"
+          RUST_BACKTRACE: "1"
+        run: ./scripts/tests/windows-hang-debug.ps1 -Exe $env:TEST_EXE -Filter 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt' -Threads 1 -WaitSeconds 150
+      - name: Run the manifest module in parallel, dumping stacks if it hangs
+        if: always()
+        shell: pwsh
+        env:
+          PUMAS_TEST_PHASE_DEADLINE_SECS: "900"
+          RUST_BACKTRACE: "1"
+        run: ./scripts/tests/windows-hang-debug.ps1 -Exe $env:TEST_EXE -Filter 's3_acquisition::' -Threads 0 -WaitSeconds 300

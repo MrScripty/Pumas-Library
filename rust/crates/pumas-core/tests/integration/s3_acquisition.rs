@@ -140,8 +140,8 @@ impl Fixture {
         }
         tokio::time::timeout(Duration::from_secs(10), &mut self.task)
             .await
-            .unwrap()
-            .unwrap()
+            .expect("the fixture source did not finish its scripted responses within 10 s")
+            .expect("the fixture source task failed")
     }
 }
 impl Drop for Fixture {

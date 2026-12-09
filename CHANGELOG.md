@@ -531,6 +531,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   admits the install and in the installer that all runtimes share. Before,
   only removal, dependency and launch checked the tag at that level, and
   each installer relied on its own check.
+- `serde_json` is now at least 1.0.157, which fixes RUSTSEC-2026-0649
+  (deserializing `RawValue` from a map skipped JSON validation),
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow
+  the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a
+  non-UTF-8 error message). Pumas parses untrusted JSON from model
+  repositories and runtimes, and uses `RawValue`.
 
 ## [0.8.2] - 2026-12-01
 

@@ -298,10 +298,16 @@ def install(backend, root, tag):
     version_dir = root / "llama-cpp-versions" / tag
     servers = sorted(version_dir.rglob(SERVER))
     require(servers, f"{SERVER} not installed", [str(p) for p in version_dir.rglob("*")][:50])
-    server = servers[0]
-    beside = sorted(p.name for p in server.parent.iterdir() if p.is_file())
-    emit("installed", tag=tag, server=str(server.relative_to(root)), beside=beside)
-    return server
+    # The build's own server sits beside its libraries; a `bin/` entry point
+    # may sit alone.
+    listing = {
+        str(server.relative_to(root)): sorted(
+            p.name for p in server.parent.iterdir() if p.is_file()
+        )
+        for server in servers
+    }
+    emit("installed", tag=tag, servers=listing)
+    return listing
 
 
 def download_model(backend):
@@ -420,6 +426,12 @@ def serve(backend, root, kind, model_id, device):
     require(
         code == 200 and isinstance(text, str) and text.strip(), f"{kind} completion", completion
     )
+    log = root / "launcher-data" / "runtime-profiles" / "llama-cpp" / profile_id / "runtime.log"
+    devices = [
+        line.strip()[:240]
+        for line in (log.read_text(errors="replace") if log.is_file() else "").splitlines()
+        if re.search(r"device|offload|Metal|MTL|CUDA|Vulkan", line)
+    ]
     emit(
         "served",
         kind=kind,
@@ -429,6 +441,7 @@ def serve(backend, root, kind, model_id, device):
         completion=text,
         seconds=round(time.monotonic() - started, 2),
         processes=runtime_processes(root),
+        device_log=devices[:8],
     )
     return pid, int(endpoint.rsplit(":", 1)[1].split("/")[0])
 
@@ -477,7 +490,22 @@ def main():
         else:
             install(backend, root, tag)
         for variant in args.install_only:
-            install(backend, root, newest_tag(backend, variant))
+            listing = install(backend, root, newest_tag(backend, variant))
+            if WINDOWS and variant.startswith("cuda"):
+                # The CUDA runtime comes with the build, beside its CUDA backend.
+                cuda_dirs = [files for files in listing.values() if "ggml-cuda.dll" in files]
+                prefixes = ("cudart64_", "cublas64_", "cublaslt64_")
+                require(
+                    cuda_dirs
+                    and all(
+                        any(name.lower().startswith(prefix) for name in files)
+                        for files in cuda_dirs
+                        for prefix in prefixes
+                    ),
+                    "CUDA runtime DLLs beside ggml-cuda.dll",
+                    listing,
+                )
+                emit("cuda_runtime_placed", variant=variant)
         model_id = download_model(backend)
         upsert_profiles(backend, tag, args.device)
 

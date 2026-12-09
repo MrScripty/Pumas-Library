@@ -2,12 +2,12 @@
 # WaitSeconds, dump every thread's stack with cdb, then stop it.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [Parameter(Mandatory = $true)][string]$Filter,
+    [string]$Filter = '',
     [int]$Threads = 1,
     [int]$WaitSeconds = 150
 )
-$arguments = @('--nocapture')
-if ($Filter) { $arguments = @($Filter) + $arguments }
+$arguments = @()
+if ($Filter) { $arguments = @($Filter, '--nocapture') }
 if ($Threads -gt 0) { $arguments += "--test-threads=$Threads" }
 $out = Join-Path $env:RUNNER_TEMP 'test-out.txt'
 $err = Join-Path $env:RUNNER_TEMP 'test-err.txt'

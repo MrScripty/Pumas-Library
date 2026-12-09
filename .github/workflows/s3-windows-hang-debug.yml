@@ -67,7 +67,7 @@ jobs:
           $exe = (Resolve-Path ../../../debug-bin/integration.exe).Path
           for ($i = 1; $i -le 4; $i++) {
             Write-Host "::group::iteration $i"
-            ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Filter '' -Threads 0 -WaitSeconds 900
+            ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Threads 0 -WaitSeconds 900
             $code = $LASTEXITCODE
             Write-Host "::endgroup::"
             if ($code -ne 0) { Write-Host "::error::iteration $i exited $code"; exit $code }

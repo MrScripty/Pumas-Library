@@ -269,8 +269,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   or a guess that another app was using the library. The window's
   presentation watchdog now waits out the backend's readiness deadline, and
   that deadline also bounds the startup health check.
-- Stopping a backend that never reported its port no longer sends a shutdown
-  request to `127.0.0.1:80`.
+- The desktop window sometimes stayed hidden at startup until its watchdog
+  fired and then showed "Desktop bridge unavailable" (or, rarely, quit with a
+  startup error): a repaint request during the first-frame check could
+  produce no frame. While it waits, the check now repeats the request with a
+  copy of the page's current surface.
+- Quitting while the backend is still starting, or after it never became
+  ready, no longer sends a shutdown request to `127.0.0.1:80`; the desktop
+  closes the backend's stdin, its own shutdown signal. On Windows the quit
+  used to wait 30 seconds and then force-kill the backend.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

@@ -206,8 +206,12 @@ The renderer shows no backend-consuming content until it has decoded the
 committed launcher-root state. Main reveals the window only after the frame
 for that state has been painted (`src/window-presentation.ts`). Main inserts a
 marker stylesheet, removes it once the renderer commits, and calls `show()`
-only after it captures a frame without the marker. This costs about one second
-before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+only after it captures a frame without the marker. A hidden window's repaint
+request can produce no subscription frame, so while it waits main repeats the
+request every 100 ms together with a copy of the page's current surface
+(`capturePage` with `stayHidden`); a copy counts only for the step it was
+requested in, so one taken before the marker was seen never stands in for the
+proof. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
 revealing a frame that might be stale or blank. If the renderer has not
 committed by the presentation deadline, main tells it the visibility timed out.
 If it still has not committed after a further grace period, main ends the

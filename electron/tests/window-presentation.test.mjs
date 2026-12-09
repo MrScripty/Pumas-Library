@@ -80,6 +80,7 @@ function createHarness(adapterOverrides = {}) {
       frameCallback?.({ markerPresent });
     },
     frameContainsPresentationMarker: (frame) => frame.markerPresent,
+    capturePresentationFrame: () => {},
     showNativeFatal: () => {
       calls.fatal += 1;
     },
@@ -152,6 +153,105 @@ test('reveal requires marker-present then strictly later marker-free presentatio
     'invalidate',
     'unsubscribe',
   ]);
+});
+
+test('a repaint request that yields no frame is repeated until the barrier frames arrive', () => {
+  // Seen in real runs: after the marker is removed, the repaint request
+  // produced no frame and the window stayed hidden until the watchdog.
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {
+      harness.markerCalls.push('invalidate');
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  assert.deepEqual(harness.scheduler.pendingDelays(), [100, 30_000]);
+
+  harness.scheduler.fireDelay(100);
+  harness.emitFrame({ markerPresent: true });
+  assert.deepEqual(harness.markerCalls, ['subscribe', 'insert', 'invalidate', 'invalidate', 'remove', 'invalidate']);
+
+  // The post-removal request is lost; the retry asks again.
+  harness.scheduler.fireDelay(100);
+  harness.scheduler.fireDelay(100);
+  assert.equal(harness.calls.show, 0);
+  harness.emitFrame({ markerPresent: false });
+  assert.equal(harness.calls.show, 1);
+  assert.deepEqual(harness.markerCalls.slice(-3), ['invalidate', 'invalidate', 'unsubscribe']);
+  assert.deepEqual(harness.scheduler.pendingDelays(), [], 'the reveal releases the retry and the deadline');
+});
+
+test('a surface capture can prove the reveal when the subscription delivers no frame', () => {
+  const captures = [];
+  let markerPresent = false;
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {
+      harness.markerCalls.push('invalidate');
+    },
+    insertPresentationMarker: (onInserted) => {
+      markerPresent = true;
+      onInserted('marker-key');
+    },
+    removePresentationMarker: (_key, onRemoved) => {
+      markerPresent = false;
+      onRemoved();
+    },
+    capturePresentationFrame: (onFrame) => {
+      captures.push(() => onFrame({ markerPresent }));
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  captures.shift()();
+  assert.equal(harness.calls.show, 0, 'the marker capture only starts removal');
+  captures.shift()();
+  assert.equal(harness.calls.show, 1);
+  assert.deepEqual(harness.scheduler.pendingDelays(), []);
+});
+
+test('a capture answers only for the stage it was requested in', () => {
+  const captures = [];
+  let removed;
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {},
+    insertPresentationMarker: (onInserted) => onInserted('marker-key'),
+    removePresentationMarker: (_key, onRemoved) => {
+      removed = onRemoved;
+    },
+    capturePresentationFrame: (onFrame) => {
+      captures.push(onFrame);
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  const beforeMarker = captures.shift();
+  harness.emitFrame({ markerPresent: true });
+  removed();
+  // Requested while the marker was still unseen, so it may hold the frame
+  // before the commit was painted: it must not stand in for the proof.
+  beforeMarker({ markerPresent: false });
+  assert.equal(harness.calls.show, 0);
+  captures.shift()({ markerPresent: false });
+  assert.equal(harness.calls.show, 1);
+});
+
+test('removing the marker stops the repaint retry until the marker-free frame is awaited', () => {
+  let removed;
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {
+      harness.markerCalls.push('invalidate');
+    },
+    removePresentationMarker: (_key, onRemoved) => {
+      harness.markerCalls.push('remove');
+      removed = onRemoved;
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  harness.emitFrame({ markerPresent: true });
+  assert.deepEqual(harness.scheduler.pendingDelays(), [30_000], 'no repaint retry while removal is pending');
+  removed();
+  assert.deepEqual(harness.scheduler.pendingDelays(), [100, 30_000]);
 });
 
 test('navigation cancels the old frame challenge and requires a fresh document proof', () => {

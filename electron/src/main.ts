@@ -466,6 +466,22 @@ async function createWindow(): Promise<'shown' | 'fatal' | 'closed'> {
       }
       createdWindow.webContents.invalidate();
     },
+    capturePresentationFrame: (onFrame, onUnavailable) => {
+      if (createdWindow.webContents.isDestroyed()) {
+        onUnavailable();
+        return;
+      }
+      void createdWindow.webContents.capturePage(undefined, { stayHidden: true }).then(
+        (image) => {
+          if (image.isEmpty()) {
+            onUnavailable();
+            return;
+          }
+          onFrame(image);
+        },
+        onUnavailable
+      );
+    },
     frameContainsPresentationMarker: frameContainsWindowPresentationMarker,
     showWindow: () => {
       if (createdWindow.isDestroyed()) {

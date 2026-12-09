@@ -916,14 +916,17 @@ export class PythonBridge {
             return 'rpc-failed' as const;
           });
         const first = await Promise.race([exited, graceExpired, acknowledgement]);
-        // Unix SIGTERM is a second graceful request. On Windows kill() terminates
-        // the process, so leave the remaining grace for an already accepted RPC.
-        if (first === 'rpc-failed' && !exit && !this.failedStarts.has(child)
-          && process.platform !== 'win32') {
-          try {
-            if (!child.kill('SIGTERM')) signalFailure = new Error('SIGTERM was not delivered');
-          } catch (error) {
-            signalFailure = error;
+        // Without an accepted RPC, closing stdin is the backend's own shutdown
+        // request (--exit-on-stdin-eof) on every platform; it is the only one
+        // on Windows, where kill() terminates. Unix SIGTERM is a second one.
+        if (first === 'rpc-failed' && !exit && !this.failedStarts.has(child)) {
+          child.stdin?.end();
+          if (process.platform !== 'win32') {
+            try {
+              if (!child.kill('SIGTERM')) signalFailure = new Error('SIGTERM was not delivered');
+            } catch (error) {
+              signalFailure = error;
+            }
           }
         }
         if (!exit && first !== 'expired') await Promise.race([exited, graceExpired]);

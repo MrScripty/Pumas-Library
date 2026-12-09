@@ -973,6 +973,19 @@ test('stopping a backend that never announced its port sends no shutdown request
   assertStopResourcesReleased(fixture);
 });
 
+test('on Windows a backend that cannot be asked is closed through stdin, not left to the grace', async () => {
+  const fixture = stopFixture({ platform: 'win32' });
+  const { bridge, child, calls, timers } = fixture;
+  let stdinEnded = false;
+  child.stdin = { end: () => { stdinEnded = true; child.exit(0); } };
+  bridge.port = 0;
+  await bridge.stop();
+  assert.deepEqual(calls, []);
+  assert.equal(stdinEnded, true, 'stdin EOF is the backend shutdown request');
+  assert.deepEqual(child.signals, [], 'Windows kill() would terminate, not request');
+  assert.equal(timers.pendingCount(), 0);
+});
+
 test('a readiness line naming another launch nonce refuses startup', async () => {
   const { bridge, children, timers } = stopFixture({ options: { port: 0 }, announce: false });
   bridge.process = null;

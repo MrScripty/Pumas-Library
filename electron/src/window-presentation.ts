@@ -11,6 +11,14 @@ export type LauncherRootAuthoritativeStatus =
 const PRESENTATION_MARKER_DARK = 37;
 const PRESENTATION_MARKER_LIGHT = 211;
 const PRESENTATION_MARKER_TOLERANCE = 8;
+/**
+ * A hidden window's repaint request can produce no subscription frame
+ * (observed in real runs right after the marker was inserted or removed, which
+ * left the window hidden until the watchdog). While the barrier waits for a
+ * frame it repeats the request, with a surface capture, at this interval; the
+ * presentation deadline still bounds the whole wait.
+ */
+export const PRESENTATION_REPAINT_RETRY_MS = 100;
 
 export const WINDOW_PRESENTATION_MARKER_CSS = `
 html::after {
@@ -112,6 +120,14 @@ export interface WindowPresentationAdapter {
     onUnavailable: () => void
   ): void;
   invalidatePresentationFrame(): void;
+  /**
+   * Copy the page's current surface. Chromium paints a hidden window only on
+   * demand, and a repaint request can produce no subscription frame.
+   */
+  capturePresentationFrame(
+    onFrame: (frame: unknown) => void,
+    onUnavailable: () => void
+  ): void;
   frameContainsPresentationMarker(frame: unknown): boolean;
   showWindow(): void;
   focusWindow(): void;
@@ -263,6 +279,15 @@ export function createWindowPresentationOwner(
     }
   }
 
+  function clearRepaintRetry(challenge: FrameChallenge): void {
+    if (challenge.repaintRetry === undefined) {
+      return;
+    }
+    const retry = challenge.repaintRetry;
+    challenge.repaintRetry = undefined;
+    clearOwnedTimer(retry);
+  }
+
   function cancelFrameChallenge(failureIsFatal = true): boolean {
     const challenge = frameChallenge;
     frameProof = false;
@@ -270,6 +295,7 @@ export function createWindowPresentationOwner(
       return phase !== 'fatal' && phase !== 'disposed';
     }
     challenge.active = false;
+    clearRepaintRetry(challenge);
     if (!stopFrameSubscription(challenge, failureIsFatal)) {
       return phase !== 'fatal' && phase !== 'disposed';
     }
@@ -374,10 +400,48 @@ export function createWindowPresentationOwner(
     if (frameChallenge !== challenge || !challenge.active) {
       return;
     }
+    clearRepaintRetry(challenge);
+    // Ask again until the awaited frame arrives. The retry is armed before the
+    // request because a frame can arrive synchronously; every stage change
+    // clears it, and a repeated request replaces it.
+    let retry: unknown;
+    try {
+      retry = adapter.schedule(() => {
+        if (challenge.repaintRetry !== retry) {
+          return;
+        }
+        challenge.repaintRetry = undefined;
+        invalidateFrame(challenge);
+      }, PRESENTATION_REPAINT_RETRY_MS);
+    } catch {
+      frameChallengeFailed(challenge);
+      return;
+    }
+    challenge.repaintRetry = retry;
     try {
       adapter.invalidatePresentationFrame();
     } catch {
       frameChallengeFailed(challenge);
+      return;
+    }
+    // A capture answers for the stage it was requested in: one requested
+    // before the marker was observed must not stand in for a later frame.
+    const stage = challenge.stage;
+    const ownsCapture = () =>
+      frameChallenge === challenge && challenge.active && challenge.stage === stage;
+    try {
+      adapter.capturePresentationFrame(
+        (frame) => {
+          if (ownsCapture()) {
+            handlePresentationFrame(challenge, frame);
+          }
+        },
+        () => {
+          // The subscription and the retry still own progress.
+        }
+      );
+    } catch {
+      // As above: an unavailable capture is not a barrier failure.
     }
   }
 
@@ -392,6 +456,7 @@ export function createWindowPresentationOwner(
     }
     challenge.markerRemovalStarted = true;
     challenge.stage = 'removing-marker';
+    clearRepaintRetry(challenge);
     try {
       adapter.removePresentationMarker(
         challenge.markerHandle,
@@ -428,6 +493,7 @@ export function createWindowPresentationOwner(
       return;
     }
     challenge.active = false;
+    clearRepaintRetry(challenge);
     if (!stopFrameSubscription(challenge, true) || phase === 'fatal') {
       return;
     }
@@ -687,6 +753,7 @@ interface FrameChallenge {
   subscriptionActive: boolean;
   frameSequence: number;
   markerFrameSequence?: number;
+  repaintRetry?: unknown;
   stage: FrameChallengeStage;
 }
 

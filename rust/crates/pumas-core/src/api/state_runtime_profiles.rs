@@ -304,7 +304,10 @@ async fn prepare_runtime_profile_launch_spec(
             let device = overrides
                 .and_then(|overrides| overrides.device.clone())
                 .unwrap_or_else(|| launch_spec.device.clone());
-            apply_llama_cpp_expert_placement(
+            // Boxed: its state (GGUF read, help probe, GPU readings) would
+            // otherwise enlarge every launch's future, Torch's included, and
+            // overflow the stack of an unoptimized Windows build.
+            Box::pin(apply_llama_cpp_expert_placement(
                 primary,
                 &mut launch_spec,
                 &device,
@@ -312,7 +315,7 @@ async fn prepare_runtime_profile_launch_spec(
                 overrides.and_then(|overrides| overrides.context_size),
                 model_id,
                 version_dir,
-            )
+            ))
             .await?;
             selected_model_path = Some(model_path);
         }

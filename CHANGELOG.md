@@ -249,19 +249,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and cuBLAS wheels NVIDIA publishes for the build's CUDA major version (at
   least the toolkit the build was compiled with, read from its asset name),
   and the NVIDIA wheels they require, into `cuda/lib` of the version with a
-  record of what was installed. Every CUDA library the build links is checked
-  to be there, and an install that would miss one is refused with its name.
-  The server runs with only its own directory and those libraries on its
-  library path. On Windows, the CUDA build installs with the
+  record of what was installed. Every CUDA toolkit library (`libcu*`,
+  `libnv*`, `libnccl*`, apart from the driver's own) that a file of the build
+  or of those libraries links is checked to be there, and an install that
+  would miss one is refused with its name; a damaged library is refused by
+  name too. The server's library path starts with its own directory and those
+  libraries, then the path Pumas inherited, which some hosts need to reach the
+  driver. On Windows, the CUDA build installs with the
   `cudart-llama-bin-win-cuda-*` archive upstream publishes beside it, whose
-  DLLs go next to the server. A CUDA build installed by an earlier version of
-  Pumas is not launched; the refusal says to remove it and install it again.
+  DLLs go next to the server, and the import tables of every DLL and
+  executable there are checked the same way, so no CUDA DLL resolves from the
+  host's `PATH`.
+- A Linux llama.cpp CUDA build installed by an earlier Pumas can be repaired
+  in place: `get_version_repair` reports what the repair downloads and its
+  size, and `repair_version` downloads NVIDIA's CUDA runtime and cuBLAS into
+  the version with the same verification, record and check as a fresh
+  install (its progress is the version's installation progress). Until it is
+  repaired, launching it is refused with a reason that names the repair; Pumas
+  never downloads at launch.
 - llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
   publishes them without binaries, made from the same commit as one build
   release (`b12977`). Pumas used to drop them from the version list because
   they had no archive. Each is now listed in every build its commit's build
   release publishes (`v1.1.1+cuda-12`), and installs that release's archives.
-  Build releases are listed as before.
+  When that build release is older than the listed pages, it is fetched by the
+  tag the versioned release's `nightly-tag.txt` names. A versioned release
+  whose build release cannot be found is listed with the reason it cannot
+  install. Build releases are listed as before.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

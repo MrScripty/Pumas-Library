@@ -62,7 +62,18 @@ mod torch_workspace;
 
 pub use constraints::ConstraintsManager;
 pub use dependencies::DependencyManager;
-pub use installer::VersionInstaller;
+pub use installer::{CudaRepairPackage, VersionInstaller};
+
+/// What repairing an installed version would download, and why it needs a
+/// repair.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct VersionRepair {
+    pub tag: String,
+    pub reason: String,
+    /// Bytes the repair downloads, as the package index lists them.
+    pub download_bytes: u64,
+    pub packages: Vec<CudaRepairPackage>,
+}
 pub use launcher::VersionLauncher;
 pub use progress::{InstallationProgressTracker, PackageWeights, ProgressUpdate};
 pub use size_calculator::{ReleaseSize, SizeBreakdown, SizeCalculator};
@@ -329,6 +340,9 @@ pub struct VersionManager {
     github_client: Arc<GitHubClient>,
     /// Native release consumers share PumasApi's single acquisition service.
     acquisition_consumer: Option<Arc<AcquisitionConsumer>>,
+    /// The llama.cpp acquisition scope that downloads the CUDA libraries a
+    /// repair adds to an installed CUDA build.
+    cuda_repair_consumer: Option<Arc<AcquisitionConsumer>>,
     /// Version state tracker.
     state: Arc<RwLock<VersionState>>,
     /// Installation progress tracker.
@@ -498,6 +512,7 @@ impl VersionManager {
             metadata_manager,
             github_client,
             acquisition_consumer: None,
+            cuda_repair_consumer: None,
             state,
             progress_tracker,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -623,6 +638,13 @@ impl VersionManager {
         };
         let consumer = Arc::new(acquisition.open_consumer(runtime.consumer_owner())?);
         manager.acquisition_consumer = Some(consumer.clone());
+        if app_id == AppId::LlamaCpp {
+            // Repair downloads recover lazily, as Torch wheels do: the next
+            // repair releases a use an interrupted one left.
+            manager.cuda_repair_consumer = Some(Arc::new(
+                acquisition.open_consumer(installer::LLAMA_CPP_CUDA_REPAIR_CONSUMER)?,
+            ));
+        }
         let store = acquisition.store().clone();
         let records = consumer
             .run_blocking("look up retained native acquisitions", move || {
@@ -1116,52 +1138,56 @@ impl VersionManager {
                     self.torch_shutting_down.store(true, Ordering::SeqCst);
                 }
                 let manager = self.clone();
-                let worker =
-                    tokio::spawn(async move {
-                        // Cancellation itself may wait for progress state. Keep
-                        // it inside the retained worker, so dropping a waiter
-                        // cannot stop an already-started shutdown.
-                        let mut errors = Vec::new();
-                        if let Err(error) = manager.cancel_installation().await {
+                let worker = tokio::spawn(async move {
+                    // Cancellation itself may wait for progress state. Keep
+                    // it inside the retained worker, so dropping a waiter
+                    // cannot stop an already-started shutdown.
+                    let mut errors = Vec::new();
+                    if let Err(error) = manager.cancel_installation().await {
+                        errors.push(error.to_string());
+                    }
+                    let _install_guard = manager.install_lock.lock().await;
+                    let registered = std::mem::take(
+                        &mut *manager
+                            .installation_tasks
+                            .lock()
+                            .map_err(|_| Arc::new("Installation task registry poisoned".into()))?,
+                    );
+                    errors.extend(registered.failures);
+                    for task in registered.tasks {
+                        match task.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => errors.push(error),
+                            Err(error) => errors.push(error.to_string()),
+                        }
+                    }
+                    let _lifecycle_guard = manager.lifecycle_lock.lock().await;
+                    if let Err(error) = manager.state.write().await.shutdown_mutations().await {
+                        errors.push(error.to_string());
+                    }
+                    if manager.app_id == AppId::Torch {
+                        manager.torch_cleanup.close();
+                        if let Err(error) = manager.torch_cleanup.drain().await {
                             errors.push(error.to_string());
                         }
-                        let _install_guard = manager.install_lock.lock().await;
-                        let registered =
-                            std::mem::take(&mut *manager.installation_tasks.lock().map_err(
-                                |_| Arc::new("Installation task registry poisoned".into()),
-                            )?);
-                        errors.extend(registered.failures);
-                        for task in registered.tasks {
-                            match task.await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => errors.push(error),
-                                Err(error) => errors.push(error.to_string()),
-                            }
-                        }
-                        let _lifecycle_guard = manager.lifecycle_lock.lock().await;
-                        if let Err(error) = manager.state.write().await.shutdown_mutations().await {
+                        if let Err(error) = manager.torch_cleanup.drain_child_slots().await {
                             errors.push(error.to_string());
                         }
-                        if manager.app_id == AppId::Torch {
-                            manager.torch_cleanup.close();
-                            if let Err(error) = manager.torch_cleanup.drain().await {
-                                errors.push(error.to_string());
-                            }
-                            if let Err(error) = manager.torch_cleanup.drain_child_slots().await {
-                                errors.push(error.to_string());
-                            }
+                    }
+                    for consumer in [&manager.acquisition_consumer, &manager.cuda_repair_consumer]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Err(error) = consumer.shutdown().await {
+                            errors.push(error.to_string());
                         }
-                        if let Some(consumer) = &manager.acquisition_consumer {
-                            if let Err(error) = consumer.shutdown().await {
-                                errors.push(error.to_string());
-                            }
-                        }
-                        if errors.is_empty() {
-                            Ok(())
-                        } else {
-                            Err(Arc::new(errors.join("; ")))
-                        }
-                    });
+                    }
+                    if errors.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(Arc::new(errors.join("; ")))
+                    }
+                });
                 let completion = async move {
                     worker
                         .await
@@ -1492,6 +1518,120 @@ impl VersionManager {
         Ok(rx)
     }
 
+    /// What repairing the installed version `tag` would download, or `None`
+    /// when it needs no repair. Only llama.cpp CUDA builds installed without
+    /// their CUDA libraries need one. Resolving reads the package index;
+    /// nothing is downloaded.
+    pub async fn version_repair(&self, tag: &str) -> Result<Option<VersionRepair>> {
+        if self.app_id != AppId::LlamaCpp {
+            return Ok(None);
+        }
+        let plan = self
+            .repair_installer()
+            .llama_cpp_cuda_repair_plan(tag)
+            .await?;
+        Ok(plan.map(|plan| VersionRepair {
+            tag: tag.to_owned(),
+            reason: format!(
+                "This CUDA build was installed without its own CUDA libraries. The repair \
+                 downloads NVIDIA's CUDA {} runtime and cuBLAS into it.",
+                plan.cuda_major()
+            ),
+            download_bytes: plan.download_bytes(),
+            packages: plan.packages(),
+        }))
+    }
+
+    /// Repair the installed version `tag` (see [`Self::version_repair`]) in
+    /// the background, reporting progress like an installation: through the
+    /// returned channel and the installation progress of `tag`. A cancelled
+    /// or failed repair leaves the version as it was.
+    pub async fn repair_version(&self, tag: &str) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        if self.app_id != AppId::LlamaCpp {
+            return Err(PumasError::InvalidParams {
+                message: format!("{:?} versions have no repair", self.app_id),
+            });
+        }
+        if !self.state.read().await.is_installed(tag) {
+            return Err(PumasError::VersionNotFound {
+                tag: tag.to_owned(),
+            });
+        }
+        let install_guard = self.install_lock.clone().lock_owned().await;
+        if self.torch_shutting_down.load(Ordering::SeqCst) {
+            return Err(PumasError::InstallationFailed {
+                message: "Version manager is shutting down".into(),
+            });
+        }
+        let installer = self.repair_installer();
+        let mut installing = self.installing_tag.lock().await;
+        let mut registered =
+            self.installation_tasks
+                .lock()
+                .map_err(|_| PumasError::InstallationFailed {
+                    message: "Installation task registry poisoned".into(),
+                })?;
+        registered.harvest_finished();
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        *installing = Some(tag.to_string());
+        let (tx, rx) = mpsc::channel(32);
+        let tag = tag.to_string();
+        let installing_tag = self.installing_tag.clone();
+        let progress_tracker = self.progress_tracker.clone();
+        let shutting_down = self.torch_shutting_down.clone();
+        let task = tokio::spawn(async move {
+            let _install_guard = install_guard;
+            progress_tracker
+                .write()
+                .await
+                .clear_completed_state_async()
+                .await;
+            let result = installer.repair_llama_cpp_cuda_libraries(&tag).await;
+            *installing_tag.lock().await = None;
+            if let Err(error) = &result {
+                warn!("Repair of {} failed: {}", tag, error);
+                let mut tracker = progress_tracker.write().await;
+                if tracker
+                    .get_current_state()
+                    .and_then(|state| state.tag)
+                    .as_deref()
+                    != Some(tag.as_str())
+                {
+                    tracker.start_installation(&tag, None, None, None);
+                }
+                tracker.set_error(&error.to_string());
+                tracker.complete_installation(false);
+            }
+            tokio::select! {
+                _ = tx.send(match &result {
+                    Ok(()) => ProgressUpdate::Completed { success: true },
+                    Err(error) => ProgressUpdate::Error { message: error.to_string() },
+                }) => {},
+                _ = wait_for_install_cancel(shutting_down) => {},
+            }
+            // A failed repair leaves the version as it was and its verified
+            // downloads retained; it is an outcome, not unsettled work.
+            Ok::<(), String>(())
+        });
+        registered.tasks.push(task);
+        drop(registered);
+        drop(installing);
+        Ok(rx)
+    }
+
+    fn repair_installer(&self) -> VersionInstaller {
+        VersionInstaller::new(
+            self.launcher_root.clone(),
+            self.app_id,
+            self.metadata_manager.clone(),
+            self.progress_tracker.clone(),
+            self.cancel_flag.clone(),
+        )
+        .with_shutdown_flag(self.torch_shutting_down.clone())
+        .with_cuda_repair_consumer(self.cuda_repair_consumer.clone())
+        .with_cuda_availability(self.cuda_availability.clone())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_torch_publication_pause(
         mut self,
@@ -1523,14 +1663,24 @@ impl VersionManager {
             }
         }
         if self.app_id.uses_native_archive_installer() {
-            return self
+            let release = self
                 .get_available_releases(false)
                 .await?
                 .into_iter()
                 .find(|release| release.tag_name == tag)
                 .ok_or_else(|| PumasError::VersionNotFound {
                     tag: tag.to_string(),
-                });
+                })?;
+            // A llama.cpp release listed as unavailable says why it cannot
+            // install (a versioned release whose build release is missing).
+            if self.app_id == AppId::LlamaCpp {
+                if let Some(reason) = &release.unavailable_reason {
+                    return Err(PumasError::InstallationFailed {
+                        message: reason.clone(),
+                    });
+                }
+            }
+            return Ok(release);
         }
 
         self.get_release_by_tag(tag, false)

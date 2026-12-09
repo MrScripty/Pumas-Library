@@ -1897,6 +1897,10 @@ async fn dispatch_method(
         }
         #[cfg(feature = "inference-plugins")]
         "reset_background_fetch_flag" => versions::reset_background_fetch_flag(state, params).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_version_repair" => versions::get_version_repair(state, params).await,
+        #[cfg(feature = "inference-plugins")]
+        "repair_version" => versions::repair_version(state, params).await,
 
         // Model Library
         "import_model" => models::import_model(state, params).await,

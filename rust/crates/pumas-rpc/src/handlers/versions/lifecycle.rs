@@ -143,3 +143,27 @@ pub async fn validate_installations(
         crate::contract::ValidateInstallationsOutcome::new(vec![], vec![], 0)
     }
 }
+
+/// What repairing an installed version would download: `{success, repair}`,
+/// where `repair` is `null` when the version needs none, or its reason,
+/// download size in bytes and the packages it downloads.
+pub async fn get_version_repair(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
+    let app_id = require_str_param(params, "app_id", "appId")?;
+    let tag = require_str_param(params, "tag", "tag")?;
+    let vm = require_version_manager(state, &app_id).await?;
+    let repair = vm.version_repair(&tag).await?;
+    Ok(serde_json::json!({ "success": true, "repair": repair }))
+}
+
+/// Start repairing an installed version in the background. Its progress is
+/// the installation progress of the version.
+pub async fn repair_version(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
+    let app_id = require_str_param(params, "app_id", "appId")?;
+    let tag = require_str_param(params, "tag", "tag")?;
+    let vm = require_version_manager(state, &app_id).await?;
+    vm.repair_version(&tag).await?;
+    Ok(serde_json::json!({
+        "success": true,
+        "message": format!("Repair of {tag} started"),
+    }))
+}

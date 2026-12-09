@@ -37,7 +37,7 @@ Status values: `pending` (work not merged), `in review` (open PR),
 
 | ID | 0.9.0 requires | Owning plan and claim | Gating | Status and evidence |
 | --- | --- | --- | --- | --- |
-| R-IMPORT | Import via download is accepted | [Import via download](../import-via-download/plan.md) | Yes | `verifying`. S1–S6 merged in #190, and S7 (multi-file packages) and S8 (background lookup) in #209. #212 and #221 fixed import naming and Windows handle release. A1–A5 are satisfied in the plan, but its header still describes the pre-merge branches. Open: A2b/S4b (resume a truncated file instead of refetching it). **Proposed, pending owner confirmation:** A2b is not gating and ships as a known limitation (below). #238 (copied imports classified as downloads) is open. |
+| R-IMPORT | Import via download is accepted | [Import via download](../import-via-download/plan.md) | Yes | `verifying`. S1–S6 merged in #190, and S7 (multi-file packages) and S8 (background lookup) in #209. #212 and #221 fixed import naming and Windows handle release. A1–A5 are satisfied in the plan, but its header still describes the pre-merge branches. Open: A2b/S4b (resume a truncated file instead of refetching it). **Proposed, pending owner confirmation:** A2b is not gating and ships as a known limitation (below). #238 (copied imports classified as downloads) has merged. |
 | R-RERANK | Rerankers and embedders are accepted | Rerank and embed runtimes plan, accepted (A1–A8) and retired in #184. Decision: [ADR 0006](../../adr/0006-derived-ranking-heads.md). Ledger in Git history (`git log -- docs/plans/rerank-embed-runtimes`) | Yes | `satisfied` (#184, merged 2026-12-02). Recheck on the release candidate's source. |
 | R-MODALITY | Modality primitives are closed | Modality primitives plan, closed and deleted in `d6654a0e` (merged with #191). Its open JSON-result decision moved to [ADR 0005](../../adr/0005-modality-primitives.md) | Yes | `satisfied` (#191) |
 | R-AUDIO | End-to-end audio: speech to text and text to speech | [Audio end to end](../audio-end-to-end/plan.md) | Yes | `verifying`. #191 (STT and TTS end to end) and #207 (any FFmpeg format, multipart, declared voices) are merged. The plan records A1–A4 as satisfied live and locally. A5 (v1 unchanged, contract tests pass) needed green CI on the merged stack. Main Build 47210615468 is green, so the plan can record A5 and close. |
@@ -82,12 +82,13 @@ Looped Qwen3.8-Flash-Next.
 
 ## Open pull requests in scope (2026-12-09)
 
-#235 and #256 (sd.cpp), #236 (Strata), #238 (import classification), #240
-and #252 (llama.cpp), #251 (download totals), and the follow-up PRs #249
-and #255 (SF-01, landing as one), #244 (SF-02), #245 (SF-03) and #250
-(SF-08). Merged since the previous refresh: #239 (Torch generic Diffusers
-image adapter), #242 (#237 test races; store-lease release), #243 (SF-04),
-#246 (SF-05), #247 (SF-07 copy) and #253 (Windows release-test fix).
+#235 and #256 (sd.cpp), #236 (Strata), #240 and #252 (llama.cpp), #251
+(download totals), and the follow-up PRs #249 and #255 (SF-01, landing as
+one), #244 (SF-02), #245 (SF-03) and #250 (SF-08). Merged since the
+previous refresh: #238 (import classification), #239 (Torch generic
+Diffusers image adapter), #242 (#237 test races; store-lease release), #243
+(SF-04), #246 (SF-05), #247 (SF-07 copy) and #253 (Windows release-test
+fix).
 
 ## Constraints
 

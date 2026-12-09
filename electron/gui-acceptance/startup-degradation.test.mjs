@@ -66,7 +66,8 @@ describe(`startup degradation (${inputs.variant} renderer)`, () => {
       const page = await run.revealedPage();
       assertRevealBarrier(run.probe(), { commit: 'recovery-required', heading: 'Library could not start' });
       const status = await page.getByRole('status').first().innerText();
-      assert.match(status, /Pumas Library could not open this library: .*downloads\.json/);
+      // The backend's own wording differs by platform; both name the store.
+      assert.match(status, /Pumas Library could not open this library: .*launcher-data/);
       assert.doesNotMatch(status, /Another app may already be using it/);
       assert.match(status, /correct the environment launch input/);
       assert.equal(await page.getByRole('heading', { name: 'Library', level: 1, exact: true }).count(), 0);

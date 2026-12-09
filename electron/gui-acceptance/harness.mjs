@@ -23,6 +23,7 @@
  * xvfb-run); the harness refuses to use a Wayland session.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,6 +155,10 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
   if (options.faults !== undefined) extra.PUMAS_GUI_ACCEPTANCE_FAULT = options.faults.join(',');
 
   const electronLog = fs.openSync(path.join(directory, 'electron.log'), 'a');
+  let logOpen = true;
+  const appendLog = (chunk) => {
+    if (logOpen) fs.writeSync(electronLog, chunk);
+  };
   const application = await _electron.launch({
     executablePath: electronExecutable,
     // Node's -r loads the probe into main before main.js (Playwright drops
@@ -166,8 +171,8 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
     timeout: REVEAL_TIMEOUT_MS,
   });
   const child = application.process();
-  child.stdout?.on('data', (chunk) => fs.writeSync(electronLog, chunk));
-  child.stderr?.on('data', (chunk) => fs.writeSync(electronLog, chunk));
+  child.stdout?.on('data', appendLog);
+  child.stderr?.on('data', appendLog);
   let exited = false;
   const exit = new Promise((resolve) => {
     child.once('exit', (code, signal) => {
@@ -216,8 +221,9 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
           new Promise((resolve) => setTimeout(resolve, 30_000)),
         ]);
       }
-      if (!exited) child.kill('SIGKILL');
+      if (!exited) killTree(child);
       const result = await exit;
+      logOpen = false;
       fs.closeSync(electronLog);
       if (evidence) {
         const target = path.join(evidence, inputs.variant, name);
@@ -231,6 +237,18 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
     },
   };
   return run;
+}
+
+/**
+ * On Windows, Playwright starts Electron through a shell, so the launched
+ * process is that shell; end the whole tree, or Electron outlives the run.
+ */
+function killTree(child) {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    child.kill('SIGKILL');
+  }
 }
 
 function readProbe(probeLog) {

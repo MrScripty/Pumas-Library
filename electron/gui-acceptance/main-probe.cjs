@@ -21,7 +21,8 @@
  * Faults are injected only when named in PUMAS_GUI_ACCEPTANCE_FAULT
  * (comma-separated):
  * - `backend-never-ready` runs, in place of the backend, a process that never
- *   announces readiness (a hung backend, on every platform);
+ *   announces readiness but exits on stdin EOF as the backend does (a hung
+ *   backend, on every platform);
  * - `root-state-hangs` leaves the renderer's startup-state request
  *   unanswered, so only the presentation watchdog can end startup.
  *
@@ -83,8 +84,10 @@ function install({ app, dialog, ipcMain, shell }) {
       const backend = process.env.PUMAS_RPC_BINARY;
       if (!backend || path.resolve(String(command)) !== path.resolve(backend)) return spawn(command, args, options);
       record('fault-injected', { fault: 'backend-never-ready' });
-      // This Electron binary as plain Node: alive, silent, never ready.
-      return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+      // This Electron binary as plain Node: alive and silent, never ready,
+      // and like the backend it exits when its stdin closes.
+      const neverReady = "process.stdin.on('end', () => process.exit(0)); process.stdin.resume();";
+      return spawn(process.execPath, ['-e', neverReady], {
         ...options,
         env: { ...options?.env, ELECTRON_RUN_AS_NODE: '1' },
       });
@@ -148,6 +151,34 @@ function install({ app, dialog, ipcMain, shell }) {
       if (markers.delete(key)) {
         record('marker-removed');
       }
+    };
+    // Frames the presentation owner receives while it proves the reveal, and
+    // its repaint requests (bounded, for diagnosing a stalled barrier).
+    let framesRecorded = 0;
+    const beginFrameSubscription = contents.beginFrameSubscription.bind(contents);
+    contents.beginFrameSubscription = (...args) => {
+      const callback = args.at(-1);
+      record('frames-subscribed');
+      return beginFrameSubscription(...args.slice(0, -1), (image, dirty) => {
+        if (framesRecorded < 40) {
+          framesRecorded += 1;
+          const { width, height } = image.getSize();
+          record('frame', { width, height });
+        }
+        return callback(image, dirty);
+      });
+    };
+    const capturePage = contents.capturePage.bind(contents);
+    contents.capturePage = async (...args) => {
+      const image = await capturePage(...args);
+      const { width, height } = image.getSize();
+      record('page-captured', { width, height });
+      return image;
+    };
+    const invalidate = contents.invalidate.bind(contents);
+    contents.invalidate = () => {
+      record('repaint-requested');
+      return invalidate();
     };
     const send = contents.send.bind(contents);
     contents.send = (channel, ...args) => {

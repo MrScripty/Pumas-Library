@@ -729,6 +729,11 @@ fn place_llama_cpp_experts(
         Ok(_) => return Ok("no GPU memory reading; llama.cpp places the experts".to_string()),
         Err(reason) => return Ok(format!("{reason}; llama.cpp places the experts")),
     };
+    let measured = devices
+        .iter()
+        .map(|device| device.label.clone())
+        .collect::<Vec<_>>()
+        .join(" and ");
     let request = placement::PlacementRequest {
         context_tokens: context_size
             .map(u64::from)
@@ -749,7 +754,7 @@ fn place_llama_cpp_experts(
         placement::ExpertPlacement::CpuExperts { layers, .. } => place(args, Some(layers)),
         placement::ExpertPlacement::AllOnGpu { .. } => place(args, None),
     }
-    Ok(format!("{} ({fit_args})", planned.describe()))
+    Ok(format!("{} on {measured} ({fit_args})", planned.describe()))
 }
 
 /// The numeric value of `flag` in `args`, when present.
@@ -1373,6 +1378,7 @@ mod tests {
         assert_eq!(value(&args, "--ubatch-size").as_deref(), Some("512"));
         assert!(decision.contains("--n-cpu-moe"), "{decision}");
         assert!(decision.contains("--fit-target 1024 MiB"), "{decision}");
+        assert!(decision.contains("on GPU 0 (Test GPU)"), "{decision}");
     }
 
     #[test]

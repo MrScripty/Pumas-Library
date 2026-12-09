@@ -79,8 +79,12 @@ const SIDECAR_FILES: &[(&str, &str)] = &[
         include_str!("../../../../../torch-server/diffusion.py"),
     ),
     (
-        "flux2.py",
-        include_str!("../../../../../torch-server/flux2.py"),
+        "diffusers_package.py",
+        include_str!("../../../../../torch-server/diffusers_package.py"),
+    ),
+    (
+        "image_generation.py",
+        include_str!("../../../../../torch-server/image_generation.py"),
     ),
     (
         "image_api.py",

@@ -45,6 +45,7 @@ pub struct PumasApiBuilder {
     enable_hf_client: bool,
     enable_process_manager: bool,
     enable_connectivity_probe: bool,
+    enable_model_library_watcher: bool,
     registry: Option<registry::LibraryRegistry>,
     local_start_authority: Option<crate::discovery::LocalStartAuthority>,
     #[cfg(feature = "test-support")]
@@ -110,14 +111,19 @@ fn start_primary_background_work(
     primary_state: Arc<PrimaryState>,
     known_download_dirs: HashSet<PathBuf>,
     runtime_tasks: RuntimeTasks,
+    watch_model_library: bool,
 ) -> Option<model_library::ModelLibraryWatcher> {
     super::start_intent_reconciliation(primary_state.clone());
-    let model_watcher = match start_model_library_watcher(primary_state.clone()) {
-        Ok(watcher) => Some(watcher),
-        Err(err) => {
-            tracing::warn!("Failed to start model library watcher (non-fatal): {}", err);
-            None
+    let model_watcher = if watch_model_library {
+        match start_model_library_watcher(primary_state.clone()) {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                tracing::warn!("Failed to start model library watcher (non-fatal): {}", err);
+                None
+            }
         }
+    } else {
+        None
     };
 
     {
@@ -242,6 +248,7 @@ impl PumasApiBuilder {
             registry: None,
             local_start_authority: None,
             enable_connectivity_probe: true,
+            enable_model_library_watcher: true,
             #[cfg(feature = "test-support")]
             hf_loopback_fixture: None,
         }
@@ -284,6 +291,23 @@ impl PumasApiBuilder {
     /// Control the optional startup upstream connectivity probe.
     pub fn with_connectivity_probe(mut self, enable: bool) -> Self {
         self.enable_connectivity_probe = enable;
+        self
+    }
+
+    /// Enable or disable the file watcher that reconciles the model library
+    /// in the background when its files change.
+    ///
+    /// The watcher also reacts to the library's own imports and moves, so its
+    /// passes (adoption, reclassification, index projection) can run between
+    /// a caller's consecutive operations and hold the library root while they
+    /// do; a mutation that meets one is refused as busy. A host that drives the
+    /// library itself and needs consecutive operations to see only its own
+    /// changes can turn it off. Changes made outside Pumas are then picked up
+    /// only when an operation reconciles the library.
+    ///
+    /// Default: `true`
+    pub fn with_model_library_watcher(mut self, enable: bool) -> Self {
+        self.enable_model_library_watcher = enable;
         self
     }
 
@@ -845,6 +869,7 @@ impl PumasApiBuilder {
             api.primary().clone(),
             known_download_dirs,
             runtime_tasks,
+            self.enable_model_library_watcher,
         );
 
         Ok(api)

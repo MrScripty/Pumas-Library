@@ -2158,6 +2158,10 @@ impl VersionInstaller {
         progress_tx: mpsc::Sender<ProgressUpdate>,
         torch_selection: Option<super::torch_preview::TorchInstallSelection>,
     ) -> Result<()> {
+        // Every runtime's installer joins the tag onto its versions directory,
+        // so the shared dispatch refuses a tag that is not one directory name
+        // before any runtime-specific path is built.
+        super::validate_version_tag(tag)?;
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
             AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp => {

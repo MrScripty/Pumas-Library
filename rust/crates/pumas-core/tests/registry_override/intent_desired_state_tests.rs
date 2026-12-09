@@ -49,6 +49,38 @@ async fn ensure(api: &PumasApi, request: &EnsureModelRequest) -> ModelDeclaratio
     }
 }
 
+/// A library model with its metadata, as an earlier import left it.
+fn write_adopted_model(dir: &Path, model_id: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let weights = dir.join("weights.gguf");
+    std::fs::write(&weights, b"retained artifact").unwrap();
+    std::fs::write(
+        dir.join("metadata.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "family": "intent",
+            "model_type": "llm",
+            "official_name": "retained",
+            "cleaned_name": "retained",
+            "entry_path": weights.display().to_string(),
+            "storage_kind": "library_owned",
+            "files": [{"name": "weights.gguf"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// A delete refused because a consumer still retains the model, not for any
+/// other reason.
+fn assert_retained<T: std::fmt::Debug>(result: pumas_library::Result<T>) {
+    match result {
+        Err(pumas_library::PumasError::Validation { message, .. })
+            if message.contains("retained by local intent") => {}
+        other => panic!("expected the retention refusal: {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn duplicate_ensure_and_orderly_restart_preserve_identity_without_claiming_availability() {
     let root = TempDir::new().unwrap();
@@ -93,24 +125,30 @@ async fn duplicate_ensure_and_orderly_restart_preserve_identity_without_claiming
 async fn two_consumers_retain_files_until_both_release_and_administrator_deletes() {
     let root = TempDir::new().unwrap();
     let _registry = registry_guard(root.path());
-    let api = open(root.path()).await;
+    // An adopted model is in the library before the owner starts. A folder
+    // without metadata is adopted in place by background work (the startup
+    // orphan scan, or the file watcher when it appears later), which holds
+    // the library root's execution grant; the administrator's delete below
+    // would race that pass and be refused as busy. That refusal is the
+    // owner's contract for concurrent library work, not what this test is
+    // about.
     let model_id = "llm/intent/retained";
     let dir = root.path().join("shared-resources/models").join(model_id);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("weights.gguf"), b"retained artifact").unwrap();
+    write_adopted_model(&dir, model_id);
+    let api = open(root.path()).await;
     let first = ensure(&api, &request("consumer-a", model_id)).await;
     let second = ensure(&api, &request("consumer-b", model_id)).await;
     assert_ne!(
         first.reference.declaration_id,
         second.reference.declaration_id
     );
-    assert!(api.delete_model_with_cascade(model_id).await.is_err());
+    assert_retained(api.delete_model_with_cascade(model_id).await);
     assert!(dir.join("weights.gguf").is_file());
     assert!(matches!(
         api.intent().release_model(&first.reference).await.unwrap(),
         ReleaseModelOutcome::Released { .. }
     ));
-    assert!(api.delete_model_with_cascade(model_id).await.is_err());
+    assert_retained(api.delete_model_with_cascade(model_id).await);
     assert!(matches!(
         api.intent().release_model(&second.reference).await.unwrap(),
         ReleaseModelOutcome::Released { .. }

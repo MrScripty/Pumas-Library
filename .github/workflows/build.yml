@@ -566,6 +566,14 @@ jobs:
       - name: Test cross-owner inference-disabled RPC shutdown
         if: matrix.shard == 'inference-disabled'
         run: python scripts/release/test-acquisition-integration.py --package pumas-rpc --no-default-features --features test-support --minimum 1
+      # The release jobs build with -D warnings on each OS, but only in
+      # candidate runs; cfg-specific warnings (an import used only on Linux)
+      # otherwise reach main unseen. Rust quality covers Linux on every trigger.
+      - name: Check platform warnings
+        if: runner.os != 'Linux' && matrix.shard == 'default-features'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
       # One cargo invocation per configuration; every filter must match a
       # runnable test on this host, and every exit status is checked.
       - name: Test native Rust behavior (${{ matrix.shard }})

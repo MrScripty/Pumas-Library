@@ -3,7 +3,9 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 /// Write a ready instance row directly, as an unrelated owner would have.
 /// The library exposes no claim-bypassing writer outside test builds, and

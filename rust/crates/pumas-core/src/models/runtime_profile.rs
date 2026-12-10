@@ -467,6 +467,7 @@ pub struct RuntimeProfileUpdateFeedResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct RuntimeProfileMutationResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

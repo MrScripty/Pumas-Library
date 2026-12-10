@@ -12,11 +12,6 @@ import type {
   LibraryModelMetadataResponse,
   InferenceParamSchema,
   InferenceSettingsResponse,
-  ModelExecutionDescriptor,
-  ModelLibraryUpdateFeed,
-  ModelPackageFactsSummaryResult,
-  ModelPackageFactsSummarySnapshot,
-  PumasModelRef,
   ResolvedModelPackageFacts,
   UpdateModelNotesResponse,
   SetModelCategoryResponse,
@@ -47,59 +42,9 @@ class ModelsAPI {
     return await api.scan_shared_storage();
   }
 
-  async searchHuggingFace(
-    query: string,
-    kind?: string | null,
-    limit?: number,
-    hydrateLimit?: number
-  ) {
-    const api = this.getAPI();
-    return await api.search_hf_models(query, kind, limit, hydrateLimit);
-  }
-
-  async getHFDownloadDetails(repoId: string, quants?: string[] | null) {
-    const api = this.getAPI();
-    return await api.get_hf_download_details(repoId, quants);
-  }
-
   async getRelatedModels(modelId: string, limit?: number) {
     const api = this.getAPI();
     return await api.get_related_models(modelId, limit);
-  }
-
-  async startModelDownload(
-    repoId: string,
-    family: string,
-    officialName: string,
-    modelType?: string | null,
-    pipelineTag?: string | null,
-    releaseDate?: string | null,
-    downloadUrl?: string | null,
-    quant?: string | null,
-    filenames?: string[] | null
-  ) {
-    const api = this.getAPI();
-    return await api.start_model_download_from_hf(
-      repoId,
-      family,
-      officialName,
-      modelType,
-      pipelineTag,
-      releaseDate,
-      downloadUrl,
-      quant,
-      filenames
-    );
-  }
-
-  async getDownloadStatus(downloadId: string) {
-    const api = this.getAPI();
-    return await api.get_model_download_status(downloadId);
-  }
-
-  async cancelDownload(downloadId: string) {
-    const api = this.getAPI();
-    return await api.cancel_model_download(downloadId);
   }
 
   async resumePartialDownload(modelId: string, recoveryToken: string) {
@@ -125,42 +70,9 @@ class ModelsAPI {
     return await api.get_library_model_metadata(modelId);
   }
 
-  async resolveModelExecutionDescriptor(modelId: string): Promise<ModelExecutionDescriptor> {
-    const api = this.getAPI();
-    return await api.resolve_model_execution_descriptor(modelId);
-  }
-
   async resolveModelPackageFacts(modelId: string): Promise<ResolvedModelPackageFacts> {
     const api = this.getAPI();
     return await api.resolve_model_package_facts(modelId);
-  }
-
-  async listModelLibraryUpdatesSince(
-    cursor?: string | null,
-    limit?: number
-  ): Promise<ModelLibraryUpdateFeed> {
-    const api = this.getAPI();
-    return await api.list_model_library_updates_since(cursor, limit);
-  }
-
-  async resolveModelPackageFactsSummary(
-    modelId: string
-  ): Promise<ModelPackageFactsSummaryResult> {
-    const api = this.getAPI();
-    return await api.resolve_model_package_facts_summary(modelId);
-  }
-
-  async modelPackageFactsSummarySnapshot(
-    limit?: number,
-    offset?: number
-  ): Promise<ModelPackageFactsSummarySnapshot> {
-    const api = this.getAPI();
-    return await api.model_package_facts_summary_snapshot(limit, offset);
-  }
-
-  async resolvePumasModelRef(input: string): Promise<PumasModelRef> {
-    const api = this.getAPI();
-    return await api.resolve_pumas_model_ref(input);
   }
 
   /**

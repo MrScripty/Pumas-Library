@@ -295,6 +295,13 @@ impl DownloadState {
         // when the persisted selection contains exactly that primary file.
         // Never attach aggregate or primary evidence to an arbitrary member
         // of a multi-file selection.
+        //
+        // Nor attach the total to a file that was selected without a size:
+        // the total counts a plain Git file's published size, but such a
+        // file (a config, a README) is verified without one. Giving it a size
+        // here would change its verification and the acquisition manifest,
+        // and the restored download could not resume. A file selected with a
+        // size is one with a digest (LFS) or a weight (published size).
         let single_file_evidence = (entry.filenames.len() == 1
             && entry
                 .filenames
@@ -302,7 +309,10 @@ impl DownloadState {
                 .is_some_and(|filename| filename == &entry.filename))
         .then_some((
             &entry.filename,
-            entry.total_bytes,
+            entry.total_bytes.filter(|_| {
+                entry.known_sha256.is_some()
+                    || crate::model_library::sharding::is_weight_file(&entry.filename)
+            }),
             entry.known_sha256.as_deref(),
         ));
         let files: Vec<FileToDownload> = entry

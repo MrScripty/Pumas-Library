@@ -1167,9 +1167,10 @@ impl GitHubClient {
     /// as one build release. A versioned release is listed with the archives
     /// of the build release of its commit, under its own tag
     /// (`v1.1.1+cuda-12`), and installs them. Which release is which comes
-    /// from what they publish, not from the shape of their tags; a release
+    /// from what they publish, not from the shape of their tags. A release
     /// with no archives for this platform and no build release of its commit
-    /// in the listing is not listed.
+    /// in the listing is listed once, with no assets and the reason it cannot
+    /// install here.
     fn expand_llama_cpp_releases_for_platform(
         releases: Vec<GitHubRelease>,
         os: &str,

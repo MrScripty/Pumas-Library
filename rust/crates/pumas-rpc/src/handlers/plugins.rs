@@ -19,10 +19,9 @@ struct CallPluginEndpointParams {
 
 pub async fn get_plugins(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
     let plugins = state.plugin_loader.get_enabled();
-    Ok(json!({
-        "success": true,
-        "plugins": serde_json::to_value(plugins)?
-    }))
+    Ok(serde_json::to_value(crate::contract::PluginsOutcome::new(
+        plugins,
+    ))?)
 }
 
 pub async fn get_plugin(state: &AppState, params: &Value) -> pumas_library::Result<Value> {

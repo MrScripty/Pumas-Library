@@ -213,7 +213,7 @@ export function ModelMetadataModalContent({
           </div>
         ) : executionFacts ? (
           <ModelMetadataGrid
-            metadata={executionFacts as unknown as Record<string, unknown>}
+            metadata={executionFacts}
             isGguf={false}
             sourceKey={activeSource}
             showAllFields={true}

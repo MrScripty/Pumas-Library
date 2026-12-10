@@ -4,32 +4,17 @@ use super::parse_params;
 use super::serving_llama_cpp::{serve_llama_cpp_model, unserve_llama_cpp_model};
 use super::serving_ollama::{serve_ollama_model, unserve_ollama_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
+use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServingConfigParams};
 use crate::server::AppState;
 use pumas_library::models::{
     ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
-    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelRequest,
-    UnserveModelResponse,
+    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelResponse,
 };
 use pumas_library::{
     ProviderGatewayAliasPolicy, ProviderServingAdapterKind, ProviderUnloadBehavior,
 };
 use serde::Deserialize;
 use serde_json::Value;
-
-#[derive(Debug, Deserialize)]
-struct ValidateModelServingConfigParams {
-    request: ServeModelRequest,
-}
-
-#[derive(Debug, Deserialize)]
-struct ServeModelParams {
-    request: ServeModelRequest,
-}
-
-#[derive(Debug, Deserialize)]
-struct UnserveModelParams {
-    request: UnserveModelRequest,
-}
 
 #[derive(Debug, Deserialize)]
 struct ListServingStatusUpdatesSinceParams {

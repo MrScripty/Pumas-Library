@@ -24,6 +24,7 @@ import { RelatedModelsPanel } from './RelatedModelsPanel';
 import { hueStyle } from './calm/EngineGlyph';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
+import { formatDownloadedBytes } from '../utils/formatters';
 import type { ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
@@ -132,6 +133,14 @@ function downloadPercent(rowState: LocalModelRowState): number {
   return Math.round(rowState.ringDegrees / 3.6);
 }
 
+/**
+ * "3.8 GB downloaded · 183.0 KB/s": what a download without a known total
+ * reports instead of a percentage, which would read 0% while bytes arrive.
+ */
+export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): string {
+  return formatDownloadedBytes(model.downloadedBytes, withSpeed ? model.downloadSpeed : undefined);
+}
+
 function RowStatus({
   model,
   rowState,
@@ -149,6 +158,26 @@ function RowStatus({
 }) {
   if (model.provenance === 'activity') {
     return <span className="note">Download activity · {model.downloadStatus}</span>;
+  }
+  if (rowState.isDownloading && !rowState.isQueued && !rowState.hasKnownTotal) {
+    const stopped = rowState.isPaused || model.downloadStatus === 'error';
+    const bytes = downloadedBytesLabel(model, !stopped);
+    const label = model.downloadStatus === 'error'
+      ? `Failed · ${bytes}`
+      : rowState.isPaused
+        ? `Paused · ${bytes}`
+        : `Downloading · ${bytes}`;
+    return (
+      <div className={`prog${stopped ? ' paused' : ''}`}>
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} download`}
+          aria-valuetext={label}
+        />
+        <span>{bytes}</span>
+      </div>
+    );
   }
   if (rowState.isDownloading) {
     const percent = downloadPercent(rowState);

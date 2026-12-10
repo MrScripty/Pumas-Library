@@ -51,7 +51,6 @@ import {
   saveArtifact,
   suggestedArtifactName,
 } from './generated-artifacts';
-import { decodeRuntimeRunningOutcome } from './desktop-contract';
 import {
   LauncherRootRecoveryRequiredError,
   BackendInitializationRecoveryRequiredError,
@@ -647,15 +646,7 @@ function registerIPCHandlers(): void {
     if (!pythonBridge) {
       throw new Error('Python bridge not initialized');
     }
-    const response: unknown = await pythonBridge.call(request.method, request.params);
-    if (request.method === 'is_ollama_running' || request.method === 'is_torch_running') {
-      const decoded = decodeRuntimeRunningOutcome(response);
-      if (decoded.status !== 'valid') {
-        throw new Error(`Desktop contract ${decoded.status} for ${request.method}: ${decoded.message}`);
-      }
-      return decoded.value;
-    }
-    return response;
+    return await pythonBridge.call(request.method, request.params);
   });
 
   // Window control handlers

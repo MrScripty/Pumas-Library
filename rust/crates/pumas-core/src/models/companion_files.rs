@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// What happened, or would happen, to one model in a companion backfill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionBackfillOutcome {
     /// Dry run: these files would be fetched.
@@ -22,6 +23,7 @@ pub enum CompanionBackfillOutcome {
 
 /// Why a model was skipped or failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionBackfillReason {
     /// The model has no recorded Hugging Face repository (a local import).
@@ -68,6 +70,7 @@ pub enum CompanionBackfillReason {
 
 /// How the backfill chose the revision it fetched from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionRevisionBinding {
     /// The model records this immutable commit.
@@ -79,6 +82,7 @@ pub enum CompanionRevisionBinding {
 
 /// One companion file in a backfill plan or result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct CompanionBackfillFile {
     /// Path relative to the model directory.
     pub path: String,
@@ -89,6 +93,7 @@ pub struct CompanionBackfillFile {
 
 /// One model's backfill result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct CompanionBackfillModelReport {
     pub model_id: String,
     pub outcome: CompanionBackfillOutcome,
@@ -127,6 +132,7 @@ pub struct CompanionBackfillModelReport {
 
 /// How one top-level `metadata.json` field changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CompanionMetadataChangeKind {
     /// The field is absent (or null) and gets a value.
@@ -140,6 +146,7 @@ pub enum CompanionMetadataChangeKind {
 
 /// One top-level `metadata.json` field that a companion backfill changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct CompanionMetadataChange {
     /// The top-level key in `metadata.json`.
     pub field: String,
@@ -154,6 +161,7 @@ pub struct CompanionMetadataChange {
 
 /// Result of backfilling one model or the whole library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct CompanionBackfillReport {
     pub dry_run: bool,
     pub generated_at: String,
@@ -214,6 +222,7 @@ impl CompanionBackfillReport {
 
 /// One stored text document (model card or license) for display.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelDocument {
     /// Path relative to the model directory.
     pub path: String,
@@ -230,6 +239,7 @@ pub struct ModelDocument {
 
 /// A stored code file. Pumas lists it for inspection and never executes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelCodeFile {
     pub path: String,
     pub size_bytes: u64,
@@ -237,6 +247,7 @@ pub struct ModelCodeFile {
 
 /// The model card, license documents and code stored with a library model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelDocumentsResponse {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

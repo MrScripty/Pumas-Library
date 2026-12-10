@@ -54,6 +54,10 @@ export interface ModelInfo {
   downloadSelectedArtifactId?: string | null;
   downloadArtifactId?: string | null;
   downloadTotalBytes?: number;
+  /** Bytes already transferred, known even when the total is not. */
+  downloadedBytes?: number;
+  /** Current transfer speed in bytes per second. */
+  downloadSpeed?: number;
   wasDequantized?: boolean;
   convertedFrom?: string;
   repoId?: string;

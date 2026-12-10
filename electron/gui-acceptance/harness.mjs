@@ -242,13 +242,13 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
       if (!exited) {
         await Promise.race([
           application.close().catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 30_000)),
+          new Promise((resolve) => setTimeout(resolve, 30_000).unref()),
         ]);
       }
       if (!exited) killTree(child);
       const result = await Promise.race([
         exit,
-        new Promise((resolve) => setTimeout(() => resolve({ code: null, signal: 'exit-not-observed' }), 30_000)),
+        new Promise((resolve) => setTimeout(() => resolve({ code: null, signal: 'exit-not-observed' }), 30_000).unref()),
       ]);
       logOpen = false;
       fs.closeSync(electronLog);

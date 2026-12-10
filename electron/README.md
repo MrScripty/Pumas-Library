@@ -220,7 +220,10 @@ request every 100 ms together with a copy of the page's current surface
 (`capturePage` with `stayHidden`); a copy counts only for the step it was
 requested in, so one taken before the marker was seen never stands in for the
 proof. Only one copy is pending at a time: on a slow renderer the repaint
-request keeps repeating while the copy finishes. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+request keeps repeating while the copy finishes. A copy still pending after
+three retries is abandoned for a new one (the wait doubles each time), so a
+copy that never settles cannot stall the reveal; a late copy still counts
+for its own step. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
 revealing a frame that might be stale or blank. If the renderer has not
 committed by the presentation deadline, main tells it the visibility timed out.
 If it still has not committed after a further grace period, main ends the

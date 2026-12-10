@@ -19,6 +19,8 @@ const PRESENTATION_MARKER_TOLERANCE = 8;
  * presentation deadline still bounds the whole wait.
  */
 export const PRESENTATION_REPAINT_RETRY_MS = 100;
+/** Retry intervals the first pending surface copy may take; doubles per abandonment. */
+export const PRESENTATION_CAPTURE_PATIENCE_RETRIES = 3;
 
 export const WINDOW_PRESENTATION_MARKER_CSS = `
 html::after {
@@ -428,16 +430,27 @@ export function createWindowPresentationOwner(
   }
 
   /**
-   * Copy the page once, unless a copy is already pending for this challenge:
-   * a full-window capture can outlast the retry interval on a slow or software
-   * renderer, so the retry keeps asking for a repaint but never stacks copies.
+   * Copy the page, holding one copy at a time: a full-window capture can
+   * outlast the retry interval on a slow or software renderer, so the retry
+   * keeps asking for a repaint without stacking copies. A copy that has not
+   * settled within its patience is abandoned and a new one requested, and the
+   * patience doubles each time, so a capture that never settles cannot end
+   * the attempt and slow captures cannot pile up.
    */
   function requestPresentationCapture(challenge: FrameChallenge): void {
-    if (challenge.captureInFlight) {
-      return;
+    const pending = challenge.pendingCapture;
+    if (pending !== undefined) {
+      pending.retriesWaited += 1;
+      if (pending.retriesWaited < challenge.capturePatience) {
+        return;
+      }
+      challenge.capturePatience *= 2;
     }
+    const capture: PendingCapture = { retriesWaited: 0 };
+    challenge.pendingCapture = capture;
     // A capture answers for the stage it was requested in: one requested
     // before the marker was observed must not stand in for a later frame.
+    // An abandoned copy that settles late still counts within its stage.
     const stage = challenge.stage;
     const ownsCapture = () =>
       frameChallenge === challenge && challenge.active && challenge.stage === stage;
@@ -447,10 +460,11 @@ export function createWindowPresentationOwner(
         return false;
       }
       settled = true;
-      challenge.captureInFlight = false;
+      if (challenge.pendingCapture === capture) {
+        challenge.pendingCapture = undefined;
+      }
       return true;
     };
-    challenge.captureInFlight = true;
     try {
       adapter.capturePresentationFrame(
         (frame) => {
@@ -570,7 +584,7 @@ export function createWindowPresentationOwner(
       markerRemovalSettled: false,
       subscriptionActive: true,
       frameSequence: 0,
-      captureInFlight: false,
+      capturePatience: PRESENTATION_CAPTURE_PATIENCE_RETRIES,
       stage: 'inserting-marker',
     };
     nextFrameChallengeId += 1;
@@ -779,8 +793,14 @@ interface FrameChallenge {
   frameSequence: number;
   markerFrameSequence?: number;
   repaintRetry?: unknown;
-  captureInFlight: boolean;
+  pendingCapture?: PendingCapture;
+  /** Retry intervals a pending copy may take before it is abandoned. */
+  capturePatience: number;
   stage: FrameChallengeStage;
+}
+
+interface PendingCapture {
+  retriesWaited: number;
 }
 
 function isLauncherRootCommittedPresentation(

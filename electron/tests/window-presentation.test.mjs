@@ -252,10 +252,9 @@ test('the repaint retry keeps asking for a repaint but holds one surface copy at
   });
   harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
   harness.owner.browserReady();
-  for (let retry = 0; retry < 5; retry += 1) {
-    harness.scheduler.fireDelay(100);
-  }
-  assert.equal(invalidations, 6);
+  harness.scheduler.fireDelay(100);
+  harness.scheduler.fireDelay(100);
+  assert.equal(invalidations, 3);
   assert.equal(captures.length, 1);
 
   // An unavailable copy frees the slot for the next retry.
@@ -271,6 +270,78 @@ test('the repaint retry keeps asking for a repaint but holds one surface copy at
   assert.equal(harness.calls.show, 0);
   assert.equal(captures.length, 1, 'removal requests a copy for the next stage once the slot is free');
   captures.shift().onFrame({ markerPresent: false });
+  assert.equal(harness.calls.show, 1);
+});
+
+test('a surface copy that never settles is abandoned, and a later copy still reveals the window', () => {
+  const captures = [];
+  let markerPresent = false;
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {},
+    insertPresentationMarker: (onInserted) => {
+      markerPresent = true;
+      onInserted('marker-key');
+    },
+    removePresentationMarker: (_key, onRemoved) => {
+      markerPresent = false;
+      onRemoved();
+    },
+    capturePresentationFrame: (onFrame) => {
+      captures.push(() => onFrame({ markerPresent }));
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  assert.equal(captures.length, 1);
+  // The first copy never settles. After three retry intervals it is
+  // abandoned and a second copy is requested.
+  harness.scheduler.fireDelay(100);
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 1);
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 2);
+  // The second hangs too; the patience has doubled, so the third copy waits
+  // six intervals rather than three.
+  for (let retry = 0; retry < 5; retry += 1) {
+    harness.scheduler.fireDelay(100);
+  }
+  assert.equal(captures.length, 2);
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 3);
+
+  captures[2]();
+  assert.equal(harness.calls.show, 0, 'the marker copy only starts removal');
+  assert.equal(captures.length, 4);
+  captures[3]();
+  assert.equal(harness.calls.show, 1);
+  assert.deepEqual(harness.scheduler.pendingDelays(), []);
+});
+
+test('an abandoned copy that settles late still counts within its own stage', () => {
+  const captures = [];
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {},
+    capturePresentationFrame: (onFrame) => {
+      captures.push(onFrame);
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  for (let retry = 0; retry < 3; retry += 1) {
+    harness.scheduler.fireDelay(100);
+  }
+  assert.equal(captures.length, 2);
+  // A slow copy is evidence, not noise: the abandoned first copy arrives and
+  // proves the marker, which starts the removal.
+  captures[0]({ markerPresent: true });
+  assert.equal(captures.length, 2, 'the second copy still holds the slot');
+  // The second copy, from the marker stage, cannot prove the removal; once it
+  // settles, the next retry requests a copy for the removal stage.
+  captures[1]({ markerPresent: false });
+  assert.equal(harness.calls.show, 0);
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 3);
+  captures[2]({ markerPresent: false });
   assert.equal(harness.calls.show, 1);
 });
 

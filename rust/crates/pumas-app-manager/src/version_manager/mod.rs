@@ -302,6 +302,7 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
         AppId::OnnxRuntime => ".active-version-onnx-runtime",
         AppId::Basalt => ".active-version-basalt",
         AppId::TrellisCpp => ".active-version-trellis-cpp",
+        AppId::SdCpp => ".active-version-sd-cpp",
         AppId::Ollama | AppId::LlamaCpp => ".active-version",
     })
 }

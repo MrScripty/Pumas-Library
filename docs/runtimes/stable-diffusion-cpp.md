@@ -1,0 +1,59 @@
+# Managed stable-diffusion.cpp
+
+Pumas downloads [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
+releases and serves one `sd-server` process per image or video model. The
+runtime is a managed download that is never bundled. The decisions are in
+[ADR 0011](../adr/0011-stable-diffusion-cpp-runtime.md).
+
+## Builds
+
+The versions list shows every release once per build, the build that fits
+this GPU first:
+
+| Platform | Builds |
+| --- | --- |
+| Linux x64 | `cuda` (upstream's container image server layer plus NVIDIA's CUDA 12 wheels, newest release only), `vulkan`, `rocm`, `cpu` |
+| Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
+| macOS arm64 | `metal` |
+
+Upstream builds its Linux zips on Ubuntu 26.04, so they need that release's C
+and C++ runtime versions. After extraction Pumas checks every library the
+build loads: it must ship in the version or be a host-owned system library,
+and the host's copy must define the symbol versions the build needs. An
+older host is refused with the library and both versions; on an NVIDIA host,
+install the `cuda` build there. The NVIDIA driver is the operating system's:
+a CUDA build is refused on a driver older than its CUDA runtime, with
+NVIDIA's download link.
+
+## Declare the components
+
+stable-diffusion.cpp loads a model from several files. Record which file
+fills each slot of the runtime's recipe for that model:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {
+  "model_id": "diffusion/flux3/unsloth--flux-3-image-klein-gguf__...",
+  "components": {"runtime": "sd-cpp", "recipe": "flux3-klein", "slots": [
+    {"slot": "diffusion_model", "file": "flux-3-image-klein-Q8_0.gguf"},
+    {"slot": "llm", "model_id": "vlm/qwen3vl/qwen--qwen3-vl-4b-instruct-gguf__...", "file": "Qwen3VL-4B-Instruct-Q8_0.gguf"},
+    {"slot": "vae", "model_id": "diffusion/flux2/comfy-org--flux2-dev__files_7432f8b613b4", "file": "split_files/vae/flux2-vae.safetensors"}
+  ]}}}
+```
+
+A slot without `model_id` names a file in the model's own package. Recipe ids
+and slots are the runtime's (`GET /sdcpp/v1/recipes` of a running server, or
+upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
+Serving refuses a declaration the recipe does not accept and names the slot.
+
+## Serve and generate
+
+1. Open **stable-diffusion.cpp** in the sidebar, install a build and activate
+   it.
+2. In **Runtime Profiles**, add a managed `sd_serve` profile.
+3. Serve the model with that profile. Pumas places the weights from the GPU
+   memory free at launch: resident when they fit, otherwise kept in host
+   memory and loaded one component at a time (`--offload-to-cpu`) within the
+   free memory (`--max-vram`).
+4. Use the model's **Try it** panel or `POST /v1/model-operations` with
+   `image_generation` (a reference image makes it an edit) or
+   `video_generation` (a start image makes it image-to-video).

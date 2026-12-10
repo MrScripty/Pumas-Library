@@ -105,6 +105,9 @@ pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
             ),
+            sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(
+                reqwest::Client::new().into(),
+            ),
         }
     }
 }

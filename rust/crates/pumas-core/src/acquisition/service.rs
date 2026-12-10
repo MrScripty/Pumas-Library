@@ -1380,6 +1380,11 @@ impl AcquisitionService {
                 .checked_add(1)
                 .ok_or_else(|| invalid("Retry counter exhausted"))?;
             host.retry(attempt, None, None).await?;
+            // Whether this attempt extended the verified prefix. A source whose
+            // connections close part-way (a CDN that ends long responses) then
+            // still completes: the attempt budget counts consecutive attempts
+            // that made no progress.
+            let mut advanced = false;
             if host.cancel_requested() {
                 self.forget_checkpoint(key)?;
                 return Err(PumasError::DownloadCancelled);
@@ -1628,6 +1633,7 @@ impl AcquisitionService {
                                 Ok(prefix)
                             })
                             .await?;
+                        advanced = prefix.bytes > resume;
                         if let Some(etag) = etag {
                             if prefix.bytes > 0 && total.is_none_or(|total| prefix.bytes < total) {
                                 self.retain_checkpoint(
@@ -1701,10 +1707,13 @@ impl AcquisitionService {
                         self.forget_checkpoint(key)?;
                         return Err(error);
                     }
+                    if advanced {
+                        attempt = 1;
+                    }
                     if retry.attempts.is_some_and(|limit| attempt >= limit)
                         || (retry.elapsed > Duration::ZERO && started.elapsed() >= retry.elapsed)
                     {
-                        return Err(PumasError::DownloadFailed { url: "artifact source".into(), message: format!("Acquisition retry budget exhausted after {attempt} attempts: {error}") });
+                        return Err(PumasError::DownloadFailed { url: "artifact source".into(), message: format!("Acquisition retry budget exhausted after {attempt} consecutive failed attempts: {error}") });
                     }
                     let delay = retry.backoff.calculate_delay(attempt.saturating_sub(1));
                     let delay = if let Some(deadline) = transfer_deadline {
@@ -7375,6 +7384,91 @@ mod tests {
         WrongRange,
     }
 
+    /// A source that closes every connection part-way (as GitHub's package CDN
+    /// does on long blobs) still completes: each resumed attempt extends the
+    /// verified prefix, so the attempt budget counts only consecutive attempts
+    /// without progress.
+    #[tokio::test]
+    async fn attempts_that_extend_the_prefix_do_not_exhaust_the_retry_budget() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let stage = temp.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+        let store = Arc::new(AcquisitionStore::new(temp.path()));
+        let service = Arc::new(AcquisitionService::new(store));
+        let consumer = service.open_consumer("fixture").unwrap();
+        let body = b"DATAMOREREST";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut connections = 0;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return connections;
+                };
+                connections += 1;
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let start = request
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("range: bytes=")
+                            .or_else(|| line.strip_prefix("Range: bytes="))
+                    })
+                    .and_then(|range| range.trim_end_matches('-').parse::<usize>().ok())
+                    .unwrap_or(0);
+                let head = if start == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nETag: \"stable\"\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-11/12\r\nETag: \"stable\"\r\nConnection: close\r\n\r\n",
+                        12 - start
+                    )
+                };
+                socket.write_all(head.as_bytes()).await.unwrap();
+                // Every connection ends after four bytes of its body.
+                socket
+                    .write_all(&body[start..(start + 4).min(12)])
+                    .await
+                    .unwrap();
+                drop(socket);
+                if start + 4 >= 12 {
+                    return connections;
+                }
+            }
+        });
+        let outcome = consumer
+            .acquire_http(
+                AcquisitionHttpRequest {
+                    demand: AcquisitionDemand {
+                        consumer: "fixture".into(),
+                        operation: "cut-off-source".into(),
+                    },
+                    manifest: manifest_with_digest("payload.bin", body),
+                    workspace: workspace(&stage),
+                    sources: vec![AcquisitionHttpSource {
+                        url,
+                        authorization: None,
+                    }],
+                    retry: AcquisitionRetryPolicy {
+                        attempts: Some(2),
+                        elapsed: Duration::from_secs(20),
+                        backoff: crate::network::RetryConfig::new()
+                            .with_base_delay(Duration::from_millis(1)),
+                    },
+                },
+                reqwest::Client::new(),
+                Box::new(Host),
+                |_| async { Ok::<((), Value), PumasError>(((), Value::Null)) },
+                |(), _receipt| async { Ok::<(), PumasError>(()) },
+            )
+            .await;
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(server.await.unwrap(), 3);
+    }
+
     async fn assert_cold_continuation(reply: ColdReply) {
         let timeout = Duration::from_secs(5);
         let temp = tempfile::TempDir::new().unwrap();
@@ -7494,7 +7588,7 @@ mod tests {
         ) {
             assert!(
                 matches!(paused, Err(PumasError::DownloadFailed { ref url, ref message })
-                if url == "artifact source" && message == "Acquisition retry budget exhausted after 1 attempts: Network error: HTTP artifact stream failed"),
+                if url == "artifact source" && message == "Acquisition retry budget exhausted after 1 consecutive failed attempts: Network error: HTTP artifact stream failed"),
                 "{paused:?}"
             );
         } else {

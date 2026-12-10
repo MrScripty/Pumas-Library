@@ -203,6 +203,7 @@ mod tests {
             "onnx_runtime",
             "torch",
             "trellis_cpp",
+            "sd_cpp",
         ];
         if pumas_library::basalt_distribution::available() {
             expected.push("basalt");

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
+  current builds (Linux CUDA from upstream's container image with NVIDIA's
+  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
+  Metal), with a refusal naming the library and versions when the host's C or
+  C++ runtime or NVIDIA driver is too old or a build would load a library it
+  does not ship, and serve one `sd-server` per model.
+- Multi-component models: a model records which file fills each of its
+  runtime's component slots (`set_model_components`, `get_model_components`,
+  `clear_model_components`), from its own package or from another library
+  model, so a shared VAE or text encoder is stored once. Serving checks the
+  record against the runtime's own recipe and names any missing slot.
+- `image_generation` accepts a `prompt` with one reference image for models
+  whose runtime declares editing, and stable-diffusion.cpp video models
+  generate text-to-video and image-to-video clips with sound when they declare
+  an audio VAE; the descriptor then lists `audio` among the outputs. The
+  desktop "Try it" panel offers image generation and editing.
+
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

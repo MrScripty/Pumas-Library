@@ -258,6 +258,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Releasing a library's store lease (on Linux and macOS) frees it at once. A
   child process started at the same moment by another thread kept the lock
   until its exec, so the next owner, or the confirmation step of

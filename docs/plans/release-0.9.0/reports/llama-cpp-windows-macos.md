@@ -63,9 +63,15 @@ Native QA runs these on all three hosts:
 
 - `platform_tests::*`: the trellis.cpp, llama.cpp dedicated and llama.cpp
   router lifecycles, with a stub server. The router commits a preset edit
-  through its owning worker.
+  through its owning worker, and refuses one, leaving the preset unchanged,
+  once its server has exited.
+- `preset_version_detects_replacement_and_edit`: a preset replaced by rename
+  is detected by file identity (inode on Unix; volume serial and file index on
+  Windows, which NTFS creation-time tunnelling does not affect), and an edit
+  in place by size and modification time.
 - `managed_child`: on macOS, a group bound to a supervisor that exits is
-  ended, and a stop reaps the watcher.
+  ended; a watcher whose pipe another process holds open still ends its group
+  once reparented to launchd; and a stop reaps the watcher.
 - The three `registry_override` launch tests.
 
 ## Not proven

@@ -383,3 +383,119 @@ async fn llama_cpp_dedicated_profile_starts_listens_restarts_and_stops_its_whole
 async fn llama_cpp_router_profile_starts_listens_restarts_and_stops_its_whole_tree() {
     starts_listens_restarts_and_stops_its_whole_tree(LLAMA_CPP_ROUTER).await;
 }
+
+/// A router preset edit is committed only while the launched process still
+/// owns the endpoint: once it has exited, the edit is refused with the reason
+/// and the preset is left as it was.
+#[tokio::test]
+async fn llama_cpp_router_refuses_a_preset_edit_once_its_server_has_exited() {
+    let root = tempfile::tempdir().unwrap();
+    let preset_path = root.path().join("models-preset.ini");
+    let preset = b"version = 1\n\n[*]\nload-on-startup = false\n".to_vec();
+    std::fs::write(&preset_path, &preset).unwrap();
+    let owner = Arc::new(RuntimeProfileProcessOwner::default());
+    let address = vacant_address();
+    if platform_launch_refusal(LLAMA_CPP_ROUTER.provider, std::env::consts::OS).is_some() {
+        return;
+    }
+    let id = fixture_id();
+    let owned = launch(
+        &owner,
+        runtime_launch(root.path(), address, LLAMA_CPP_ROUTER),
+    )
+    .await
+    .unwrap()
+    .observation
+    .unwrap();
+    let leader = owned.pid.unwrap();
+    eventually("listener owned by the launched process", || {
+        owner.owns_current_listener(&id, &owned).unwrap_or(false)
+    })
+    .await;
+    let descendant_file = root.path().join("descendant.pid");
+    eventually("descendant started", || {
+        std::fs::read_to_string(&descendant_file).is_ok_and(|text| text.parse::<u32>().is_ok())
+    })
+    .await;
+    let descendant: u32 = std::fs::read_to_string(&descendant_file)
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Hold the worker between taking the edit and committing it, end the
+    // server meanwhile, then let the worker commit.
+    let (release, gate) = std::sync::mpsc::channel();
+    let models = {
+        let registry = owner.registry.lock().unwrap();
+        Arc::clone(registry.sessions[&id].router_models.as_ref().unwrap())
+    };
+    RouterModelState::set_command_gate(&models, gate);
+    let mut operation = owner.begin_router_model_operation(&id, &owned).unwrap();
+    let mut edited = preset.clone();
+    edited.extend_from_slice(b"\n[model/a]\nmodel = a.gguf\n");
+    let (result, ()) = tokio::join!(operation.replace_preset(preset.clone(), edited), async {
+        eventually("worker holds the edit", || {
+            RouterModelState::command_gate_taken(&models)
+        })
+        .await;
+        kill_leader(leader);
+        eventually("launched process exited", || {
+            leader_exited(&owner, &id, &owned, leader)
+        })
+        .await;
+        release.send(()).unwrap();
+    });
+    let refusal = result.unwrap_err().to_string();
+    assert!(
+        refusal.contains("Runtime endpoint listener is not owned by the admitted child"),
+        "{refusal}"
+    );
+    assert_eq!(std::fs::read(&preset_path).unwrap(), preset);
+    drop(operation);
+
+    let _ = owner
+        .stop_if_generation_with_receipt(&id, owned.generation)
+        .await;
+    eventually("descendant gone", || {
+        !crate::platform::process::is_process_alive(descendant)
+    })
+    .await;
+    assert_eq!(std::fs::read(&preset_path).unwrap(), preset);
+}
+
+/// Whether the killed leader has exited, as the owner's check observes it:
+/// Linux sees the unreaped leader's exit status.
+#[cfg(target_os = "linux")]
+fn leader_exited(
+    _owner: &RuntimeProfileProcessOwner,
+    _id: &RuntimeProfileId,
+    _owned: &OwnedRuntimeProfileObservation,
+    leader: u32,
+) -> bool {
+    crate::platform::linux_group::observe_exit(leader).is_ok_and(|status| status.is_some())
+}
+
+/// Whether the killed leader has exited, as the owner's check observes it:
+/// an exited (or unreaped) leader owns no listener.
+#[cfg(not(target_os = "linux"))]
+fn leader_exited(
+    owner: &RuntimeProfileProcessOwner,
+    id: &RuntimeProfileId,
+    owned: &OwnedRuntimeProfileObservation,
+    _leader: u32,
+) -> bool {
+    matches!(owner.owns_current_listener(id, owned), Ok(false))
+}
+
+/// End only the launched process, leaving its descendant to the owner's stop.
+fn kill_leader(pid: u32) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .status();
+    assert!(status.unwrap().success());
+}

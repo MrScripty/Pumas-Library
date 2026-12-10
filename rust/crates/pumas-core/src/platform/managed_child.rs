@@ -168,7 +168,9 @@ impl ManagedChild {
     /// process group: a `/bin/sh` that reads its stdin, a pipe whose only
     /// writer is this process, and kills its own group when the read ends.
     /// The pipe ends when this process exits or is killed, so a crashed Pumas
-    /// ends the whole group, descendants included. The watcher is a member of
+    /// ends the whole group, descendants included. Should a child spawned
+    /// concurrently inherit the pipe and outlive Pumas, the watcher still
+    /// ends the group within seconds of being reparented to launchd. The watcher is a member of
     /// the group, so the group ID cannot be reused before it acts. A stop
     /// ends the watcher with the group. If the watcher cannot be started, the
     /// child is stopped and the spawn fails.
@@ -573,18 +575,29 @@ fn set_parent_death_signal(command: &mut Command) {
     }
 }
 
+/// The parent-exit watcher's script. At end of its stdin it kills its own
+/// process group (`kill` to process 0), itself included. A background loop
+/// does the same once the watcher's parent is launchd (PID 1), where the
+/// watcher goes when Pumas exits, in case Pumas's end of the pipe outlives
+/// Pumas (see [`spawn_parent_watch`]); it checks every 5 seconds.
+#[cfg(target_os = "macos")]
+const PARENT_WATCH_SCRIPT: &str = "(while p=$(/bin/ps -o ppid= -p $$); [ \"${p##* }\" != 1 ]; \
+     do /bin/sleep 5; done; kill -KILL 0) & read -r _; kill -KILL 0";
+
 /// Start the parent-exit watcher in process group `group` (see
 /// [`ManagedChild::spawn_bound_to_thread`]). Its stdin is a pipe whose write
-/// end only this process holds: std creates pipes close-on-exec, so no other
-/// child inherits it. At end of input the shell kills its own group (`kill`
-/// to process 0), itself included.
+/// end this process holds. macOS has no `pipe2`, so std creates the pipe and
+/// only then marks it close-on-exec: a child that another thread of this
+/// process spawns in between inherits the write end, and the watcher then
+/// reads end of input only once that child has exited too. If that child
+/// outlives Pumas, the watcher's reparenting check still ends the group.
 #[cfg(target_os = "macos")]
 fn spawn_parent_watch(group: u32) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let group = i32::try_from(group).map_err(|_| io::Error::other("Invalid group ID"))?;
     Command::new("/bin/sh")
-        .args(["-c", "read -r _; kill -KILL 0"])
+        .args(["-c", PARENT_WATCH_SCRIPT])
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
@@ -1337,6 +1350,46 @@ mod unix_tests {
             );
             std::thread::sleep(POLL_INTERVAL);
         }
+    }
+
+    /// The watcher's second exit: its stdin pipe stays open (another process
+    /// holds the write end), but its parent exits, so it is reparented to
+    /// launchd, and it ends its group anyway.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn watcher_ends_its_group_once_reparented_even_with_its_pipe_held_open() {
+        use std::os::unix::process::CommandExt;
+        let mut holder = Command::new("/bin/sleep")
+            .arg("60")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let held = holder.stdout.take().unwrap();
+        // The parent starts the watcher on the held pipe in the background
+        // and exits at once.
+        let mut parent = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "exec 3<&0; /bin/sh -c \"$1\" <&3 3<&- & exit 0",
+                "sh",
+                PARENT_WATCH_SCRIPT,
+            ])
+            .stdin(held)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = parent.id() as i32;
+        assert!(parent.wait().unwrap().success());
+        let until = Instant::now() + Duration::from_secs(15);
+        while macos_group_has_live_members(group).unwrap() {
+            assert!(
+                Instant::now() < until,
+                "the watcher outlived its parent while its pipe was held open"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        let _ = holder.kill();
+        let _ = holder.wait();
     }
 
     #[cfg(target_os = "macos")]

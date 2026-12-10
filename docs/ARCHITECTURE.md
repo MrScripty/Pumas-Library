@@ -178,7 +178,9 @@ Pumas owns each managed runtime's process tree and keeps it from outliving a
 crashed Pumas. On Linux, the leader of the tree's process group dies with its
 supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
 kill-on-close Job. On macOS, a watcher joins the tree's process group and kills
-the group when Pumas's end of its pipe closes. Which runtimes are launched
+the group when Pumas's end of its pipe closes, or, should another process
+have inherited that end, once the watcher is reparented to launchd. Which
+runtimes are launched
 as managed processes is qualified per platform:
 
 - Linux launches all of them.

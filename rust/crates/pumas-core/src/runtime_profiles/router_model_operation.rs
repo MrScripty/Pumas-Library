@@ -83,9 +83,16 @@ impl RouterModelState {
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(super) fn set_command_gate(models: &Mutex<Self>, gate: std::sync::mpsc::Receiver<()>) {
         models.lock().unwrap().command_gate = Some(gate);
+    }
+
+    /// Whether the worker has taken the gate, so it holds a command and
+    /// executes it only once the gate is released.
+    #[cfg(test)]
+    pub(super) fn command_gate_taken(models: &Mutex<Self>) -> bool {
+        models.lock().unwrap().command_gate.is_none()
     }
 
     pub(super) fn reject_pending(models: &Mutex<Self>) {
@@ -159,8 +166,7 @@ impl ModelContextCommand {
             Ok(state.path.clone())
         };
         let path = check()?;
-        let metadata =
-            std::fs::symlink_metadata(&path).map_err(|e| PumasError::io_with_path(e, &path))?;
+        let version = PresetVersion::open(&path)?;
         if read_regular_preset(&path)? != self.expected {
             return Err(failure("Owned router preset was externally edited"));
         }
@@ -179,11 +185,15 @@ impl ModelContextCommand {
             .flush()
             .map_err(|e| PumasError::io_with_path(e, &path))?;
         check()?;
-        let latest =
-            std::fs::symlink_metadata(&path).map_err(|e| PumasError::io_with_path(e, &path))?;
-        if !same_file_version(&metadata, &latest) {
+        let latest = PresetVersion::open(&path)?;
+        if !version
+            .same_as(&latest)
+            .map_err(|e| PumasError::io_with_path(e, &path))?
+        {
             return Err(failure("Owned router preset changed during preparation"));
         }
+        // No handle on the preset may stay open across the replacement.
+        drop((version, latest));
         // This worker retains generation custody through IO and cleanup. Stop
         // cannot join it or admit a successor while this commit is in progress.
         temporary
@@ -197,33 +207,54 @@ impl ModelContextCommand {
     }
 }
 
-/// Whether the preset file is the same version as when it was read: the
-/// same file (a replacement by rename is a different one), unchanged in size
-/// and modification time.
+/// One version of the preset file: an open handle on it, which identifies the
+/// file itself, and its metadata when it was opened. The file at the path is
+/// still this version if it is the same file (a replacement by rename is a
+/// different one: another inode on Unix, another file index on Windows, which
+/// NTFS creation-time tunnelling does not affect) with the same size and
+/// modification time.
+struct PresetVersion {
+    file: std::fs::File,
+    metadata: std::fs::Metadata,
+}
+
+impl PresetVersion {
+    fn open(path: &std::path::Path) -> Result<Self> {
+        let link =
+            std::fs::symlink_metadata(path).map_err(|e| PumasError::io_with_path(e, path))?;
+        if !link.file_type().is_file() {
+            return Err(failure("Owned router preset must be a regular file"));
+        }
+        let file = std::fs::File::open(path).map_err(|e| PumasError::io_with_path(e, path))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| PumasError::io_with_path(e, path))?;
+        Ok(Self { file, metadata })
+    }
+
+    fn same_as(&self, latest: &Self) -> std::io::Result<bool> {
+        Ok(
+            crate::platform::process::same_file_identity(&self.file, &latest.file)?
+                && same_contents_version(&self.metadata, &latest.metadata),
+        )
+    }
+}
+
 #[cfg(unix)]
-fn same_file_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    after.file_type().is_file()
-        && before.dev() == after.dev()
-        && before.ino() == after.ino()
-        && before.len() == after.len()
+    before.len() == after.len()
         && before.mtime() == after.mtime()
         && before.mtime_nsec() == after.mtime_nsec()
         && before.ctime() == after.ctime()
         && before.ctime_nsec() == after.ctime_nsec()
 }
 
-/// Whether the preset file is the same version as when it was read. Windows
-/// has no stable file index in `std`; a file replaced by rename carries the
-/// creation time of the file that replaced it, and an edit in place changes
-/// the last-write time (100 ns resolution).
+/// The last-write time has 100 ns resolution.
 #[cfg(windows)]
-fn same_file_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    after.file_type().is_file()
-        && before.file_size() == after.file_size()
-        && before.creation_time() == after.creation_time()
-        && before.last_write_time() == after.last_write_time()
+    before.file_size() == after.file_size() && before.last_write_time() == after.last_write_time()
 }
 
 /// Exclusive model-operation custody for one owned router generation.
@@ -515,22 +546,47 @@ mod tests {
         assert!(edit_model_context(b"[a]\nctx-size = unknown\n", "a", 18000).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
-    fn preset_read_rejects_symlink_and_fingerprint_detects_replacement() {
+    fn preset_read_rejects_symlink() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("models-preset.ini");
         std::fs::write(&path, b"[a]\n").unwrap();
-        let before = std::fs::symlink_metadata(&path).unwrap();
         let link = root.path().join("linked.ini");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(read_regular_preset(&link).is_err());
+        assert!(PresetVersion::open(&link).is_err());
+    }
+
+    /// A replacement by rename is detected even with the same contents, size
+    /// and (on NTFS, by creation-time tunnelling) creation time; so is an edit
+    /// in place.
+    #[test]
+    fn preset_version_detects_replacement_and_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("models-preset.ini");
+        std::fs::write(&path, b"[a]\n").unwrap();
+        let before = PresetVersion::open(&path).unwrap();
+        assert!(before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
         let replacement = root.path().join("replacement.ini");
         std::fs::write(&replacement, b"[a]\n").unwrap();
         std::fs::rename(replacement, &path).unwrap();
-        assert!(!same_file_version(
-            &before,
-            &std::fs::symlink_metadata(&path).unwrap()
-        ));
+        assert!(!before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
+
+        let before = PresetVersion::open(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"[b]\n")
+            .unwrap();
+        assert!(!before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
     }
 }

@@ -296,8 +296,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and a few rechecks, which come due spread over a day or two. A rate-limit
   refusal stops the lookups and keeps what was found; with nothing cached,
   what was found is listed with the reason instead of nothing. Release
-  listings now record a schema version, so a listing written before this
-  change is refreshed at once. Which releases the version manager offers
+  listings now record a schema version per repository, so a llama.cpp
+  listing written before this change is refreshed at once and installs as
+  before while it is served. The lookups stop short of the GitHub API
+  requests the other runtimes' listings need. Which releases the version manager offers
   (the newest patch of each minor version, and pre-releases only when asked
   for), which is the latest stable release, and whether it is newer than the
   installed versions are now decided by the backend and reported in each

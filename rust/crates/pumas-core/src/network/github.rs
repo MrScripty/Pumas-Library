@@ -76,6 +76,14 @@ pub struct ReleaseRefreshFailure {
     pub retry_after_secs: Option<u64>,
 }
 
+/// The GitHub API requests left before the rate limit resets.
+#[derive(Debug, Clone, Copy)]
+struct ApiBudget {
+    remaining: u64,
+    /// When the limit resets, in seconds since the Unix epoch.
+    reset_at: Option<u64>,
+}
+
 /// Why a refresh failed, as recorded until another refresh starts.
 #[derive(Debug, Clone)]
 struct RecordedRefreshFailure {
@@ -166,7 +174,7 @@ struct StoredReleasesCache {
     snapshot: GitHubReleasesCache,
     #[serde(default)]
     listing_complete: bool,
-    /// The [`RELEASE_LISTING_SCHEMA`] the listing was written with. A listing
+    /// The [`release_listing_schema`] the listing was written with. A listing
     /// of an older schema lacks what this version lists, so it is refreshed
     /// at once instead of at the end of its TTL; it is still served while
     /// that refresh runs, or if it fails.
@@ -174,12 +182,52 @@ struct StoredReleasesCache {
     listing_schema: u32,
 }
 
-/// What a stored release listing holds; raised when that changes, so older
-/// listings are refreshed.
+/// What a stored release listing of `repo` holds; raised for a repository
+/// when that changes, so only its older listings are refreshed.
 ///
-/// - 0: before the schema was recorded.
-/// - 1: llama.cpp listings add the stable releases found by tag.
-const RELEASE_LISTING_SCHEMA: u32 = 1;
+/// - 0: every repository, before the schema was recorded.
+/// - 1: llama.cpp listings add the stable releases found by tag, each paired
+///   with its build release (`asset_release_tag`).
+fn release_listing_schema(repo: &str) -> u32 {
+    if repo == AppId::LlamaCpp.github_repo() {
+        1
+    } else {
+        0
+    }
+}
+
+impl StoredReleasesCache {
+    /// A listing read from disk, as this version lists it. A llama.cpp
+    /// listing of schema 0 paired a stable release with the listed build
+    /// release of its `target_commitish` when it was expanded; that pairing
+    /// is recorded here, so the listing installs as it did while it is
+    /// served until a refresh replaces it.
+    fn upgraded(mut self, repo: &str) -> Self {
+        if repo == AppId::LlamaCpp.github_repo() && self.listing_schema == 0 {
+            let releases = &mut self.snapshot.releases;
+            let pairs: Vec<(usize, String)> = releases
+                .iter()
+                .enumerate()
+                .filter(|(_, release)| {
+                    release.asset_release_tag.is_none() && tags::publishes_build_pointer(release)
+                })
+                .filter_map(|(index, release)| {
+                    let commit = release.target_commitish.as_deref()?;
+                    let build = releases.iter().find(|build| {
+                        build.tag_name != release.tag_name
+                            && build.target_commitish.as_deref() == Some(commit)
+                            && !tags::publishes_build_pointer(build)
+                    })?;
+                    Some((index, build.tag_name.clone()))
+                })
+                .collect();
+            for (index, build) in pairs {
+                releases[index].asset_release_tag = Some(build);
+            }
+        }
+        self
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct GitHubReleaseAssetResponse {
@@ -310,8 +358,8 @@ impl ReleasesCache {
         }
 
         match std::fs::read_to_string(&path) {
-            Ok(contents) => match serde_json::from_str(&contents) {
-                Ok(cache) => Some(cache),
+            Ok(contents) => match serde_json::from_str::<StoredReleasesCache>(&contents) {
+                Ok(cache) => Some(cache.upgraded(key)),
                 Err(e) => {
                     warn!("Failed to parse disk cache {}: {}", path.display(), e);
                     None
@@ -344,7 +392,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
-            listing_schema: RELEASE_LISTING_SCHEMA,
+            listing_schema: release_listing_schema(key),
         })?;
         std::fs::write(&path, contents).map_err(|e| PumasError::Io {
             message: format!("Failed to write disk cache: {}", e),
@@ -366,8 +414,8 @@ impl ReleasesCache {
         let path = self.disk_cache_path(key);
 
         match fs::read_to_string(&path).await {
-            Ok(contents) => match serde_json::from_str(&contents) {
-                Ok(cache) => Some(cache),
+            Ok(contents) => match serde_json::from_str::<StoredReleasesCache>(&contents) {
+                Ok(cache) => Some(cache.upgraded(key)),
                 Err(e) => {
                     warn!("Failed to parse disk cache {}: {}", path.display(), e);
                     None
@@ -403,7 +451,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
-            listing_schema: RELEASE_LISTING_SCHEMA,
+            listing_schema: release_listing_schema(key),
         })?;
         fs::write(&path, contents)
             .await
@@ -426,10 +474,11 @@ impl ReleasesCache {
         }
     }
 
-    /// Whether a stored listing is current: within its TTL, and of the
-    /// current [`RELEASE_LISTING_SCHEMA`].
-    fn is_entry_fresh(&self, entry: &StoredReleasesCache) -> bool {
-        self.is_disk_cache_valid(&entry.snapshot) && entry.listing_schema >= RELEASE_LISTING_SCHEMA
+    /// Whether a stored listing of `key` is current: within its TTL, and of
+    /// the current [`release_listing_schema`].
+    fn is_entry_fresh(&self, key: &str, entry: &StoredReleasesCache) -> bool {
+        self.is_disk_cache_valid(&entry.snapshot)
+            && entry.listing_schema >= release_listing_schema(key)
     }
 
     /// Get cache status for a key without blocking the async runtime.
@@ -438,7 +487,7 @@ impl ReleasesCache {
         let has_cache = disk_entry.is_some();
         let is_valid = disk_entry
             .as_ref()
-            .map(|entry| self.is_entry_fresh(entry) && !may_be_legacy_truncated(key, entry))
+            .map(|entry| self.is_entry_fresh(key, entry) && !may_be_legacy_truncated(key, entry))
             .unwrap_or(false);
 
         let (age_seconds, last_fetched, releases_count) = if let Some(entry) = disk_entry {
@@ -731,10 +780,15 @@ pub struct GitHubClient {
     /// Why the latest refresh of a repository's releases failed, until
     /// another refresh starts.
     refresh_failures: std::sync::Mutex<HashMap<String, RecordedRefreshFailure>>,
-    /// What the last failed refresh of a repository could list (the release
-    /// page, and what was found besides), for listing when nothing is
-    /// cached. Never cached: the next refresh tries again.
+    /// What the latest refresh of a repository could list when it failed
+    /// (the release page, and what was found besides), for listing when
+    /// nothing is cached. Cleared when a refresh starts. Listed, it is kept
+    /// in the memory cache with the failure, as a cached listing is after a
+    /// failed refresh, and never written to disk.
     partial_listings: std::sync::Mutex<HashMap<String, Vec<GitHubRelease>>>,
+    /// The GitHub API requests left before the rate limit resets, as GitHub
+    /// last reported them.
+    api_budget: std::sync::Mutex<Option<ApiBudget>>,
     /// How long a response may go without a byte; see `http`.
     stall_timeout: Duration,
     /// Retries of one GitHub API request: a release page, or the metadata of
@@ -876,6 +930,7 @@ impl GitHubClient {
             pending_fetches: Mutex::new(HashMap::new()),
             refresh_failures: std::sync::Mutex::new(HashMap::new()),
             partial_listings: std::sync::Mutex::new(HashMap::new()),
+            api_budget: std::sync::Mutex::new(None),
             stall_timeout: NetworkConfig::GITHUB_API_STALL_TIMEOUT,
             api_retry: RetryConfig::new()
                 .with_max_attempts(3)
@@ -914,7 +969,7 @@ impl GitHubClient {
         // 2. Check disk cache
         if let Some(disk_entry) = self.cache.get_disk_entry_async(&cache_key).await {
             let legacy_truncated = may_be_legacy_truncated(repo, &disk_entry);
-            let is_valid = self.cache.is_entry_fresh(&disk_entry);
+            let is_valid = self.cache.is_entry_fresh(repo, &disk_entry);
             let disk_cache = disk_entry.snapshot;
 
             if !force_refresh && is_valid && !legacy_truncated {
@@ -1002,7 +1057,9 @@ impl GitHubClient {
         let repo = app_id.github_repo();
         if !force_refresh && self.cache.get_memory(repo).is_none() {
             if let Some(entry) = self.cache.get_disk_entry_async(repo).await {
-                if !self.cache.is_entry_fresh(&entry) && !may_be_legacy_truncated(repo, &entry) {
+                if !self.cache.is_entry_fresh(repo, &entry)
+                    && !may_be_legacy_truncated(repo, &entry)
+                {
                     // The new refresh supersedes the last one's failure: until
                     // it ends, the listing and the cache status say a refresh
                     // is running instead of repeating that failure.
@@ -1076,6 +1133,40 @@ impl GitHubClient {
                 },
             },
         }
+    }
+
+    /// Keep the requests left before GitHub's rate limit resets, as the
+    /// latest response reports them; a response that reports none leaves the
+    /// budget unknown, so an old report never holds requests back.
+    fn note_api_budget(&self, headers: &reqwest::header::HeaderMap) {
+        let number = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok())
+        };
+        *self
+            .api_budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = number("x-ratelimit-remaining")
+            .map(|remaining| ApiBudget {
+                remaining,
+                reset_at: number("x-ratelimit-reset"),
+            });
+    }
+
+    /// The GitHub API requests left, as last reported, unless that report's
+    /// reset time has passed.
+    fn api_budget(&self) -> Option<ApiBudget> {
+        let budget = (*self
+            .api_budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        budget
+            .reset_at
+            .is_none_or(|reset| reset > now)
+            .then_some(budget)
     }
 
     fn take_partial_listing(&self, repo: &str) -> Option<Vec<GitHubRelease>> {
@@ -1669,6 +1760,8 @@ impl GitHubClient {
     }
 
     async fn do_fetch_releases(&self, repo: &str) -> Result<Vec<GitHubRelease>> {
+        // Whatever an earlier refresh could list is not this one's.
+        self.take_partial_listing(repo);
         let mut all_releases = collect_release_pages(
             NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize,
             page_policy(repo),
@@ -1750,6 +1843,7 @@ impl GitHubClient {
             &self.api_retry,
             || async {
                 let response = self.http.get_with_headers(&url, &headers).await?;
+                self.note_api_budget(response.headers());
                 let status = response.status();
                 if let Some(error) = github_rate_limit_error(&response) {
                     return Err(error);
@@ -1809,7 +1903,9 @@ impl WebSource for GitHubClient {
         // Check disk cache validity
         self.cache
             .get_disk_entry(key)
-            .map(|entry| self.cache.is_entry_fresh(&entry) && !may_be_legacy_truncated(key, &entry))
+            .map(|entry| {
+                self.cache.is_entry_fresh(key, &entry) && !may_be_legacy_truncated(key, &entry)
+            })
             .unwrap_or(false)
     }
 

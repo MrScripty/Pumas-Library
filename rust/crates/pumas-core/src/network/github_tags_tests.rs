@@ -651,7 +651,7 @@ async fn an_unreadable_tag_memo_is_rebuilt_from_github() {
 }
 
 #[tokio::test]
-async fn a_listing_of_an_older_schema_is_refreshed() {
+async fn a_listing_of_an_older_schema_of_its_repository_is_refreshed() {
     let root = TempDir::new().unwrap();
     let client = GitHubClient::new(root.path().to_path_buf()).unwrap();
     let snapshot = GitHubReleasesCache {
@@ -667,15 +667,20 @@ async fn a_listing_of_an_older_schema_is_refreshed() {
             serde_json::to_vec(&StoredReleasesCache {
                 snapshot: snapshot.clone(),
                 listing_complete: true,
-                listing_schema: RELEASE_LISTING_SCHEMA - 1,
+                listing_schema: 0,
             })
             .unwrap(),
         )
         .unwrap();
     }
-    for repo in [REPO, AppId::Ollama.github_repo()] {
-        assert!(!client.get_cache_status(repo).await.is_valid, "{repo}");
-    }
+    // Only llama.cpp listings changed: another repository's stays current.
+    assert!(!client.get_cache_status(REPO).await.is_valid);
+    assert!(
+        client
+            .get_cache_status(AppId::Ollama.github_repo())
+            .await
+            .is_valid
+    );
 
     client.cache.set_disk(REPO, &[]).unwrap();
     assert!(client.get_cache_status(REPO).await.is_valid);
@@ -884,4 +889,119 @@ fn rechecks_come_due_spread_over_a_second_interval() {
     // Never a lookup from the future, nor one never made.
     assert!(!is_recent(Some(now + 1), "v1.0.0", now));
     assert!(!is_recent(None, "v1.0.0", now));
+}
+
+#[tokio::test]
+async fn a_llama_cpp_listing_of_the_old_schema_installs_as_it_did_while_it_is_served() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    // Its refresh is refused, so the old listing goes on being served.
+    rate_limit(
+        &github,
+        &format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+    );
+    let root = TempDir::new().unwrap();
+    let client = Arc::new(github.client(&root));
+    let release = |tag: &str, commit: &str, prerelease: bool| -> GitHubRelease {
+        serde_json::from_value(github.release(tag, commit, prerelease, "2026-12-03T10:00:00Z"))
+            .unwrap()
+    };
+    let path = client.cache.disk_cache_path(REPO);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&StoredReleasesCache {
+            snapshot: GitHubReleasesCache {
+                last_fetched: Utc::now().to_rfc3339(),
+                ttl: 3600,
+                releases: vec![
+                    release("v1.1.1", C_B12977, false),
+                    release("b12977", C_B12977, true),
+                ],
+            },
+            listing_complete: true,
+            listing_schema: 0,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let listing = client
+        .release_listing_for_app(AppId::LlamaCpp, false)
+        .await
+        .unwrap();
+
+    assert!(listing.refresh_pending);
+    let v111 = listing
+        .releases
+        .iter()
+        .find(|release| release.tag_name == "v1.1.1+cpu")
+        .unwrap_or_else(|| panic!("{:?}", tags(&listing.releases)));
+    assert_eq!(v111.unavailable_reason, None);
+    assert_eq!(v111.asset_release(), "b12977");
+}
+
+#[tokio::test]
+async fn what_a_refused_refresh_found_is_never_listed_for_a_later_failure() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v1.1.0"));
+    let root = TempDir::new().unwrap();
+    let client = Arc::new(github.client(&root));
+    client
+        .release_listing_for_app(AppId::LlamaCpp, false)
+        .await
+        .unwrap();
+
+    // The next refresh fails before it lists anything.
+    github.route(
+        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        500,
+        r#"{"message":"Server Error"}"#,
+    );
+    let error = client
+        .release_listing_for_app(AppId::LlamaCpp, true)
+        .await
+        .unwrap_err();
+    assert!(!matches!(error, PumasError::RateLimited { .. }), "{error}");
+}
+
+#[tokio::test]
+async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    github.route_header(
+        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        format!("x-ratelimit-remaining: 1\r\nx-ratelimit-reset: {reset}"),
+    );
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let error = client.get_releases(REPO, true).await.unwrap_err();
+
+    match error {
+        PumasError::RateLimited {
+            retry_after_secs: Some(retry_after),
+            ..
+        } => assert!((590..=600).contains(&retry_after), "{retry_after}"),
+        other => panic!("{other}"),
+    }
+    // Nothing after the page: the requests left are the other listings'.
+    assert_eq!(
+        github.take_requests(),
+        [format!("/api/repos/{REPO}/releases?per_page=100&page=1")]
+    );
+
+    // With requests to spare, the lookups go on.
+    github.route_header(
+        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        format!("x-ratelimit-remaining: 59\r\nx-ratelimit-reset: {reset}"),
+    );
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert!(tags(&releases).contains(&"v1.0.0"));
 }

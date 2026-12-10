@@ -226,6 +226,16 @@ pub enum AppId {
 }
 
 impl AppId {
+    /// Every app.
+    pub const ALL: [AppId; 6] = [
+        AppId::Ollama,
+        AppId::LlamaCpp,
+        AppId::Torch,
+        AppId::OnnxRuntime,
+        AppId::Basalt,
+        AppId::TrellisCpp,
+    ];
+
     /// Return the lowercase string identifier for this runtime.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -326,6 +336,23 @@ impl std::fmt::Display for AppId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_lists_every_app() {
+        // A new app stops this match from compiling: give it the next
+        // position, and list it in `ALL` there.
+        let position = |app: AppId| match app {
+            AppId::Ollama => 0,
+            AppId::LlamaCpp => 1,
+            AppId::Torch => 2,
+            AppId::OnnxRuntime => 3,
+            AppId::Basalt => 4,
+            AppId::TrellisCpp => 5,
+        };
+        for (index, app) in AppId::ALL.into_iter().enumerate() {
+            assert_eq!(position(app), index, "{app:?}");
+        }
+    }
 
     #[test]
     fn test_app_id_roundtrip() {

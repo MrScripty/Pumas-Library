@@ -232,8 +232,9 @@ enum Pairing {
     Added(Box<GitHubRelease>),
     /// It does not install, for this reason.
     Unpaired(String),
-    /// GitHub refused a lookup for its rate limit, which fails the listing;
-    /// what was found before is kept.
+    /// GitHub refused a lookup for its rate limit, or the lookup would have
+    /// spent requests kept for other listings; the listing fails, and what
+    /// was found before is kept.
     Refused,
 }
 
@@ -294,10 +295,14 @@ struct TagLookups<'a> {
     /// The first rate-limit refusal of the listing. No request is made after
     /// it: GitHub asks clients to stop until the limit lifts.
     refusal: std::sync::Mutex<Option<Refusal>>,
+    /// GitHub API requests this listing leaves for the other repositories'
+    /// listings: when GitHub reports no more than these left, the lookups
+    /// stop as if refused.
+    reserve: u64,
 }
 
 impl<'a> TagLookups<'a> {
-    fn new(client: &'a GitHubClient, repo: &'a str, prior: TagMemo) -> Self {
+    fn new(client: &'a GitHubClient, repo: &'a str, prior: TagMemo, reserve: u64) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
@@ -307,6 +312,7 @@ impl<'a> TagLookups<'a> {
             prior,
             now,
             refusal: std::sync::Mutex::new(None),
+            reserve,
         }
     }
 }
@@ -332,6 +338,24 @@ impl TagLookups<'_> {
     async fn request<T>(&self, request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
         if let Some(refusal) = self.refusal() {
             return Err(refusal);
+        }
+        if let Some(budget) = self.client.api_budget() {
+            if budget.remaining <= self.reserve {
+                let retry_after_secs = budget.reset_at.map(|reset| reset.saturating_sub(self.now));
+                let mut refused = self.refused();
+                if refused.is_none() {
+                    warn!(
+                        "Stopping the {} tag lookups with {} GitHub API requests left before \
+                         the rate limit resets, kept for the other release listings ({} needed)",
+                        self.repo, budget.remaining, self.reserve
+                    );
+                    *refused = Some(("GitHub".to_string(), retry_after_secs));
+                }
+                return Err(PumasError::RateLimited {
+                    service: "GitHub".to_string(),
+                    retry_after_secs,
+                });
+            }
         }
         let result = request.await;
         if let Err(PumasError::RateLimited {
@@ -411,15 +435,15 @@ impl TagLookups<'_> {
     /// How `release`, which publishes a build pointer, installs: with the
     /// build release made from the commit its tag points at. `listed` is
     /// the listing so far. Also returns the tag and what was found about it.
-    /// A rate-limit refusal fails it before the tag's commit is known, and
-    /// is [`Pairing::Refused`] after; any other failure is the reason the
-    /// release does not install.
+    /// A rate-limit refusal is [`Pairing::Refused`], keeping what was found
+    /// before it; any other failure is the reason the release does not
+    /// install.
     async fn pair(
         &self,
         release: &GitHubRelease,
         tag: Option<&TagRef>,
         listed: &[GitHubRelease],
-    ) -> Result<PairOutcome> {
+    ) -> PairOutcome {
         let name = &release.tag_name;
         let tag = match tag {
             Some(tag) => tag.clone(),
@@ -434,29 +458,29 @@ impl TagLookups<'_> {
                          no tag {name}, so the commit of its build release is unknown. \
                          Install a build release"
                     );
-                    return Ok((Pairing::Unpaired(reason), None));
+                    return (Pairing::Unpaired(reason), None);
                 }
-                Err(error @ PumasError::RateLimited { .. }) => return Err(error),
+                Err(PumasError::RateLimited { .. }) => return (Pairing::Refused, None),
                 Err(error) => {
                     let reason = format!(
                         "llama.cpp {name} publishes no binaries of its own, and its tag could \
                          not be read from GitHub ({error}). Refresh the version list, or \
                          install a build release"
                     );
-                    return Ok((Pairing::Unpaired(reason), None));
+                    return (Pairing::Unpaired(reason), None);
                 }
             },
         };
         let commit = match self.commit(&tag).await {
             Ok(commit) => commit,
-            Err(error @ PumasError::RateLimited { .. }) => return Err(error),
+            Err(PumasError::RateLimited { .. }) => return (Pairing::Refused, None),
             Err(error) => {
                 let reason = format!(
                     "llama.cpp {name} publishes no binaries of its own, and the commit its tag \
                      points at could not be read from GitHub ({error}). Refresh the version \
                      list, or install a build release"
                 );
-                return Ok((Pairing::Unpaired(reason), None));
+                return (Pairing::Unpaired(reason), None);
             }
         };
         let is_build =
@@ -476,7 +500,7 @@ impl TagLookups<'_> {
             ..Found::default()
         };
         if let Some(build) = listed.iter().find(|build| made_from_commit(build)) {
-            return Ok((Pairing::Listed(build.tag_name.clone()), Some((tag, found))));
+            return (Pairing::Listed(build.tag_name.clone()), Some((tag, found)));
         }
         // A build found earlier was checked against the commit then; its
         // assets are fetched again on the recheck schedule.
@@ -487,7 +511,7 @@ impl TagLookups<'_> {
         if let Some((build, checked_at)) = memoized {
             let key = format!("{}#{}", tag.name, build.tag_name);
             if is_recent(checked_at, &key, self.now) {
-                return Ok((pairing(&build), Some((tag, found))));
+                return (pairing(&build), Some((tag, found)));
             }
             match self
                 .request(self.client.fetch_release_by_tag(self.repo, &build.tag_name))
@@ -496,12 +520,12 @@ impl TagLookups<'_> {
                 Ok(Some(current)) if is_build(&current) => {
                     let paired = pairing(&current);
                     found.build = Some((current, self.now));
-                    return Ok((paired, Some((tag, found))));
+                    return (paired, Some((tag, found)));
                 }
                 // Gone, or no longer a build: the pointer decides again.
                 Ok(_) => {}
                 Err(PumasError::RateLimited { .. }) => {
-                    return Ok((Pairing::Refused, Some((tag, found))));
+                    return (Pairing::Refused, Some((tag, found)));
                 }
                 Err(error) => {
                     warn!(
@@ -509,7 +533,7 @@ impl TagLookups<'_> {
                          fetched: {error}",
                         build.tag_name
                     );
-                    return Ok((pairing(&build), Some((tag, found))));
+                    return (pairing(&build), Some((tag, found)));
                 }
             }
         }
@@ -519,7 +543,7 @@ impl TagLookups<'_> {
             .find(|asset| asset.name == LLAMA_CPP_BUILD_POINTER)
         else {
             let reason = format!("llama.cpp {name} publishes no {LLAMA_CPP_BUILD_POINTER}");
-            return Ok((Pairing::Unpaired(reason), Some((tag, found))));
+            return (Pairing::Unpaired(reason), Some((tag, found)));
         };
         let build = match self
             .request(
@@ -530,7 +554,7 @@ impl TagLookups<'_> {
         {
             Ok(build) => build,
             Err(PumasError::RateLimited { .. }) => {
-                return Ok((Pairing::Refused, Some((tag, found))));
+                return (Pairing::Refused, Some((tag, found)));
             }
             Err(error) => {
                 let reason = format!(
@@ -538,7 +562,7 @@ impl TagLookups<'_> {
                      release its {LLAMA_CPP_BUILD_POINTER} names, which could not be read from \
                      GitHub ({error}). Refresh the version list, or install a build release"
                 );
-                return Ok((Pairing::Unpaired(reason), Some((tag, found))));
+                return (Pairing::Unpaired(reason), Some((tag, found)));
             }
         };
         // The build's `target_commitish` can name a branch, or a commit other
@@ -550,7 +574,7 @@ impl TagLookups<'_> {
                 Ok(Some(tag_commit)) => Some(tag_commit),
                 Ok(None) => build.target_commitish.clone(),
                 Err(PumasError::RateLimited { .. }) => {
-                    return Ok((Pairing::Refused, Some((tag, found))));
+                    return (Pairing::Refused, Some((tag, found)));
                 }
                 Err(error) => {
                     warn!(
@@ -572,11 +596,11 @@ impl TagLookups<'_> {
                 short_commit(build_commit.as_deref().unwrap_or("none")),
                 short_commit(&commit),
             );
-            return Ok((Pairing::Unpaired(reason), Some((tag, found))));
+            return (Pairing::Unpaired(reason), Some((tag, found)));
         }
         let paired = pairing(&build);
         found.build = Some((build, self.now));
-        Ok((paired, Some((tag, found))))
+        (paired, Some((tag, found)))
     }
 }
 
@@ -619,6 +643,26 @@ fn unreadable_release(repo: &str, tag: &str, error: &PumasError) -> GitHubReleas
 }
 
 impl GitHubClient {
+    /// The GitHub API requests to leave for the release listings of the
+    /// other managed apps: as many as each one's last listing took (its
+    /// release pages), one for a listing not yet made.
+    async fn rate_limit_reserve(&self, repo: &str) -> u64 {
+        let per_page = NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize;
+        let mut reserve = 0;
+        for app in AppId::ALL {
+            let other = app.github_repo();
+            if other == repo || !app.has_version_manager() {
+                continue;
+            }
+            let pages = match self.cache.get_disk_entry_async(other).await {
+                Some(entry) => entry.snapshot.releases.len().div_ceil(per_page).max(1),
+                None => 1,
+            };
+            reserve += pages as u64;
+        }
+        reserve
+    }
+
     fn tag_memo_path(&self, repo: &str) -> PathBuf {
         self.cache
             .cache_dir
@@ -647,7 +691,8 @@ impl GitHubClient {
         let path = self.tag_memo_path(repo);
         let prior = TagMemo::load(&path).await;
         let mut found = prior.clone();
-        let lookups = TagLookups::new(self, repo, prior);
+        let reserve = self.rate_limit_reserve(repo).await;
+        let lookups = TagLookups::new(self, repo, prior, reserve);
         let result = Self::complete_listing_with(&lookups, &mut found, releases).await;
         found.save(&path).await;
         result
@@ -689,7 +734,6 @@ impl GitHubClient {
             .buffered(concurrency)
             .collect()
             .await;
-        let mut failure = None;
         let mut stable = Vec::new();
         for (tag, result) in fetched {
             match result {
@@ -739,26 +783,15 @@ impl GitHubClient {
                 async move { (index, lookups.pair(release, tag, listed).await) }
             })
             .collect();
-        let pairings: Vec<(usize, Result<PairOutcome>)> = stream::iter(pairing_lookups)
+        let pairings: Vec<(usize, PairOutcome)> = stream::iter(pairing_lookups)
             .buffered(concurrency)
             .collect()
             .await;
         let mut added: Vec<GitHubRelease> = Vec::new();
-        for (index, result) in pairings {
-            let pairing = match result {
-                Ok((pairing, tag_found)) => {
-                    if let Some((tag, tag_found)) = tag_found {
-                        found.record(&tag, tag_found);
-                    }
-                    pairing
-                }
-                // Fails the listing below.
-                Err(PumasError::RateLimited { .. }) => continue,
-                Err(error) => {
-                    failure = failure.or(Some(error));
-                    continue;
-                }
-            };
+        for (index, (pairing, tag_found)) in pairings {
+            if let Some((tag, tag_found)) = tag_found {
+                found.record(&tag, tag_found);
+            }
             match pairing {
                 Pairing::Listed(build) => releases[index].asset_release_tag = Some(build),
                 Pairing::Added(build) => {
@@ -777,10 +810,8 @@ impl GitHubClient {
             }
         }
         releases.extend(added);
-        // A rate-limit refusal is reported over any other failure: it says
-        // when to retry.
-        match lookups.refusal().or(failure) {
-            Some(error) => Err(error),
+        match lookups.refusal() {
+            Some(refusal) => Err(refusal),
             None => Ok(()),
         }
     }
@@ -806,6 +837,7 @@ impl GitHubClient {
             &self.api_retry,
             || async {
                 let response = self.http.get_with_headers(url, &headers).await?;
+                self.note_api_budget(response.headers());
                 let status = response.status();
                 if status == StatusCode::NOT_FOUND {
                     return Ok(None);

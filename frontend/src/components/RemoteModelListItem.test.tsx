@@ -93,4 +93,43 @@ describe('RemoteModelListItem', () => {
     expect(props.onCloseMenu).toHaveBeenCalledTimes(1);
     expect(props.onCancelDownload).toHaveBeenCalledWith('org/remote-model::Q4_K_M');
   });
+
+  it('waits with bytes and speed, not an empty ring, while the total is unknown', () => {
+    renderItem({
+      downloadKey: 'org/remote-model::Q4_K_M',
+      downloadStatus: {
+        downloadId: 'download-1',
+        repoId: 'org/remote-model',
+        artifactId: 'org/remote-model::Q4_K_M',
+        status: 'downloading',
+        downloadedBytes: 3.83 * 1024 ** 3,
+        speed: 183 * 1024,
+      },
+    });
+
+    const button = screen.getByRole('button', { name: 'Cancel download' });
+    expect(button).toHaveAttribute('title', expect.stringContaining('3.83 GB downloaded · 183.0 KB/s'));
+    const ring = document.querySelector('.download-progress-ring');
+    expect(ring).toHaveClass('is-waiting');
+    expect((ring as HTMLElement).style.getPropertyValue('--progress')).toBe('60deg');
+  });
+
+  it('fills the ring by the fraction of a known total', () => {
+    renderItem({
+      downloadKey: 'org/remote-model::Q4_K_M',
+      downloadStatus: {
+        downloadId: 'download-1',
+        progress: 0.5,
+        repoId: 'org/remote-model',
+        artifactId: 'org/remote-model::Q4_K_M',
+        status: 'downloading',
+        downloadedBytes: 2048,
+        totalBytes: 4096,
+      },
+    });
+
+    const ring = document.querySelector('.download-progress-ring');
+    expect(ring).not.toHaveClass('is-waiting');
+    expect((ring as HTMLElement).style.getPropertyValue('--progress')).toBe('180deg');
+  });
 });

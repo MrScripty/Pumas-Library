@@ -4,6 +4,8 @@ import type { RemoteModelInfo } from '../types/apps';
 export type RemoteDownloadOption = NonNullable<RemoteModelInfo['downloadOptions']>[number];
 
 export interface RemoteDownloadFlags {
+  /** Whether the download's total is known; without it no fraction is shown. */
+  hasKnownTotal: boolean;
   isDownloading: boolean;
   isErrored: boolean;
   isPaused: boolean;
@@ -13,7 +15,9 @@ export interface RemoteDownloadFlags {
 
 export function getRemoteDownloadFlags(downloadStatus: DownloadStatus | undefined): RemoteDownloadFlags {
   const status = downloadStatus?.status;
+  const totalBytes = downloadStatus?.totalBytes;
   return {
+    hasKnownTotal: typeof totalBytes === 'number' && totalBytes > 0,
     isDownloading: status ? ['queued', 'downloading', 'cancelling', 'pausing'].includes(status) : false,
     isErrored: status === 'error',
     isPaused: status === 'paused',

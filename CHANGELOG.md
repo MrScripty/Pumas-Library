@@ -294,7 +294,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   tag the versioned release's `nightly-tag.txt` names. A versioned release
   whose build release cannot be found is listed with the reason it cannot
   install, and so is one made from a branch or with no build for this
-  platform. Build releases are listed as before.
+  platform. The version manager offers the newest patch of each build
+  (`+cuda-12`, `+cpu`) separately, compares versions without the build part,
+  and never lets a release that cannot install hide an older one that can or
+  become the "new version". Build releases are listed as before.
+- The launcher update notice now appears when a newer release exists. The
+  desktop checked a `success` field the update-check reply never had, so the
+  notice never showed.
+- The desktop decodes every backend reply it uses, and the request it sends,
+  with the declaration exported from the Rust type, and refuses a reply that
+  does not match with a reason instead of passing it on. Bridge methods the
+  desktop no longer calls were removed from the renderer; the backend RPC
+  methods remain.
 - A managed runtime that exits or crashes by itself now shows as stopped after
   an error straight away. Its session pushes the terminal state (and its
   start) as a runtime-profile `status_changed` event, so the desktop updates
@@ -304,6 +315,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   until its exec, so the next owner, or the confirmation step of
   `--release-stale-instance`, could be refused as if a Pumas process still
   held the library.
+- A model download shows how far it has come. Its total was unknown
+  whenever one selected file was stored as a plain Git file (a README,
+  license, config or index beside the weights), so explicit-filename and
+  GGUF quant downloads read 0% while gigabytes arrived. The total now counts
+  the size the pinned repository publishes for every selected file, and it
+  is known before the transfer starts. A download admitted without a total
+  (by an earlier release) gets it when it resumes or restarts. How each
+  file is verified is unchanged.
+- Without a known total, the download reports no percentage
+  (`progress: null`) instead of 0%. The library row and the header show the
+  bytes downloaded and the speed instead ("3.83 GB downloaded ·
+  183.0 KB/s"), and the search row's ring waits instead of sitting empty,
+  with the bytes and speed on its button.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

@@ -4156,20 +4156,15 @@ pub(super) mod tests {
         assert!(partial.downloaded_bytes.unwrap() > weight_payload.len() as u64);
         assert_eq!(partial.total_bytes, None);
         assert_eq!(partial.eta_seconds, None);
-        let partial_fraction = partial
-            .progress
-            .expect("public progress fraction is present");
-        assert!(partial_fraction.is_finite() && (0.0..=1.0).contains(&partial_fraction));
+        // No total, no invented fraction: the bytes say how far it is.
+        assert_eq!(partial.progress, None);
         let partial_json = serde_json::to_value(&partial).unwrap();
         assert_eq!(partial_json["downloadId"], download_id);
         assert_eq!(partial_json["status"], "downloading");
         assert_eq!(partial_json["downloadedBytes"], PROGRESS_CHUNK as u64);
         assert_eq!(partial_json["totalBytes"], serde_json::Value::Null);
         assert_eq!(partial_json["etaSeconds"], serde_json::Value::Null);
-        assert_eq!(
-            partial_json["progress"],
-            serde_json::json!(partial_fraction)
-        );
+        assert_eq!(partial_json["progress"], serde_json::Value::Null);
 
         let destination = library.library_root().join(&library_model_id);
         let (import_started_tx, import_started_rx) = oneshot::channel();
@@ -4221,10 +4216,7 @@ pub(super) mod tests {
         assert_eq!(at_import.downloaded_bytes, Some(full_bytes));
         assert_eq!(at_import.total_bytes, None);
         assert_eq!(at_import.eta_seconds, None);
-        let import_fraction = at_import
-            .progress
-            .expect("public progress fraction remains present during import");
-        assert!(import_fraction.is_finite() && (0.0..=1.0).contains(&import_fraction));
+        assert_eq!(at_import.progress, None, "no total, no invented fraction");
         assert_eq!(
             std::fs::read(destination.join("config.json")).unwrap(),
             auxiliary_payload

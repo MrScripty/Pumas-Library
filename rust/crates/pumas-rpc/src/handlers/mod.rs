@@ -4,7 +4,7 @@ mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
-mod links;
+pub(crate) mod links;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
@@ -103,9 +103,10 @@ pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions}
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
 pub(crate) use models::ImportModelParams;
+pub(crate) use shared::OptionalParam;
 pub(crate) use shared::{
     detect_sandbox_environment, extract_safetensors_header, get_bool_param, get_i64_param,
-    get_str_param, parse_params, path_exists, require_str_param,
+    get_str_param, ignoring_malformed_optionals, parse_params, path_exists, require_str_param,
     validate_existing_local_directory_path, validate_existing_local_file_path,
     validate_existing_local_path, validate_external_url, validate_local_write_target_path,
     validate_non_empty,
@@ -1942,6 +1943,7 @@ async fn dispatch_method(
         "model_package_facts_summary_snapshot" => {
             models::model_package_facts_summary_snapshot(state, params).await
         }
+        "resolve_pumas_model_ref" => models::resolve_pumas_model_ref(state, params).await,
         "refetch_model_metadata_from_hf" => {
             models::refetch_model_metadata_from_hf(state, params).await
         }

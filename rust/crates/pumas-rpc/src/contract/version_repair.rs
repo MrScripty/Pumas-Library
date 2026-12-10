@@ -2,17 +2,7 @@
 //! it. Today only a Linux llama.cpp CUDA build installed without its own CUDA
 //! libraries needs one; the shapes do not name the runtime.
 
-use serde::{Deserialize, Serialize};
-
-/// `get_version_repair` and `repair_version` request: the app and the
-/// installed version.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-pub(crate) struct VersionRepairParams {
-    pub(crate) app_id: String,
-    pub(crate) tag: String,
-}
+use serde::Serialize;
 
 /// `get_version_repair` reply: the repair the version needs, or `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -165,16 +155,5 @@ mod tests {
             serde_json::to_value(RepairVersionOutcome::failed("no".into())).unwrap(),
             serde_json::json!({"success": false, "error": "no"})
         );
-        let params: VersionRepairParams =
-            serde_json::from_value(serde_json::json!({"app_id": "llama-cpp", "tag": "b1"}))
-                .unwrap();
-        assert_eq!(
-            (params.app_id.as_str(), params.tag.as_str()),
-            ("llama-cpp", "b1")
-        );
-        assert!(serde_json::from_value::<VersionRepairParams>(
-            serde_json::json!({"app_id": "llama-cpp", "tag": "b1", "extra": 1})
-        )
-        .is_err());
     }
 }

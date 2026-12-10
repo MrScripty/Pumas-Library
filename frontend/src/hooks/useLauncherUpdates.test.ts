@@ -41,8 +41,10 @@ function launcherVersionResponse(): LauncherVersionResponse {
 function updateResponse(
   overrides: Partial<CheckLauncherUpdatesResponse> = {}
 ): CheckLauncherUpdatesResponse {
+  // The backend's UpdateCheckResult carries no success flag.
   return {
-    success: true,
+    branch: 'main',
+    currentVersion: '0.4.0',
     hasUpdate: false,
     currentCommit: 'current',
     latestCommit: 'latest',
@@ -130,6 +132,24 @@ describe('useLauncherUpdates', () => {
     expect(result.current.launcherUpdateState).toBeNull();
   });
 
+  it('records an available update from a reply without a success flag, and ignores a failed check', async () => {
+    checkLauncherUpdatesMock.mockResolvedValueOnce(updateResponse({
+      hasUpdate: true, latestVersion: '0.5.0', releaseUrl: 'https://example.invalid/release',
+    }));
+    const { result } = renderHook(() => useLauncherUpdates());
+    await act(async () => {
+      await result.current.checkLauncherVersion();
+    });
+    expect(result.current.launcherUpdateAvailable).toBe(true);
+    expect(result.current.launcherUpdateState?.latestVersion).toBe('0.5.0');
+
+    checkLauncherUpdatesMock.mockResolvedValueOnce(updateResponse({ hasUpdate: true, error: 'GitHub unreachable' }));
+    await act(async () => {
+      await result.current.checkLauncherVersion();
+    });
+    expect(result.current.launcherUpdateState?.latestVersion).toBe('0.5.0');
+  });
+
   it('does not call launcher update APIs when the bridge is unavailable', async () => {
     isApiAvailableMock.mockReturnValue(false);
     const { result } = renderHook(() => useLauncherUpdates());
@@ -138,7 +158,7 @@ describe('useLauncherUpdates', () => {
       await result.current.checkLauncherUpdates();
       await result.current.openLauncherUpdate();
       const response = await result.current.checkLauncherVersion();
-      expect(response.success).toBe(false);
+      expect(response.hasUpdate).toBe(false);
     });
 
     expect(getLauncherVersionMock).not.toHaveBeenCalled();

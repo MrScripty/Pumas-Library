@@ -8,12 +8,12 @@ const { mockGetVersionRepair, mockRepairVersion, mockGetInstallationProgress } =
   mockGetInstallationProgress: vi.fn(),
 }));
 
-vi.mock('../../api/adapter', () => ({ isAPIAvailable: () => true }));
-vi.mock('../../api/versions', () => ({
-  versionsAPI: {
-    getVersionRepair: mockGetVersionRepair,
-    repairVersion: mockRepairVersion,
-    getInstallationProgress: mockGetInstallationProgress,
+vi.mock('../../api/adapter', () => ({
+  isAPIAvailable: () => true,
+  api: {
+    get_version_repair: mockGetVersionRepair,
+    repair_version: mockRepairVersion,
+    get_installation_progress: mockGetInstallationProgress,
   },
 }));
 
@@ -39,6 +39,8 @@ describe('VersionRepairNotices', () => {
     mockGetVersionRepair.mockImplementation((tag: string) =>
       Promise.resolve({ success: true, repair: tag === 'b12099+cuda-12' ? plan : null })
     );
+    // Nothing is running when the view opens.
+    mockGetInstallationProgress.mockResolvedValueOnce(null);
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -100,7 +102,32 @@ describe('VersionRepairNotices', () => {
     expect(
       await screen.findByText('A llama.cpp installation or repair is already active')
     ).toBeInTheDocument();
-    expect(mockGetInstallationProgress).not.toHaveBeenCalled();
+    // Only the lookup read the progress; nothing was followed.
+    expect(mockGetInstallationProgress).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a repair that was already running when the view opened', async () => {
+    const onRepaired = vi.fn();
+    mockGetInstallationProgress.mockReset();
+    mockGetInstallationProgress
+      .mockResolvedValueOnce(progress(null))
+      .mockResolvedValueOnce(progress(null))
+      .mockResolvedValueOnce(progress(true));
+
+    render(
+      <VersionRepairNotices appId="llama-cpp" installedVersions={['b12099+cuda-12']} onRepaired={onRepaired} />
+    );
+
+    // Shown as running, not offered again: a second start would only wait
+    // for the first and then find nothing to repair.
+    expect(await screen.findByText(/Repairing · 1 MiB of 680 MiB/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Repair \(680 MiB\)/ })).toBeDisabled();
+    mockGetVersionRepair.mockResolvedValue({ success: true, repair: null });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() => expect(onRepaired).toHaveBeenCalledTimes(1));
+    expect(mockRepairVersion).not.toHaveBeenCalled();
   });
 
   it('shows nothing when no installed version needs a repair', async () => {

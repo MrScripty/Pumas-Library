@@ -81,6 +81,16 @@ fn validate_llama_cpp_placement(
         }
     }
 
+    if let Some(requested_layers) = request.config.cpu_moe_layers {
+        if profile.cpu_moe_layers != Some(requested_layers) {
+            errors.push(unsupported_placement(
+                model_id,
+                request,
+                "llama.cpp router expert offload must match the selected runtime profile because router per-load overrides are not applied",
+            ));
+        }
+    }
+
     if let Some(requested_tensor_split) = &request.config.tensor_split {
         if profile.tensor_split.as_ref() != Some(requested_tensor_split) {
             errors.push(unsupported_placement(
@@ -154,6 +164,14 @@ fn validate_profile_only_placement(
             model_id,
             request,
             "selected provider does not support per-model tensor split settings through this serving path",
+        ));
+    }
+
+    if request.config.cpu_moe_layers.is_some() {
+        errors.push(unsupported_placement(
+            model_id,
+            request,
+            "selected provider does not support per-model expert offload through this serving path",
         ));
     }
 

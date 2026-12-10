@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c8ff6845ea6be69ae1c2fb473d4fbb3c460a3ada045fc25d03a5122bc2d1d58e. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 de0b55415989c84cf671a3b3956c05108ff086d33f6f3244b0c8c51d5aee7223. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -57787,14 +57787,14 @@ function validate433(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateRuntimeProfilesSnapshotResponse = validate434;
-var schema531 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelRuntimeRoute": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "model_id": { "type": "string" }, "profile_id": { "type": ["string", "null"] }, "provider": { "$ref": "#/definitions/RuntimeProviderId" } }, "required": ["provider", "model_id", "auto_load"], "type": "object" }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeDeviceSettings": { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" }, "RuntimeLifecycleState": { "enum": ["unknown", "stopped", "starting", "running", "stopping", "failed", "external"], "type": "string" }, "RuntimeManagementMode": { "enum": ["managed", "external"], "type": "string" }, "RuntimeProfileConfig": { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" }, "RuntimeProfileStatus": { "additionalProperties": false, "properties": { "endpoint_url": { "type": ["string", "null"] }, "last_error": { "type": ["string", "null"] }, "log_path": { "type": ["string", "null"] }, "pid": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "runtime_version": { "description": "Installed runtime version the running instance was launched from.", "type": ["string", "null"] }, "state": { "$ref": "#/definitions/RuntimeLifecycleState" } }, "required": ["profile_id", "state"], "type": "object" }, "RuntimeProfilesSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" }, "RuntimeProviderMode": { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "basalt_serve", "trellis_serve"], "type": "string" }, "RuntimeSchedulerSettings": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/RuntimeProfilesSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "RuntimeProfilesSnapshotResponse", "type": "object" };
+var schema531 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "definitions": { "ModelRuntimeRoute": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "model_id": { "type": "string" }, "profile_id": { "type": ["string", "null"] }, "provider": { "$ref": "#/definitions/RuntimeProviderId" } }, "required": ["provider", "model_id", "auto_load"], "type": "object" }, "RuntimeDeviceMode": { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" }, "RuntimeDeviceSettings": { "additionalProperties": false, "properties": { "cpu_moe_layers": { "description": "Layers of a mixture-of-experts model whose routed expert weights\nllama.cpp keeps in system memory (`--n-cpu-moe`), with every layer on\nthe GPU. Unset: for a GPU or hybrid placement without a layer count,\nPumas chooses it at each launch from the model's tensors and the free\nGPU memory. `0` keeps every expert on the GPU.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "fit_min_context": { "description": "The smallest context llama.cpp's `--fit` may set, which Pumas reserves\na KV cache for when no context is requested. Unset: the build's own\ndefault. Passed as `--fit-ctx` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "fit_target_mib": { "description": "Free memory, in MiB, llama.cpp's `--fit` leaves on each GPU, which\nPumas also keeps free when it places a mixture-of-experts model.\nUnset: the installed llama.cpp build's own default. Passed to llama.cpp\nas `--fit-target` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] }, "ubatch_size": { "description": "The physical batch llama.cpp reserves compute buffers for. Unset: the\nbuild's own default. Passed as `--ubatch-size` whenever Pumas places\nthe experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] } }, "required": ["mode"], "type": "object" }, "RuntimeLifecycleState": { "enum": ["unknown", "stopped", "starting", "running", "stopping", "failed", "external"], "type": "string" }, "RuntimeManagementMode": { "enum": ["managed", "external"], "type": "string" }, "RuntimeProfileConfig": { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" }, "RuntimeProfileStatus": { "additionalProperties": false, "properties": { "endpoint_url": { "type": ["string", "null"] }, "last_error": { "type": ["string", "null"] }, "log_path": { "type": ["string", "null"] }, "pid": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "runtime_version": { "description": "Installed runtime version the running instance was launched from.", "type": ["string", "null"] }, "state": { "$ref": "#/definitions/RuntimeLifecycleState" } }, "required": ["profile_id", "state"], "type": "object" }, "RuntimeProfilesSnapshot": { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" }, "RuntimeProviderId": { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" }, "RuntimeProviderMode": { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "basalt_serve", "trellis_serve"], "type": "string" }, "RuntimeSchedulerSettings": { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" } }, "properties": { "error": { "type": ["string", "null"] }, "snapshot": { "$ref": "#/definitions/RuntimeProfilesSnapshot" }, "success": { "type": "boolean" } }, "required": ["success", "snapshot"], "title": "RuntimeProfilesSnapshotResponse", "type": "object" };
 var schema532 = { "additionalProperties": false, "properties": { "cursor": { "type": "string" }, "default_profile_id": { "type": ["string", "null"] }, "profiles": { "items": { "$ref": "#/definitions/RuntimeProfileConfig" }, "type": "array" }, "routes": { "items": { "$ref": "#/definitions/ModelRuntimeRoute" }, "type": "array" }, "schema_version": { "maximum": 4294967295, "minimum": 0, "type": "integer" }, "statuses": { "items": { "$ref": "#/definitions/RuntimeProfileStatus" }, "type": "array" } }, "required": ["schema_version", "cursor", "profiles", "routes", "statuses"], "type": "object" };
 var schema533 = { "additionalProperties": false, "properties": { "device": { "allOf": [{ "$ref": "#/definitions/RuntimeDeviceSettings" }], "default": { "mode": "auto" } }, "enabled": { "default": true, "type": "boolean" }, "endpoint_url": { "type": ["string", "null"] }, "management_mode": { "$ref": "#/definitions/RuntimeManagementMode" }, "name": { "type": "string" }, "port": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "provider_mode": { "$ref": "#/definitions/RuntimeProviderMode" }, "runtime_version": { "description": "Installed runtime version this managed profile launches, such as\n`b9082+cuda-12` for llama.cpp. `None` follows the runtime's active\nversion at each launch. Profiles that name different versions run as\nseparate processes at the same time; a running instance keeps the\nversion it started with.", "type": ["string", "null"] }, "scheduler": { "allOf": [{ "$ref": "#/definitions/RuntimeSchedulerSettings" }], "default": { "auto_load": true } } }, "required": ["profile_id", "provider", "provider_mode", "management_mode", "name", "enabled", "device", "scheduler"], "type": "object" };
 var schema536 = { "enum": ["managed", "external"], "type": "string" };
 var schema537 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" };
 var schema538 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "basalt_serve", "trellis_serve"], "type": "string" };
 var schema539 = { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "required": ["auto_load"], "type": "object" };
-var schema534 = { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" };
+var schema534 = { "additionalProperties": false, "properties": { "cpu_moe_layers": { "description": "Layers of a mixture-of-experts model whose routed expert weights\nllama.cpp keeps in system memory (`--n-cpu-moe`), with every layer on\nthe GPU. Unset: for a GPU or hybrid placement without a layer count,\nPumas chooses it at each launch from the model's tensors and the free\nGPU memory. `0` keeps every expert on the GPU.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "fit_min_context": { "description": "The smallest context llama.cpp's `--fit` may set, which Pumas reserves\na KV cache for when no context is requested. Unset: the build's own\ndefault. Passed as `--fit-ctx` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "fit_target_mib": { "description": "Free memory, in MiB, llama.cpp's `--fit` leaves on each GPU, which\nPumas also keeps free when it places a mixture-of-experts model.\nUnset: the installed llama.cpp build's own default. Passed to llama.cpp\nas `--fit-target` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] }, "ubatch_size": { "description": "The physical batch llama.cpp reserves compute buffers for. Unset: the\nbuild's own default. Passed as `--ubatch-size` whenever Pumas places\nthe experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] } }, "required": ["mode"], "type": "object" };
 var schema535 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
 function validate437(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -57808,106 +57808,210 @@ function validate437(data, { instancePath = "", parentData, parentDataProperty, 
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "device_id" || key0 === "gpu_layers" || key0 === "mode" || key0 === "tensor_split")) {
+          if (!(key0 === "cpu_moe_layers" || key0 === "device_id" || key0 === "fit_min_context" || key0 === "fit_target_mib" || key0 === "gpu_layers" || key0 === "mode" || key0 === "tensor_split" || key0 === "ubatch_size")) {
             validate437.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
         }
         if (_errs1 === errors) {
-          if (data.device_id !== void 0) {
-            let data0 = data.device_id;
+          if (data.cpu_moe_layers !== void 0) {
+            let data0 = data.cpu_moe_layers;
             const _errs2 = errors;
-            if (typeof data0 !== "string" && data0 !== null) {
-              validate437.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema534.properties.device_id.type }, message: "must be string,null" }];
+            if (!(typeof data0 == "number" && (!(data0 % 1) && !isNaN(data0)) && isFinite(data0)) && data0 !== null) {
+              validate437.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/type", keyword: "type", params: { type: schema534.properties.cpu_moe_layers.type }, message: "must be integer,null" }];
               return false;
+            }
+            if (errors === _errs2) {
+              if (typeof data0 == "number" && isFinite(data0)) {
+                if (data0 > 4294967295 || isNaN(data0)) {
+                  validate437.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                  return false;
+                } else {
+                  if (data0 < 0 || isNaN(data0)) {
+                    validate437.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                    return false;
+                  }
+                }
+              }
             }
             var valid0 = _errs2 === errors;
           } else {
             var valid0 = true;
           }
           if (valid0) {
-            if (data.gpu_layers !== void 0) {
-              let data1 = data.gpu_layers;
+            if (data.device_id !== void 0) {
+              let data1 = data.device_id;
               const _errs4 = errors;
-              if (!(typeof data1 == "number" && (!(data1 % 1) && !isNaN(data1)) && isFinite(data1)) && data1 !== null) {
-                validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema534.properties.gpu_layers.type }, message: "must be integer,null" }];
+              if (typeof data1 !== "string" && data1 !== null) {
+                validate437.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema534.properties.device_id.type }, message: "must be string,null" }];
                 return false;
-              }
-              if (errors === _errs4) {
-                if (typeof data1 == "number" && isFinite(data1)) {
-                  if (data1 > 2147483647 || isNaN(data1)) {
-                    validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
-                    return false;
-                  } else {
-                    if (data1 < -2147483648 || isNaN(data1)) {
-                      validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
-                      return false;
-                    }
-                  }
-                }
               }
               var valid0 = _errs4 === errors;
             } else {
               var valid0 = true;
             }
             if (valid0) {
-              if (data.mode !== void 0) {
-                let data2 = data.mode;
+              if (data.fit_min_context !== void 0) {
+                let data2 = data.fit_min_context;
                 const _errs6 = errors;
-                if (typeof data2 !== "string") {
-                  validate437.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                if (!(typeof data2 == "number" && (!(data2 % 1) && !isNaN(data2)) && isFinite(data2)) && data2 !== null) {
+                  validate437.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/type", keyword: "type", params: { type: schema534.properties.fit_min_context.type }, message: "must be integer,null" }];
                   return false;
                 }
-                if (!(data2 === "auto" || data2 === "cpu" || data2 === "gpu" || data2 === "hybrid" || data2 === "specific_device")) {
-                  validate437.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema535.enum }, message: "must be equal to one of the allowed values" }];
-                  return false;
+                if (errors === _errs6) {
+                  if (typeof data2 == "number" && isFinite(data2)) {
+                    if (data2 > 4294967295 || isNaN(data2)) {
+                      validate437.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                      return false;
+                    } else {
+                      if (data2 < 0 || isNaN(data2)) {
+                        validate437.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                        return false;
+                      }
+                    }
+                  }
                 }
                 var valid0 = _errs6 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.tensor_split !== void 0) {
-                  let data3 = data.tensor_split;
-                  const _errs9 = errors;
-                  if (!Array.isArray(data3) && data3 !== null) {
-                    validate437.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema534.properties.tensor_split.type }, message: "must be array,null" }];
+                if (data.fit_target_mib !== void 0) {
+                  let data3 = data.fit_target_mib;
+                  const _errs8 = errors;
+                  if (!(typeof data3 == "number" && (!(data3 % 1) && !isNaN(data3)) && isFinite(data3)) && data3 !== null) {
+                    validate437.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/type", keyword: "type", params: { type: schema534.properties.fit_target_mib.type }, message: "must be integer,null" }];
                     return false;
                   }
-                  if (errors === _errs9) {
-                    if (Array.isArray(data3)) {
-                      var valid2 = true;
-                      const len0 = data3.length;
-                      for (let i0 = 0; i0 < len0; i0++) {
-                        let data4 = data3[i0];
-                        const _errs11 = errors;
-                        if (errors === _errs11) {
-                          if (typeof data4 == "number" && isFinite(data4)) {
-                            if (data4 > 34028234663852886e22 || isNaN(data4)) {
-                              validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
-                              return false;
-                            } else {
-                              if (data4 < -34028234663852886e22 || isNaN(data4)) {
-                                validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
-                                return false;
-                              }
-                            }
-                          } else {
-                            validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
-                            return false;
-                          }
-                        }
-                        var valid2 = _errs11 === errors;
-                        if (!valid2) {
-                          break;
+                  if (errors === _errs8) {
+                    if (typeof data3 == "number" && isFinite(data3)) {
+                      if (data3 > 4294967295 || isNaN(data3)) {
+                        validate437.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                        return false;
+                      } else {
+                        if (data3 < 0 || isNaN(data3)) {
+                          validate437.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                          return false;
                         }
                       }
                     }
                   }
-                  var valid0 = _errs9 === errors;
+                  var valid0 = _errs8 === errors;
                 } else {
                   var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.gpu_layers !== void 0) {
+                    let data4 = data.gpu_layers;
+                    const _errs10 = errors;
+                    if (!(typeof data4 == "number" && (!(data4 % 1) && !isNaN(data4)) && isFinite(data4)) && data4 !== null) {
+                      validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema534.properties.gpu_layers.type }, message: "must be integer,null" }];
+                      return false;
+                    }
+                    if (errors === _errs10) {
+                      if (typeof data4 == "number" && isFinite(data4)) {
+                        if (data4 > 2147483647 || isNaN(data4)) {
+                          validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
+                          return false;
+                        } else {
+                          if (data4 < -2147483648 || isNaN(data4)) {
+                            validate437.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
+                            return false;
+                          }
+                        }
+                      }
+                    }
+                    var valid0 = _errs10 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                  if (valid0) {
+                    if (data.mode !== void 0) {
+                      let data5 = data.mode;
+                      const _errs12 = errors;
+                      if (typeof data5 !== "string") {
+                        validate437.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        return false;
+                      }
+                      if (!(data5 === "auto" || data5 === "cpu" || data5 === "gpu" || data5 === "hybrid" || data5 === "specific_device")) {
+                        validate437.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema535.enum }, message: "must be equal to one of the allowed values" }];
+                        return false;
+                      }
+                      var valid0 = _errs12 === errors;
+                    } else {
+                      var valid0 = true;
+                    }
+                    if (valid0) {
+                      if (data.tensor_split !== void 0) {
+                        let data6 = data.tensor_split;
+                        const _errs15 = errors;
+                        if (!Array.isArray(data6) && data6 !== null) {
+                          validate437.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema534.properties.tensor_split.type }, message: "must be array,null" }];
+                          return false;
+                        }
+                        if (errors === _errs15) {
+                          if (Array.isArray(data6)) {
+                            var valid2 = true;
+                            const len0 = data6.length;
+                            for (let i0 = 0; i0 < len0; i0++) {
+                              let data7 = data6[i0];
+                              const _errs17 = errors;
+                              if (errors === _errs17) {
+                                if (typeof data7 == "number" && isFinite(data7)) {
+                                  if (data7 > 34028234663852886e22 || isNaN(data7)) {
+                                    validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
+                                    return false;
+                                  } else {
+                                    if (data7 < -34028234663852886e22 || isNaN(data7)) {
+                                      validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                                      return false;
+                                    }
+                                  }
+                                } else {
+                                  validate437.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
+                                  return false;
+                                }
+                              }
+                              var valid2 = _errs17 === errors;
+                              if (!valid2) {
+                                break;
+                              }
+                            }
+                          }
+                        }
+                        var valid0 = _errs15 === errors;
+                      } else {
+                        var valid0 = true;
+                      }
+                      if (valid0) {
+                        if (data.ubatch_size !== void 0) {
+                          let data8 = data.ubatch_size;
+                          const _errs19 = errors;
+                          if (!(typeof data8 == "number" && (!(data8 % 1) && !isNaN(data8)) && isFinite(data8)) && data8 !== null) {
+                            validate437.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/type", keyword: "type", params: { type: schema534.properties.ubatch_size.type }, message: "must be integer,null" }];
+                            return false;
+                          }
+                          if (errors === _errs19) {
+                            if (typeof data8 == "number" && isFinite(data8)) {
+                              if (data8 > 4294967295 || isNaN(data8)) {
+                                validate437.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                return false;
+                              } else {
+                                if (data8 < 0 || isNaN(data8)) {
+                                  validate437.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid0 = _errs19 === errors;
+                        } else {
+                          var valid0 = true;
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -58942,7 +59046,7 @@ var schema552 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "
 var schema553 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "basalt_serve", "trellis_serve"], "type": "string" };
 var schema554 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" };
 var schema559 = { "oneOf": [{ "enum": ["image_generation", "image_to_text", "chat", "completion", "embedding", "reranking"], "type": "string" }, { "const": "decision", "description": "Native decision models (llama.cpp `/v1/systemone`).", "type": "string" }, { "const": "mesh_generation", "description": "Image-to-3D generation into the artifact store (ADR 0010).", "type": "string" }] };
-var schema557 = { "description": "A field of a serve request that may differ from the selected runtime\nprofile. Fields not listed for a mode must be left unset (or Auto for the\ndevice mode); serving validation refuses them with `unsupported_placement`.", "enum": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size"], "type": "string" };
+var schema557 = { "description": "A field of a serve request that may differ from the selected runtime\nprofile. Fields not listed for a mode must be left unset (or Auto for the\ndevice mode); serving validation refuses them with `unsupported_placement`.", "oneOf": [{ "enum": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size"], "type": "string" }, { "const": "cpu_moe_layers", "description": "Layers whose mixture-of-experts expert weights stay in system memory.", "type": "string" }] };
 function validate451(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -58972,13 +59076,81 @@ function validate451(data, { instancePath = "", parentData, parentDataProperty, 
                 for (let i0 = 0; i0 < len0; i0++) {
                   let data1 = data0[i0];
                   const _errs4 = errors;
+                  const _errs6 = errors;
+                  let valid3 = false;
+                  let passing0 = null;
+                  const _errs7 = errors;
                   if (typeof data1 !== "string") {
-                    validate451.errors = [{ instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                    return false;
+                    const err0 = { instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err0];
+                    } else {
+                      vErrors.push(err0);
+                    }
+                    errors++;
                   }
                   if (!(data1 === "device_mode" || data1 === "device_id" || data1 === "gpu_layers" || data1 === "tensor_split" || data1 === "context_size")) {
-                    validate451.errors = [{ instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/enum", keyword: "enum", params: { allowedValues: schema557.enum }, message: "must be equal to one of the allowed values" }];
+                    const err1 = { instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/oneOf/0/enum", keyword: "enum", params: { allowedValues: schema557.oneOf[0].enum }, message: "must be equal to one of the allowed values" };
+                    if (vErrors === null) {
+                      vErrors = [err1];
+                    } else {
+                      vErrors.push(err1);
+                    }
+                    errors++;
+                  }
+                  var _valid0 = _errs7 === errors;
+                  if (_valid0) {
+                    valid3 = true;
+                    passing0 = 0;
+                  }
+                  const _errs9 = errors;
+                  if (typeof data1 !== "string") {
+                    const err2 = { instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err2];
+                    } else {
+                      vErrors.push(err2);
+                    }
+                    errors++;
+                  }
+                  if ("cpu_moe_layers" !== data1) {
+                    const err3 = { instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/oneOf/1/const", keyword: "const", params: { allowedValue: "cpu_moe_layers" }, message: "must be equal to constant" };
+                    if (vErrors === null) {
+                      vErrors = [err3];
+                    } else {
+                      vErrors.push(err3);
+                    }
+                    errors++;
+                  }
+                  var _valid0 = _errs9 === errors;
+                  if (_valid0 && valid3) {
+                    valid3 = false;
+                    passing0 = [passing0, 1];
+                  } else {
+                    if (_valid0) {
+                      valid3 = true;
+                      passing0 = 1;
+                    }
+                  }
+                  if (!valid3) {
+                    const err4 = { instancePath: instancePath + "/controls/" + i0, schemaPath: "#/definitions/ServingRequestControl/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+                    if (vErrors === null) {
+                      vErrors = [err4];
+                    } else {
+                      vErrors.push(err4);
+                    }
+                    errors++;
+                    validate451.errors = vErrors;
                     return false;
+                  } else {
+                    errors = _errs6;
+                    if (vErrors !== null) {
+                      if (_errs6) {
+                        vErrors.length = _errs6;
+                      } else {
+                        vErrors = null;
+                      }
+                    }
                   }
                   var valid1 = _errs4 === errors;
                   if (!valid1) {
@@ -58997,7 +59169,7 @@ function validate451(data, { instancePath = "", parentData, parentDataProperty, 
           if (valid0) {
             if (data.provider_mode !== void 0) {
               let data2 = data.provider_mode;
-              const _errs7 = errors;
+              const _errs11 = errors;
               if (typeof data2 !== "string") {
                 validate451.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                 return false;
@@ -59006,7 +59178,7 @@ function validate451(data, { instancePath = "", parentData, parentDataProperty, 
                 validate451.errors = [{ instancePath: instancePath + "/provider_mode", schemaPath: "#/definitions/RuntimeProviderMode/enum", keyword: "enum", params: { allowedValues: schema553.enum }, message: "must be equal to one of the allowed values" }];
                 return false;
               }
-              var valid0 = _errs7 === errors;
+              var valid0 = _errs11 === errors;
             } else {
               var valid0 = true;
             }
@@ -72542,7 +72714,7 @@ function validate516(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateServeModelParams = validate517;
-var schema638 = { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "model_alias": { "type": ["string", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["provider", "profile_id", "device_mode"], "type": "object" };
+var schema638 = { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "cpu_moe_layers": { "description": "Layers of a mixture-of-experts model whose routed expert weights stay\nin system memory (llama.cpp `--n-cpu-moe`); unset lets Pumas choose\nfrom the model's tensors and the free GPU memory at launch.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "model_alias": { "type": ["string", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["provider", "profile_id", "device_mode"], "type": "object" };
 var schema639 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
 var schema640 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" };
 function validate519(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -72589,27 +72761,36 @@ function validate519(data, { instancePath = "", parentData, parentDataProperty, 
             var valid0 = true;
           }
           if (valid0) {
-            if (data.device_id !== void 0) {
-              let data1 = data.device_id;
+            if (data.cpu_moe_layers !== void 0) {
+              let data1 = data.cpu_moe_layers;
               const _errs4 = errors;
-              if (typeof data1 !== "string" && data1 !== null) {
-                validate519.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema638.properties.device_id.type }, message: "must be string,null" }];
+              if (!(typeof data1 == "number" && (!(data1 % 1) && !isNaN(data1)) && isFinite(data1)) && data1 !== null) {
+                validate519.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/type", keyword: "type", params: { type: schema638.properties.cpu_moe_layers.type }, message: "must be integer,null" }];
                 return false;
+              }
+              if (errors === _errs4) {
+                if (typeof data1 == "number" && isFinite(data1)) {
+                  if (data1 > 4294967295 || isNaN(data1)) {
+                    validate519.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                    return false;
+                  } else {
+                    if (data1 < 0 || isNaN(data1)) {
+                      validate519.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                      return false;
+                    }
+                  }
+                }
               }
               var valid0 = _errs4 === errors;
             } else {
               var valid0 = true;
             }
             if (valid0) {
-              if (data.device_mode !== void 0) {
-                let data2 = data.device_mode;
+              if (data.device_id !== void 0) {
+                let data2 = data.device_id;
                 const _errs6 = errors;
-                if (typeof data2 !== "string") {
-                  validate519.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                  return false;
-                }
-                if (!(data2 === "auto" || data2 === "cpu" || data2 === "gpu" || data2 === "hybrid" || data2 === "specific_device")) {
-                  validate519.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema639.enum }, message: "must be equal to one of the allowed values" }];
+                if (typeof data2 !== "string" && data2 !== null) {
+                  validate519.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema638.properties.device_id.type }, message: "must be string,null" }];
                   return false;
                 }
                 var valid0 = _errs6 === errors;
@@ -72617,47 +72798,51 @@ function validate519(data, { instancePath = "", parentData, parentDataProperty, 
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.gpu_layers !== void 0) {
-                  let data3 = data.gpu_layers;
-                  const _errs9 = errors;
-                  if (!(typeof data3 == "number" && (!(data3 % 1) && !isNaN(data3)) && isFinite(data3)) && data3 !== null) {
-                    validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema638.properties.gpu_layers.type }, message: "must be integer,null" }];
+                if (data.device_mode !== void 0) {
+                  let data3 = data.device_mode;
+                  const _errs8 = errors;
+                  if (typeof data3 !== "string") {
+                    validate519.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
-                  if (errors === _errs9) {
-                    if (typeof data3 == "number" && isFinite(data3)) {
-                      if (data3 > 2147483647 || isNaN(data3)) {
-                        validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
-                        return false;
-                      } else {
-                        if (data3 < -2147483648 || isNaN(data3)) {
-                          validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
-                          return false;
-                        }
-                      }
-                    }
+                  if (!(data3 === "auto" || data3 === "cpu" || data3 === "gpu" || data3 === "hybrid" || data3 === "specific_device")) {
+                    validate519.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema639.enum }, message: "must be equal to one of the allowed values" }];
+                    return false;
                   }
-                  var valid0 = _errs9 === errors;
+                  var valid0 = _errs8 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.keep_loaded !== void 0) {
+                  if (data.gpu_layers !== void 0) {
+                    let data4 = data.gpu_layers;
                     const _errs11 = errors;
-                    if (typeof data.keep_loaded !== "boolean") {
-                      validate519.errors = [{ instancePath: instancePath + "/keep_loaded", schemaPath: "#/properties/keep_loaded/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                    if (!(typeof data4 == "number" && (!(data4 % 1) && !isNaN(data4)) && isFinite(data4)) && data4 !== null) {
+                      validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema638.properties.gpu_layers.type }, message: "must be integer,null" }];
                       return false;
+                    }
+                    if (errors === _errs11) {
+                      if (typeof data4 == "number" && isFinite(data4)) {
+                        if (data4 > 2147483647 || isNaN(data4)) {
+                          validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
+                          return false;
+                        } else {
+                          if (data4 < -2147483648 || isNaN(data4)) {
+                            validate519.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
+                            return false;
+                          }
+                        }
+                      }
                     }
                     var valid0 = _errs11 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.model_alias !== void 0) {
-                      let data5 = data.model_alias;
+                    if (data.keep_loaded !== void 0) {
                       const _errs13 = errors;
-                      if (typeof data5 !== "string" && data5 !== null) {
-                        validate519.errors = [{ instancePath: instancePath + "/model_alias", schemaPath: "#/properties/model_alias/type", keyword: "type", params: { type: schema638.properties.model_alias.type }, message: "must be string,null" }];
+                      if (typeof data.keep_loaded !== "boolean") {
+                        validate519.errors = [{ instancePath: instancePath + "/keep_loaded", schemaPath: "#/properties/keep_loaded/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                         return false;
                       }
                       var valid0 = _errs13 === errors;
@@ -72665,10 +72850,11 @@ function validate519(data, { instancePath = "", parentData, parentDataProperty, 
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.profile_id !== void 0) {
+                      if (data.model_alias !== void 0) {
+                        let data6 = data.model_alias;
                         const _errs15 = errors;
-                        if (typeof data.profile_id !== "string") {
-                          validate519.errors = [{ instancePath: instancePath + "/profile_id", schemaPath: "#/properties/profile_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        if (typeof data6 !== "string" && data6 !== null) {
+                          validate519.errors = [{ instancePath: instancePath + "/model_alias", schemaPath: "#/properties/model_alias/type", keyword: "type", params: { type: schema638.properties.model_alias.type }, message: "must be string,null" }];
                           return false;
                         }
                         var valid0 = _errs15 === errors;
@@ -72676,15 +72862,10 @@ function validate519(data, { instancePath = "", parentData, parentDataProperty, 
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.provider !== void 0) {
-                          let data7 = data.provider;
+                        if (data.profile_id !== void 0) {
                           const _errs17 = errors;
-                          if (typeof data7 !== "string") {
-                            validate519.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                            return false;
-                          }
-                          if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime" || data7 === "basalt" || data7 === "trellis_cpp")) {
-                            validate519.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema640.enum }, message: "must be equal to one of the allowed values" }];
+                          if (typeof data.profile_id !== "string") {
+                            validate519.errors = [{ instancePath: instancePath + "/profile_id", schemaPath: "#/properties/profile_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
                           var valid0 = _errs17 === errors;
@@ -72692,46 +72873,63 @@ function validate519(data, { instancePath = "", parentData, parentDataProperty, 
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.tensor_split !== void 0) {
-                            let data8 = data.tensor_split;
-                            const _errs20 = errors;
-                            if (!Array.isArray(data8) && data8 !== null) {
-                              validate519.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema638.properties.tensor_split.type }, message: "must be array,null" }];
+                          if (data.provider !== void 0) {
+                            let data8 = data.provider;
+                            const _errs19 = errors;
+                            if (typeof data8 !== "string") {
+                              validate519.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            if (errors === _errs20) {
-                              if (Array.isArray(data8)) {
-                                var valid3 = true;
-                                const len0 = data8.length;
-                                for (let i0 = 0; i0 < len0; i0++) {
-                                  let data9 = data8[i0];
-                                  const _errs22 = errors;
-                                  if (errors === _errs22) {
-                                    if (typeof data9 == "number" && isFinite(data9)) {
-                                      if (data9 > 34028234663852886e22 || isNaN(data9)) {
-                                        validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
-                                        return false;
-                                      } else {
-                                        if (data9 < -34028234663852886e22 || isNaN(data9)) {
-                                          validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                            if (!(data8 === "torch" || data8 === "ollama" || data8 === "llama_cpp" || data8 === "onnx_runtime" || data8 === "basalt" || data8 === "trellis_cpp")) {
+                              validate519.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema640.enum }, message: "must be equal to one of the allowed values" }];
+                              return false;
+                            }
+                            var valid0 = _errs19 === errors;
+                          } else {
+                            var valid0 = true;
+                          }
+                          if (valid0) {
+                            if (data.tensor_split !== void 0) {
+                              let data9 = data.tensor_split;
+                              const _errs22 = errors;
+                              if (!Array.isArray(data9) && data9 !== null) {
+                                validate519.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema638.properties.tensor_split.type }, message: "must be array,null" }];
+                                return false;
+                              }
+                              if (errors === _errs22) {
+                                if (Array.isArray(data9)) {
+                                  var valid3 = true;
+                                  const len0 = data9.length;
+                                  for (let i0 = 0; i0 < len0; i0++) {
+                                    let data10 = data9[i0];
+                                    const _errs24 = errors;
+                                    if (errors === _errs24) {
+                                      if (typeof data10 == "number" && isFinite(data10)) {
+                                        if (data10 > 34028234663852886e22 || isNaN(data10)) {
+                                          validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
                                           return false;
+                                        } else {
+                                          if (data10 < -34028234663852886e22 || isNaN(data10)) {
+                                            validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                                            return false;
+                                          }
                                         }
+                                      } else {
+                                        validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
+                                        return false;
                                       }
-                                    } else {
-                                      validate519.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
-                                      return false;
                                     }
-                                  }
-                                  var valid3 = _errs22 === errors;
-                                  if (!valid3) {
-                                    break;
+                                    var valid3 = _errs24 === errors;
+                                    if (!valid3) {
+                                      break;
+                                    }
                                   }
                                 }
                               }
+                              var valid0 = _errs22 === errors;
+                            } else {
+                              var valid0 = true;
                             }
-                            var valid0 = _errs20 === errors;
-                          } else {
-                            var valid0 = true;
                           }
                         }
                       }
@@ -91857,7 +92055,7 @@ var schema855 = { "enum": ["managed", "external"], "type": "string" };
 var schema856 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" };
 var schema857 = { "enum": ["torch_serve", "ollama_serve", "llama_cpp_router", "llama_cpp_dedicated", "onnx_serve", "basalt_serve", "trellis_serve"], "type": "string" };
 var schema858 = { "additionalProperties": false, "properties": { "auto_load": { "default": false, "type": "boolean" }, "keep_alive_seconds": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "max_concurrent_models": { "maximum": 65535, "minimum": 0, "type": ["integer", "null"] } }, "type": "object" };
-var schema853 = { "additionalProperties": false, "properties": { "device_id": { "type": ["string", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["mode"], "type": "object" };
+var schema853 = { "additionalProperties": false, "properties": { "cpu_moe_layers": { "description": "Layers of a mixture-of-experts model whose routed expert weights\nllama.cpp keeps in system memory (`--n-cpu-moe`), with every layer on\nthe GPU. Unset: for a GPU or hybrid placement without a layer count,\nPumas chooses it at each launch from the model's tensors and the free\nGPU memory. `0` keeps every expert on the GPU.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "fit_min_context": { "description": "The smallest context llama.cpp's `--fit` may set, which Pumas reserves\na KV cache for when no context is requested. Unset: the build's own\ndefault. Passed as `--fit-ctx` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "fit_target_mib": { "description": "Free memory, in MiB, llama.cpp's `--fit` leaves on each GPU, which\nPumas also keeps free when it places a mixture-of-experts model.\nUnset: the installed llama.cpp build's own default. Passed to llama.cpp\nas `--fit-target` whenever Pumas places the experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] }, "ubatch_size": { "description": "The physical batch llama.cpp reserves compute buffers for. Unset: the\nbuild's own default. Passed as `--ubatch-size` whenever Pumas places\nthe experts.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] } }, "required": ["mode"], "type": "object" };
 var schema854 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
 function validate698(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -91871,106 +92069,210 @@ function validate698(data, { instancePath = "", parentData, parentDataProperty, 
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "device_id" || key0 === "gpu_layers" || key0 === "mode" || key0 === "tensor_split")) {
+          if (!(key0 === "cpu_moe_layers" || key0 === "device_id" || key0 === "fit_min_context" || key0 === "fit_target_mib" || key0 === "gpu_layers" || key0 === "mode" || key0 === "tensor_split" || key0 === "ubatch_size")) {
             validate698.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
         }
         if (_errs1 === errors) {
-          if (data.device_id !== void 0) {
-            let data0 = data.device_id;
+          if (data.cpu_moe_layers !== void 0) {
+            let data0 = data.cpu_moe_layers;
             const _errs2 = errors;
-            if (typeof data0 !== "string" && data0 !== null) {
-              validate698.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema853.properties.device_id.type }, message: "must be string,null" }];
+            if (!(typeof data0 == "number" && (!(data0 % 1) && !isNaN(data0)) && isFinite(data0)) && data0 !== null) {
+              validate698.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/type", keyword: "type", params: { type: schema853.properties.cpu_moe_layers.type }, message: "must be integer,null" }];
               return false;
+            }
+            if (errors === _errs2) {
+              if (typeof data0 == "number" && isFinite(data0)) {
+                if (data0 > 4294967295 || isNaN(data0)) {
+                  validate698.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                  return false;
+                } else {
+                  if (data0 < 0 || isNaN(data0)) {
+                    validate698.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                    return false;
+                  }
+                }
+              }
             }
             var valid0 = _errs2 === errors;
           } else {
             var valid0 = true;
           }
           if (valid0) {
-            if (data.gpu_layers !== void 0) {
-              let data1 = data.gpu_layers;
+            if (data.device_id !== void 0) {
+              let data1 = data.device_id;
               const _errs4 = errors;
-              if (!(typeof data1 == "number" && (!(data1 % 1) && !isNaN(data1)) && isFinite(data1)) && data1 !== null) {
-                validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema853.properties.gpu_layers.type }, message: "must be integer,null" }];
+              if (typeof data1 !== "string" && data1 !== null) {
+                validate698.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema853.properties.device_id.type }, message: "must be string,null" }];
                 return false;
-              }
-              if (errors === _errs4) {
-                if (typeof data1 == "number" && isFinite(data1)) {
-                  if (data1 > 2147483647 || isNaN(data1)) {
-                    validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
-                    return false;
-                  } else {
-                    if (data1 < -2147483648 || isNaN(data1)) {
-                      validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
-                      return false;
-                    }
-                  }
-                }
               }
               var valid0 = _errs4 === errors;
             } else {
               var valid0 = true;
             }
             if (valid0) {
-              if (data.mode !== void 0) {
-                let data2 = data.mode;
+              if (data.fit_min_context !== void 0) {
+                let data2 = data.fit_min_context;
                 const _errs6 = errors;
-                if (typeof data2 !== "string") {
-                  validate698.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                if (!(typeof data2 == "number" && (!(data2 % 1) && !isNaN(data2)) && isFinite(data2)) && data2 !== null) {
+                  validate698.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/type", keyword: "type", params: { type: schema853.properties.fit_min_context.type }, message: "must be integer,null" }];
                   return false;
                 }
-                if (!(data2 === "auto" || data2 === "cpu" || data2 === "gpu" || data2 === "hybrid" || data2 === "specific_device")) {
-                  validate698.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema854.enum }, message: "must be equal to one of the allowed values" }];
-                  return false;
+                if (errors === _errs6) {
+                  if (typeof data2 == "number" && isFinite(data2)) {
+                    if (data2 > 4294967295 || isNaN(data2)) {
+                      validate698.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                      return false;
+                    } else {
+                      if (data2 < 0 || isNaN(data2)) {
+                        validate698.errors = [{ instancePath: instancePath + "/fit_min_context", schemaPath: "#/properties/fit_min_context/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                        return false;
+                      }
+                    }
+                  }
                 }
                 var valid0 = _errs6 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.tensor_split !== void 0) {
-                  let data3 = data.tensor_split;
-                  const _errs9 = errors;
-                  if (!Array.isArray(data3) && data3 !== null) {
-                    validate698.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema853.properties.tensor_split.type }, message: "must be array,null" }];
+                if (data.fit_target_mib !== void 0) {
+                  let data3 = data.fit_target_mib;
+                  const _errs8 = errors;
+                  if (!(typeof data3 == "number" && (!(data3 % 1) && !isNaN(data3)) && isFinite(data3)) && data3 !== null) {
+                    validate698.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/type", keyword: "type", params: { type: schema853.properties.fit_target_mib.type }, message: "must be integer,null" }];
                     return false;
                   }
-                  if (errors === _errs9) {
-                    if (Array.isArray(data3)) {
-                      var valid2 = true;
-                      const len0 = data3.length;
-                      for (let i0 = 0; i0 < len0; i0++) {
-                        let data4 = data3[i0];
-                        const _errs11 = errors;
-                        if (errors === _errs11) {
-                          if (typeof data4 == "number" && isFinite(data4)) {
-                            if (data4 > 34028234663852886e22 || isNaN(data4)) {
-                              validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
-                              return false;
-                            } else {
-                              if (data4 < -34028234663852886e22 || isNaN(data4)) {
-                                validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
-                                return false;
-                              }
-                            }
-                          } else {
-                            validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
-                            return false;
-                          }
-                        }
-                        var valid2 = _errs11 === errors;
-                        if (!valid2) {
-                          break;
+                  if (errors === _errs8) {
+                    if (typeof data3 == "number" && isFinite(data3)) {
+                      if (data3 > 4294967295 || isNaN(data3)) {
+                        validate698.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                        return false;
+                      } else {
+                        if (data3 < 0 || isNaN(data3)) {
+                          validate698.errors = [{ instancePath: instancePath + "/fit_target_mib", schemaPath: "#/properties/fit_target_mib/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                          return false;
                         }
                       }
                     }
                   }
-                  var valid0 = _errs9 === errors;
+                  var valid0 = _errs8 === errors;
                 } else {
                   var valid0 = true;
+                }
+                if (valid0) {
+                  if (data.gpu_layers !== void 0) {
+                    let data4 = data.gpu_layers;
+                    const _errs10 = errors;
+                    if (!(typeof data4 == "number" && (!(data4 % 1) && !isNaN(data4)) && isFinite(data4)) && data4 !== null) {
+                      validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema853.properties.gpu_layers.type }, message: "must be integer,null" }];
+                      return false;
+                    }
+                    if (errors === _errs10) {
+                      if (typeof data4 == "number" && isFinite(data4)) {
+                        if (data4 > 2147483647 || isNaN(data4)) {
+                          validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
+                          return false;
+                        } else {
+                          if (data4 < -2147483648 || isNaN(data4)) {
+                            validate698.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
+                            return false;
+                          }
+                        }
+                      }
+                    }
+                    var valid0 = _errs10 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                  if (valid0) {
+                    if (data.mode !== void 0) {
+                      let data5 = data.mode;
+                      const _errs12 = errors;
+                      if (typeof data5 !== "string") {
+                        validate698.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        return false;
+                      }
+                      if (!(data5 === "auto" || data5 === "cpu" || data5 === "gpu" || data5 === "hybrid" || data5 === "specific_device")) {
+                        validate698.errors = [{ instancePath: instancePath + "/mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema854.enum }, message: "must be equal to one of the allowed values" }];
+                        return false;
+                      }
+                      var valid0 = _errs12 === errors;
+                    } else {
+                      var valid0 = true;
+                    }
+                    if (valid0) {
+                      if (data.tensor_split !== void 0) {
+                        let data6 = data.tensor_split;
+                        const _errs15 = errors;
+                        if (!Array.isArray(data6) && data6 !== null) {
+                          validate698.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema853.properties.tensor_split.type }, message: "must be array,null" }];
+                          return false;
+                        }
+                        if (errors === _errs15) {
+                          if (Array.isArray(data6)) {
+                            var valid2 = true;
+                            const len0 = data6.length;
+                            for (let i0 = 0; i0 < len0; i0++) {
+                              let data7 = data6[i0];
+                              const _errs17 = errors;
+                              if (errors === _errs17) {
+                                if (typeof data7 == "number" && isFinite(data7)) {
+                                  if (data7 > 34028234663852886e22 || isNaN(data7)) {
+                                    validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
+                                    return false;
+                                  } else {
+                                    if (data7 < -34028234663852886e22 || isNaN(data7)) {
+                                      validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                                      return false;
+                                    }
+                                  }
+                                } else {
+                                  validate698.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
+                                  return false;
+                                }
+                              }
+                              var valid2 = _errs17 === errors;
+                              if (!valid2) {
+                                break;
+                              }
+                            }
+                          }
+                        }
+                        var valid0 = _errs15 === errors;
+                      } else {
+                        var valid0 = true;
+                      }
+                      if (valid0) {
+                        if (data.ubatch_size !== void 0) {
+                          let data8 = data.ubatch_size;
+                          const _errs19 = errors;
+                          if (!(typeof data8 == "number" && (!(data8 % 1) && !isNaN(data8)) && isFinite(data8)) && data8 !== null) {
+                            validate698.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/type", keyword: "type", params: { type: schema853.properties.ubatch_size.type }, message: "must be integer,null" }];
+                            return false;
+                          }
+                          if (errors === _errs19) {
+                            if (typeof data8 == "number" && isFinite(data8)) {
+                              if (data8 > 4294967295 || isNaN(data8)) {
+                                validate698.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                return false;
+                              } else {
+                                if (data8 < 0 || isNaN(data8)) {
+                                  validate698.errors = [{ instancePath: instancePath + "/ubatch_size", schemaPath: "#/properties/ubatch_size/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid0 = _errs19 === errors;
+                        } else {
+                          var valid0 = true;
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -92400,7 +92702,7 @@ function validate701(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateValidateModelServingConfigParams = validate702;
-var schema862 = { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "model_alias": { "type": ["string", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["provider", "profile_id", "device_mode"], "type": "object" };
+var schema862 = { "additionalProperties": false, "properties": { "context_size": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "cpu_moe_layers": { "description": "Layers of a mixture-of-experts model whose routed expert weights stay\nin system memory (llama.cpp `--n-cpu-moe`); unset lets Pumas choose\nfrom the model's tensors and the free GPU memory at launch.", "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "device_id": { "type": ["string", "null"] }, "device_mode": { "$ref": "#/definitions/RuntimeDeviceMode" }, "gpu_layers": { "maximum": 2147483647, "minimum": -2147483648, "type": ["integer", "null"] }, "keep_loaded": { "default": false, "type": "boolean" }, "model_alias": { "type": ["string", "null"] }, "profile_id": { "type": "string" }, "provider": { "$ref": "#/definitions/RuntimeProviderId" }, "tensor_split": { "items": { "maximum": 34028234663852886e22, "minimum": -34028234663852886e22, "type": "number" }, "type": ["array", "null"] } }, "required": ["provider", "profile_id", "device_mode"], "type": "object" };
 var schema863 = { "enum": ["auto", "cpu", "gpu", "hybrid", "specific_device"], "type": "string" };
 var schema864 = { "enum": ["torch", "ollama", "llama_cpp", "onnx_runtime", "basalt", "trellis_cpp"], "type": "string" };
 function validate704(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -92447,27 +92749,36 @@ function validate704(data, { instancePath = "", parentData, parentDataProperty, 
             var valid0 = true;
           }
           if (valid0) {
-            if (data.device_id !== void 0) {
-              let data1 = data.device_id;
+            if (data.cpu_moe_layers !== void 0) {
+              let data1 = data.cpu_moe_layers;
               const _errs4 = errors;
-              if (typeof data1 !== "string" && data1 !== null) {
-                validate704.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema862.properties.device_id.type }, message: "must be string,null" }];
+              if (!(typeof data1 == "number" && (!(data1 % 1) && !isNaN(data1)) && isFinite(data1)) && data1 !== null) {
+                validate704.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/type", keyword: "type", params: { type: schema862.properties.cpu_moe_layers.type }, message: "must be integer,null" }];
                 return false;
+              }
+              if (errors === _errs4) {
+                if (typeof data1 == "number" && isFinite(data1)) {
+                  if (data1 > 4294967295 || isNaN(data1)) {
+                    validate704.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                    return false;
+                  } else {
+                    if (data1 < 0 || isNaN(data1)) {
+                      validate704.errors = [{ instancePath: instancePath + "/cpu_moe_layers", schemaPath: "#/properties/cpu_moe_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                      return false;
+                    }
+                  }
+                }
               }
               var valid0 = _errs4 === errors;
             } else {
               var valid0 = true;
             }
             if (valid0) {
-              if (data.device_mode !== void 0) {
-                let data2 = data.device_mode;
+              if (data.device_id !== void 0) {
+                let data2 = data.device_id;
                 const _errs6 = errors;
-                if (typeof data2 !== "string") {
-                  validate704.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                  return false;
-                }
-                if (!(data2 === "auto" || data2 === "cpu" || data2 === "gpu" || data2 === "hybrid" || data2 === "specific_device")) {
-                  validate704.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema863.enum }, message: "must be equal to one of the allowed values" }];
+                if (typeof data2 !== "string" && data2 !== null) {
+                  validate704.errors = [{ instancePath: instancePath + "/device_id", schemaPath: "#/properties/device_id/type", keyword: "type", params: { type: schema862.properties.device_id.type }, message: "must be string,null" }];
                   return false;
                 }
                 var valid0 = _errs6 === errors;
@@ -92475,47 +92786,51 @@ function validate704(data, { instancePath = "", parentData, parentDataProperty, 
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.gpu_layers !== void 0) {
-                  let data3 = data.gpu_layers;
-                  const _errs9 = errors;
-                  if (!(typeof data3 == "number" && (!(data3 % 1) && !isNaN(data3)) && isFinite(data3)) && data3 !== null) {
-                    validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema862.properties.gpu_layers.type }, message: "must be integer,null" }];
+                if (data.device_mode !== void 0) {
+                  let data3 = data.device_mode;
+                  const _errs8 = errors;
+                  if (typeof data3 !== "string") {
+                    validate704.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                     return false;
                   }
-                  if (errors === _errs9) {
-                    if (typeof data3 == "number" && isFinite(data3)) {
-                      if (data3 > 2147483647 || isNaN(data3)) {
-                        validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
-                        return false;
-                      } else {
-                        if (data3 < -2147483648 || isNaN(data3)) {
-                          validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
-                          return false;
-                        }
-                      }
-                    }
+                  if (!(data3 === "auto" || data3 === "cpu" || data3 === "gpu" || data3 === "hybrid" || data3 === "specific_device")) {
+                    validate704.errors = [{ instancePath: instancePath + "/device_mode", schemaPath: "#/definitions/RuntimeDeviceMode/enum", keyword: "enum", params: { allowedValues: schema863.enum }, message: "must be equal to one of the allowed values" }];
+                    return false;
                   }
-                  var valid0 = _errs9 === errors;
+                  var valid0 = _errs8 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.keep_loaded !== void 0) {
+                  if (data.gpu_layers !== void 0) {
+                    let data4 = data.gpu_layers;
                     const _errs11 = errors;
-                    if (typeof data.keep_loaded !== "boolean") {
-                      validate704.errors = [{ instancePath: instancePath + "/keep_loaded", schemaPath: "#/properties/keep_loaded/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                    if (!(typeof data4 == "number" && (!(data4 % 1) && !isNaN(data4)) && isFinite(data4)) && data4 !== null) {
+                      validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/type", keyword: "type", params: { type: schema862.properties.gpu_layers.type }, message: "must be integer,null" }];
                       return false;
+                    }
+                    if (errors === _errs11) {
+                      if (typeof data4 == "number" && isFinite(data4)) {
+                        if (data4 > 2147483647 || isNaN(data4)) {
+                          validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/maximum", keyword: "maximum", params: { comparison: "<=", limit: 2147483647 }, message: "must be <= 2147483647" }];
+                          return false;
+                        } else {
+                          if (data4 < -2147483648 || isNaN(data4)) {
+                            validate704.errors = [{ instancePath: instancePath + "/gpu_layers", schemaPath: "#/properties/gpu_layers/minimum", keyword: "minimum", params: { comparison: ">=", limit: -2147483648 }, message: "must be >= -2147483648" }];
+                            return false;
+                          }
+                        }
+                      }
                     }
                     var valid0 = _errs11 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.model_alias !== void 0) {
-                      let data5 = data.model_alias;
+                    if (data.keep_loaded !== void 0) {
                       const _errs13 = errors;
-                      if (typeof data5 !== "string" && data5 !== null) {
-                        validate704.errors = [{ instancePath: instancePath + "/model_alias", schemaPath: "#/properties/model_alias/type", keyword: "type", params: { type: schema862.properties.model_alias.type }, message: "must be string,null" }];
+                      if (typeof data.keep_loaded !== "boolean") {
+                        validate704.errors = [{ instancePath: instancePath + "/keep_loaded", schemaPath: "#/properties/keep_loaded/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                         return false;
                       }
                       var valid0 = _errs13 === errors;
@@ -92523,10 +92838,11 @@ function validate704(data, { instancePath = "", parentData, parentDataProperty, 
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.profile_id !== void 0) {
+                      if (data.model_alias !== void 0) {
+                        let data6 = data.model_alias;
                         const _errs15 = errors;
-                        if (typeof data.profile_id !== "string") {
-                          validate704.errors = [{ instancePath: instancePath + "/profile_id", schemaPath: "#/properties/profile_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        if (typeof data6 !== "string" && data6 !== null) {
+                          validate704.errors = [{ instancePath: instancePath + "/model_alias", schemaPath: "#/properties/model_alias/type", keyword: "type", params: { type: schema862.properties.model_alias.type }, message: "must be string,null" }];
                           return false;
                         }
                         var valid0 = _errs15 === errors;
@@ -92534,15 +92850,10 @@ function validate704(data, { instancePath = "", parentData, parentDataProperty, 
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.provider !== void 0) {
-                          let data7 = data.provider;
+                        if (data.profile_id !== void 0) {
                           const _errs17 = errors;
-                          if (typeof data7 !== "string") {
-                            validate704.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                            return false;
-                          }
-                          if (!(data7 === "torch" || data7 === "ollama" || data7 === "llama_cpp" || data7 === "onnx_runtime" || data7 === "basalt" || data7 === "trellis_cpp")) {
-                            validate704.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema864.enum }, message: "must be equal to one of the allowed values" }];
+                          if (typeof data.profile_id !== "string") {
+                            validate704.errors = [{ instancePath: instancePath + "/profile_id", schemaPath: "#/properties/profile_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                             return false;
                           }
                           var valid0 = _errs17 === errors;
@@ -92550,46 +92861,63 @@ function validate704(data, { instancePath = "", parentData, parentDataProperty, 
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.tensor_split !== void 0) {
-                            let data8 = data.tensor_split;
-                            const _errs20 = errors;
-                            if (!Array.isArray(data8) && data8 !== null) {
-                              validate704.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema862.properties.tensor_split.type }, message: "must be array,null" }];
+                          if (data.provider !== void 0) {
+                            let data8 = data.provider;
+                            const _errs19 = errors;
+                            if (typeof data8 !== "string") {
+                              validate704.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
                             }
-                            if (errors === _errs20) {
-                              if (Array.isArray(data8)) {
-                                var valid3 = true;
-                                const len0 = data8.length;
-                                for (let i0 = 0; i0 < len0; i0++) {
-                                  let data9 = data8[i0];
-                                  const _errs22 = errors;
-                                  if (errors === _errs22) {
-                                    if (typeof data9 == "number" && isFinite(data9)) {
-                                      if (data9 > 34028234663852886e22 || isNaN(data9)) {
-                                        validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
-                                        return false;
-                                      } else {
-                                        if (data9 < -34028234663852886e22 || isNaN(data9)) {
-                                          validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                            if (!(data8 === "torch" || data8 === "ollama" || data8 === "llama_cpp" || data8 === "onnx_runtime" || data8 === "basalt" || data8 === "trellis_cpp")) {
+                              validate704.errors = [{ instancePath: instancePath + "/provider", schemaPath: "#/definitions/RuntimeProviderId/enum", keyword: "enum", params: { allowedValues: schema864.enum }, message: "must be equal to one of the allowed values" }];
+                              return false;
+                            }
+                            var valid0 = _errs19 === errors;
+                          } else {
+                            var valid0 = true;
+                          }
+                          if (valid0) {
+                            if (data.tensor_split !== void 0) {
+                              let data9 = data.tensor_split;
+                              const _errs22 = errors;
+                              if (!Array.isArray(data9) && data9 !== null) {
+                                validate704.errors = [{ instancePath: instancePath + "/tensor_split", schemaPath: "#/properties/tensor_split/type", keyword: "type", params: { type: schema862.properties.tensor_split.type }, message: "must be array,null" }];
+                                return false;
+                              }
+                              if (errors === _errs22) {
+                                if (Array.isArray(data9)) {
+                                  var valid3 = true;
+                                  const len0 = data9.length;
+                                  for (let i0 = 0; i0 < len0; i0++) {
+                                    let data10 = data9[i0];
+                                    const _errs24 = errors;
+                                    if (errors === _errs24) {
+                                      if (typeof data10 == "number" && isFinite(data10)) {
+                                        if (data10 > 34028234663852886e22 || isNaN(data10)) {
+                                          validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/maximum", keyword: "maximum", params: { comparison: "<=", limit: 34028234663852886e22 }, message: "must be <= 3.4028234663852886e+38" }];
                                           return false;
+                                        } else {
+                                          if (data10 < -34028234663852886e22 || isNaN(data10)) {
+                                            validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/minimum", keyword: "minimum", params: { comparison: ">=", limit: -34028234663852886e22 }, message: "must be >= -3.4028234663852886e+38" }];
+                                            return false;
+                                          }
                                         }
+                                      } else {
+                                        validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
+                                        return false;
                                       }
-                                    } else {
-                                      validate704.errors = [{ instancePath: instancePath + "/tensor_split/" + i0, schemaPath: "#/properties/tensor_split/items/type", keyword: "type", params: { type: "number" }, message: "must be number" }];
-                                      return false;
                                     }
-                                  }
-                                  var valid3 = _errs22 === errors;
-                                  if (!valid3) {
-                                    break;
+                                    var valid3 = _errs24 === errors;
+                                    if (!valid3) {
+                                      break;
+                                    }
                                   }
                                 }
                               }
+                              var valid0 = _errs22 === errors;
+                            } else {
+                              var valid0 = true;
                             }
-                            var valid0 = _errs20 === errors;
-                          } else {
-                            var valid0 = true;
                           }
                         }
                       }

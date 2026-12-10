@@ -370,6 +370,60 @@ describe('RuntimeProfileSettingsSection', () => {
     );
   });
 
+  it('saves a fixed MoE expert offload and leaves it empty for Pumas to choose', async () => {
+    const user = userEvent.setup();
+
+    render(<RuntimeProfileSettingsSection provider="llama_cpp" />);
+
+    expect(await screen.findByDisplayValue('llama.cpp Router')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Device'), 'gpu');
+    const experts = screen.getByRole('spinbutton', { name: /moe expert layers/i });
+    expect(experts).toHaveValue(null);
+    await user.type(experts, '12');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(upsertRuntimeProfileMock).toHaveBeenCalledTimes(1);
+    });
+    expect(upsertRuntimeProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: expect.objectContaining({
+          mode: 'gpu',
+          cpu_moe_layers: 12,
+        }) as RuntimeProfileConfig['device'],
+      })
+    );
+  });
+
+  it('saves the llama.cpp fit values and leaves them empty for the build default', async () => {
+    const user = userEvent.setup();
+
+    render(<RuntimeProfileSettingsSection provider="llama_cpp" />);
+
+    expect(await screen.findByDisplayValue('llama.cpp Router')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Device'), 'gpu');
+    const margin = screen.getByRole('spinbutton', { name: /gpu memory margin/i });
+    expect(margin).toHaveValue(null);
+    expect(screen.getByRole('spinbutton', { name: /minimum fitted context/i })).toHaveValue(null);
+    await user.type(margin, '1536');
+    await user.type(screen.getByRole('spinbutton', { name: /physical batch/i }), '1024');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(upsertRuntimeProfileMock).toHaveBeenCalledTimes(1);
+    });
+    expect(upsertRuntimeProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        device: expect.objectContaining({
+          mode: 'gpu',
+          fit_target_mib: 1536,
+          fit_min_context: null,
+          ubatch_size: 1024,
+        }) as RuntimeProfileConfig['device'],
+      })
+    );
+  });
+
   describe('runtime version', () => {
     const withLlamaRouter = (
       profile: Partial<RuntimeProfileConfig>,

@@ -58,6 +58,7 @@ fn onnx_serving_request() -> ServeModelRequest {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
             context_size: None,
             keep_loaded: true,
             model_alias: Some("public-nomic".to_string()),

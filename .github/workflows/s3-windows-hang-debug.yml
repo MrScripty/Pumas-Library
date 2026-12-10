@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,13 +24,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
-          key: s3-windows-hang-debug-ci-test
-      - name: Build the integration tests as the release job does
+          key: s3-windows-hang-debug-workspace
+      - name: Build the workspace tests exactly as the release job does
         shell: pwsh
         run: |
-          $events = cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --features s3 --profile ci-test --test integration --no-run --message-format=json
+          $events = cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'integration' -and $_.executable }).executable | Select-Object -Last 1
+          $exe = ($events | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'integration' -and $_.package_id -match 'pumas-core' -and $_.executable }).executable | Select-Object -Last 1
+          Write-Host "pumas-library integration executable: $exe"
           New-Item -ItemType Directory -Force -Path debug-bin | Out-Null
           Copy-Item $exe debug-bin/integration.exe
           Copy-Item ([IO.Path]::ChangeExtension($exe, 'pdb')) debug-bin/integration.pdb -ErrorAction SilentlyContinue
@@ -44,31 +45,31 @@ jobs:
   run:
     needs: build
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - slot: single-1
+          - slot: whole-1
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 12
+          - slot: whole-2
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 12
+          - slot: whole-3
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 12
+          - slot: single
             filter: 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt'
             exact: true
             threads: 1
-            iterations: 250
-          - slot: single-2
-            filter: 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt'
-            exact: true
-            threads: 1
-            iterations: 250
-          - slot: module-1
-            filter: 's3_acquisition::manifest::'
-            exact: false
-            threads: 0
-            iterations: 80
-          - slot: module-2
-            filter: 's3_acquisition::'
-            exact: false
-            threads: 0
-            iterations: 40
+            iterations: 600
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,4 +87,4 @@ jobs:
         run: |
           $exe = (Resolve-Path ../../../debug-bin/integration.exe).Path
           $exact = '${{ matrix.exact }}' -eq 'true'
-          ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Filter '${{ matrix.filter }}' -Exact:$exact -Threads ${{ matrix.threads }} -WaitSeconds 180 -Iterations ${{ matrix.iterations }}
+          ../../../scripts/tests/windows-hang-debug.ps1 -Exe $exe -Filter '${{ matrix.filter }}' -Exact:$exact -Threads ${{ matrix.threads }} -WaitSeconds 420 -Iterations ${{ matrix.iterations }}

@@ -25,8 +25,60 @@ pub struct GpuInfo {
     pub name: Option<String>,
 }
 
+/// One GPU's memory, as the driver reports it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuDeviceMemory {
+    /// The device's index in the driver's (PCI bus) order.
+    pub index: u32,
+    /// The device's UUID (`GPU-...`), which `CUDA_VISIBLE_DEVICES` may name.
+    pub uuid: String,
+    pub name: String,
+    /// Used memory in bytes.
+    pub memory_used: u64,
+    /// Total memory in bytes.
+    pub memory_total: u64,
+}
+
+impl GpuDeviceMemory {
+    /// Free memory in bytes.
+    pub fn free(&self) -> u64 {
+        self.memory_total.saturating_sub(self.memory_used)
+    }
+}
+
+/// The devices of `nvidia-smi --query-gpu=index,uuid,memory.used,memory.total,name
+/// --format=csv,noheader,nounits` output (MiB). The name comes last, so a
+/// name with commas stays whole; a line that does not parse is skipped.
+pub fn parse_device_memory(output: &str) -> Vec<GpuDeviceMemory> {
+    const MIB: u64 = 1024 * 1024;
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(5, ',').map(str::trim);
+            let index = fields.next()?.parse().ok()?;
+            let uuid = fields.next()?.to_owned();
+            let used: u64 = fields.next()?.parse().ok()?;
+            let total: u64 = fields.next()?.parse().ok()?;
+            let name = fields.next().unwrap_or_default().to_owned();
+            Some(GpuDeviceMemory {
+                index,
+                uuid,
+                name,
+                memory_used: used.saturating_mul(MIB),
+                memory_total: total.saturating_mul(MIB),
+            })
+        })
+        .collect()
+}
+
 /// Trait for GPU monitoring implementations.
 pub trait GpuMonitor: Send + Sync {
+    /// The memory of every GPU, read now (not cached). Empty when the
+    /// monitor cannot read per-device memory.
+    fn get_devices(&self) -> Result<Vec<GpuDeviceMemory>> {
+        Ok(Vec::new())
+    }
+
     /// Check if GPU monitoring is available.
     fn is_available(&self) -> bool;
 
@@ -198,6 +250,29 @@ impl GpuMonitor for NvidiaSmiMonitor {
         self.available
     }
 
+    fn get_devices(&self) -> Result<Vec<GpuDeviceMemory>> {
+        if !self.available {
+            return Ok(Vec::new());
+        }
+        let output = Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=index,uuid,memory.used,memory.total,name",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .map_err(|error| crate::error::PumasError::Other(format!("nvidia-smi: {error}")))?;
+        if !output.status.success() {
+            return Err(crate::error::PumasError::Other(format!(
+                "nvidia-smi returned {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(parse_device_memory(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
     fn get_gpu_info(&self) -> Result<GpuInfo> {
         // Check cache first
         {
@@ -315,6 +390,22 @@ pub fn create_gpu_monitor() -> Box<dyn GpuMonitor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_gpu_is_read_with_its_index_uuid_and_free_memory() {
+        let devices = parse_device_memory(
+            "0, GPU-aac45fe6-fb2d, 1959, 24463, NVIDIA GeForce RTX 5090 Laptop GPU\n\
+             1, GPU-0011, 100, 8192, Vendor, Model, With Commas\n\
+             not a device line\n",
+        );
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].index, 0);
+        assert_eq!(devices[0].uuid, "GPU-aac45fe6-fb2d");
+        assert_eq!(devices[0].name, "NVIDIA GeForce RTX 5090 Laptop GPU");
+        assert_eq!(devices[0].free(), (24463 - 1959) * 1024 * 1024);
+        assert_eq!(devices[1].index, 1);
+        assert_eq!(devices[1].name, "Vendor, Model, With Commas");
+    }
 
     #[cfg(not(feature = "gpu-monitor"))]
     #[test]

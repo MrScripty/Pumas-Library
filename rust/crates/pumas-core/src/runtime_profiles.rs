@@ -4,6 +4,8 @@
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
+pub(crate) mod llama_cpp_placement;
+pub(crate) use launch_specs::llama_cpp_cpu_moe_layers_arg;
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]
@@ -574,7 +576,7 @@ pub struct RuntimeProfileService {
     provider_adapters: RuntimeProviderAdapters,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeProfileLaunchSpec {
     pub profile_id: RuntimeProfileId,
     pub provider: RuntimeProviderId,
@@ -588,6 +590,8 @@ pub struct RuntimeProfileLaunchSpec {
     pub pid_file: PathBuf,
     pub log_file: PathBuf,
     pub health_check_url: RuntimeEndpointUrl,
+    /// The profile's device placement the arguments were built from.
+    pub device: RuntimeDeviceSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2518,6 +2522,14 @@ mod tests {
                 .get("CUDA_VISIBLE_DEVICES")
                 .map(String::as_str),
             Some("1")
+        );
+        // Device 1 is counted in PCI bus order, as nvidia-smi counts it.
+        assert_eq!(
+            gpu_spec
+                .env_vars
+                .get("CUDA_DEVICE_ORDER")
+                .map(String::as_str),
+            Some("PCI_BUS_ID")
         );
         assert_eq!(
             gpu_spec

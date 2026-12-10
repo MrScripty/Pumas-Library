@@ -22,6 +22,10 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     device_mode: profile.device.mode,
     device_id: profile.device.device_id ?? '',
     gpu_layers: profile.device.gpu_layers?.toString() ?? '',
+    cpu_moe_layers: profile.device.cpu_moe_layers?.toString() ?? '',
+    fit_target_mib: profile.device.fit_target_mib?.toString() ?? '',
+    fit_min_context: profile.device.fit_min_context?.toString() ?? '',
+    ubatch_size: profile.device.ubatch_size?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
   };
 }
@@ -42,6 +46,10 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     device_mode: providerInfo.device_modes[0] ?? 'auto',
     device_id: '',
     gpu_layers: '',
+    cpu_moe_layers: '',
+    fit_target_mib: '',
+    fit_min_context: '',
+    ubatch_size: '',
     runtime_version: '',
   };
 }
@@ -71,6 +79,10 @@ export function draftToProfile(
       device_id: keepsDeviceId ? draft.device_id.trim() || null : null,
       gpu_layers: keepsGpuLayers ? parseLlamaCppGpuLayers(draft) : null,
       tensor_split: null,
+      cpu_moe_layers: keepsGpuLayers ? optionalCount(draft.cpu_moe_layers) : null,
+      fit_target_mib: keepsGpuLayers ? optionalCount(draft.fit_target_mib) : null,
+      fit_min_context: keepsGpuLayers ? optionalCount(draft.fit_min_context) : null,
+      ubatch_size: keepsGpuLayers ? optionalCount(draft.ubatch_size) : null,
     },
     scheduler: {
       auto_load: true,
@@ -79,6 +91,11 @@ export function draftToProfile(
     },
     runtime_version: draftRuntimeVersion(draft),
   };
+}
+
+// An optional non-negative count field: empty leaves the value unset.
+function optionalCount(value: string): number | null {
+  return value.trim() ? Number.parseInt(value, 10) : null;
 }
 
 // A pin applies only to profiles Pumas launches; external profiles and an

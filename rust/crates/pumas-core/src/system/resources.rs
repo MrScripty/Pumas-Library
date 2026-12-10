@@ -90,6 +90,11 @@ impl ResourceTracker {
     }
 
     /// Get a snapshot of system resources.
+    /// The memory of every GPU, read now.
+    pub fn gpu_devices(&self) -> Result<Vec<super::gpu::GpuDeviceMemory>> {
+        self.gpu_monitor.get_devices()
+    }
+
     pub fn get_system_resources(&self) -> Result<SystemResourceSnapshot> {
         self.maybe_refresh_system_summary();
 

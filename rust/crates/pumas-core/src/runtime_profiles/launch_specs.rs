@@ -162,6 +162,7 @@ pub(super) fn derive_managed_profile_launch_specs(
                 endpoint_url
             },
             runtime_dir,
+            device: profile.device.clone(),
         });
     }
 
@@ -417,6 +418,9 @@ fn apply_llama_cpp_device_args(args: &mut Vec<String>, profile: &RuntimeProfileC
     if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(&profile.device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
+    if let Some(layers) = llama_cpp_cpu_moe_layers_arg(&profile.device) {
+        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+    }
 
     if let Some(tensor_split) = &profile.device.tensor_split {
         if !tensor_split.is_empty() {
@@ -439,6 +443,15 @@ fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
             Some(device.gpu_layers.unwrap_or(-1))
         }
         RuntimeDeviceMode::Auto | RuntimeDeviceMode::Hybrid => device.gpu_layers,
+    }
+}
+
+/// `--n-cpu-moe` for a placement that sets it; a CPU placement keeps every
+/// weight in system memory anyway.
+pub(crate) fn llama_cpp_cpu_moe_layers_arg(device: &RuntimeDeviceSettings) -> Option<u32> {
+    match device.mode {
+        RuntimeDeviceMode::Cpu => None,
+        _ => device.cpu_moe_layers,
     }
 }
 
@@ -553,6 +566,10 @@ fn apply_device_visibility_env(
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = profile.device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());
+                // Number CUDA devices in PCI bus order, as the driver's own
+                // tools (and Pumas's GPU readings) do, so a device id names
+                // the same GPU everywhere.
+                env_vars.insert("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string());
                 env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), device_id.to_string());
                 env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), device_id.to_string());
             }

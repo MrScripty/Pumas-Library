@@ -46,6 +46,7 @@ pub struct ServingValidationProfile {
     pub device_id: Option<String>,
     pub gpu_layers: Option<i32>,
     pub tensor_split: Option<Vec<f32>>,
+    pub cpu_moe_layers: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -699,6 +700,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
                 context_size: None,
                 keep_loaded: false,
                 model_alias: None,
@@ -720,6 +722,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
             }),
             served_models: Vec::new(),
         }
@@ -730,12 +733,13 @@ mod tests {
     #[test]
     fn advertised_request_controls_match_placement_validation() {
         use crate::providers::ServingRequestControl as Control;
-        const ALL: [Control; 5] = [
+        const ALL: [Control; 6] = [
             Control::DeviceMode,
             Control::DeviceId,
             Control::GpuLayers,
             Control::TensorSplit,
             Control::ContextSize,
+            Control::CpuMoeLayers,
         ];
         let registry = ProviderRegistry::builtin();
         for behavior in registry.providers() {
@@ -755,6 +759,7 @@ mod tests {
                         Control::GpuLayers => request.config.gpu_layers = Some(12),
                         Control::TensorSplit => request.config.tensor_split = Some(vec![1.0, 1.0]),
                         Control::ContextSize => request.config.context_size = Some(8192),
+                        Control::CpuMoeLayers => request.config.cpu_moe_layers = Some(20),
                     }
                     let refused = validate_provider_placement(
                         "models/example",
@@ -799,6 +804,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
             }),
             served_models: Vec::new(),
         }
@@ -1190,6 +1196,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request(), &context);
@@ -1250,6 +1257,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request, &context);
@@ -1276,6 +1284,7 @@ mod tests {
             device_id: None,
             gpu_layers: Some(24),
             tensor_split: Some(vec![1.0, 1.0]),
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request, &context);
@@ -1300,6 +1309,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request, &context);
@@ -1327,6 +1337,7 @@ mod tests {
             device_id: Some("cuda:0".to_string()),
             gpu_layers: Some(24),
             tensor_split: Some(vec![1.0, 1.0]),
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request, &context);
@@ -1364,6 +1375,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
 
         let response = validate(&request, &context);
@@ -1389,6 +1401,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
         let mut loaded = loaded_status("models/loaded", "llama-router", Some("loaded"));
         loaded.context_size = Some(4096);
@@ -1420,6 +1433,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
         context.served_models = vec![loaded_status(
             "models/other",
@@ -1493,6 +1507,7 @@ mod tests {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
         });
         context.served_models = vec![loaded_status(
             "models/example",

@@ -20,6 +20,8 @@ interface RemoteModelActionProps {
   model: RemoteModelInfo;
   downloadKey: string;
   progressDegrees: number;
+  /** Bytes and speed, for a download without a known total. */
+  progressLabel?: string;
   selectedGroups: Set<string>;
   selectedTotalBytes: number;
   onCancelDownload: (downloadKey: string) => Promise<void>;
@@ -92,11 +94,13 @@ function DownloadProgressRings({
   if (!flags.isDownloading) {
     return null;
   }
+  // Queued, or moving without a known total: an indeterminate ring.
+  const waiting = flags.isQueued || !flags.hasKnownTotal;
 
   return (
     <>
       <span
-        className={`download-progress-ring ${flags.isQueued ? 'is-waiting' : ''} ${flags.isPaused ? 'is-paused' : ''}`}
+        className={`download-progress-ring ${waiting ? 'is-waiting' : ''} ${flags.isPaused ? 'is-paused' : ''}`}
         style={{ '--progress': `${ringDegrees}deg` } as React.CSSProperties}
       />
       {!flags.isQueued && !flags.isPaused && <span className="download-scan-ring" />}
@@ -128,6 +132,7 @@ export function RemoteModelListItemActions({
   model,
   downloadKey,
   progressDegrees,
+  progressLabel,
   selectedGroups,
   selectedTotalBytes,
   onCancelDownload,
@@ -141,7 +146,7 @@ export function RemoteModelListItemActions({
   onToggleGroup,
   onToggleMenu,
 }: RemoteModelActionProps) {
-  const ringDegrees = flags.isQueued ? 60 : progressDegrees;
+  const ringDegrees = flags.isQueued || !flags.hasKnownTotal ? 60 : progressDegrees;
   const hasQueueAnotherTrigger = flags.isDownloading && downloadOptions.length > 0;
   const hasPrimaryMenuTrigger =
     !flags.isDownloading &&
@@ -217,7 +222,7 @@ export function RemoteModelListItemActions({
             ? 'text-[hsl(var(--launcher-accent-primary))]'
             : 'text-[hsl(var(--text-muted))] hover:text-[hsl(var(--launcher-accent-primary))]'
         }`}
-        title={getPrimaryDownloadTitle(flags)}
+        title={progressLabel ? `${getPrimaryDownloadTitle(flags)} · ${progressLabel}` : getPrimaryDownloadTitle(flags)}
         aria-label={getPrimaryDownloadLabel(flags)}
       >
         <span className="relative flex h-4 w-4 items-center justify-center">

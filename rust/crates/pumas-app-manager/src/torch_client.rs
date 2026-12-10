@@ -348,13 +348,8 @@ pub struct VideoGenerationResult {
     pub memory_policy: Option<String>,
 }
 
-/// Library-resolved components for a concrete image adapter.
-pub struct ImageModelComponents<'a> {
-    /// Complete pipeline directory, or the standalone text encoder directory.
-    pub pipeline_path: &'a str,
-    /// Separate VAE checkpoint when the adapter uses standalone components.
-    pub vae_path: Option<&'a str>,
-}
+/// The sidecar load type of a Diffusers image package.
+pub const TORCH_IMAGE_MODEL_TYPE: &str = "diffusers-image";
 
 /// Information about an available compute device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -378,7 +373,8 @@ pub struct DeviceInfo {
 /// `PUMAS_TORCH_ALLOW_LAN=1` and `PUMAS_TORCH_API_TOKEN` before accepting LAN traffic.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TorchServerConfig {
-    /// Port for the OpenAI-compatible API.
+    /// Port of the sidecar HTTP server (its private, OpenAI-shaped routes
+    /// and the Pumas control routes).
     pub api_port: u16,
     /// Host to bind to ("127.0.0.1" for local only, "0.0.0.0" for LAN).
     pub host: String,
@@ -1614,21 +1610,22 @@ impl TorchClient {
             .await
     }
 
-    /// Load an image checkpoint with library-resolved local pipeline components.
+    /// Load a Diffusers image package: a whole pipeline package, or a
+    /// package of single-file transformers over `base_pipeline`, the
+    /// library-resolved base pipeline package its record declares.
     pub async fn load_image_model(
         &self,
         model_path: &str,
         model_name: &str,
         device: &ComputeDevice,
-        adapter: &str,
-        components: &ImageModelComponents<'_>,
+        base_pipeline: Option<&str>,
     ) -> Result<ModelSlot> {
         self.load_with_pipeline(
             model_path,
             model_name,
             device,
-            Some(adapter),
-            Some(components),
+            Some(TORCH_IMAGE_MODEL_TYPE),
+            base_pipeline,
         )
         .await
     }
@@ -1639,10 +1636,17 @@ impl TorchClient {
         model_name: &str,
         device: &ComputeDevice,
         model_type: Option<&str>,
-        components: Option<&ImageModelComponents<'_>>,
+        pipeline_path: Option<&str>,
     ) -> Result<ModelSlot> {
-        self.load_request(model_path, model_name, device, model_type, components, None)
-            .await
+        self.load_request(
+            model_path,
+            model_name,
+            device,
+            model_type,
+            pipeline_path,
+            None,
+        )
+        .await
     }
 
     async fn load_request(
@@ -1651,7 +1655,7 @@ impl TorchClient {
         model_name: &str,
         device: &ComputeDevice,
         model_type: Option<&str>,
-        components: Option<&ImageModelComponents<'_>>,
+        pipeline_path: Option<&str>,
         declarations: Option<&serde_json::Value>,
     ) -> Result<ModelSlot> {
         let url = format!("{}/api/load", self.base_url);
@@ -1671,11 +1675,8 @@ impl TorchClient {
         if let Some(mt) = model_type {
             body["model_type"] = serde_json::Value::String(mt.to_string());
         }
-        if let Some(components) = components {
-            body["pipeline_path"] = serde_json::Value::String(components.pipeline_path.to_string());
-            if let Some(path) = components.vae_path {
-                body["vae_path"] = serde_json::Value::String(path.to_string());
-            }
+        if let Some(path) = pipeline_path {
+            body["pipeline_path"] = serde_json::Value::String(path.to_string());
         }
         if let Some(declarations) = declarations {
             body["declarations"] = declarations.clone();

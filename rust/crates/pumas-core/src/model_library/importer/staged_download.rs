@@ -71,8 +71,11 @@ pub(super) fn classify_staged_package(
     name_hint: &str,
     hints: &DownloadHints,
     primary: Option<&Path>,
+    source: Option<&SourceDeclarations>,
 ) -> Result<StagedClassification> {
-    let mut declarations = package_declarations(stage_dir).with_hints(hints);
+    let mut declarations = package_declarations(stage_dir)
+        .with_source(source)
+        .with_hints(hints);
     let bundle = validate_diffusers_directory_for_import(stage_dir);
     let diffusers = bundle.validation_state == crate::models::AssetValidationState::Valid;
     if let Some(class) = bundle.classification.as_ref().filter(|_| diffusers) {
@@ -101,6 +104,59 @@ pub(super) fn classify_staged_package(
         diffusers,
         declarations,
     })
+}
+
+impl ModelImporter {
+    /// Classify the source of a copied import before it is copied, the way
+    /// a download of the same package is classified: a directory through the
+    /// staged-package rules (its files, declarations, the source repository's
+    /// declarations and the requester's hint); a lone file from its format
+    /// header (a GGUF decision head is a file fact), the source repository's
+    /// declarations and the hint, and finally its format signature.
+    pub(super) fn classify_copy_source(
+        &self,
+        source_path: &Path,
+        spec: &ModelImportSpec,
+        source: Option<&SourceDeclarations>,
+        type_info: &ModelTypeInfo,
+    ) -> Result<(ModelTypeResolution, PackageDeclarations)> {
+        let index = self.library.index();
+        let name = normalize_name(&spec.official_name);
+        let hints = DownloadHints::new(spec.model_type.clone(), None);
+        if source_path.is_dir() {
+            let primary = self.choose_primary_file(source_path)?;
+            let classified = classify_staged_package(
+                index,
+                source_path,
+                &name,
+                &hints,
+                primary.as_deref(),
+                source,
+            )?;
+            return Ok((classified.resolution, classified.declarations));
+        }
+        let declarations = PackageDeclarations::default()
+            .with_source(source)
+            .with_hints(&hints);
+        let resolution = if type_info.model_type == ModelType::Decision {
+            ModelTypeResolution {
+                model_type: ModelType::Decision,
+                source: "model-type-gguf-decision-head".to_string(),
+                confidence: 0.95,
+                review_reasons: Vec::new(),
+            }
+        } else {
+            let resolved = crate::model_library::resolve_model_type_from_huggingface_evidence(
+                index,
+                Some(&name),
+                declarations.pipeline_tag.as_deref(),
+                hints.model_type.as_deref(),
+                declarations.evidence.as_ref(),
+            )?;
+            crate::model_library::library::apply_file_signature_fallback(resolved, Some(type_info))
+        };
+        Ok((resolution, declarations))
+    }
 }
 
 #[cfg(feature = "s3")]
@@ -158,6 +214,7 @@ impl ModelImporter {
                     &name_hint,
                     &hints,
                     primary_path.as_deref(),
+                    None,
                 )?;
                 let primary = primary_path.and_then(|path| {
                     path.strip_prefix(&stage_dir)
@@ -228,6 +285,7 @@ impl ModelImporter {
             download_url: Some(spec.source_uri),
             model_card_json: declarations.model_card_json,
             license_status: declarations.license,
+            source_unavailable: None,
         };
         self.import_in_place_with_mode(
             &finalize,
@@ -255,6 +313,27 @@ impl PackageDeclarations {
     /// Add the requester's hint the way a Hugging Face download records it:
     /// the declared task wins, the requested one fills its absence, and both
     /// requested values are kept as evidence.
+    /// The source repository's declarations, when it was looked up, take
+    /// the place of the package's own copies, as for a download.
+    fn with_source(mut self, source: Option<&SourceDeclarations>) -> Self {
+        let Some(source) = source else {
+            return self;
+        };
+        if source.pipeline_tag.is_some() {
+            self.pipeline_tag = source.pipeline_tag.clone();
+        }
+        if source.evidence.is_some() {
+            self.evidence = source.evidence.clone();
+        }
+        if source.model_card_json.is_some() {
+            self.model_card_json = source.model_card_json.clone();
+        }
+        if source.license.is_some() {
+            self.license = source.license.clone();
+        }
+        self
+    }
+
     fn with_hints(mut self, hints: &DownloadHints) -> Self {
         if hints == &DownloadHints::default() {
             return self;
@@ -276,7 +355,13 @@ const DECLARATION_LIMIT: u64 = 1024 * 1024;
 
 fn read_declaration(dir: &Path, name: &str) -> Option<String> {
     use std::io::Read;
-    let file = std::fs::File::open(dir.join(name)).ok()?;
+    let path = dir.join(name);
+    // Only a regular file is read: never through a link, never a FIFO or
+    // a device, which could block the reader.
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
     let mut text = String::new();
     file.take(DECLARATION_LIMIT)
         .read_to_string(&mut text)

@@ -12,7 +12,6 @@ import torch
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from diffusion import FLUX2_KLEIN, IMAGE_ADAPTERS, NUNCHAKU_Z_IMAGE
 from model_manager import SlotConflict
 from validation import (
     ModelLoadRefusal,
@@ -39,8 +38,7 @@ SupportedModelType = Literal[
     "speech-recognition",
     "speech-synthesis",
     "speech",
-    "nunchaku-z-image-turbo",
-    "flux2-klein-9b-kv-fp8",
+    "diffusers-image",
     "diffusers-video",
     "text-embedding",
     "text-rerank",
@@ -73,8 +71,9 @@ class LoadModelRequest(BaseModel):
     model_name: str
     device: str = "auto"
     model_type: Optional[SupportedModelType] = None
+    # The base pipeline package of a single-file transformer package
+    # (diffusers-image only).
     pipeline_path: Optional[str] = None
-    vae_path: Optional[str] = None
     # Pumas' validated sentence-transformers declarations (text encoders only).
     declarations: Optional[dict] = None
 
@@ -83,7 +82,7 @@ class LoadModelRequest(BaseModel):
     def _validate_model_path(cls, value: str) -> str:
         return validate_model_path(value)
 
-    @field_validator("pipeline_path", "vae_path")
+    @field_validator("pipeline_path")
     @classmethod
     def _validate_component_path(cls, value: Optional[str], info) -> Optional[str]:
         if value is None:
@@ -92,15 +91,8 @@ class LoadModelRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_adapter_components(self) -> "LoadModelRequest":
-        image_adapter = self.model_type in IMAGE_ADAPTERS
-        if image_adapter and self.pipeline_path is None:
-            raise ValueError(f"model_type {self.model_type} requires pipeline_path")
-        if self.pipeline_path is not None and not image_adapter:
-            raise ValueError(
-                f"pipeline_path requires model_type {NUNCHAKU_Z_IMAGE} or {FLUX2_KLEIN}"
-            )
-        if self.vae_path is not None and self.model_type != FLUX2_KLEIN:
-            raise ValueError(f"vae_path requires model_type {FLUX2_KLEIN}")
+        if self.pipeline_path is not None and self.model_type != "diffusers-image":
+            raise ValueError("pipeline_path requires model_type diffusers-image")
         if self.declarations is not None and self.model_type not in TEXT_ENCODER_MODEL_TYPES:
             raise ValueError("declarations require model_type text-embedding or text-rerank")
         return self
@@ -169,8 +161,6 @@ async def load_model(req: LoadModelRequest, request: Request):
 
     try:
         options = {"pipeline_path": req.pipeline_path} if req.pipeline_path is not None else {}
-        if req.vae_path is not None:
-            options["vae_path"] = req.vae_path
         if req.declarations is not None:
             options["declarations"] = req.declarations
         load = asyncio.create_task(

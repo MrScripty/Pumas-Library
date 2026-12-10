@@ -753,13 +753,15 @@ impl PumasApi {
         load_effective_model_metadata(primary.model_library.clone(), model_id.to_string()).await
     }
 
-    /// Import a model from a local path.
+    /// Import a model from a local path. A spec that names its source
+    /// repository is classified and recorded from that repository's
+    /// declarations, as a download of it is.
     pub async fn import_model(
         &self,
         spec: &model_library::ModelImportSpec,
     ) -> Result<model_library::ModelImportResult> {
         self.try_primary()?;
-        self.primary().model_importer.import(spec).await
+        import_copy(self.primary(), spec).await
     }
 
     /// Import multiple models in batch.
@@ -767,11 +769,7 @@ impl PumasApi {
         &self,
         specs: Vec<model_library::ModelImportSpec>,
     ) -> Vec<model_library::ModelImportResult> {
-        let _ = self.primary();
-        self.primary()
-            .model_importer
-            .batch_import(specs, None)
-            .await
+        import_copies(self.primary(), specs).await
     }
 
     /// Register an external diffusers directory without copying its contents.
@@ -816,15 +814,7 @@ impl PumasApi {
         spec: &model_library::InPlaceImportSpec,
     ) -> Result<model_library::ModelImportResult> {
         self.try_primary()?;
-        let mut validated_spec = spec.clone();
-        validated_spec.model_dir =
-            validate_existing_local_directory_path(spec.model_dir.to_string_lossy().as_ref())
-                .await?;
-
-        self.primary()
-            .model_importer
-            .import_in_place(&validated_spec)
-            .await
+        import_in_place_with_source(self.primary(), spec).await
     }
 
     /// Scan for and adopt orphan model directories.
@@ -919,6 +909,129 @@ impl PumasApi {
             .finish_retained_import(model_id)
             .await
     }
+}
+
+/// The declarations of a copied import's source repository, fetched the way
+/// a download of the repository fetches them. `None` without a repository, a
+/// Hugging Face client, or an answer from the Hub; the record then stays
+/// marked for the online lookup, as any import without a source is.
+pub(super) async fn copy_import_source(
+    primary: &super::state::PrimaryState,
+    repo_id: Option<&str>,
+) -> Option<model_library::SourceDeclarations> {
+    let repo_id = repo_id?.trim();
+    if repo_id.is_empty() {
+        return None;
+    }
+    let Some(client) = primary.hf_client.as_ref() else {
+        return Some(model_library::SourceDeclarations::unavailable(format!(
+            "{repo_id} was not read: no Hugging Face client is configured"
+        )));
+    };
+    let (model, evidence) = match client.get_model_snapshot(repo_id).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(
+                "Could not read {repo_id} on Hugging Face for an import; it is classified \
+                 from its files until the online lookup completes: {error}"
+            );
+            return Some(model_library::SourceDeclarations::unavailable(format!(
+                "{repo_id} could not be read on Hugging Face: {error}"
+            )));
+        }
+    };
+    // As a download: the repository's task tag, else the kind of its listing.
+    let pipeline_tag = super::hf::normalized_download_hint(evidence.pipeline_tag.as_deref())
+        .or_else(|| super::hf::normalized_download_hint(Some(model.kind.as_str())))
+        .map(str::to_string);
+    Some(model_library::SourceDeclarations {
+        pipeline_tag,
+        evidence: Some(evidence),
+        model_card_json: super::hf::serialize_model_card_json(model.model_card.as_ref()),
+        license: model.license.clone(),
+        release_date: model.release_date.clone(),
+        download_url: Some(model.url.clone()),
+        unavailable: None,
+    })
+}
+
+/// An in-place import. A spec that names its repository but brings none of
+/// its declarations takes them from the Hub, as a download does. Shared by
+/// the API and IPC.
+pub(super) async fn import_in_place_with_source(
+    primary: &super::state::PrimaryState,
+    spec: &model_library::InPlaceImportSpec,
+) -> Result<model_library::ModelImportResult> {
+    let mut spec = spec.clone();
+    spec.model_dir =
+        validate_existing_local_directory_path(spec.model_dir.to_string_lossy().as_ref()).await?;
+    if spec.pipeline_tag.is_none() && spec.huggingface_evidence.is_none() {
+        if let Some(source) = copy_import_source(primary, spec.repo_id.as_deref()).await {
+            // Recorded in the import's own write, as a copy records it.
+            spec.source_unavailable = spec.source_unavailable.or(source.unavailable);
+            spec.pipeline_tag = source.pipeline_tag;
+            spec.huggingface_evidence = source.evidence;
+            spec.model_card_json = spec.model_card_json.or(source.model_card_json);
+            spec.license_status = spec.license_status.or(source.license);
+            spec.release_date = spec.release_date.or(source.release_date);
+            spec.download_url = spec.download_url.or(source.download_url);
+        }
+    }
+    primary.model_importer.import_in_place(&spec).await
+}
+
+/// One copied import with its source repository's declarations.
+pub(super) async fn import_copy(
+    primary: &super::state::PrimaryState,
+    spec: &model_library::ModelImportSpec,
+) -> Result<model_library::ModelImportResult> {
+    let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
+    primary
+        .model_importer
+        .import_with_source(spec, source)
+        .await
+}
+
+/// Copied imports in order, each with its source repository's declarations.
+pub(super) async fn import_copies(
+    primary: &super::state::PrimaryState,
+    specs: Vec<model_library::ModelImportSpec>,
+) -> Vec<model_library::ModelImportResult> {
+    let mut results = Vec::with_capacity(specs.len());
+    // One lookup per repository: a batch of one repository's files waits on
+    // the Hub once, not once per file.
+    let mut sources: std::collections::HashMap<String, Option<model_library::SourceDeclarations>> =
+        std::collections::HashMap::new();
+    for spec in specs {
+        let key = spec
+            .repo_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let source = match sources.get(&key) {
+            Some(source) => source.clone(),
+            None => {
+                let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
+                sources.insert(key, source.clone());
+                source
+            }
+        };
+        let result = primary
+            .model_importer
+            .import_with_source(&spec, source)
+            .await
+            .unwrap_or_else(|error| model_library::ModelImportResult {
+                path: spec.path.clone(),
+                success: false,
+                model_id: None,
+                model_path: None,
+                error: Some(error.to_string()),
+                security_tier: None,
+            });
+        results.push(result);
+    }
+    results
 }
 
 #[cfg(test)]

@@ -115,13 +115,15 @@ pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
 pub(crate) use importer::DownloadHints;
 #[cfg(feature = "s3")]
 pub(crate) use importer::StagedDownloadSpec;
-pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
+pub(crate) use importer::{apply_pipeline_task_semantics, SourceDeclarations, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
     InterruptedDownload, MissingShardRange, ModelImporter, OrphanScanResult, ShardIndexDiscovery,
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
+#[cfg(test)]
+pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
 pub use library::{

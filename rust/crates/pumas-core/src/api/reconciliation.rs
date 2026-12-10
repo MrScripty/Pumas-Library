@@ -1021,6 +1021,7 @@ fn infer_in_place_spec(model_dir: PathBuf, model_id: &str) -> InPlaceImportSpec 
         download_url: None,
         model_card_json: None,
         license_status: None,
+        source_unavailable: None,
     }
 }
 

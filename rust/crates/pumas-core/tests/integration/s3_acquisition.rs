@@ -70,8 +70,21 @@ struct Fixture {
     endpoint: String,
     task: JoinHandle<Vec<String>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Ends a test that hangs while it uses this source, naming the test.
+    watchdog: crate::support::PhaseWatchdog,
 }
 impl Fixture {
+    fn watchdog() -> crate::support::PhaseWatchdog {
+        // The test runs on its own thread, which carries the test's name.
+        let watchdog = crate::support::PhaseWatchdog::start(
+            std::thread::current()
+                .name()
+                .unwrap_or("an S3 acquisition test"),
+        );
+        watchdog.phase("use the fixture source");
+        watchdog
+    }
+
     async fn unfinished(size: usize) -> (Self, tokio::sync::oneshot::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -100,6 +113,7 @@ impl Fixture {
                 endpoint,
                 task,
                 stop: None,
+                watchdog: Self::watchdog(),
             },
             waiting,
         )
@@ -132,9 +146,11 @@ impl Fixture {
             endpoint,
             task,
             stop: Some(stop),
+            watchdog: Self::watchdog(),
         }
     }
     async fn finish(mut self) -> Vec<String> {
+        self.watchdog.phase("finish the fixture source");
         if let Some(stop) = self.stop.take() {
             stop.send(()).unwrap();
         }

@@ -81,9 +81,16 @@ impl NetworkConfig {
     /// Large runtime repos such as llama.cpp publish enough releases that
     /// walking every page can leave the install page spinner-bound. The first
     /// page provides the current install choices while keeping UI fetches
-    /// bounded.
+    /// bounded. llama.cpp's page spans about a week of daily pre-release
+    /// builds, so its older stable releases are found by tag instead (see
+    /// `network::github` tags); Torch walks its whole listing.
     pub const GITHUB_RELEASES_MAX_PAGES: u32 = 1;
     pub const GITHUB_RELEASES_TTL: Duration = Duration::from_secs(3600);
+    /// GitHub API requests one listing keeps in flight when it looks up
+    /// releases one by one (llama.cpp's stable releases by tag). Small, far
+    /// below GitHub's limit of 100 concurrent requests, to overlap
+    /// round-trips without tripping its secondary rate limits.
+    pub const GITHUB_API_REQUEST_CONCURRENCY: usize = 4;
     /// Maximum retry attempts for HuggingFace model downloads.
     ///
     /// `0` means unlimited attempts (bounded by `HF_DOWNLOAD_MAX_RETRY_ELAPSED`).

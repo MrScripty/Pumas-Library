@@ -37,6 +37,9 @@ use url::Url;
 // Re-export for convenience
 pub use crate::models::{GitHubAsset, GitHubRelease};
 
+#[path = "github_tags.rs"]
+mod tags;
+
 /// The releases listed for an app's versions.
 #[derive(Debug, Clone)]
 pub struct ReleaseListing {
@@ -163,6 +166,13 @@ struct StoredReleasesCache {
     snapshot: GitHubReleasesCache,
     #[serde(default)]
     listing_complete: bool,
+    /// The listing was written by a version that adds the llama.cpp stable
+    /// releases found by tag. An older llama.cpp listing holds only the
+    /// newest release page, so it is refreshed at once instead of at the end
+    /// of its TTL; it is still served while that refresh runs, or if it
+    /// fails.
+    #[serde(default)]
+    stable_tags_listed: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -328,6 +338,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
+            stable_tags_listed: true,
         })?;
         std::fs::write(&path, contents).map_err(|e| PumasError::Io {
             message: format!("Failed to write disk cache: {}", e),
@@ -386,6 +397,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
+            stable_tags_listed: true,
         })?;
         fs::write(&path, contents)
             .await
@@ -408,15 +420,20 @@ impl ReleasesCache {
         }
     }
 
+    /// Whether a stored listing is current: within its TTL, and written by a
+    /// version that lists what this one does for the repository.
+    fn is_entry_fresh(&self, key: &str, entry: &StoredReleasesCache) -> bool {
+        self.is_disk_cache_valid(&entry.snapshot)
+            && (entry.stable_tags_listed || key != AppId::LlamaCpp.github_repo())
+    }
+
     /// Get cache status for a key without blocking the async runtime.
     pub async fn get_status_async(&self, key: &str, is_fetching: bool) -> CacheStatus {
         let disk_entry = self.get_disk_entry_async(key).await;
         let has_cache = disk_entry.is_some();
         let is_valid = disk_entry
             .as_ref()
-            .map(|entry| {
-                self.is_disk_cache_valid(&entry.snapshot) && !may_be_legacy_truncated(key, entry)
-            })
+            .map(|entry| self.is_entry_fresh(key, entry) && !may_be_legacy_truncated(key, entry))
             .unwrap_or(false);
 
         let (age_seconds, last_fetched, releases_count) = if let Some(entry) = disk_entry {
@@ -887,8 +904,8 @@ impl GitHubClient {
         // 2. Check disk cache
         if let Some(disk_entry) = self.cache.get_disk_entry_async(&cache_key).await {
             let legacy_truncated = may_be_legacy_truncated(repo, &disk_entry);
+            let is_valid = self.cache.is_entry_fresh(repo, &disk_entry);
             let disk_cache = disk_entry.snapshot;
-            let is_valid = self.cache.is_disk_cache_valid(&disk_cache);
 
             if !force_refresh && is_valid && !legacy_truncated {
                 // Valid disk cache - use it and populate memory cache
@@ -975,7 +992,7 @@ impl GitHubClient {
         let repo = app_id.github_repo();
         if !force_refresh && self.cache.get_memory(repo).is_none() {
             if let Some(entry) = self.cache.get_disk_entry_async(repo).await {
-                if !self.cache.is_disk_cache_valid(&entry.snapshot)
+                if !self.cache.is_entry_fresh(repo, &entry)
                     && !may_be_legacy_truncated(repo, &entry)
                 {
                     // The new refresh supersedes the last one's failure: until
@@ -1162,15 +1179,13 @@ impl GitHubClient {
     /// Every installable llama.cpp build of `releases` for this platform.
     ///
     /// llama.cpp publishes two kinds of release. A build release (`b12977`)
-    /// carries the binaries. A versioned release (`v1.1.1`) carries none (only
-    /// a `nightly-tag.txt` naming its build) and is made from the same commit
-    /// as one build release. A versioned release is listed with the archives
-    /// of the build release of its commit, under its own tag
-    /// (`v1.1.1+cuda-12`), and installs them. Which release is which comes
-    /// from what they publish, not from the shape of their tags. A release
-    /// with no archives for this platform and no build release of its commit
-    /// in the listing is listed once, with no assets and the reason it cannot
-    /// install here.
+    /// carries the binaries. A stable release (`v1.1.1`) carries none, only a
+    /// [`LLAMA_CPP_BUILD_POINTER`] naming its build release. Fetching the
+    /// listing pairs the two ([`GitHubRelease::asset_release_tag`], see
+    /// `complete_llama_cpp_listing`); a stable release is listed with the
+    /// archives of its build release, under its own tag (`v1.1.1+cuda-12`),
+    /// and installs them. A release with no archives for this platform is
+    /// listed once, with no assets and the reason it cannot install here.
     fn expand_llama_cpp_releases_for_platform(
         releases: Vec<GitHubRelease>,
         os: &str,
@@ -1184,16 +1199,9 @@ impl GitHubClient {
                 (release, variants)
             })
             .collect();
-        let builds: std::collections::HashMap<&str, (&GitHubRelease, &[GitHubRelease])> = expanded
+        let by_tag: HashMap<&str, (&GitHubRelease, &[GitHubRelease])> = expanded
             .iter()
-            .filter(|(_, variants)| !variants.is_empty())
-            .filter_map(|(release, variants)| {
-                let commit = release
-                    .target_commitish
-                    .as_deref()
-                    .filter(|commit| is_commit_sha(commit))?;
-                Some((commit, (release, variants.as_slice())))
-            })
+            .map(|(release, variants)| (release.tag_name.as_str(), (release, variants.as_slice())))
             .collect();
         expanded
             .iter()
@@ -1201,40 +1209,35 @@ impl GitHubClient {
                 if !variants.is_empty() {
                     return variants.clone();
                 }
-                let commit = release
-                    .target_commitish
-                    .as_deref()
-                    .filter(|commit| is_commit_sha(commit));
-                let Some((build, build_variants)) = commit.and_then(|commit| builds.get(commit))
+                let paired = release.asset_release_tag.as_deref();
+                let build = paired.and_then(|tag| by_tag.get(tag));
+                let Some((build, build_variants)) =
+                    build.filter(|(_, build_variants)| !build_variants.is_empty())
                 else {
                     // A release that installs nothing here is listed with the
                     // reason, never dropped silently.
-                    let pointer = release
-                        .assets
-                        .iter()
-                        .any(|asset| asset.name == LLAMA_CPP_BUILD_POINTER);
-                    let reason = match commit {
-                        Some(commit) if pointer => format!(
-                            "llama.cpp {} publishes no binaries of its own; they are in the \
-                             build release made from the same commit ({}), which its \
-                             {LLAMA_CPP_BUILD_POINTER} names, and that release could not be \
-                             found on GitHub. Refresh the version list, or install a build \
-                             release",
-                            release.tag_name,
-                            &commit[..commit.len().min(12)]
-                        ),
-                        None if pointer => format!(
-                            "llama.cpp {} publishes no binaries of its own, and GitHub reports \
-                             a branch ({}) rather than a commit as what it was made from, so \
-                             its build release cannot be identified. Install a build release",
-                            release.tag_name,
-                            release.target_commitish.as_deref().unwrap_or("none")
-                        ),
-                        _ => format!(
-                            "llama.cpp {} publishes no build for {os}-{arch}",
-                            release.tag_name
-                        ),
-                    };
+                    let tag = &release.tag_name;
+                    let reason = release.unavailable_reason.clone().unwrap_or_else(|| {
+                        match (paired, build) {
+                            (Some(paired), Some(_)) => format!(
+                                "llama.cpp {tag} installs the binaries of build release \
+                                 {paired}, which publishes no build for {os}-{arch}"
+                            ),
+                            (Some(paired), None) => format!(
+                                "llama.cpp {tag} installs the binaries of build release \
+                                 {paired}, which is not in the version list. Refresh the \
+                                 version list"
+                            ),
+                            (None, _) if tags::publishes_build_pointer(release) => format!(
+                                "llama.cpp {tag} publishes no binaries of its own, and its \
+                                 build release has not been looked up. Refresh the version \
+                                 list"
+                            ),
+                            (None, _) => {
+                                format!("llama.cpp {tag} publishes no build for {os}-{arch}")
+                            }
+                        }
+                    });
                     return vec![GitHubRelease {
                         unavailable_reason: Some(reason),
                         install_availability: Some(crate::models::InstallAvailability::Unavailable),
@@ -1645,63 +1648,10 @@ impl GitHubClient {
             repo
         );
         if repo == AppId::LlamaCpp.github_repo() {
-            self.complete_llama_cpp_build_releases(repo, &mut all_releases)
-                .await;
+            self.complete_llama_cpp_listing(repo, &mut all_releases)
+                .await?;
         }
         Ok(all_releases)
-    }
-
-    /// Add the build release of each llama.cpp versioned release whose build
-    /// release is older than the fetched pages. A versioned release
-    /// (`v1.1.1`) publishes no binaries, only [`LLAMA_CPP_BUILD_POINTER`]
-    /// naming its build release (`b12977`), which was made from the same
-    /// commit. That release is fetched by the tag the pointer names, and kept
-    /// only when GitHub reports the same commit for it. A pointer that cannot
-    /// be read or names a release of another commit adds nothing; the listing
-    /// then gives the versioned release the reason it cannot install.
-    async fn complete_llama_cpp_build_releases(
-        &self,
-        repo: &str,
-        releases: &mut Vec<GitHubRelease>,
-    ) {
-        let mut found = Vec::new();
-        for release in releases.iter() {
-            let Some(commit) = release
-                .target_commitish
-                .as_deref()
-                .filter(|commit| is_commit_sha(commit))
-            else {
-                continue;
-            };
-            let Some(pointer) = release
-                .assets
-                .iter()
-                .find(|asset| asset.name == LLAMA_CPP_BUILD_POINTER)
-            else {
-                continue;
-            };
-            let paired = releases.iter().chain(found.iter()).any(|other| {
-                other.tag_name != release.tag_name
-                    && other.target_commitish.as_deref() == Some(commit)
-            });
-            if paired {
-                continue;
-            }
-            match self.fetch_build_release(repo, &pointer.download_url).await {
-                Ok(build) if build.target_commitish.as_deref() == Some(commit) => {
-                    found.push(build);
-                }
-                Ok(build) => warn!(
-                    "{repo} {} names build release {}, which was made from another commit",
-                    release.tag_name, build.tag_name
-                ),
-                Err(error) => warn!(
-                    "Could not read the build release of {repo} {}: {error}",
-                    release.tag_name
-                ),
-            }
-        }
-        releases.extend(found);
     }
 
     /// The release the build pointer at `pointer_url` names.
@@ -1728,34 +1678,14 @@ impl GitHubClient {
                 status_code: None,
             })?
             .to_owned();
-        let url = build_release_tag_url(&self.api_base, repo, &tag)
-            .map_err(|error| PumasError::GitHubApi {
-                message: error.to_string(),
-                status_code: None,
-            })?
-            .to_string();
-        let what = format!("{repo} release {tag}");
-        let headers = self.api_headers();
-        let (result, _) = retry_async(
-            &self.api_retry,
-            || async {
-                let response = self.http.get_with_headers(&url, &headers).await?;
-                let status = response.status();
-                if let Some(error) = github_rate_limit_error(&response) {
-                    return Err(error);
-                }
-                if !status.is_success() {
-                    return Err(PumasError::GitHubApi {
-                        message: format!("GitHub API returned {status}"),
-                        status_code: Some(status.as_u16()),
-                    });
-                }
-                read_api_json::<GitHubRelease>(response, &what, self.stall_timeout).await
-            },
-            |error| error.is_retryable(),
-        )
-        .await;
-        result
+        self.fetch_release_by_tag(repo, &tag)
+            .await?
+            .ok_or_else(|| PumasError::GitHubApi {
+                message: format!(
+                    "{LLAMA_CPP_BUILD_POINTER} names release {tag}, which GitHub does not have"
+                ),
+                status_code: Some(404),
+            })
     }
 
     async fn fetch_release_page(&self, repo: &str, page: u32) -> Result<Vec<GitHubRelease>> {
@@ -1833,8 +1763,7 @@ impl WebSource for GitHubClient {
         self.cache
             .get_disk_entry(key)
             .map(|entry| {
-                self.cache.is_disk_cache_valid(&entry.snapshot)
-                    && !may_be_legacy_truncated(key, &entry)
+                self.cache.is_entry_fresh(key, &entry) && !may_be_legacy_truncated(key, &entry)
             })
             .unwrap_or(false)
     }
@@ -2617,16 +2546,18 @@ mod tests {
     }
 
     #[test]
-    fn a_versioned_release_lists_the_builds_of_its_commit() {
-        const COMMIT: &str = "1579b02545274244eb159d204218d8dfab37baf0";
-        let release = |tag: &str, commit: &str, prerelease: bool, assets| GitHubRelease {
+    fn a_stable_release_lists_the_builds_of_its_paired_build_release() {
+        let release = |tag: &str, prerelease: bool, assets| GitHubRelease {
             tag_name: tag.into(),
             name: tag.into(),
             prerelease,
-            target_commitish: Some(commit.into()),
             body: Some(format!("{tag} notes")),
             html_url: format!("https://github.com/ggml-org/llama.cpp/releases/tag/{tag}"),
             ..github_release(assets)
+        };
+        let paired = |tag: &str, build: &str| GitHubRelease {
+            asset_release_tag: Some(build.into()),
+            ..release(tag, false, vec![github_asset("nightly-tag.txt", 7)])
         };
         let builds = |tag: &str| {
             vec![
@@ -2635,36 +2566,29 @@ mod tests {
             ]
         };
         let releases = vec![
-            // Listed first, as GitHub lists it; it publishes only a pointer.
+            // Listed first, as GitHub lists it; it publishes only a pointer,
+            // and fetching the listing paired it with b12977.
+            paired("v1.1.1", "b12977"),
+            release("b12978", true, builds("b12978")),
+            release("b12977", true, builds("b12977")),
+            // Fetching the listing could not pair it, and said why.
+            GitHubRelease {
+                unavailable_reason: Some("its pointer could not be read".into()),
+                ..release("v1.0.0", false, vec![github_asset("nightly-tag.txt", 7)])
+            },
+            // Paired with a build that has nothing for this platform.
+            paired("v0.9.0", "b12110"),
             release(
-                "v1.1.1",
-                COMMIT,
-                false,
-                vec![github_asset("nightly-tag.txt", 7)],
-            ),
-            release(
-                "b12978",
-                "2222222222222222222222222222222222222222",
+                "b12110",
                 true,
-                builds("b12978"),
+                vec![github_asset("llama-b12110-bin-win-cpu-x64.zip", 3)],
             ),
-            release("b12977", COMMIT, true, builds("b12977")),
-            // No build release of its commit in the listing: listed with
-            // the reason it cannot install.
-            release(
-                "v1.0.0",
-                "3333333333333333333333333333333333333333",
-                false,
-                vec![github_asset("nightly-tag.txt", 7)],
-            ),
-            // A branch is not a commit, and nothing here installs.
-            release("v0.9.0", "master", false, Vec::new()),
-            release(
-                "v0.9.1",
-                "master",
-                false,
-                vec![github_asset("nightly-tag.txt", 7)],
-            ),
+            // Paired with a build that is not listed.
+            paired("v0.8.0", "b11960"),
+            // A pointer that was never followed (a listing fetched before
+            // pairing), and a release with nothing for this platform.
+            release("v0.7.0", false, vec![github_asset("nightly-tag.txt", 7)]),
+            release("v0.6.0", false, Vec::new()),
         ];
 
         let listed = GitHubClient::expand_llama_cpp_releases_for_platform(releases, "linux", "x64");
@@ -2681,30 +2605,45 @@ mod tests {
                 "b12977+cuda-12",
                 "v1.0.0",
                 "v0.9.0",
-                "v0.9.1"
+                "b12110",
+                "v0.8.0",
+                "v0.7.0",
+                "v0.6.0"
             ]
         );
-        // A release that installs nothing here says why.
-        let reason = |index: usize| listed[index].unavailable_reason.clone().unwrap_or_default();
+        // A release that installs nothing here is listed with no assets and
+        // the reason.
+        let reason = |tag: &str| {
+            let release = listed.iter().find(|r| r.tag_name == tag).unwrap();
+            assert!(release.assets.is_empty(), "{tag} lists no assets");
+            assert_eq!(
+                release.install_availability,
+                Some(crate::models::InstallAvailability::Unavailable)
+            );
+            release.unavailable_reason.clone().unwrap()
+        };
+        assert_eq!(reason("v1.0.0"), "its pointer could not be read");
         assert!(
-            reason(listed.len() - 2).contains("publishes no build for linux-x64"),
+            reason("v0.9.0").contains("b12110, which publishes no build for linux-x64"),
             "{}",
-            reason(listed.len() - 2)
+            reason("v0.9.0")
         );
         assert!(
-            reason(listed.len() - 1).contains("a branch (master)"),
+            reason("v0.8.0").contains("b11960, which is not in the version list"),
             "{}",
-            reason(listed.len() - 1)
+            reason("v0.8.0")
         );
-        // Its build release could not be found: listed with the reason.
-        let unpaired = &listed[listed.len() - 3];
-        assert!(unpaired.assets.is_empty());
-        let reason = unpaired.unavailable_reason.as_deref().unwrap();
         assert!(
-            reason.contains("llama.cpp v1.0.0 publishes no binaries")
-                && reason.contains("333333333333"),
-            "{reason}"
+            reason("v0.7.0").contains("has not been looked up"),
+            "{}",
+            reason("v0.7.0")
         );
+        assert!(
+            reason("v0.6.0").contains("publishes no build for linux-x64"),
+            "{}",
+            reason("v0.6.0")
+        );
+
         let cuda = &listed[1];
         assert_eq!(cuda.name, "v1.1.1 (CUDA 12)");
         assert_eq!(cuda.asset_release_tag.as_deref(), Some("b12977"));

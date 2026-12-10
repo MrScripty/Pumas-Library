@@ -23,6 +23,13 @@ export interface VersionRelease {
    * install (ONNX Runtime CUDA builds); null for every other build.
    */
   installAvailability?: 'checking' | 'available' | 'unavailable' | 'unknown' | null;
+  /**
+   * Whether the version manager offers this release, as the backend decides
+   * over the listing: `offered`; `prerelease`, offered when the user asks for
+   * pre-releases; or `superseded` by a newer patch. Absent only for an
+   * installed version the listing does not carry.
+   */
+  offer?: import('@pumas/desktop-contract').ReleaseOffer;
 }
 
 export type VersionStatus = import('@pumas/desktop-contract').VersionStatusOutcome['status'];

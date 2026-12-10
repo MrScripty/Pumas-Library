@@ -52,11 +52,8 @@ pub async fn get_available_versions(
         // Handle rate limit errors specially to return structured response
         match vm.get_release_listing(force_refresh).await {
             Ok(listing) => {
-                let versions: Vec<pumas_library::models::VersionReleaseInfo> = listing
-                    .releases
-                    .into_iter()
-                    .map(pumas_library::models::VersionReleaseInfo::from)
-                    .collect();
+                // The backend decides which releases are offered.
+                let versions = pumas_library::models::version_release_listing(listing.releases);
                 crate::contract::AvailableVersionsOutcome::listing(
                     versions,
                     listing.refresh_failure,

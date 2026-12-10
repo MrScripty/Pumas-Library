@@ -1,6 +1,7 @@
 //! GitHub release metadata types.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// GitHub release asset information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +100,24 @@ impl GitHubRelease {
     }
 }
 
+/// Whether the version manager offers a listed release for installation.
+/// The backend decides it over the whole listing
+/// ([`version_release_listing`]); a GUI shows the offered releases, and the
+/// pre-releases when its user asks for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ReleaseOffer {
+    /// Offered for installation.
+    Offered,
+    /// A pre-release ([`GitHubRelease::is_prerelease`]): offered only when
+    /// pre-releases are asked for.
+    Prerelease,
+    /// Not offered: a newer patch of the same `major.minor`, for the same
+    /// build (`+cuda-12`), is offered instead.
+    Superseded,
+}
+
 /// Version release info as returned to frontend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +150,8 @@ pub struct VersionReleaseInfo {
     /// install (ONNX Runtime CUDA builds); `null` for every other build.
     #[serde(default)]
     pub install_availability: Option<InstallAvailability>,
+    /// Whether the version manager offers this release.
+    pub offer: ReleaseOffer,
 }
 
 /// Release asset for frontend.
@@ -168,8 +189,72 @@ impl From<GitHubRelease> for VersionReleaseInfo {
             installing: None,
             unavailable_reason: release.unavailable_reason,
             install_availability: release.install_availability,
+            // Whether a newer patch supersedes it depends on the listing;
+            // see `version_release_listing`.
+            offer: if prerelease {
+                ReleaseOffer::Prerelease
+            } else {
+                ReleaseOffer::Offered
+            },
         }
     }
+}
+
+/// A listing's releases as the version manager shows them, in their order,
+/// each with whether it is offered ([`ReleaseOffer`]):
+///
+/// - Pre-releases are offered only when asked for.
+/// - For semantic version tags, only the newest patch of each `major.minor`
+///   is offered (`v1.1.3` supersedes `v1.1.2`; `v1.2.0` is still offered),
+///   separately for each build a `+…` part names (`v1.1.1+cuda-12`,
+///   `v1.1.1+cpu`): the build part never orders versions. Tags that are not
+///   semantic versions are offered as published.
+/// - A release that cannot install here (its `install_availability` is
+///   `unavailable`) never supersedes an older one that can; both are
+///   offered, the newer with the reason it cannot install.
+pub fn version_release_listing(releases: Vec<GitHubRelease>) -> Vec<VersionReleaseInfo> {
+    let mut listing: Vec<VersionReleaseInfo> =
+        releases.into_iter().map(VersionReleaseInfo::from).collect();
+    // The newest release of each line, and the newest that installs here.
+    let mut newest: HashMap<(u64, u64, String), (u64, usize)> = HashMap::new();
+    let mut newest_installable: HashMap<(u64, u64, String), (u64, usize)> = HashMap::new();
+    let mut lines = Vec::new();
+    for (index, info) in listing.iter().enumerate() {
+        if info.offer != ReleaseOffer::Offered {
+            continue;
+        }
+        let Some(version) = stable_version(&info.tag_name) else {
+            continue;
+        };
+        let line = (version.major, version.minor, version.build.to_string());
+        let keep = |map: &mut HashMap<_, (u64, usize)>| {
+            let current = map.entry(line.clone()).or_insert((version.patch, index));
+            if version.patch > current.0 {
+                *current = (version.patch, index);
+            }
+        };
+        keep(&mut newest);
+        if info.install_availability != Some(InstallAvailability::Unavailable) {
+            keep(&mut newest_installable);
+        }
+        lines.push((index, line));
+    }
+    for (index, line) in lines {
+        let is_newest =
+            |map: &HashMap<_, (u64, usize)>| map.get(&line).map(|(_, i)| *i) == Some(index);
+        if !is_newest(&newest) && !is_newest(&newest_installable) {
+            listing[index].offer = ReleaseOffer::Superseded;
+        }
+    }
+    listing
+}
+
+/// The semantic version of a stable release tag (`v1.1.1`, `1.1.1+cuda-12`),
+/// or `None` for a tag that is not one.
+fn stable_version(tag: &str) -> Option<semver::Version> {
+    semver::Version::parse(tag.trim().strip_prefix('v').unwrap_or(tag.trim()))
+        .ok()
+        .filter(|version| version.pre.is_empty())
 }
 
 /// Cached GitHub releases.
@@ -279,5 +364,133 @@ mod tests {
             };
             assert_eq!(release.is_prerelease(), expected, "{tag}");
         }
+    }
+
+    fn listed(tag: &str, prerelease: bool) -> GitHubRelease {
+        GitHubRelease {
+            tag_name: tag.into(),
+            name: tag.into(),
+            published_at: String::new(),
+            body: None,
+            tarball_url: None,
+            zipball_url: None,
+            prerelease,
+            assets: Vec::new(),
+            html_url: String::new(),
+            total_size: None,
+            archive_size: None,
+            dependencies_size: None,
+            unavailable_reason: None,
+            install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
+        }
+    }
+
+    fn offers(releases: Vec<GitHubRelease>) -> Vec<(String, ReleaseOffer)> {
+        version_release_listing(releases)
+            .into_iter()
+            .map(|info| (info.tag_name, info.offer))
+            .collect()
+    }
+
+    fn offered(releases: Vec<GitHubRelease>) -> Vec<String> {
+        offers(releases)
+            .into_iter()
+            .filter(|(_, offer)| *offer == ReleaseOffer::Offered)
+            .map(|(tag, _)| tag)
+            .collect()
+    }
+
+    #[test]
+    fn only_the_newest_patch_of_each_major_minor_is_offered() {
+        let available = [
+            "v3.0.0", "v2.0.1", "v2.0.0", "v1.2.1", "v1.2.0", "v1.1.3", "v1.1.2", "v1.0.0",
+        ];
+        let listing = offers(available.iter().map(|tag| listed(tag, false)).collect());
+        // Every release stays listed, in order; the older patches are not
+        // offered.
+        assert_eq!(
+            listing
+                .iter()
+                .map(|(tag, _)| tag.as_str())
+                .collect::<Vec<_>>(),
+            available
+        );
+        assert_eq!(
+            offered(available.iter().map(|tag| listed(tag, false)).collect()),
+            ["v3.0.0", "v2.0.1", "v1.2.1", "v1.1.3", "v1.0.0"]
+        );
+        assert_eq!(listing[2].1, ReleaseOffer::Superseded);
+    }
+
+    #[test]
+    fn pre_releases_are_offered_only_when_asked_for_and_supersede_nothing() {
+        let listing = offers(vec![
+            listed("b12129", true),
+            listed("v0.22.0", false),
+            listed("v0.21.3-rc0", false),
+            listed("v0.21.2", false),
+            listed("v0.21.1", false),
+        ]);
+        assert_eq!(
+            listing,
+            [
+                ("b12129".into(), ReleaseOffer::Prerelease),
+                ("v0.22.0".into(), ReleaseOffer::Offered),
+                ("v0.21.3-rc0".into(), ReleaseOffer::Prerelease),
+                ("v0.21.2".into(), ReleaseOffer::Offered),
+                ("v0.21.1".into(), ReleaseOffer::Superseded),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_build_offers_its_newest_patch_and_the_build_never_orders_versions() {
+        let available = [
+            "v1.1.1+cuda-12",
+            "v1.1.1+cpu",
+            "v1.1.0+cuda-12",
+            "v1.1.0+cpu",
+            "v1.0.0+cpu",
+        ];
+        assert_eq!(
+            offered(available.iter().map(|tag| listed(tag, false)).collect()),
+            ["v1.1.1+cuda-12", "v1.1.1+cpu", "v1.0.0+cpu"]
+        );
+    }
+
+    #[test]
+    fn a_newer_patch_that_cannot_install_here_does_not_supersede_one_that_can() {
+        let unavailable = GitHubRelease {
+            install_availability: Some(InstallAvailability::Unavailable),
+            unavailable_reason: Some("no build for this platform".into()),
+            ..listed("v1.1.2+cuda-12", false)
+        };
+        assert_eq!(
+            offered(vec![
+                unavailable,
+                listed("v1.1.1+cuda-12", false),
+                listed("v1.1.0+cuda-12", false),
+            ]),
+            ["v1.1.2+cuda-12", "v1.1.1+cuda-12"]
+        );
+    }
+
+    #[test]
+    fn stable_tags_that_are_not_semantic_versions_are_offered_as_published() {
+        assert_eq!(
+            offered(vec![
+                listed("b100", false),
+                listed("b99", false),
+                // A build tag shaped like a version with a pre-release part,
+                // as llama.cpp's v1.0.0-b12359-b1b770d is: never a stable
+                // version, so it neither is offered by default nor
+                // supersedes v1.0.0.
+                listed("v1.0.0-b12359-b1b770d", false),
+                listed("v1.0.0", false),
+            ]),
+            ["b100", "b99", "v1.0.0"]
+        );
     }
 }

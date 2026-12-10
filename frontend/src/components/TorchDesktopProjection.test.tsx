@@ -14,6 +14,7 @@ const release = {
   name: 'Torch 2.10.0',
   publishedAt: '2026-09-01T00:00:00Z',
   prerelease: false,
+  offer: 'offered' as const,
   totalSize: 1024,
 };
 

@@ -15,6 +15,10 @@ interface InstallDialogContentProps {
   errorMessage: string | null;
   errorVersion: string | null;
   filteredVersions: VersionRelease[];
+  /** The listing has pre-releases, which are listed when asked for. */
+  hasPrereleases?: boolean;
+  showPrereleases?: boolean;
+  onShowPrereleasesChange?: (show: boolean) => void;
   hoveredTag: string | null;
   installNetworkStatus: 'idle' | 'downloading' | 'stalled' | 'failed';
   installedVersions: string[];
@@ -51,6 +55,9 @@ export function InstallDialogContent({
   errorMessage,
   errorVersion,
   filteredVersions,
+  hasPrereleases = false,
+  showPrereleases = false,
+  onShowPrereleasesChange,
   hoveredTag,
   installNetworkStatus,
   installedVersions,
@@ -154,6 +161,18 @@ export function InstallDialogContent({
             Refreshing it from GitHub failed: {listingRefreshFailure.reason}
           </p>
         </div>
+      )}
+
+      {hasPrereleases && onShowPrereleasesChange && !(showProgressDetails && progress) && (
+        <label className="mx-4 mb-3 flex w-fit cursor-pointer items-center gap-2 text-sm text-[hsl(var(--text-secondary))]">
+          <input
+            type="checkbox"
+            checked={showPrereleases}
+            onChange={(event) => onShowPrereleasesChange(event.target.checked)}
+            className="h-4 w-4 accent-[hsl(var(--accent-success))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))]"
+          />
+          Show pre-releases
+        </label>
       )}
 
       {showProgressDetails && progress ? (

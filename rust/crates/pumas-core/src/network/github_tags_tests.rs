@@ -63,6 +63,7 @@ impl FakeGitHub {
                     let reason = match status {
                         200 => "OK",
                         403 => "Forbidden",
+                        500 => "Internal Server Error",
                         _ => "Not Found",
                     };
                     let extra = if status == 403 {
@@ -283,6 +284,27 @@ async fn stable_releases_beyond_the_release_page_are_listed_with_their_builds() 
     );
 }
 
+/// Make every release lookup in the tag memo as old as the Unix epoch, as
+/// if `NetworkConfig::GITHUB_TAG_RELEASE_RECHECK` had passed.
+fn age_tag_memo(client: &GitHubClient) {
+    let path = client.tag_memo_path(REPO);
+    let mut memo: TagMemo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for entry in memo.tags.values_mut() {
+        entry.release_checked_at = entry.release_checked_at.map(|_| 0);
+    }
+    std::fs::write(&path, serde_json::to_vec(&memo).unwrap()).unwrap();
+}
+
+fn rate_limit(github: &FakeGitHub, path: &str) {
+    github.route(path, 403, r#"{"message":"API rate limit exceeded"}"#);
+}
+
+fn none_contain(requests: &[String], parts: &[&str]) -> bool {
+    requests
+        .iter()
+        .all(|request| parts.iter().all(|part| !request.contains(part)))
+}
+
 #[tokio::test]
 async fn a_refresh_reuses_what_earlier_listings_found_for_each_tag() {
     let github = FakeGitHub::start().await;
@@ -297,14 +319,31 @@ async fn a_refresh_reuses_what_earlier_listings_found_for_each_tag() {
     assert_eq!(tags(&first), tags(&second));
     let mut requests = github.take_requests();
     requests.sort();
-    // The page and the tag list, and a lookup for each tag that has no
-    // release yet; nothing for a tag whose release and build were found.
+    // The page and the tag list only: nothing for a tag whose release and
+    // build were found, or that was found to have no release.
+    assert_eq!(
+        requests,
+        [
+            format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+            format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        ]
+    );
+
+    // Once the recheck interval passes, each tag's release is looked up
+    // again, and nothing else is.
+    age_tag_memo(&client);
+    let rechecked = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(tags(&first), tags(&rechecked));
+    let mut requests = github.take_requests();
+    requests.sort();
     assert_eq!(
         requests,
         [
             format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
             format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
+            format!("/api/repos/{REPO}/releases/tags/v1.0.0"),
             format!("/api/repos/{REPO}/releases/tags/v1.0.0-b12359-b1b770d"),
+            format!("/api/repos/{REPO}/releases/tags/v1.1.0"),
             format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
         ]
     );
@@ -364,23 +403,75 @@ async fn a_pointer_to_a_build_of_another_commit_is_listed_with_the_reason() {
 }
 
 #[tokio::test]
-async fn a_stable_release_that_cannot_be_fetched_fails_the_listing_and_keeps_what_was_found() {
+async fn a_build_whose_target_is_a_branch_is_checked_by_its_own_tag() {
     let github = FakeGitHub::start().await;
     github.serve_llama_cpp();
     github.route(
-        &format!("/api/repos/{REPO}/releases/tags/v1.1.0"),
-        403,
-        r#"{"message":"API rate limit exceeded"}"#,
+        &format!("/api/repos/{REPO}/releases/tags/b12774"),
+        200,
+        github
+            .release("b12774", "master", true, "2026-11-01T00:00:00Z")
+            .to_string(),
+    );
+    github.route(
+        &format!("/api/repos/{REPO}/git/ref/tags/b12774"),
+        200,
+        serde_json::json!({
+            "ref": "refs/tags/b12774",
+            "object": { "sha": C_B12774, "type": "commit" },
+        })
+        .to_string(),
+    );
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+
+    let v110 = find(&releases, "v1.1.0");
+    assert_eq!(v110.asset_release_tag.as_deref(), Some("b12774"));
+    assert_eq!(v110.unavailable_reason, None);
+}
+
+#[tokio::test]
+async fn a_rate_limit_refusal_stops_the_requests_and_fails_the_listing() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v1.1.0"));
+    // Another failure, of a tag without a release, does not hide the refusal.
+    github.route(
+        &format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
+        500,
+        r#"{"message":"Server Error"}"#,
     );
     let root = TempDir::new().unwrap();
     let client = github.client(&root);
 
     let error = client.get_releases(REPO, true).await.unwrap_err();
-    assert!(matches!(error, PumasError::RateLimited { .. }), "{error}");
+
+    assert!(
+        matches!(
+            error,
+            PumasError::RateLimited {
+                retry_after_secs: Some(60),
+                ..
+            }
+        ),
+        "{error}"
+    );
+    // No build is looked up after the refusal.
+    let requests = github.take_requests();
+    assert!(
+        none_contain(&requests, &["/git/tags/", "/download/"]),
+        "{requests:?}"
+    );
 
     // What was found before the refusal is not asked for again.
     github.serve_llama_cpp();
-    github.take_requests();
+    github.route(
+        &format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
+        404,
+        "{}",
+    );
     let releases = client.get_releases(REPO, true).await.unwrap();
     assert!(tags(&releases).contains(&"v1.1.0"));
     let requests = github.take_requests();
@@ -392,6 +483,131 @@ async fn a_stable_release_that_cannot_be_fetched_fails_the_listing_and_keeps_wha
         requests.contains(&format!("/api/repos/{REPO}/releases/tags/v1.1.0")),
         "{requests:?}"
     );
+}
+
+#[tokio::test]
+async fn a_refused_refresh_keeps_what_earlier_listings_found() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+    client.get_releases(REPO, true).await.unwrap();
+    age_tag_memo(&client);
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v0.1.0"));
+    client.get_releases(REPO, true).await.unwrap_err();
+    github.route(
+        &format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
+        404,
+        "{}",
+    );
+    github.take_requests();
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+
+    assert_eq!(
+        find(&releases, "v1.1.0").asset_release_tag.as_deref(),
+        Some("b12774")
+    );
+    // The commits and builds found by the first listing are not looked up
+    // again.
+    let requests = github.take_requests();
+    assert!(
+        none_contain(&requests, &["/git/tags/", "/download/", "/releases/tags/b"]),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limit_refusal_while_pairing_fails_the_listing_and_keeps_the_commits_found() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/b12774"));
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let error = client.get_releases(REPO, true).await.unwrap_err();
+    assert!(matches!(error, PumasError::RateLimited { .. }), "{error}");
+
+    github.serve_llama_cpp();
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").asset_release_tag.as_deref(),
+        Some("b12774")
+    );
+    let requests = github.take_requests();
+    assert!(none_contain(&requests, &["/git/tags/"]), "{requests:?}");
+}
+
+#[tokio::test]
+async fn a_stable_release_github_cannot_serve_is_listed_with_the_reason() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let fail_v110 = || {
+        github.route(
+            &format!("/api/repos/{REPO}/releases/tags/v1.1.0"),
+            500,
+            r#"{"message":"Server Error"}"#,
+        );
+    };
+    fail_v110();
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    // The other releases are listed; this one with the reason.
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    let v110 = find(&releases, "v1.1.0");
+    let reason = v110.unavailable_reason.clone().unwrap();
+    assert!(reason.contains("could not be read from GitHub"), "{reason}");
+    assert_eq!(
+        v110.install_availability,
+        Some(crate::models::InstallAvailability::Unavailable)
+    );
+    assert_eq!(
+        find(&releases, "v1.0.0").asset_release_tag.as_deref(),
+        Some("b12359")
+    );
+    let listed = GitHubClient::expand_llama_cpp_releases_for_platform(releases, "linux", "x64");
+    assert_eq!(
+        find(&listed, "v1.1.0").unavailable_reason.as_deref(),
+        Some(reason.as_str())
+    );
+
+    // Once it has been fetched, a later failure lists it as last fetched.
+    github.serve_llama_cpp();
+    client.get_releases(REPO, true).await.unwrap();
+    age_tag_memo(&client);
+    fail_v110();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    let v110 = find(&releases, "v1.1.0");
+    assert_eq!(v110.unavailable_reason, None);
+    assert_eq!(v110.asset_release_tag.as_deref(), Some("b12774"));
+}
+
+#[tokio::test]
+async fn a_stable_release_whose_tag_cannot_be_read_is_listed_with_the_reason() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    github.route(
+        &format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+        200,
+        "[]",
+    );
+    github.route(
+        &format!("/api/repos/{REPO}/git/ref/tags/v1.1.1"),
+        500,
+        r#"{"message":"Server Error"}"#,
+    );
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+
+    let reason = find(&releases, "v1.1.1")
+        .unavailable_reason
+        .as_deref()
+        .unwrap();
+    assert!(reason.contains("its tag could not be read"), "{reason}");
 }
 
 #[tokio::test]

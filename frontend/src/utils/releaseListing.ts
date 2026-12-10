@@ -3,11 +3,14 @@ import type { VersionRelease } from '../types/versions';
 /**
  * The install list and the "new version" indicator, projected from the
  * backend's listing. The backend decides which releases are offered
- * (`VersionRelease.offer`); this module adds the user's choices:
+ * (`VersionRelease.offer`) and which is the latest stable release
+ * (`VersionRelease.latestStable`); this module adds what the user has:
  *
  * - An installed version is always listed, even when the backend does not
  *   offer it or the listing no longer carries it.
  * - Pre-releases are listed when the user asks for them.
+ * - The new-version indicator compares the installed versions, which only the
+ *   GUI holds as they change, with the latest stable release.
  */
 
 interface ParsedVersion {
@@ -21,10 +24,6 @@ function parseStableVersion(tag: string): ParsedVersion | null {
   const match = tag.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(\+[0-9A-Za-z.-]+)?$/);
   if (!match) return null;
   return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
-}
-
-function installsHere(release: VersionRelease): boolean {
-  return release.installAvailability !== 'unavailable';
 }
 
 function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
@@ -65,21 +64,9 @@ export function installableReleaseListing(
   return rows;
 }
 
-/**
- * The newest stable release that installs here: the highest semantic version
- * when tags are semantic versions, otherwise the first such release upstream
- * lists.
- */
+/** The newest stable release that installs here, as the backend marks it. */
 export function latestStableRelease(availableVersions: VersionRelease[]): VersionRelease | null {
-  const stable = availableVersions.filter((release) => !release.prerelease && installsHere(release));
-  let latest: { release: VersionRelease; version: ParsedVersion } | null = null;
-  for (const release of stable) {
-    const version = parseStableVersion(release.tagName);
-    if (version && (!latest || compareVersions(version, latest.version) > 0)) {
-      latest = { release, version };
-    }
-  }
-  return latest?.release ?? stable[0] ?? null;
+  return availableVersions.find((release) => release.latestStable === true) ?? null;
 }
 
 /**

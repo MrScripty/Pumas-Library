@@ -15,11 +15,13 @@
 //! published, GitHub keeps whatever target the publisher passed (v1.1.0 says
 //! `074f1f3`, its tag and its build b12774 are `1715275`).
 //!
-//! What a published tag points at and what its release publishes do not
-//! change, so each lookup is kept on disk ([`TagMemo`]) and reused while the
-//! tag still points at the same object. After the first listing, a refresh
-//! costs the release page, the tag list, and a lookup for each tag that has
-//! no release (GitHub could publish one later).
+//! Each lookup is kept on disk ([`TagMemo`]) and reused while the tag still
+//! points at the same object: the commit and the build release it leads to do
+//! not change. A tag's release, or the finding that it has none, is looked up
+//! again after [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], since GitHub can
+//! publish, change or delete one. After the first listing, a refresh costs
+//! the release page and the tag list, and about once a day a lookup of each
+//! tag's release.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -89,7 +91,7 @@ impl TagRef {
 
 /// What earlier listings found for each tag. Disposable: GitHub is the
 /// source, and an unreadable memo is rebuilt from it.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct TagMemo {
     #[serde(default)]
     tags: BTreeMap<String, TagMemoEntry>,
@@ -103,12 +105,20 @@ struct TagMemoEntry {
     /// The commit the tag points at.
     #[serde(default)]
     commit: Option<String>,
-    /// The tag's release, when it was fetched by tag because it was not on
-    /// the listed page.
+    /// The tag's release as last fetched by tag, because it was not on the
+    /// listed page. `None` with `release_checked_at` set: GitHub had no
+    /// release for the tag.
     #[serde(default)]
     release: Option<GitHubRelease>,
-    /// The build release the tag's release installs, when it was fetched
-    /// through the release's build pointer.
+    /// When the tag's release was last looked up, in seconds since the Unix
+    /// epoch. The lookup is reused for
+    /// [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], then made again: GitHub
+    /// can publish a release for the tag later, or change or delete one.
+    #[serde(default)]
+    release_checked_at: Option<u64>,
+    /// The build release the tag's release installs, found through its build
+    /// pointer and checked to be made from `commit`. A commit has one build
+    /// release, so it is kept while the tag points at the same object.
     #[serde(default)]
     build: Option<GitHubRelease>,
 }
@@ -157,6 +167,37 @@ impl TagMemo {
             .get(&tag.name)
             .filter(|entry| entry.object == tag.object)
     }
+
+    /// Drop the entries of tags that are gone or point elsewhere now.
+    fn retain_current(&mut self, tags: &[TagRef]) {
+        let objects: HashMap<&str, &str> = tags
+            .iter()
+            .map(|tag| (tag.name.as_str(), tag.object.as_str()))
+            .collect();
+        self.tags
+            .retain(|name, entry| objects.get(name.as_str()) == Some(&entry.object.as_str()));
+    }
+
+    /// Keep what a lookup found about `tag`, over what was kept before.
+    fn record(&mut self, tag: &TagRef, found: Found) {
+        let fresh = || TagMemoEntry {
+            object: tag.object.clone(),
+            commit: None,
+            release: None,
+            release_checked_at: None,
+            build: None,
+        };
+        let entry = self.tags.entry(tag.name.clone()).or_insert_with(fresh);
+        if entry.object != tag.object {
+            *entry = fresh();
+        }
+        entry.commit = found.commit.or(entry.commit.take());
+        if let Some(lookup) = found.release {
+            entry.release = lookup.release;
+            entry.release_checked_at = Some(lookup.checked_at);
+        }
+        entry.build = found.build.or(entry.build.take());
+    }
 }
 
 /// How a llama.cpp release with a build pointer installs.
@@ -167,6 +208,9 @@ enum Pairing {
     Added(Box<GitHubRelease>),
     /// It does not install, for this reason.
     Unpaired(String),
+    /// GitHub refused a lookup for its rate limit, which fails the listing;
+    /// what was found before is kept.
+    Refused,
 }
 
 /// A pairing, with what its lookups found about the tag, if anything.
@@ -176,53 +220,115 @@ type PairOutcome = (Pairing, Option<(TagRef, Found)>);
 #[derive(Default)]
 struct Found {
     commit: Option<String>,
-    release: Option<GitHubRelease>,
+    release: Option<ReleaseLookup>,
     build: Option<GitHubRelease>,
 }
 
-impl TagMemo {
-    /// Keep what a lookup found about `tag`.
-    fn record(&mut self, tag: &TagRef, found: Found) {
-        let entry = self
-            .tags
-            .entry(tag.name.clone())
-            .or_insert_with(|| TagMemoEntry {
-                object: tag.object.clone(),
-                commit: None,
-                release: None,
-                build: None,
-            });
-        entry.commit = found.commit.or(entry.commit.take());
-        entry.release = found.release.or(entry.release.take());
-        entry.build = found.build.or(entry.build.take());
-    }
+/// A tag's release as looked up by its tag (`None`: the tag has none), and
+/// when, in seconds since the Unix epoch.
+struct ReleaseLookup {
+    release: Option<GitHubRelease>,
+    checked_at: u64,
 }
+
+/// GitHub's rate-limit refusal: its service and when to retry.
+type Refusal = (String, Option<u64>);
 
 /// One listing's tag lookups, reusing what earlier listings found.
 struct TagLookups<'a> {
     client: &'a GitHubClient,
     repo: &'a str,
     prior: TagMemo,
+    /// When the listing started, in seconds since the Unix epoch.
+    now: u64,
+    /// The first rate-limit refusal of the listing. No request is made after
+    /// it: GitHub asks clients to stop until the limit lifts.
+    refusal: std::sync::Mutex<Option<Refusal>>,
+}
+
+impl<'a> TagLookups<'a> {
+    fn new(client: &'a GitHubClient, repo: &'a str, prior: TagMemo) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        Self {
+            client,
+            repo,
+            prior,
+            now,
+            refusal: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 impl TagLookups<'_> {
-    /// The release published for `tag`, or `None` when the tag has none.
-    async fn release(&self, tag: &TagRef) -> Result<Option<GitHubRelease>> {
-        if let Some(release) = self
-            .prior
-            .current(tag)
-            .and_then(|entry| entry.release.clone())
+    fn refused(&self) -> std::sync::MutexGuard<'_, Option<Refusal>> {
+        self.refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The rate-limit refusal that stopped this listing's requests, if any.
+    fn refusal(&self) -> Option<PumasError> {
+        let refusal = self.refused().clone();
+        refusal.map(|(service, retry_after_secs)| PumasError::RateLimited {
+            service,
+            retry_after_secs,
+        })
+    }
+
+    /// Make a GitHub request, unless GitHub has refused one for its rate
+    /// limit during this listing.
+    async fn request<T>(&self, request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        if let Some(refusal) = self.refusal() {
+            return Err(refusal);
+        }
+        let result = request.await;
+        if let Err(PumasError::RateLimited {
+            service,
+            retry_after_secs,
+        }) = &result
         {
-            return Ok(Some(release));
+            self.refused()
+                .get_or_insert_with(|| (service.clone(), *retry_after_secs));
+        }
+        result
+    }
+
+    /// The release published for `tag`, as looked up within
+    /// [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], else from GitHub.
+    async fn release(&self, tag: &TagRef) -> Result<ReleaseLookup> {
+        let recheck = NetworkConfig::GITHUB_TAG_RELEASE_RECHECK.as_secs();
+        if let Some(entry) = self.prior.current(tag) {
+            let recent = entry
+                .release_checked_at
+                .filter(|at| *at <= self.now && self.now - *at < recheck);
+            if let Some(checked_at) = recent {
+                return Ok(ReleaseLookup {
+                    release: entry.release.clone(),
+                    checked_at,
+                });
+            }
         }
         let release = self
-            .client
-            .fetch_release_by_tag(self.repo, &tag.name)
+            .request(self.client.fetch_release_by_tag(self.repo, &tag.name))
             .await?;
         if release.is_none() {
             debug!("{} tag {} has no release", self.repo, tag.name);
         }
-        Ok(release)
+        Ok(ReleaseLookup {
+            release,
+            checked_at: self.now,
+        })
+    }
+
+    /// The last lookup of `tag`'s release, however long ago, if it was ever
+    /// looked up: `Some(None)` when the tag had no release.
+    fn last_release_lookup(&self, tag: &TagRef) -> Option<Option<GitHubRelease>> {
+        self.prior
+            .current(tag)
+            .filter(|entry| entry.release_checked_at.is_some())
+            .map(|entry| entry.release.clone())
     }
 
     /// The commit `tag` points at.
@@ -234,13 +340,31 @@ impl TagLookups<'_> {
         {
             Some(commit) => Ok(commit),
             None if !tag.annotated => Ok(tag.object.clone()),
-            None => self.client.fetch_tag_commit(self.repo, tag).await,
+            None => {
+                self.request(self.client.fetch_tag_commit(self.repo, tag))
+                    .await
+            }
         }
+    }
+
+    /// The commit the tag `name` points at, or `None` when there is no such
+    /// tag.
+    async fn tag_commit(&self, name: &str) -> Result<Option<String>> {
+        let Some(tag) = self
+            .request(self.client.fetch_tag_ref(self.repo, name))
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.commit(&tag).await.map(Some)
     }
 
     /// How `release`, which publishes a build pointer, installs: with the
     /// build release made from the commit its tag points at. `listed` is
     /// the listing so far. Also returns the tag and what was found about it.
+    /// A rate-limit refusal fails it before the tag's commit is known, and
+    /// is [`Pairing::Refused`] after; any other failure is the reason the
+    /// release does not install.
     async fn pair(
         &self,
         release: &GitHubRelease,
@@ -250,13 +374,25 @@ impl TagLookups<'_> {
         let name = &release.tag_name;
         let tag = match tag {
             Some(tag) => tag.clone(),
-            None => match self.client.fetch_tag_ref(self.repo, name).await? {
-                Some(tag) => tag,
-                None => {
+            None => match self
+                .request(self.client.fetch_tag_ref(self.repo, name))
+                .await
+            {
+                Ok(Some(tag)) => tag,
+                Ok(None) => {
                     let reason = format!(
                         "llama.cpp {name} publishes no binaries of its own, and GitHub lists \
                          no tag {name}, so the commit of its build release is unknown. \
                          Install a build release"
+                    );
+                    return Ok((Pairing::Unpaired(reason), None));
+                }
+                Err(error @ PumasError::RateLimited { .. }) => return Err(error),
+                Err(error) => {
+                    let reason = format!(
+                        "llama.cpp {name} publishes no binaries of its own, and its tag could \
+                         not be read from GitHub ({error}). Refresh the version list, or \
+                         install a build release"
                     );
                     return Ok((Pairing::Unpaired(reason), None));
                 }
@@ -274,10 +410,17 @@ impl TagLookups<'_> {
                 return Ok((Pairing::Unpaired(reason), None));
             }
         };
+        let is_build =
+            |build: &GitHubRelease| build.tag_name != *name && !publishes_build_pointer(build);
         let made_from_commit = |build: &GitHubRelease| {
-            build.tag_name != *name
-                && build.target_commitish.as_deref() == Some(commit.as_str())
-                && !publishes_build_pointer(build)
+            is_build(build) && build.target_commitish.as_deref() == Some(commit.as_str())
+        };
+        let pairing = |build: &GitHubRelease| {
+            if listed.iter().any(|other| other.tag_name == build.tag_name) {
+                Pairing::Listed(build.tag_name.clone())
+            } else {
+                Pairing::Added(Box::new(build.clone()))
+            }
         };
         let mut found = Found {
             commit: Some(commit.clone()),
@@ -286,14 +429,16 @@ impl TagLookups<'_> {
         if let Some(build) = listed.iter().find(|build| made_from_commit(build)) {
             return Ok((Pairing::Listed(build.tag_name.clone()), Some((tag, found))));
         }
+        // A build found earlier was checked against the commit then.
         let memoized = self
             .prior
             .current(&tag)
             .and_then(|entry| entry.build.clone())
-            .filter(|build| made_from_commit(build));
+            .filter(|build| is_build(build));
         if let Some(build) = memoized {
-            found.build = Some(build.clone());
-            return Ok((Pairing::Added(Box::new(build)), Some((tag, found))));
+            let paired = pairing(&build);
+            found.build = Some(build);
+            return Ok((paired, Some((tag, found))));
         }
         let Some(pointer) = release
             .assets
@@ -304,12 +449,16 @@ impl TagLookups<'_> {
             return Ok((Pairing::Unpaired(reason), Some((tag, found))));
         };
         let build = match self
-            .client
-            .fetch_build_release(self.repo, &pointer.download_url)
+            .request(
+                self.client
+                    .fetch_build_release(self.repo, &pointer.download_url),
+            )
             .await
         {
             Ok(build) => build,
-            Err(error @ PumasError::RateLimited { .. }) => return Err(error),
+            Err(PumasError::RateLimited { .. }) => {
+                return Ok((Pairing::Refused, Some((tag, found))));
+            }
             Err(error) => {
                 let reason = format!(
                     "llama.cpp {name} publishes no binaries of its own; they are in the build \
@@ -319,19 +468,42 @@ impl TagLookups<'_> {
                 return Ok((Pairing::Unpaired(reason), Some((tag, found))));
             }
         };
-        if !made_from_commit(&build) {
+        // The build's `target_commitish` can name a branch, or a commit other
+        // than its tag's; the build's own tag then decides.
+        let build_commit = if made_from_commit(&build) {
+            Some(commit.clone())
+        } else if is_build(&build) {
+            match self.tag_commit(&build.tag_name).await {
+                Ok(Some(tag_commit)) => Some(tag_commit),
+                Ok(None) => build.target_commitish.clone(),
+                Err(PumasError::RateLimited { .. }) => {
+                    return Ok((Pairing::Refused, Some((tag, found))));
+                }
+                Err(error) => {
+                    warn!(
+                        "Could not read the commit of llama.cpp build tag {}: {error}",
+                        build.tag_name
+                    );
+                    build.target_commitish.clone()
+                }
+            }
+        } else {
+            build.target_commitish.clone()
+        };
+        if !is_build(&build) || build_commit.as_deref() != Some(commit.as_str()) {
             let reason = format!(
                 "llama.cpp {name} names build release {} in its {LLAMA_CPP_BUILD_POINTER}, but \
                  that release was made from commit {}, not from {} that the {name} tag points \
                  at. Install a build release",
                 build.tag_name,
-                short_commit(build.target_commitish.as_deref().unwrap_or("none")),
+                short_commit(build_commit.as_deref().unwrap_or("none")),
                 short_commit(&commit),
             );
             return Ok((Pairing::Unpaired(reason), Some((tag, found))));
         }
-        found.build = Some(build.clone());
-        Ok((Pairing::Added(Box::new(build)), Some((tag, found))))
+        let paired = pairing(&build);
+        found.build = Some(build);
+        Ok((paired, Some((tag, found))))
     }
 }
 
@@ -348,6 +520,31 @@ pub(super) fn publishes_build_pointer(release: &GitHubRelease) -> bool {
         .any(|asset| asset.name == LLAMA_CPP_BUILD_POINTER)
 }
 
+/// The stable release of `tag`, which could not be fetched, listed with the
+/// reason.
+fn unreadable_release(repo: &str, tag: &str, error: &PumasError) -> GitHubRelease {
+    GitHubRelease {
+        tag_name: tag.to_owned(),
+        name: tag.to_owned(),
+        published_at: String::new(),
+        body: None,
+        tarball_url: None,
+        zipball_url: None,
+        prerelease: false,
+        assets: Vec::new(),
+        html_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        total_size: None,
+        archive_size: None,
+        dependencies_size: None,
+        unavailable_reason: Some(format!(
+            "llama.cpp {tag} could not be read from GitHub ({error}). Refresh the version list"
+        )),
+        install_availability: Some(crate::models::InstallAvailability::Unavailable),
+        target_commitish: None,
+        asset_release_tag: None,
+    }
+}
+
 impl GitHubClient {
     fn tag_memo_path(&self, repo: &str) -> PathBuf {
         self.cache
@@ -361,23 +558,22 @@ impl GitHubClient {
     /// ([`GitHubRelease::asset_release_tag`]), adding that release when it is
     /// not listed, or the reason it does not install.
     ///
-    /// A failure to list the tags or to fetch a stable release fails the
-    /// listing, since without them it would silently lack releases. A build
-    /// pointer that cannot be followed leaves its release listed with the
-    /// reason, except when GitHub's rate limit refuses it, which fails the
-    /// listing too. What was found is kept for the next listing either way.
+    /// A failure to list the tags fails the listing, since without them it
+    /// would silently lack releases. A stable release that cannot be fetched
+    /// is listed as last fetched, else with the reason; a build pointer that
+    /// cannot be followed leaves its release listed with the reason. A
+    /// rate-limit refusal stops every further request and fails the listing.
+    /// What was found is kept for the next listing either way, over what
+    /// earlier listings found.
     pub(super) async fn complete_llama_cpp_listing(
         &self,
         repo: &str,
         releases: &mut Vec<GitHubRelease>,
     ) -> Result<()> {
         let path = self.tag_memo_path(repo);
-        let lookups = TagLookups {
-            client: self,
-            repo,
-            prior: TagMemo::load(&path).await,
-        };
-        let mut found = TagMemo::default();
+        let prior = TagMemo::load(&path).await;
+        let mut found = prior.clone();
+        let lookups = TagLookups::new(self, repo, prior);
         let result = Self::complete_listing_with(&lookups, &mut found, releases).await;
         found.save(&path).await;
         result
@@ -391,9 +587,13 @@ impl GitHubClient {
         use futures::stream::{self, StreamExt};
         let concurrency = NetworkConfig::GITHUB_API_REQUEST_CONCURRENCY;
         let tags = lookups
-            .client
-            .fetch_tag_refs(lookups.repo, LLAMA_CPP_STABLE_TAG_PREFIX)
+            .request(
+                lookups
+                    .client
+                    .fetch_tag_refs(lookups.repo, LLAMA_CPP_STABLE_TAG_PREFIX),
+            )
             .await?;
+        found.retain_current(&tags);
 
         // The stable releases that are not on the page.
         // The lookups are built before they are streamed: closures that
@@ -403,7 +603,7 @@ impl GitHubClient {
             .filter(|tag| !releases.iter().any(|release| release.tag_name == tag.name))
             .map(|tag| async move { (tag, lookups.release(tag).await) })
             .collect();
-        let fetched: Vec<(&TagRef, Result<Option<GitHubRelease>>)> = stream::iter(lookups_by_tag)
+        let fetched: Vec<(&TagRef, Result<ReleaseLookup>)> = stream::iter(lookups_by_tag)
             .buffered(concurrency)
             .collect()
             .await;
@@ -411,22 +611,34 @@ impl GitHubClient {
         let mut stable = Vec::new();
         for (tag, result) in fetched {
             match result {
-                Ok(Some(release)) => {
+                Ok(lookup) => {
+                    stable.extend(lookup.release.clone());
                     found.record(
                         tag,
                         Found {
-                            release: Some(release.clone()),
+                            release: Some(lookup),
                             ..Found::default()
                         },
                     );
-                    stable.push(release);
                 }
-                Ok(None) => {}
-                Err(error) => failure = failure.or(Some(error)),
+                // Fails the listing below.
+                Err(PumasError::RateLimited { .. }) => {}
+                // One release GitHub cannot serve does not hold back the
+                // others: it is listed as last fetched, else with the reason.
+                Err(error) => {
+                    warn!(
+                        "Could not fetch the {} release of tag {}: {error}",
+                        lookups.repo, tag.name
+                    );
+                    match lookups.last_release_lookup(tag) {
+                        Some(last) => stable.extend(last),
+                        None => stable.push(unreadable_release(lookups.repo, &tag.name, &error)),
+                    }
+                }
             }
         }
-        if let Some(error) = failure {
-            return Err(error);
+        if let Some(refusal) = lookups.refusal() {
+            return Err(refusal);
         }
         // Newest first, after the page, as GitHub lists releases.
         stable.sort_by(|a, b| b.published_at.cmp(&a.published_at));
@@ -457,6 +669,8 @@ impl GitHubClient {
                     }
                     pairing
                 }
+                // Fails the listing below.
+                Err(PumasError::RateLimited { .. }) => continue,
                 Err(error) => {
                     failure = failure.or(Some(error));
                     continue;
@@ -475,9 +689,13 @@ impl GitHubClient {
                     warn!("{reason}");
                     releases[index].unavailable_reason = Some(reason);
                 }
+                // Fails the listing below.
+                Pairing::Refused => {}
             }
         }
-        if let Some(error) = failure {
+        // A rate-limit refusal is reported over any other failure: it says
+        // when to retry.
+        if let Some(error) = lookups.refusal().or(failure) {
             return Err(error);
         }
         releases.extend(added);

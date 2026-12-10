@@ -152,6 +152,11 @@ pub struct VersionReleaseInfo {
     pub install_availability: Option<InstallAvailability>,
     /// Whether the version manager offers this release.
     pub offer: ReleaseOffer,
+    /// Whether this is the newest stable release that installs here, which
+    /// the version manager's new-version indicator compares the installed
+    /// versions with. One release of a listing at most.
+    #[serde(default)]
+    pub latest_stable: bool,
 }
 
 /// Release asset for frontend.
@@ -196,6 +201,7 @@ impl From<GitHubRelease> for VersionReleaseInfo {
             } else {
                 ReleaseOffer::Offered
             },
+            latest_stable: false,
         }
     }
 }
@@ -212,6 +218,11 @@ impl From<GitHubRelease> for VersionReleaseInfo {
 /// - A release that cannot install here (its `install_availability` is
 ///   `unavailable`) never supersedes an older one that can; both are
 ///   offered, the newer with the reason it cannot install.
+///
+/// The latest stable release ([`VersionReleaseInfo::latest_stable`]) is the
+/// stable release that installs here with the highest semantic version,
+/// ignoring the build part; when no tag is a semantic version, the first
+/// stable release that installs here.
 pub fn version_release_listing(releases: Vec<GitHubRelease>) -> Vec<VersionReleaseInfo> {
     let mut listing: Vec<VersionReleaseInfo> =
         releases.into_iter().map(VersionReleaseInfo::from).collect();
@@ -234,7 +245,7 @@ pub fn version_release_listing(releases: Vec<GitHubRelease>) -> Vec<VersionRelea
             }
         };
         keep(&mut newest);
-        if info.install_availability != Some(InstallAvailability::Unavailable) {
+        if installs_here(info) {
             keep(&mut newest_installable);
         }
         lines.push((index, line));
@@ -246,7 +257,31 @@ pub fn version_release_listing(releases: Vec<GitHubRelease>) -> Vec<VersionRelea
             listing[index].offer = ReleaseOffer::Superseded;
         }
     }
+    let stable_here: Vec<usize> = (0..listing.len())
+        .filter(|&index| {
+            listing[index].offer != ReleaseOffer::Prerelease && installs_here(&listing[index])
+        })
+        .collect();
+    let mut latest: Option<((u64, u64, u64), usize)> = None;
+    for &index in &stable_here {
+        if let Some(version) = stable_version(&listing[index].tag_name) {
+            let order = (version.major, version.minor, version.patch);
+            if latest.is_none_or(|(best, _)| order > best) {
+                latest = Some((order, index));
+            }
+        }
+    }
+    if let Some(index) = latest
+        .map(|(_, index)| index)
+        .or(stable_here.first().copied())
+    {
+        listing[index].latest_stable = true;
+    }
     listing
+}
+
+fn installs_here(info: &VersionReleaseInfo) -> bool {
+    info.install_availability != Some(InstallAvailability::Unavailable)
 }
 
 /// The semantic version of a stable release tag (`v1.1.1`, `1.1.1+cuda-12`),
@@ -475,6 +510,52 @@ mod tests {
             ]),
             ["v1.1.2+cuda-12", "v1.1.1+cuda-12"]
         );
+    }
+
+    fn latest(releases: Vec<GitHubRelease>) -> Vec<String> {
+        version_release_listing(releases)
+            .into_iter()
+            .filter(|info| info.latest_stable)
+            .map(|info| info.tag_name)
+            .collect()
+    }
+
+    #[test]
+    fn the_latest_stable_release_is_the_highest_version_that_installs_here() {
+        assert_eq!(
+            latest(vec![
+                listed("b12129", true),
+                listed("v0.20.8", false),
+                listed("v0.22.1-rc1", false),
+                listed("v0.22.0", false),
+                listed("v0.21.2", false),
+            ]),
+            ["v0.22.0"]
+        );
+        // The build part never orders versions: the first listed wins.
+        assert_eq!(
+            latest(vec![
+                listed("v1.1.0+cpu", false),
+                listed("v1.1.1+cuda-12", false),
+                listed("v1.1.1+cpu", false),
+            ]),
+            ["v1.1.1+cuda-12"]
+        );
+        let unavailable = GitHubRelease {
+            install_availability: Some(InstallAvailability::Unavailable),
+            ..listed("v1.1.2", false)
+        };
+        assert_eq!(
+            latest(vec![unavailable.clone(), listed("v1.1.1", false)]),
+            ["v1.1.1"]
+        );
+        assert!(latest(vec![unavailable]).is_empty());
+        // Without semantic versions, the first stable release listed.
+        assert_eq!(
+            latest(vec![listed("b2", true), listed("b1", false)]),
+            ["b1"]
+        );
+        assert!(latest(vec![listed("b2", true)]).is_empty());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 d89407bf2b5605f725ead9af0b88f06f39121cfad0228d14a7030a0f04dbd81e. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e69427844495136d93b087544e641d57785fd3c4d5083bd26217df3233915751. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -135,7 +135,7 @@ function validate10(data, { instancePath = "", parentData, parentDataProperty, r
 var validateAvailableVersionsOutcome = validate11;
 var schema19 = { "additionalProperties": false, "properties": { "error": { "type": "string" }, "rate_limited": { "const": true, "type": "boolean" }, "retry_after_secs": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "success": { "const": false, "type": "boolean" } }, "required": ["success", "error", "rate_limited", "retry_after_secs"], "type": "object" };
 var schema14 = { "additionalProperties": false, "description": "Why a version listing is the cached one.", "properties": { "cached_at": { "description": "When the cached listing was fetched (RFC 3339), if known.", "type": ["string", "null"] }, "rate_limited": { "description": "GitHub refused the refresh because of its rate limit.", "type": "boolean" }, "reason": { "description": "Why refreshing from GitHub failed.", "type": "string" }, "retry_after_secs": { "description": "Seconds until GitHub's rate limit lifts, when GitHub said.", "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["reason", "cached_at", "rate_limited", "retry_after_secs"], "type": "object" };
-var schema15 = { "additionalProperties": false, "description": "Version release info as returned to frontend.", "properties": { "archiveSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "assets": { "default": [], "items": { "$ref": "#/definitions/VersionReleaseAsset" }, "type": "array" }, "body": { "default": null, "type": ["string", "null"] }, "dependenciesSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "htmlUrl": { "type": "string" }, "installAvailability": { "anyOf": [{ "$ref": "#/definitions/InstallAvailability" }, { "type": "null" }], "default": null, "description": "Whether this build installs, for builds the backend checks before an\ninstall (ONNX Runtime CUDA builds); `null` for every other build." }, "installing": { "default": null, "type": ["boolean", "null"] }, "name": { "type": "string" }, "offer": { "allOf": [{ "$ref": "#/definitions/ReleaseOffer" }], "description": "Whether the version manager offers this release." }, "prerelease": { "default": false, "type": "boolean" }, "publishedAt": { "type": "string" }, "tagName": { "type": "string" }, "totalSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "unavailableReason": { "default": null, "description": "Why this build cannot be installed on this host, or `null` when it can\n(or the backend cannot tell yet). An unavailable build is listed so the\nuser sees the reason and the builds that install instead.", "type": ["string", "null"] } }, "required": ["tagName", "name", "publishedAt", "prerelease", "body", "htmlUrl", "assets", "totalSize", "archiveSize", "dependenciesSize", "installing", "unavailableReason", "installAvailability", "offer"], "type": "object" };
+var schema15 = { "additionalProperties": false, "description": "Version release info as returned to frontend.", "properties": { "archiveSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "assets": { "default": [], "items": { "$ref": "#/definitions/VersionReleaseAsset" }, "type": "array" }, "body": { "default": null, "type": ["string", "null"] }, "dependenciesSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "htmlUrl": { "type": "string" }, "installAvailability": { "anyOf": [{ "$ref": "#/definitions/InstallAvailability" }, { "type": "null" }], "default": null, "description": "Whether this build installs, for builds the backend checks before an\ninstall (ONNX Runtime CUDA builds); `null` for every other build." }, "installing": { "default": null, "type": ["boolean", "null"] }, "latestStable": { "default": false, "description": "Whether this is the newest stable release that installs here, which\nthe version manager's new-version indicator compares the installed\nversions with. One release of a listing at most.", "type": "boolean" }, "name": { "type": "string" }, "offer": { "allOf": [{ "$ref": "#/definitions/ReleaseOffer" }], "description": "Whether the version manager offers this release." }, "prerelease": { "default": false, "type": "boolean" }, "publishedAt": { "type": "string" }, "tagName": { "type": "string" }, "totalSize": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "unavailableReason": { "default": null, "description": "Why this build cannot be installed on this host, or `null` when it can\n(or the backend cannot tell yet). An unavailable build is listed so the\nuser sees the reason and the builds that install instead.", "type": ["string", "null"] } }, "required": ["tagName", "name", "publishedAt", "prerelease", "body", "htmlUrl", "assets", "totalSize", "archiveSize", "dependenciesSize", "installing", "unavailableReason", "installAvailability", "offer", "latestStable"], "type": "object" };
 var func2 = Object.prototype.hasOwnProperty;
 function validate13(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -143,7 +143,7 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.tagName === void 0 && (missing0 = "tagName") || data.name === void 0 && (missing0 = "name") || data.publishedAt === void 0 && (missing0 = "publishedAt") || data.prerelease === void 0 && (missing0 = "prerelease") || data.body === void 0 && (missing0 = "body") || data.htmlUrl === void 0 && (missing0 = "htmlUrl") || data.assets === void 0 && (missing0 = "assets") || data.totalSize === void 0 && (missing0 = "totalSize") || data.archiveSize === void 0 && (missing0 = "archiveSize") || data.dependenciesSize === void 0 && (missing0 = "dependenciesSize") || data.installing === void 0 && (missing0 = "installing") || data.unavailableReason === void 0 && (missing0 = "unavailableReason") || data.installAvailability === void 0 && (missing0 = "installAvailability") || data.offer === void 0 && (missing0 = "offer")) {
+      if (data.tagName === void 0 && (missing0 = "tagName") || data.name === void 0 && (missing0 = "name") || data.publishedAt === void 0 && (missing0 = "publishedAt") || data.prerelease === void 0 && (missing0 = "prerelease") || data.body === void 0 && (missing0 = "body") || data.htmlUrl === void 0 && (missing0 = "htmlUrl") || data.assets === void 0 && (missing0 = "assets") || data.totalSize === void 0 && (missing0 = "totalSize") || data.archiveSize === void 0 && (missing0 = "archiveSize") || data.dependenciesSize === void 0 && (missing0 = "dependenciesSize") || data.installing === void 0 && (missing0 = "installing") || data.unavailableReason === void 0 && (missing0 = "unavailableReason") || data.installAvailability === void 0 && (missing0 = "installAvailability") || data.offer === void 0 && (missing0 = "offer") || data.latestStable === void 0 && (missing0 = "latestStable")) {
         validate13.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
@@ -517,10 +517,10 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.name !== void 0) {
+                        if (data.latestStable !== void 0) {
                           const _errs39 = errors;
-                          if (typeof data.name !== "string") {
-                            validate13.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                          if (typeof data.latestStable !== "boolean") {
+                            validate13.errors = [{ instancePath: instancePath + "/latestStable", schemaPath: "#/properties/latestStable/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                             return false;
                           }
                           var valid0 = _errs39 === errors;
@@ -528,134 +528,134 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.offer !== void 0) {
-                            let data12 = data.offer;
+                          if (data.name !== void 0) {
                             const _errs41 = errors;
-                            const _errs44 = errors;
-                            let valid9 = false;
-                            let passing1 = null;
-                            const _errs45 = errors;
-                            if (typeof data12 !== "string") {
-                              const err11 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                              if (vErrors === null) {
-                                vErrors = [err11];
-                              } else {
-                                vErrors.push(err11);
-                              }
-                              errors++;
-                            }
-                            if ("offered" !== data12) {
-                              const err12 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/0/const", keyword: "const", params: { allowedValue: "offered" }, message: "must be equal to constant" };
-                              if (vErrors === null) {
-                                vErrors = [err12];
-                              } else {
-                                vErrors.push(err12);
-                              }
-                              errors++;
-                            }
-                            var _valid2 = _errs45 === errors;
-                            if (_valid2) {
-                              valid9 = true;
-                              passing1 = 0;
-                            }
-                            const _errs47 = errors;
-                            if (typeof data12 !== "string") {
-                              const err13 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                              if (vErrors === null) {
-                                vErrors = [err13];
-                              } else {
-                                vErrors.push(err13);
-                              }
-                              errors++;
-                            }
-                            if ("prerelease" !== data12) {
-                              const err14 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/1/const", keyword: "const", params: { allowedValue: "prerelease" }, message: "must be equal to constant" };
-                              if (vErrors === null) {
-                                vErrors = [err14];
-                              } else {
-                                vErrors.push(err14);
-                              }
-                              errors++;
-                            }
-                            var _valid2 = _errs47 === errors;
-                            if (_valid2 && valid9) {
-                              valid9 = false;
-                              passing1 = [passing1, 1];
-                            } else {
-                              if (_valid2) {
-                                valid9 = true;
-                                passing1 = 1;
-                              }
-                              const _errs49 = errors;
-                              if (typeof data12 !== "string") {
-                                const err15 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                                if (vErrors === null) {
-                                  vErrors = [err15];
-                                } else {
-                                  vErrors.push(err15);
-                                }
-                                errors++;
-                              }
-                              if ("superseded" !== data12) {
-                                const err16 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/2/const", keyword: "const", params: { allowedValue: "superseded" }, message: "must be equal to constant" };
-                                if (vErrors === null) {
-                                  vErrors = [err16];
-                                } else {
-                                  vErrors.push(err16);
-                                }
-                                errors++;
-                              }
-                              var _valid2 = _errs49 === errors;
-                              if (_valid2 && valid9) {
-                                valid9 = false;
-                                passing1 = [passing1, 2];
-                              } else {
-                                if (_valid2) {
-                                  valid9 = true;
-                                  passing1 = 2;
-                                }
-                              }
-                            }
-                            if (!valid9) {
-                              const err17 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
-                              if (vErrors === null) {
-                                vErrors = [err17];
-                              } else {
-                                vErrors.push(err17);
-                              }
-                              errors++;
-                              validate13.errors = vErrors;
+                            if (typeof data.name !== "string") {
+                              validate13.errors = [{ instancePath: instancePath + "/name", schemaPath: "#/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                               return false;
-                            } else {
-                              errors = _errs44;
-                              if (vErrors !== null) {
-                                if (_errs44) {
-                                  vErrors.length = _errs44;
-                                } else {
-                                  vErrors = null;
-                                }
-                              }
                             }
                             var valid0 = _errs41 === errors;
                           } else {
                             var valid0 = true;
                           }
                           if (valid0) {
-                            if (data.prerelease !== void 0) {
-                              const _errs51 = errors;
-                              if (typeof data.prerelease !== "boolean") {
-                                validate13.errors = [{ instancePath: instancePath + "/prerelease", schemaPath: "#/properties/prerelease/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
-                                return false;
+                            if (data.offer !== void 0) {
+                              let data13 = data.offer;
+                              const _errs43 = errors;
+                              const _errs46 = errors;
+                              let valid9 = false;
+                              let passing1 = null;
+                              const _errs47 = errors;
+                              if (typeof data13 !== "string") {
+                                const err11 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                if (vErrors === null) {
+                                  vErrors = [err11];
+                                } else {
+                                  vErrors.push(err11);
+                                }
+                                errors++;
                               }
-                              var valid0 = _errs51 === errors;
+                              if ("offered" !== data13) {
+                                const err12 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/0/const", keyword: "const", params: { allowedValue: "offered" }, message: "must be equal to constant" };
+                                if (vErrors === null) {
+                                  vErrors = [err12];
+                                } else {
+                                  vErrors.push(err12);
+                                }
+                                errors++;
+                              }
+                              var _valid2 = _errs47 === errors;
+                              if (_valid2) {
+                                valid9 = true;
+                                passing1 = 0;
+                              }
+                              const _errs49 = errors;
+                              if (typeof data13 !== "string") {
+                                const err13 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                if (vErrors === null) {
+                                  vErrors = [err13];
+                                } else {
+                                  vErrors.push(err13);
+                                }
+                                errors++;
+                              }
+                              if ("prerelease" !== data13) {
+                                const err14 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/1/const", keyword: "const", params: { allowedValue: "prerelease" }, message: "must be equal to constant" };
+                                if (vErrors === null) {
+                                  vErrors = [err14];
+                                } else {
+                                  vErrors.push(err14);
+                                }
+                                errors++;
+                              }
+                              var _valid2 = _errs49 === errors;
+                              if (_valid2 && valid9) {
+                                valid9 = false;
+                                passing1 = [passing1, 1];
+                              } else {
+                                if (_valid2) {
+                                  valid9 = true;
+                                  passing1 = 1;
+                                }
+                                const _errs51 = errors;
+                                if (typeof data13 !== "string") {
+                                  const err15 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                  if (vErrors === null) {
+                                    vErrors = [err15];
+                                  } else {
+                                    vErrors.push(err15);
+                                  }
+                                  errors++;
+                                }
+                                if ("superseded" !== data13) {
+                                  const err16 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf/2/const", keyword: "const", params: { allowedValue: "superseded" }, message: "must be equal to constant" };
+                                  if (vErrors === null) {
+                                    vErrors = [err16];
+                                  } else {
+                                    vErrors.push(err16);
+                                  }
+                                  errors++;
+                                }
+                                var _valid2 = _errs51 === errors;
+                                if (_valid2 && valid9) {
+                                  valid9 = false;
+                                  passing1 = [passing1, 2];
+                                } else {
+                                  if (_valid2) {
+                                    valid9 = true;
+                                    passing1 = 2;
+                                  }
+                                }
+                              }
+                              if (!valid9) {
+                                const err17 = { instancePath: instancePath + "/offer", schemaPath: "#/definitions/ReleaseOffer/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
+                                if (vErrors === null) {
+                                  vErrors = [err17];
+                                } else {
+                                  vErrors.push(err17);
+                                }
+                                errors++;
+                                validate13.errors = vErrors;
+                                return false;
+                              } else {
+                                errors = _errs46;
+                                if (vErrors !== null) {
+                                  if (_errs46) {
+                                    vErrors.length = _errs46;
+                                  } else {
+                                    vErrors = null;
+                                  }
+                                }
+                              }
+                              var valid0 = _errs43 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
-                              if (data.publishedAt !== void 0) {
+                              if (data.prerelease !== void 0) {
                                 const _errs53 = errors;
-                                if (typeof data.publishedAt !== "string") {
-                                  validate13.errors = [{ instancePath: instancePath + "/publishedAt", schemaPath: "#/properties/publishedAt/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                if (typeof data.prerelease !== "boolean") {
+                                  validate13.errors = [{ instancePath: instancePath + "/prerelease", schemaPath: "#/properties/prerelease/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                   return false;
                                 }
                                 var valid0 = _errs53 === errors;
@@ -663,10 +663,10 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                                 var valid0 = true;
                               }
                               if (valid0) {
-                                if (data.tagName !== void 0) {
+                                if (data.publishedAt !== void 0) {
                                   const _errs55 = errors;
-                                  if (typeof data.tagName !== "string") {
-                                    validate13.errors = [{ instancePath: instancePath + "/tagName", schemaPath: "#/properties/tagName/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                  if (typeof data.publishedAt !== "string") {
+                                    validate13.errors = [{ instancePath: instancePath + "/publishedAt", schemaPath: "#/properties/publishedAt/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
                                   var valid0 = _errs55 === errors;
@@ -674,41 +674,53 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                                   var valid0 = true;
                                 }
                                 if (valid0) {
-                                  if (data.totalSize !== void 0) {
-                                    let data16 = data.totalSize;
+                                  if (data.tagName !== void 0) {
                                     const _errs57 = errors;
-                                    if (!(typeof data16 == "number" && (!(data16 % 1) && !isNaN(data16)) && isFinite(data16)) && data16 !== null) {
-                                      validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/type", keyword: "type", params: { type: schema15.properties.totalSize.type }, message: "must be integer,null" }];
+                                    if (typeof data.tagName !== "string") {
+                                      validate13.errors = [{ instancePath: instancePath + "/tagName", schemaPath: "#/properties/tagName/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
-                                    }
-                                    if (errors === _errs57) {
-                                      if (typeof data16 == "number" && isFinite(data16)) {
-                                        if (data16 > 9007199254740991 || isNaN(data16)) {
-                                          validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                                          return false;
-                                        } else {
-                                          if (data16 < 0 || isNaN(data16)) {
-                                            validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                            return false;
-                                          }
-                                        }
-                                      }
                                     }
                                     var valid0 = _errs57 === errors;
                                   } else {
                                     var valid0 = true;
                                   }
                                   if (valid0) {
-                                    if (data.unavailableReason !== void 0) {
-                                      let data17 = data.unavailableReason;
+                                    if (data.totalSize !== void 0) {
+                                      let data17 = data.totalSize;
                                       const _errs59 = errors;
-                                      if (typeof data17 !== "string" && data17 !== null) {
-                                        validate13.errors = [{ instancePath: instancePath + "/unavailableReason", schemaPath: "#/properties/unavailableReason/type", keyword: "type", params: { type: schema15.properties.unavailableReason.type }, message: "must be string,null" }];
+                                      if (!(typeof data17 == "number" && (!(data17 % 1) && !isNaN(data17)) && isFinite(data17)) && data17 !== null) {
+                                        validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/type", keyword: "type", params: { type: schema15.properties.totalSize.type }, message: "must be integer,null" }];
                                         return false;
+                                      }
+                                      if (errors === _errs59) {
+                                        if (typeof data17 == "number" && isFinite(data17)) {
+                                          if (data17 > 9007199254740991 || isNaN(data17)) {
+                                            validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                                            return false;
+                                          } else {
+                                            if (data17 < 0 || isNaN(data17)) {
+                                              validate13.errors = [{ instancePath: instancePath + "/totalSize", schemaPath: "#/properties/totalSize/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                              return false;
+                                            }
+                                          }
+                                        }
                                       }
                                       var valid0 = _errs59 === errors;
                                     } else {
                                       var valid0 = true;
+                                    }
+                                    if (valid0) {
+                                      if (data.unavailableReason !== void 0) {
+                                        let data18 = data.unavailableReason;
+                                        const _errs61 = errors;
+                                        if (typeof data18 !== "string" && data18 !== null) {
+                                          validate13.errors = [{ instancePath: instancePath + "/unavailableReason", schemaPath: "#/properties/unavailableReason/type", keyword: "type", params: { type: schema15.properties.unavailableReason.type }, message: "must be string,null" }];
+                                          return false;
+                                        }
+                                        var valid0 = _errs61 === errors;
+                                      } else {
+                                        var valid0 = true;
+                                      }
                                     }
                                   }
                                 }

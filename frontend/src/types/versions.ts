@@ -30,6 +30,11 @@ export interface VersionRelease {
    * installed version the listing does not carry.
    */
   offer?: import('@pumas/desktop-contract').ReleaseOffer;
+  /**
+   * Whether this is the newest stable release that installs here, as the
+   * backend decides over the listing.
+   */
+  latestStable?: boolean;
 }
 
 export type VersionStatus = import('@pumas/desktop-contract').VersionStatusOutcome['status'];

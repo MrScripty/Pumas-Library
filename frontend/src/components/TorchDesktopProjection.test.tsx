@@ -15,6 +15,7 @@ const release = {
   publishedAt: '2026-09-01T00:00:00Z',
   prerelease: false,
   offer: 'offered' as const,
+  latestStable: true,
   totalSize: 1024,
 };
 

@@ -1775,7 +1775,8 @@ fn refine_named(name: &str, schema: &mut Value) {
                 "installing",
                 "unavailableReason",
                 "installAvailability",
-                "offer"
+                "offer",
+                "latestStable"
             ]),
         );
     }

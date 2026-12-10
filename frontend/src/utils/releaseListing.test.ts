@@ -47,32 +47,28 @@ describe('installable release listing', () => {
   });
 });
 
+function latest(tagName: string): VersionRelease {
+  return { ...release(tagName), latestStable: true };
+}
+
 describe('latest stable release', () => {
-  it('is the highest stable semantic version, not the first listed or a pre-release', () => {
-    const available = [release('b12129', true), release('v0.20.8'), release('v0.22.1-rc1', true), release('v0.22.0'), release('v0.21.2')];
-    expect(latestStableRelease(available)?.tagName).toBe('v0.22.0');
-  });
-
-  it('is never a release that cannot install here', () => {
-    expect(latestStableRelease([unavailable('v1.1.2'), release('v1.1.1')])?.tagName).toBe('v1.1.1');
-    expect(latestStableRelease([unavailable('v1.1.2')])).toBeNull();
-  });
-
-  it('falls back to the first stable release when tags are not semantic versions', () => {
-    expect(latestStableRelease([release('b2', true), release('b1')])?.tagName).toBe('b1');
-    expect(latestStableRelease([release('b2', true)])).toBeNull();
+  // The backend marks it; see `version_release_listing` in pumas-core.
+  it('is the release the backend marks', () => {
+    expect(latestStableRelease([release('b12129', true), release('v0.20.8'), latest('v0.22.0')])?.tagName).toBe('v0.22.0');
+    expect(latestStableRelease([release('b2', true), release('b1')])).toBeNull();
   });
 });
 
 describe('newer stable release', () => {
   it('compares versions without the build part', () => {
-    const available = [release('v1.1.1+cuda-12'), release('v1.1.1+cpu'), release('v1.1.0+cpu')];
+    const available = [latest('v1.1.1+cuda-12'), release('v1.1.1+cpu'), release('v1.1.0+cpu')];
     expect(hasNewerStableRelease(available, ['v1.1.1+cpu'])).toBe(false);
     expect(hasNewerStableRelease(available, ['v1.1.0+cpu'])).toBe(true);
     expect(hasNewerStableRelease(available, [])).toBe(true);
   });
 
-  it('is never a release that cannot install here', () => {
-    expect(hasNewerStableRelease([unavailable('v1.2.0'), release('v1.1.0')], ['v1.1.0'])).toBe(false);
+  it('is none without a latest stable release', () => {
+    expect(hasNewerStableRelease([unavailable('v1.2.0'), latest('v1.1.0')], ['v1.1.0'])).toBe(false);
+    expect(hasNewerStableRelease([release('b2', true)], [])).toBe(false);
   });
 });

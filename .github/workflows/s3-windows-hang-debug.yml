@@ -24,9 +24,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
-          key: s3-windows-hang-debug-workspace
+          key: s3-windows-hang-debug-workspace-symbols
       - name: Build the workspace tests exactly as the release job does
         shell: pwsh
+        env:
+          # Same optimized code; keep function names and lines for the stack dump.
+          CARGO_PROFILE_CI_TEST_DEBUG: limited
+          CARGO_PROFILE_CI_TEST_STRIP: none
         run: |
           $events = cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -34,7 +38,10 @@ jobs:
           Write-Host "pumas-library integration executable: $exe"
           New-Item -ItemType Directory -Force -Path debug-bin | Out-Null
           Copy-Item $exe debug-bin/integration.exe
-          Copy-Item ([IO.Path]::ChangeExtension($exe, 'pdb')) debug-bin/integration.pdb -ErrorAction SilentlyContinue
+          $pdb = Join-Path (Split-Path -Parent $exe) ((Split-Path -Leaf $exe) -replace '-', '_' -replace '\.exe$', '.pdb')
+          if (-not (Test-Path $pdb)) { $pdb = [IO.Path]::ChangeExtension($exe, 'pdb') }
+          Write-Host "pdb: $pdb"
+          Copy-Item $pdb debug-bin/ -ErrorAction Stop
           Get-ChildItem debug-bin | Out-Host
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -54,22 +61,22 @@ jobs:
             filter: ''
             exact: false
             threads: 0
-            iterations: 12
+            iterations: 14
           - slot: whole-2
             filter: ''
             exact: false
             threads: 0
-            iterations: 12
+            iterations: 14
           - slot: whole-3
             filter: ''
             exact: false
             threads: 0
-            iterations: 12
-          - slot: single
-            filter: 's3_acquisition::manifest::same_size_auxiliary_changes_reconcile_with_original_receipt'
-            exact: true
-            threads: 1
-            iterations: 600
+            iterations: 14
+          - slot: whole-4
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

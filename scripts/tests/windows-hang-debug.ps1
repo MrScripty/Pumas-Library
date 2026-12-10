@@ -35,7 +35,7 @@ for ($i = 1; $i -le $Iterations; $i++) {
             Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
         if ($cdb) {
             $symbols = Split-Path -Parent $Exe
-            & $cdb.FullName -p $process.Id -y $symbols -c '.reload; ~*k 80; qd' 2>&1 | Out-Host
+            & $cdb.FullName -p $process.Id -y $symbols -c '.reload; ~*k 80; ~*e r rcx; !handle 0 f File; qd' 2>&1 | Out-Host
         } else {
             Write-Host '::warning::cdb.exe was not found'
         }

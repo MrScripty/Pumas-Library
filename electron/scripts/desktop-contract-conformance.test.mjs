@@ -346,6 +346,27 @@ test('runtime-provider discovery decodes producer descriptors and rejects malfor
   }
 });
 
+test('runtime installs decode producer entries and reject malformed ones', () => {
+  for (const key of ['runtime_installs', 'runtime_installs_empty']) {
+    const result = contract.decodeRuntimeInstallsOutcome(fixtures[key]);
+    assert.equal(result.status, 'valid', key);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);
+  }
+  const installs = fixtures.runtime_installs.installs;
+  assert.deepEqual(installs.map((install) => install.app_id), ['llama-cpp', 'torch']);
+  assert.equal(installs[0].progress.tag, installs[0].tag);
+  assert.equal(installs[1].progress, null);
+  const [first] = installs;
+  for (const patch of [{ app_id: 42 }, { tag: null }, { progress: undefined }, { progress: { tag: 'x' } },
+    { extra: true }]) {
+    const entries = [{ ...first, ...patch }];
+    assert.equal(contract.decodeRuntimeInstallsOutcome({ ...fixtures.runtime_installs, installs: entries }).status, 'invalid');
+  }
+  for (const patch of [{ success: false }, { installs: null }, { extra: true }]) {
+    assert.equal(contract.decodeRuntimeInstallsOutcome({ ...fixtures.runtime_installs, ...patch }).status, 'invalid');
+  }
+});
+
 test('model run options decode producer verdicts and placements and reject malformed ones', () => {
   for (const key of ['model_run_options', 'model_run_options_unsampled']) {
     const result = contract.decodeModelRunOptionsOutcome(fixtures[key]);

@@ -605,6 +605,13 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     {
         fixtures[key] = value.clone();
     }
+    for (key, value) in super::runtime_install_fixtures()?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        fixtures[key] = value.clone();
+    }
     for (key, value) in super::runtime_provider_fixtures()?
         .as_object()
         .into_iter()
@@ -1011,6 +1018,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         TorchTrialCleanup,
         TorchRuntimeOptionsOutcome,
         RuntimeProvidersOutcome,
+        RuntimeInstallsOutcome,
         ModelRunOptionsOutcome,
         TorchPythonChoice,
         TorchVerifiedRuntime,
@@ -2134,6 +2142,7 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "LibraryModelMetadataResponse"
             | "ModelIndexRefreshOutcome"
             | "RuntimeProvidersOutcome"
+            | "RuntimeInstallsOutcome"
             | "ModelRunOptionsOutcome"
             | "VersionRepairOutcome"
             | "RepairVersionStarted" => Some(true),

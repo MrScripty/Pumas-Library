@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelInfo } from './types/apps';
 import type { ServedModelStatus } from './types/api-serving';
 import { getAppRunningState, getLauncherLatestVersion } from './components/AppShellState';
-import { getHeaderStatusInfo } from './components/HeaderStatus';
+import { getHeaderStatusInfo, selectHeaderInstall } from './components/HeaderStatus';
 import { ModelManager } from './components/ModelManager';
 import { ModelImportDialog } from './components/ModelImportDialog';
 import { ModelImportDropZone } from './components/ModelImportDropZone';
@@ -32,6 +32,8 @@ import { useLauncherUpdates } from './hooks/useLauncherUpdates';
 import { useModelPreferences } from './hooks/useModelPreferences';
 import { useRuntimeProfiles } from './hooks/useRuntimeProfiles';
 import { useRuntimeProviders } from './hooks/useRuntimeProviders';
+import { useRuntimeInstalls } from './hooks/useRuntimeInstalls';
+import type { RuntimeInstallView } from './components/RuntimeInstallRow';
 import { useSelectedAppVersions } from './hooks/useSelectedAppVersions';
 import { useServingStatus } from './hooks/useServingStatus';
 import type { AppIconState } from './types/apps';
@@ -84,6 +86,7 @@ export default function InferencePluginsApp() {
   const runtimeProfiles = useRuntimeProfiles();
   const servingStatus = useServingStatus();
   const { providers } = useRuntimeProviders();
+  const { installs: runtimeInstalls } = useRuntimeInstalls();
   const plugins = useEnginePlugins();
 
   const selectedProvider = view.kind === 'engine' ? view.provider : null;
@@ -149,6 +152,25 @@ export default function InferencePluginsApp() {
   );
   const engineByProvider = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine])), [engines]);
   const engineNames = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine.name])), [engines]);
+  // Runtime installs the backend reports, named by the engine that opens them.
+  const runtimeInstallViews = useMemo<RuntimeInstallView[]>(
+    () =>
+      runtimeInstalls.map((install) => {
+        const provider = providers?.find((candidate) => candidate.app_id === install.appId)?.provider ?? null;
+        const engine = provider ? engineByProvider.get(provider) : undefined;
+        return { ...install, provider, name: engine?.name ?? install.appId };
+      }),
+    [engineByProvider, providers, runtimeInstalls]
+  );
+  const openRuntimeInstall = useCallback(
+    (appId: string) => {
+      const provider = providers?.find((candidate) => candidate.app_id === appId)?.provider;
+      if (!provider) return;
+      setVersionManagerOpen((current) => ({ ...current, [appId]: true }));
+      setView({ kind: 'engine', provider });
+    },
+    [providers]
+  );
   const libraryModels = useMemo(() => modelGroups.flatMap((group) => group.models), [modelGroups]);
   const modelNames = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
   const engineInfo = useCallback(
@@ -217,13 +239,17 @@ export default function InferencePluginsApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [runTarget, setRunTarget]);
 
+  const headerInstall = selectHeaderInstall(
+    { appId: appVersions.appId, installingTag: appVersions.installingTag, installationProgress },
+    runtimeInstalls
+  );
   const headerStatus = getHeaderStatusInfo({
-    appId: appVersions.appId,
+    appId: headerInstall.appId,
     activeModelDownload: activeDownload,
     activeModelDownloadCount: activeDownloadCount,
     activeModelDownloadError: activeDownloadError,
-    installationProgress,
-    installingTag: appVersions.installingTag,
+    installationProgress: headerInstall.installationProgress,
+    installingTag: headerInstall.installingTag,
     modelLibraryLoaded,
     networkAvailable,
   });
@@ -259,7 +285,7 @@ export default function InferencePluginsApp() {
         status={headerStatus}
         gatewayUrl={gateway}
         onCopy={copy}
-        downloadCount={activeDownloadCount}
+        downloadCount={activeDownloadCount + runtimeInstalls.length}
         onShowDownloads={() => {
           setView({ kind: 'library' });
           setFilter('downloads');
@@ -334,6 +360,8 @@ export default function InferencePluginsApp() {
             onModelsImported={fetchModels}
             activeVersion={appVersions.activeVersion}
             onChooseExistingLibrary={chooseLibraryRoot}
+            runtimeInstalls={runtimeInstallViews}
+            onOpenRuntimeInstall={openRuntimeInstall}
           />
         )}
         {runTarget && (

@@ -47,6 +47,7 @@ import type {
   InstallationProgressResponse,
   RemoveVersionResponse,
   RepairVersionResponse,
+  RuntimeInstallsResponse,
   SetDefaultVersionResponse,
   SwitchVersionResponse,
   VersionActionResponse,
@@ -89,6 +90,8 @@ export interface DesktopBridgeRuntimeAPI {
   // ========================================
   get_installation_progress(appId: string): Promise<InstallationProgressResponse | null>;
   cancel_installation(appId: string): Promise<CancelInstallationResponse>;
+  /** Runtime installations in progress across every version-managed app. */
+  list_runtime_installs(): Promise<RuntimeInstallsResponse>;
 
   // ========================================
   // Cache & Background Fetch

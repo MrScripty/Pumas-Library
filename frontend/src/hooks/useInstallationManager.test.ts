@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIError } from '../errors';
 import type { InstallVersionOutcome, RuntimeInstallationProgress } from '@pumas/desktop-contract';
 import type { InstallationProgress, VersionRelease } from '../types/versions';
+import type { RuntimeInstallEntry } from './useRuntimeInstalls';
 
 const {
   cancelInstallationApiMock,
@@ -95,10 +96,9 @@ const availableVersions: VersionRelease[] = [
     archiveSize: 2048,
   },
 ];
-const installingAvailableVersions = availableVersions.map((release) => ({
-  ...release,
-  installing: true,
-}));
+function listedInstall(appId: string, tag: string): RuntimeInstallEntry {
+  return { appId, tag, progress: null };
+}
 
 const activeProgress: InstallationProgress = {
   tag: 'v1.2.3',
@@ -167,12 +167,13 @@ describe('useInstallationManager', () => {
     vi.useRealTimers();
   });
 
-  it('discovers manager-owned progress from an installing release hint', async () => {
+  it('follows the install the backend lists for this app', async () => {
     getInstallationProgressMock.mockResolvedValue(activeWireProgress);
 
     const { result } = renderHook(() => useInstallationManager({
       appId: 'torch',
-      availableVersions: installingAvailableVersions,
+      availableVersions,
+      activeInstall: listedInstall('torch', 'v1.2.3'),
       onRefreshVersions: vi.fn(),
     }));
 
@@ -191,6 +192,92 @@ describe('useInstallationManager', () => {
       log_path: null,
     });
     expect(result.current.installNetworkStatus).toBe('downloading');
+  });
+
+  it('ignores an install the backend lists for another app', async () => {
+    const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
+      availableVersions,
+      activeInstall: listedInstall('llama-cpp', 'b1'),
+      onRefreshVersions: vi.fn(),
+    }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(getInstallationProgressMock).not.toHaveBeenCalled();
+    expect(result.current.installingTag).toBeNull();
+  });
+
+  it('shows a refused start and goes back to following the running install', async () => {
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    installVersionApiMock.mockResolvedValue({
+      success: false,
+      error: 'Version installation failed: torch v1.2.3 is already being installed',
+    });
+    const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
+      availableVersions,
+      activeInstall: listedInstall('torch', 'v1.2.3'),
+      onRefreshVersions: vi.fn(),
+    }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.installingTag).toBe('v1.2.3');
+
+    let refusal: unknown;
+    await act(async () => {
+      refusal = await result.current.installVersion('v2.0.0').catch((error: unknown) => error);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(refusal).toBeInstanceOf(APIError);
+    expect((refusal as APIError).message).toContain('already being installed');
+    expect(result.current.installingTag).toBe('v1.2.3');
+    expect(result.current.installationProgress?.tag).toBe('v1.2.3');
+  });
+
+  it('does not follow a finished install again from the answer that listed it', async () => {
+    getInstallationProgressMock.mockResolvedValue({
+      ...activeWireProgress,
+      completedAt: '2026-04-12T00:05:00Z',
+      success: true,
+    });
+    const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
+    const listed = listedInstall('torch', 'v1.2.3');
+    const { result, rerender } = renderHook(
+      ({ activeInstall }) => useInstallationManager({
+        appId: 'torch',
+        availableVersions,
+        activeInstall,
+        onRefreshVersions,
+      }),
+      { initialProps: { activeInstall: listed } }
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onRefreshVersions).toHaveBeenCalledTimes(1);
+    expect(result.current.installingTag).toBeNull();
+    expect(result.current.installationProgress?.success).toBe(true);
+
+    rerender({ activeInstall: listed });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getInstallationProgressMock).toHaveBeenCalledTimes(1);
+
+    // A later answer that still lists it is the backend's word: follow it.
+    rerender({ activeInstall: listedInstall('torch', 'v1.2.3') });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getInstallationProgressMock).toHaveBeenCalledTimes(2);
   });
 
   it('starts polling a requested install only after the backend accepts its lifecycle', async () => {

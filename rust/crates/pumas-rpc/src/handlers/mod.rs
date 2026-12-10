@@ -1265,6 +1265,10 @@ async fn dispatch_admitted_command(
             runtime_profiles::get_runtime_providers(state).await,
         )),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::ListRuntimeInstalls => versions::list_runtime_installs(state)
+            .await
+            .map(RpcOutcome::RuntimeInstalls),
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetModelRunOptions { model_id } => state
             .api
             .get_model_run_options(&model_id)
@@ -2743,6 +2747,49 @@ mod tests {
                 "code":-32601,"message":"The requested method is not supported.","data":{"class":"not_found"},
             }})
         );
+    }
+
+    #[tokio::test]
+    async fn runtime_installs_rpc_lists_none_while_nothing_installs() {
+        let temp = TempDir::new().unwrap();
+        #[cfg_attr(not(feature = "inference-plugins"), allow(unused_mut))]
+        let mut state = test_support::build_test_app_state(temp.path()).await;
+        #[cfg(feature = "inference-plugins")]
+        {
+            // An idle manager is not listed; a manager with no tag is idle.
+            let torch_root = temp.path().join("torch-root");
+            std::fs::create_dir_all(&torch_root).unwrap();
+            let torch = pumas_app_manager::VersionManager::new(
+                &torch_root,
+                pumas_library::AppId::Torch,
+            )
+            .await
+            .unwrap();
+            state.version_managers = Arc::new(tokio::sync::RwLock::new(
+                [("torch".to_string(), torch)].into_iter().collect(),
+            ));
+        }
+        let request = Bytes::from(
+            serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":"installs","method":"list_runtime_installs",
+            }))
+            .unwrap(),
+        );
+        let response = handle_rpc(State(Arc::new(state)), request)
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&body).unwrap();
+        #[cfg(feature = "inference-plugins")]
+        assert_eq!(
+            wire,
+            json!({"jsonrpc":"2.0","id":"installs","result":{"success":true,"installs":[]}})
+        );
+        #[cfg(not(feature = "inference-plugins"))]
+        assert_eq!(wire["error"]["code"], -32601);
     }
 
     #[tokio::test]

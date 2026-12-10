@@ -22,6 +22,7 @@ import {
   resetInstallationProgressTracking,
 } from './installationProgressTracking';
 import { useInstallationAccess } from './useInstallationAccess';
+import { refreshRuntimeInstalls, type RuntimeInstallEntry } from './useRuntimeInstalls';
 
 const logger = getLogger('useInstallationManager');
 const INSTALLATION_POLL_INTERVAL_MS = 800;
@@ -83,6 +84,12 @@ interface UseInstallationManagerOptions {
   appId?: string;
   enabled?: boolean;
   availableVersions: VersionRelease[];
+  /**
+   * The backend's install of this app (`list_runtime_installs`), if one
+   * runs. It is followed even when this renderer did not start it, so
+   * leaving the view or reloading does not lose it.
+   */
+  activeInstall?: RuntimeInstallEntry | null;
   onRefreshVersions: () => Promise<void>;
 }
 
@@ -114,6 +121,7 @@ export function useInstallationManager({
   appId,
   enabled = true,
   availableVersions,
+  activeInstall = null,
   onRefreshVersions,
 }: UseInstallationManagerOptions): UseInstallationManagerResult {
   const resolvedAppId = appId ?? 'ollama';
@@ -136,6 +144,14 @@ export function useInstallationManager({
   const lastProgressRef = useRef<InstallationProgress | null>(null);
   const networkStateRef = useRef<NetworkStatusState>(createNetworkStatusState());
   const runPollRef = useRef<(lifecycle: InstallationLifecycle) => void>(() => {});
+  const activeInstallRef = useRef<RuntimeInstallEntry | null>(activeInstall);
+  /**
+   * The backend answer a finished lifecycle was last seen in. That answer
+   * still lists the install until the backend is asked again, so it must not
+   * start following the install a second time.
+   */
+  const settledInstallRef = useRef<RuntimeInstallEntry | null>(null);
+  activeInstallRef.current = activeInstall;
 
   renderIdentityRef.current = { appId: resolvedAppId, enabled: isEnabled };
 
@@ -209,6 +225,12 @@ export function useInstallationManager({
     generationRef.current += 1;
     resetTracking();
     setInstallingTag(null);
+    const listed = activeInstallRef.current;
+    if (listed && (listed.tag === lifecycle.tag || listed.tag === terminalProgress?.tag)) {
+      settledInstallRef.current = listed;
+    }
+    // Other surfaces (Downloads, the title bar) list installs from the backend.
+    void refreshRuntimeInstalls();
 
     if (terminalProgress) {
       setInstallationProgress(terminalProgress);
@@ -407,14 +429,22 @@ export function useInstallationManager({
     resetInstallState();
   }, [isEnabled, resetInstallState, resolvedAppId, stopInstallPolling]);
 
-  const installingReleaseTag = availableVersions.find((release) => release.installing)?.tagName ?? null;
+  // Follow the backend's install of this app when nothing here follows one:
+  // after a reload, on returning to the view, or after a refused start.
   useEffect(() => {
-    if (!isEnabled || !installingReleaseTag || pendingInstallTagRef.current === installingReleaseTag) {
+    if (
+      !isEnabled
+      || !activeInstall
+      || activeInstall.appId !== resolvedAppId
+      || installingTag !== null
+      || pendingInstallTagRef.current === activeInstall.tag
+      || settledInstallRef.current === activeInstall
+    ) {
       return;
     }
-    const lifecycle = beginInstallationLifecycle(installingReleaseTag);
+    const lifecycle = beginInstallationLifecycle(activeInstall.tag);
     runPollRef.current(lifecycle);
-  }, [beginInstallationLifecycle, installingReleaseTag, isEnabled]);
+  }, [activeInstall, beginInstallationLifecycle, installingTag, isEnabled, resolvedAppId]);
 
   const switchVersion = useCallback(async (tag: string) => {
     if (!isAPIAvailable() || !isEnabled) {
@@ -453,6 +483,7 @@ export function useInstallationManager({
         throw new APIError(result.error || 'Failed to install version', 'install_version');
       }
       runPollRef.current(lifecycle);
+      void refreshRuntimeInstalls();
       return true;
     } catch (error) {
       finishInstallationLifecycle(lifecycle);

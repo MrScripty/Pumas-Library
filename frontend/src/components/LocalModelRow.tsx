@@ -361,10 +361,10 @@ export function LocalModelRow({
       <KindIcon category={model.category} />
       <span className="name">
         <span className="n1" title={model.name}>{model.name}</span>
-        <span className="n2">{subtitle || ' '}</span>
+        <span className="n2" title={subtitle || undefined}>{subtitle || ' '}</span>
       </span>
-      <span className="cell fmt">{format}</span>
-      <span className="cell quant">{model.quant ?? ''}</span>
+      <span className="cell fmt" title={format || undefined}>{format}</span>
+      <span className="cell quant" title={model.quant || undefined}>{model.quant ?? ''}</span>
       <span className="cell size">{model.size && model.provenance !== 'activity' ? formatGb(model.size) : ''}</span>
       <Modalities inputs={model.inputModalities ?? []} outputs={model.outputModalities ?? []} />
       <span className="status">

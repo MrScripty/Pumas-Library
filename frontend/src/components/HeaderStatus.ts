@@ -31,6 +31,32 @@ export interface InstallationProgress {
   log_path?: string | null;
 }
 
+/** The runtime install the title bar describes. */
+export interface HeaderInstallSource {
+  appId: string | null;
+  installingTag: string | null;
+  installationProgress: InstallationProgress | null;
+}
+
+/**
+ * The open engine's own install while it has one, else the first install
+ * the backend lists, so an install stays visible from every view. With
+ * neither, the open engine's (possibly finished) progress is kept.
+ */
+export function selectHeaderInstall(
+  selected: HeaderInstallSource,
+  listed: readonly { appId: string; tag: string; progress: InstallationProgress | null }[]
+): HeaderInstallSource {
+  const selectedActive = Boolean(
+    selected.installingTag || (selected.installationProgress && !selected.installationProgress.completed_at)
+  );
+  const first = listed[0];
+  if (selectedActive || !first) {
+    return selected;
+  }
+  return { appId: first.appId, installingTag: first.tag, installationProgress: first.progress };
+}
+
 export interface HeaderStatusInfo {
   icon: LucideIcon;
   spinning: boolean;

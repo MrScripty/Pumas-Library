@@ -48,6 +48,7 @@ import { modelsAPI } from '../api/models';
 import { categoryIcon } from './calm/kinds';
 import { formatGb } from './calm/format';
 import type { LibraryFilter } from './calm/navigation';
+import type { RuntimeInstallView } from './RuntimeInstallRow';
 
 export type ModelWorkspaceMode = 'library' | 'discover';
 
@@ -73,6 +74,10 @@ export interface ModelManagerProps {
   /** Active version tag for link health check */
   activeVersion?: string | null;
   onChooseExistingLibrary?: () => Promise<void> | void;
+  /** Runtime installations in progress, listed with the downloads. */
+  runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Opens a runtime's version manager, where its install's progress is. */
+  onOpenRuntimeInstall?: (appId: string) => void;
 }
 
 interface ModelWorkspaceProps extends ModelManagerProps {
@@ -143,6 +148,8 @@ export function ModelManager({
   onModelsImported,
   activeVersion,
   onChooseExistingLibrary,
+  runtimeInstalls = [],
+  onOpenRuntimeInstall,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
@@ -233,7 +240,9 @@ export function ModelManager({
   );
   const visibleModels = filteredGroups.flatMap((group) => group.models);
   const runningCount = visibleModels.filter((model) => serving.loadedById.has(model.id) || serving.loadingIds.has(model.id)).length;
-  const downloadCount = visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length;
+  const downloadCount =
+    visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length +
+    runtimeInstalls.length;
 
   const filteredRemoteResults = useMemo(
     () => sortAndFilterRemoteResults(remoteResults, selectedKind),
@@ -391,6 +400,8 @@ export function ModelManager({
             engineInfo={engineInfo}
             onChooseExistingLibrary={onChooseExistingLibrary ? chooseExistingLibrary : undefined}
             isChoosingExistingLibrary={isChoosingExistingLibrary}
+            runtimeInstalls={runtimeInstalls}
+            onOpenRuntimeInstall={onOpenRuntimeInstall}
           />
         )
       )}

@@ -568,3 +568,36 @@ describe('LocalModelsList', () => {
     expect(onChooseExistingLibrary).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('LocalModelsList columns', () => {
+  it('gives every row the same cells, in one shared grid', () => {
+    const base = modelGroups[0]?.models[0];
+    expect(base).toBeDefined();
+    if (!base) return;
+    const groups: ModelCategory[] = [{
+      category: 'llm',
+      models: [
+        { ...base, id: 'llm/a/with-modalities', name: 'With modalities',
+          inputModalities: ['text', 'image'], outputModalities: ['text'] },
+        { ...base, id: 'llm/a/without', name: 'Without modalities' },
+      ],
+    }];
+    const { container } = render(<LocalModelsList
+      modelGroups={groups}
+      starredModels={new Set(['llm/a/with-modalities'])} excludedModels={new Set()} selectedAppId={null}
+      totalModels={2} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()} onOpenRelatedUrl={vi.fn()}
+    />);
+
+    // Starred and kind groups share one grid, not one each.
+    const lists = container.querySelectorAll('.lib-list');
+    expect(lists).toHaveLength(1);
+    const rows = Array.from(container.querySelectorAll('li.row'));
+    expect(rows).toHaveLength(2);
+    const cells = rows.map((row) => Array.from(row.children).map((cell) => cell.className.split(' ')[0]));
+    // The modalities cell is the row's own grid item whether or not it has a
+    // tooltip, so hiding that column hides the same cell in every row.
+    expect(cells[0]).toEqual(cells[1]);
+    expect(cells[0]?.[6]).toBe('mods');
+  });
+});

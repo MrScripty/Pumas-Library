@@ -107,11 +107,36 @@ impl PlacementRequest {
 
 /// The `--fit` defaults and expert-offload support an installed llama.cpp
 /// build reports in its own `--help`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LlamaCppFitDefaults {
     pub target_mib: u64,
     pub min_context: u64,
     pub ubatch: u64,
+    /// The other spellings the build accepts for the options a placement
+    /// sets (`-ub` for `--ubatch-size`), each with its long form.
+    pub aliases: Vec<(String, String)>,
+}
+
+/// The options a placement reads or sets, by their long form.
+const PLACEMENT_FLAGS: [&str; 5] = [
+    "--fit-target",
+    "--fit-ctx",
+    "--ubatch-size",
+    "--n-gpu-layers",
+    "--n-cpu-moe",
+];
+
+/// `args` with every alias in `aliases` written in its long form, so a value
+/// the caller set under a short spelling is seen, kept and never doubled.
+pub(crate) fn long_form_flags(args: &[String], aliases: &[(String, String)]) -> Vec<String> {
+    args.iter()
+        .map(|arg| {
+            aliases
+                .iter()
+                .find(|(alias, _)| alias == arg)
+                .map_or_else(|| arg.clone(), |(_, long)| long.clone())
+        })
+        .collect()
 }
 
 /// Read the defaults of `--fit-target`, `--fit-ctx` and `--ubatch-size` from
@@ -132,13 +157,19 @@ pub(crate) fn fit_defaults_from_help(help: &str) -> Result<LlamaCppFitDefaults, 
             }
         }
     }
+    // The spellings an entry starts with: `-ub, --ubatch-size N`.
+    let spellings = |entry: &str| -> Vec<String> {
+        entry
+            .split(|character: char| character.is_whitespace() || character == ',')
+            .take_while(|token| token.is_empty() || token.starts_with('-'))
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     let entry = |flag: &str| {
-        entries.iter().find(|entry| {
-            entry
-                .split(|character: char| character.is_whitespace() || character == ',')
-                .take_while(|token| token.is_empty() || token.starts_with('-'))
-                .any(|token| token == flag)
-        })
+        entries
+            .iter()
+            .find(|entry| spellings(entry).iter().any(|token| token == flag))
     };
     let default = |flag: &str| -> Result<u64, String> {
         let entry = entry(flag).ok_or_else(|| format!("this llama.cpp build has no {flag}"))?;
@@ -153,10 +184,21 @@ pub(crate) fn fit_defaults_from_help(help: &str) -> Result<LlamaCppFitDefaults, 
     if entry("--n-cpu-moe").is_none() {
         return Err("this llama.cpp build has no --n-cpu-moe".into());
     }
+    let aliases = PLACEMENT_FLAGS
+        .iter()
+        .filter_map(|flag| entry(flag).map(|entry| (*flag, spellings(entry))))
+        .flat_map(|(flag, spellings)| {
+            spellings
+                .into_iter()
+                .filter(move |spelling| spelling != flag)
+                .map(move |spelling| (spelling, flag.to_owned()))
+        })
+        .collect();
     Ok(LlamaCppFitDefaults {
         target_mib: default("--fit-target")?,
         min_context: default("--fit-ctx")?,
         ubatch: default("--ubatch-size")?,
+        aliases,
     })
 }
 
@@ -460,6 +502,12 @@ mod tests {
 
     #[test]
     fn the_fit_defaults_come_from_the_build_help() {
+        const HELP_ALIASES: [(&str, &str); 4] = [
+            ("-fitt", "--fit-target"),
+            ("-fitc", "--fit-ctx"),
+            ("-ub", "--ubatch-size"),
+            ("-ncmoe", "--n-cpu-moe"),
+        ];
         let help = "\
 -ub,   --ubatch-size N                  physical maximum batch size (default: 512)
                                         (env: LLAMA_ARG_UBATCH)
@@ -478,8 +526,18 @@ mod tests {
             LlamaCppFitDefaults {
                 target_mib: 1024,
                 min_context: 4096,
-                ubatch: 512
+                ubatch: 512,
+                aliases: HELP_ALIASES
+                    .iter()
+                    .map(|(alias, long)| (alias.to_string(), long.to_string()))
+                    .collect(),
             }
+        );
+        // A short spelling is read as its long form; other arguments stay.
+        let args = ["-ub", "128", "-fitt", "512", "-c", "4096"].map(String::from);
+        assert_eq!(
+            long_form_flags(&args, &fit_defaults_from_help(help).unwrap().aliases),
+            ["--ubatch-size", "128", "--fit-target", "512", "-c", "4096"]
         );
         // An older build without --fit keeps llama.cpp's own placement.
         let old = "-ub,   --ubatch-size N   physical maximum batch size (default: 512)\n\

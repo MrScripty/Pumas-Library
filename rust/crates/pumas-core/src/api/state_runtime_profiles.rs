@@ -492,7 +492,14 @@ async fn apply_llama_cpp_expert_placement(
             return Ok(());
         }
     };
-    let fit = match llama_cpp_fit_settings(&launch_spec.extra_args, &launch_spec.device, defaults) {
+    // A value the caller set under a short spelling (`-ub`) is read, kept
+    // and replaced like its long form.
+    launch_spec.extra_args = crate::runtime_profiles::llama_cpp_placement::long_form_flags(
+        &launch_spec.extra_args,
+        &defaults.aliases,
+    );
+    let fit = match llama_cpp_fit_settings(&launch_spec.extra_args, &launch_spec.device, &defaults)
+    {
         Ok(fit) => fit,
         Err(reason) => {
             tracing::info!("llama.cpp {model_id}: {reason}; llama.cpp places the weights");
@@ -542,7 +549,7 @@ async fn apply_llama_cpp_expert_placement(
 fn llama_cpp_fit_settings(
     args: &[String],
     profile: &RuntimeDeviceSettings,
-    defaults: crate::runtime_profiles::llama_cpp_placement::LlamaCppFitDefaults,
+    defaults: &crate::runtime_profiles::llama_cpp_placement::LlamaCppFitDefaults,
 ) -> std::result::Result<crate::runtime_profiles::llama_cpp_placement::FitSettings, String> {
     let positive = |value: &u64| *value > 0;
     let given = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -598,7 +605,7 @@ async fn llama_cpp_fit_defaults(
         .get(&binary)
     {
         if *stamp == modified {
-            return Ok(*defaults);
+            return Ok(defaults.clone());
         }
     }
     let mut command = std::process::Command::new(&binary);
@@ -616,7 +623,7 @@ async fn llama_cpp_fit_defaults(
         .map_err(|err| format!("the llama.cpp server could not print its --help ({err})"))?;
     let defaults = fit_defaults_from_help(&String::from_utf8_lossy(&output.stdout))?;
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(binary, (modified, defaults));
+        cache.insert(binary, (modified, defaults.clone()));
     }
     Ok(defaults)
 }
@@ -1263,6 +1270,7 @@ mod tests {
             target_mib: 1024,
             min_context: 4096,
             ubatch: 512,
+            aliases: vec![("-ub".into(), "--ubatch-size".into())],
         };
         let strings = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
         let profile = RuntimeDeviceSettings {
@@ -1273,7 +1281,7 @@ mod tests {
         };
 
         // No arguments: the profile's values.
-        let fit = llama_cpp_fit_settings(&[], &profile, defaults).unwrap();
+        let fit = llama_cpp_fit_settings(&[], &profile, &defaults).unwrap();
         assert_eq!(
             (fit.target_mib, fit.min_context, fit.ubatch),
             (2048, 8192, 256)
@@ -1288,7 +1296,7 @@ mod tests {
             "--ubatch-size",
             "128",
         ]);
-        let fit = llama_cpp_fit_settings(&args, &profile, defaults).unwrap();
+        let fit = llama_cpp_fit_settings(&args, &profile, &defaults).unwrap();
         assert_eq!(
             (fit.target_mib, fit.min_context, fit.ubatch),
             (512, 2048, 128)
@@ -1303,16 +1311,43 @@ mod tests {
             ..gpu_device()
         };
         let fit =
-            llama_cpp_fit_settings(&strings(&["--ubatch-size", "0"]), &zero, defaults).unwrap();
+            llama_cpp_fit_settings(&strings(&["--ubatch-size", "0"]), &zero, &defaults).unwrap();
         assert_eq!(
             (fit.target_mib, fit.min_context, fit.ubatch),
             (0, 4096, 512)
         );
 
+        // A short spelling is the same option: `-ub` wins like `--ubatch-size`.
+        let args = crate::runtime_profiles::llama_cpp_placement::long_form_flags(
+            &strings(&["-ub", "64"]),
+            &defaults.aliases,
+        );
+        let fit = llama_cpp_fit_settings(&args, &profile, &defaults).unwrap();
+        assert_eq!(fit.ubatch, 64);
+        let mut placed = args.clone();
+        place_llama_cpp_experts(
+            &mut placed,
+            &profile,
+            &moe_facts(),
+            None,
+            one_gpu(64 * 1024 * 1024 * 1024),
+            fit,
+        )
+        .unwrap();
+        assert_eq!(
+            placed.iter().filter(|arg| *arg == "--ubatch-size").count(),
+            1,
+            "{placed:?}"
+        );
+        assert_eq!(value(&placed, "--ubatch-size").as_deref(), Some("64"));
+
         // One margin per device is llama.cpp's to apply.
-        let refusal =
-            llama_cpp_fit_settings(&strings(&["--fit-target", "1024,2048"]), &profile, defaults)
-                .unwrap_err();
+        let refusal = llama_cpp_fit_settings(
+            &strings(&["--fit-target", "1024,2048"]),
+            &profile,
+            &defaults,
+        )
+        .unwrap_err();
         assert!(refusal.contains("per device"), "{refusal}");
     }
 

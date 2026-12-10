@@ -5,6 +5,19 @@ import type {
   LibraryStatusResponse as DesktopLibraryStatusResponse,
   NetworkStatusResponse as DesktopNetworkStatusResponse,
 } from '@pumas/desktop-contract';
+import type {
+  BackgroundLookupState as BackgroundLookupStateWire,
+  BackgroundLookupStatus as BackgroundLookupStatusWire,
+  BundleFormat as BundleFormatWire,
+  ExternalDiffusersImportParams,
+  FileTypeValidationResponse as FileTypeValidationResponseWire,
+  RecordedSourceLookup as RecordedSourceLookupWire,
+  SourceImportStarted as SourceImportStartedWire,
+  SourceLookupRecord as SourceLookupRecordWire,
+  SourceLookupStatusOutcome,
+  StartSourceImportParams,
+} from '@pumas/desktop-contract';
+import type { FileLinkCountOutcome, FilesWritableOutcome } from '@pumas/desktop-contract';
 
 // ============================================================================
 // Model Library Types (Phase 1A - Part 6)
@@ -69,13 +82,7 @@ export interface ModelImportSpec {
   security_acknowledged?: boolean;
 }
 
-export interface ExternalDiffusersImportSpec {
-  source_path: string;
-  family: string;
-  official_name: string;
-  repo_id?: string | null;
-  tags?: string[] | null;
-}
+export type ExternalDiffusersImportSpec = ExternalDiffusersImportParams;
 
 /**
  * Individual model import result
@@ -128,7 +135,7 @@ export interface ImportPathClassification {
 
 export type StorageKind = 'library_owned' | 'external_reference';
 
-export type BundleFormat = 'diffusers_directory';
+export type BundleFormat = BundleFormatWire;
 
 export type ImportState = 'pending' | 'ready' | 'failed';
 
@@ -199,12 +206,9 @@ export interface FileWritableResponse extends BaseResponse {
 }
 
 /**
- * File link count response (for NTFS hard link detection)
+ * File link count response (hard links to the file; 1 when unknown)
  */
-export interface FileLinkCountResponse extends BaseResponse {
-  link_count: number;
-  is_hard_linked: boolean;
-}
+export type FileLinkCountResponse = FileLinkCountOutcome;
 
 /**
  * HuggingFace metadata lookup result (Phase 2 - Model Import)
@@ -260,11 +264,7 @@ export interface DetectShardedSetsResponse extends BaseResponse {
 /**
  * File type validation response
  */
-export interface FileTypeValidationResponse extends BaseResponse {
-  valid: boolean;
-  detected_type: 'safetensors' | 'gguf' | 'ggml' | 'pickle' | 'onnx' | 'basalt' | 'unknown' | 'error';
-  error?: string;
-}
+export type FileTypeValidationResponse = FileTypeValidationResponseWire;
 
 /**
  * Embedded metadata response (GGUF or safetensors)
@@ -282,14 +282,7 @@ export type GetLibraryStatusResponse = DesktopLibraryStatusResponse;
 /**
  * Check files writable response
  */
-export interface CheckFilesWritableResponse extends BaseResponse {
-  all_writable: boolean;
-  details: Array<{
-    path: string;
-    writable: boolean;
-    reason?: string;
-  }>;
-}
+export type CheckFilesWritableResponse = FilesWritableOutcome;
 
 // ============================================================================
 // Import as download (backend-owned identification and planning)
@@ -388,70 +381,23 @@ export interface PlanModelImportResponse extends BaseResponse {
   plans: ModelImportPlan[];
 }
 
-export interface SourceImportRequest {
-  path: string;
-  repo_id: string;
-  revision?: string | null;
-  fetch_missing: boolean;
-  /** Loose files that form one model (a shard set). */
-  paths?: string[];
-}
+export type SourceImportRequest = StartSourceImportParams;
 
-export interface SourceImportStarted {
-  path: string;
-  download_id: string;
-  model_id: string;
-  repo_id: string;
-  revision: string;
-  ingested_files: string[];
-  fetched_files: string[];
-}
+export type SourceImportStarted = SourceImportStartedWire;
 
 export interface StartSourceImportResponse extends BaseResponse {
   import?: SourceImportStarted;
 }
 
 /** Persisted answer of a reverse source lookup on a library record. */
-export interface SourceLookupRecord {
-  state: 'applied' | 'lookup_not_found' | 'needs_confirmation';
-  at: string;
-  reason: string;
-  candidates?: string[];
-  automatic: boolean;
-}
+export type SourceLookupRecord = SourceLookupRecordWire;
 
-export type BackgroundLookupState =
-  | 'queued'
-  | 'running'
-  | 'applied'
-  | 'lookup_not_found'
-  | 'needs_confirmation'
-  | 'deferred'
-  | 'failed';
+export type BackgroundLookupState = BackgroundLookupStateWire;
 
 /** Progress of the automatic background source lookup. */
-export interface BackgroundLookupStatus {
-  enabled: boolean;
-  concurrency: number;
-  counts: Record<BackgroundLookupState, number>;
-  models: Array<{
-    model_id: string;
-    state: BackgroundLookupState;
-    reason?: string | null;
-    retry_at?: string | null;
-    updated_at: string;
-  }>;
-  last_pass_at?: string | null;
-}
+export type BackgroundLookupStatus = BackgroundLookupStatusWire;
 
 /** The lookup answer one library record holds, whoever recorded it. */
-export interface RecordedSourceLookup {
-  model_id: string;
-  lookup: SourceLookupRecord;
-}
+export type RecordedSourceLookup = RecordedSourceLookupWire;
 
-export interface SourceLookupStatusResponse extends BaseResponse {
-  status: BackgroundLookupStatus;
-  /** Every record's persisted answer (applied, needs_confirmation, lookup_not_found). */
-  records?: RecordedSourceLookup[];
-}
+export type SourceLookupStatusResponse = SourceLookupStatusOutcome;

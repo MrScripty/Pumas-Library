@@ -1,3 +1,4 @@
+import type { DiskSpaceResponse as DesktopDiskSpaceResponse } from '@pumas/desktop-contract';
 import type {
   StatusResponse as DesktopStatusResponse,
   StatusTelemetrySnapshot as DesktopStatusTelemetrySnapshot,
@@ -10,12 +11,8 @@ import type { BaseResponse } from './api-common';
 // System & Status Types
 // ============================================================================
 
-export interface DiskSpaceResponse extends BaseResponse {
-  total: number;
-  used: number;
-  free: number;
-  percent: number;
-}
+// Declared by the backend (`get_disk_space`) and generated.
+export type DiskSpaceResponse = DesktopDiskSpaceResponse;
 
 // The backend's status and resource types, generated from its declaration.
 export type StatusResponse = DesktopStatusResponse;

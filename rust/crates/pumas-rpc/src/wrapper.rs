@@ -157,13 +157,6 @@ pub fn wrap_response(method: &str, result: Value) -> Value {
             })
         }
 
-        "scan_shared_storage" => {
-            json!({
-                "success": true,
-                "result": if result.is_null() { json!({}) } else { result }
-            })
-        }
-
         "check_version_dependencies" => {
             json!({
                 "success": true,

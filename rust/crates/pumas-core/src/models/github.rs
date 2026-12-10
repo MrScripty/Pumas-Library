@@ -65,9 +65,30 @@ pub struct GitHubRelease {
     /// Computed per listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_availability: Option<InstallAvailability>,
+    /// The commit the release's tag was made from, or the branch it was
+    /// created on, as GitHub reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_commitish: Option<String>,
+    /// The publisher release whose assets this entry carries, when it is not
+    /// the entry's own release: a llama.cpp versioned release (`v1.1.1`)
+    /// publishes no binaries and installs those of the build release made
+    /// from the same commit (`b12977`). Computed per listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_release_tag: Option<String>,
 }
 
 impl GitHubRelease {
+    /// The publisher release that holds this entry's assets: its
+    /// [`Self::asset_release_tag`], or the tag without the build suffix a
+    /// listing appends (`b12977+cuda-12` is `b12977`).
+    pub fn asset_release(&self) -> &str {
+        self.asset_release_tag.as_deref().unwrap_or_else(|| {
+            self.tag_name
+                .rsplit_once('+')
+                .map_or(self.tag_name.as_str(), |(publisher, _)| publisher)
+        })
+    }
+
     /// Whether this is a pre-release: the publisher flagged it, or its tag is
     /// a semantic version with a pre-release part (`v0.21.3-rc0`). Some
     /// projects publish release candidates without the flag.
@@ -228,6 +249,8 @@ mod tests {
             dependencies_size: Some(1024),
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
 
         let info: VersionReleaseInfo = release.clone().into();

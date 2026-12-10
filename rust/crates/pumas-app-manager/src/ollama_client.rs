@@ -12,7 +12,7 @@
 use futures::stream;
 use pumas_library::config::AppId;
 use pumas_library::{PumasError, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,14 +89,7 @@ async fn error_reason(response: reqwest::Response) -> String {
     reason
 }
 
-/// A model registered in Ollama, as returned by `GET /api/tags`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OllamaModel {
-    pub name: String,
-    pub size: u64,
-    pub digest: String,
-    pub modified_at: String,
-}
+pub use pumas_library::models::OllamaModel;
 
 /// Response from `GET /api/tags`.
 #[derive(Debug, Deserialize)]
@@ -104,16 +97,7 @@ struct TagsResponse {
     models: Option<Vec<OllamaModel>>,
 }
 
-/// A model currently loaded in Ollama memory, as returned by `GET /api/ps`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunningModel {
-    pub name: String,
-    pub size: u64,
-    pub digest: String,
-    #[serde(default)]
-    pub size_vram: u64,
-    pub expires_at: String,
-}
+pub use pumas_library::models::OllamaRunningModel as RunningModel;
 
 /// Response from `GET /api/ps`.
 #[derive(Debug, Deserialize)]

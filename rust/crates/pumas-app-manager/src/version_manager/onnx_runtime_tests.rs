@@ -114,6 +114,8 @@ async fn release_server(root: &Path, archive: Vec<u8>) -> ReleaseServer {
         dependencies_size: None,
         unavailable_reason: None,
         install_availability: None,
+        target_commitish: None,
+        asset_release_tag: None,
     };
     ReleasesCache::new(root.join("launcher-data/cache"), Duration::from_secs(3600))
         .set_disk(

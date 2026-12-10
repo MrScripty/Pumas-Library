@@ -284,6 +284,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The version manager lists every stable llama.cpp release. llama.cpp now
+  publishes stable `vX.Y.Z` releases beside its daily `bNNNNN` builds; a
+  stable release carries no binaries of its own, only the name of the build
+  it was made from. Pumas read one page of releases, which the daily builds
+  fill, so it listed at most one or two stable versions. It now finds the
+  stable releases from the repository's `v*` tags and pairs each with the
+  build of the commit its tag points at; a stable release that cannot be
+  paired is listed with the reason. What each tag led to is kept between
+  refreshes, so a refresh costs a handful of GitHub API calls after the
+  first. Which releases the version manager offers (the newest patch of each
+  minor version, and pre-releases only when asked for) is now decided by the
+  backend and reported in each listed release's new `offer` field
+  (`offered`, `prerelease` or `superseded`); the install dialog gains a
+  "Show pre-releases" option, so a daily build can still be installed.
+  Installed versions are always listed.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

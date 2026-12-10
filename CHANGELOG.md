@@ -292,15 +292,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   stable releases from the repository's `v*` tags and pairs each with the
   build of the commit its tag points at; a stable release that cannot be
   fetched or paired is listed with the reason. What each tag led to is kept
-  between refreshes, so after the first a refresh costs two GitHub API calls,
-  plus about once a day a lookup of each tag's release; a rate-limit refusal
-  stops the lookups and keeps what was found. Which releases the version
-  manager offers (the newest patch of each minor version, and pre-releases
-  only when asked for) and which is the latest stable release are now
-  decided by the backend and reported in each listed release's new `offer`
-  (`offered`, `prerelease` or `superseded`) and `latestStable` fields; the
-  install dialog gains a "Show pre-releases" option, so a daily build can
-  still be installed. Installed versions are always listed.
+  between refreshes, so after the first a refresh costs two GitHub API calls
+  and a few rechecks, which come due spread over a day or two. A rate-limit
+  refusal stops the lookups and keeps what was found; with nothing cached,
+  what was found is listed with the reason instead of nothing. Release
+  listings now record a schema version, so a listing written before this
+  change is refreshed at once. Which releases the version manager offers
+  (the newest patch of each minor version, and pre-releases only when asked
+  for), which is the latest stable release, and whether it is newer than the
+  installed versions are now decided by the backend and reported in each
+  listed release's new `offer` (`offered`, `prerelease` or `superseded`),
+  `latestStable` and `newerThanInstalled` fields; the install dialog gains a
+  "Show pre-releases" option, so a daily build can still be installed.
+  Installed versions are always listed.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

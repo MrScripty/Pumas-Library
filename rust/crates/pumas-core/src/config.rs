@@ -91,11 +91,12 @@ impl NetworkConfig {
     /// below GitHub's limit of 100 concurrent requests, to overlap
     /// round-trips without tripping its secondary rate limits.
     pub const GITHUB_API_REQUEST_CONCURRENCY: usize = 4;
-    /// How long a llama.cpp stable release looked up by its tag, or the
-    /// finding that a tag has no release, is reused before it is looked up
-    /// again: GitHub can publish a release for a tag later, or change or
-    /// delete one. The commit a tag points at and the build release it leads
-    /// to are reused for as long as the tag points at the same object.
+    /// How long a llama.cpp stable release looked up by its tag, the finding
+    /// that a tag has no release, or the build release a tag leads to, is
+    /// reused before it is looked up again: GitHub can publish a release for
+    /// a tag later, or change or delete one. Each tag comes due between this
+    /// and twice this, so the rechecks spread over refreshes. The commit a
+    /// tag points at is reused for as long as the tag points at it.
     pub const GITHUB_TAG_RELEASE_RECHECK: Duration = Duration::from_secs(24 * 3600);
     /// Maximum retry attempts for HuggingFace model downloads.
     ///

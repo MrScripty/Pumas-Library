@@ -166,14 +166,20 @@ struct StoredReleasesCache {
     snapshot: GitHubReleasesCache,
     #[serde(default)]
     listing_complete: bool,
-    /// The listing was written by a version that adds the llama.cpp stable
-    /// releases found by tag. An older llama.cpp listing holds only the
-    /// newest release page, so it is refreshed at once instead of at the end
-    /// of its TTL; it is still served while that refresh runs, or if it
-    /// fails.
+    /// The [`RELEASE_LISTING_SCHEMA`] the listing was written with. A listing
+    /// of an older schema lacks what this version lists, so it is refreshed
+    /// at once instead of at the end of its TTL; it is still served while
+    /// that refresh runs, or if it fails.
     #[serde(default)]
-    stable_tags_listed: bool,
+    listing_schema: u32,
 }
+
+/// What a stored release listing holds; raised when that changes, so older
+/// listings are refreshed.
+///
+/// - 0: before the schema was recorded.
+/// - 1: llama.cpp listings add the stable releases found by tag.
+const RELEASE_LISTING_SCHEMA: u32 = 1;
 
 #[derive(serde::Deserialize)]
 struct GitHubReleaseAssetResponse {
@@ -338,7 +344,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
-            stable_tags_listed: true,
+            listing_schema: RELEASE_LISTING_SCHEMA,
         })?;
         std::fs::write(&path, contents).map_err(|e| PumasError::Io {
             message: format!("Failed to write disk cache: {}", e),
@@ -397,7 +403,7 @@ impl ReleasesCache {
         let contents = serde_json::to_string_pretty(&StoredReleasesCache {
             snapshot: cache,
             listing_complete: true,
-            stable_tags_listed: true,
+            listing_schema: RELEASE_LISTING_SCHEMA,
         })?;
         fs::write(&path, contents)
             .await
@@ -420,11 +426,10 @@ impl ReleasesCache {
         }
     }
 
-    /// Whether a stored listing is current: within its TTL, and written by a
-    /// version that lists what this one does for the repository.
-    fn is_entry_fresh(&self, key: &str, entry: &StoredReleasesCache) -> bool {
-        self.is_disk_cache_valid(&entry.snapshot)
-            && (entry.stable_tags_listed || key != AppId::LlamaCpp.github_repo())
+    /// Whether a stored listing is current: within its TTL, and of the
+    /// current [`RELEASE_LISTING_SCHEMA`].
+    fn is_entry_fresh(&self, entry: &StoredReleasesCache) -> bool {
+        self.is_disk_cache_valid(&entry.snapshot) && entry.listing_schema >= RELEASE_LISTING_SCHEMA
     }
 
     /// Get cache status for a key without blocking the async runtime.
@@ -433,7 +438,7 @@ impl ReleasesCache {
         let has_cache = disk_entry.is_some();
         let is_valid = disk_entry
             .as_ref()
-            .map(|entry| self.is_entry_fresh(key, entry) && !may_be_legacy_truncated(key, entry))
+            .map(|entry| self.is_entry_fresh(entry) && !may_be_legacy_truncated(key, entry))
             .unwrap_or(false);
 
         let (age_seconds, last_fetched, releases_count) = if let Some(entry) = disk_entry {
@@ -726,6 +731,10 @@ pub struct GitHubClient {
     /// Why the latest refresh of a repository's releases failed, until
     /// another refresh starts.
     refresh_failures: std::sync::Mutex<HashMap<String, RecordedRefreshFailure>>,
+    /// What the last failed refresh of a repository could list (the release
+    /// page, and what was found besides), for listing when nothing is
+    /// cached. Never cached: the next refresh tries again.
+    partial_listings: std::sync::Mutex<HashMap<String, Vec<GitHubRelease>>>,
     /// How long a response may go without a byte; see `http`.
     stall_timeout: Duration,
     /// Retries of one GitHub API request: a release page, or the metadata of
@@ -866,6 +875,7 @@ impl GitHubClient {
             fetch_lock: RwLock::new(()),
             pending_fetches: Mutex::new(HashMap::new()),
             refresh_failures: std::sync::Mutex::new(HashMap::new()),
+            partial_listings: std::sync::Mutex::new(HashMap::new()),
             stall_timeout: NetworkConfig::GITHUB_API_STALL_TIMEOUT,
             api_retry: RetryConfig::new()
                 .with_max_attempts(3)
@@ -904,7 +914,7 @@ impl GitHubClient {
         // 2. Check disk cache
         if let Some(disk_entry) = self.cache.get_disk_entry_async(&cache_key).await {
             let legacy_truncated = may_be_legacy_truncated(repo, &disk_entry);
-            let is_valid = self.cache.is_entry_fresh(repo, &disk_entry);
+            let is_valid = self.cache.is_entry_fresh(&disk_entry);
             let disk_cache = disk_entry.snapshot;
 
             if !force_refresh && is_valid && !legacy_truncated {
@@ -992,9 +1002,7 @@ impl GitHubClient {
         let repo = app_id.github_repo();
         if !force_refresh && self.cache.get_memory(repo).is_none() {
             if let Some(entry) = self.cache.get_disk_entry_async(repo).await {
-                if !self.cache.is_entry_fresh(repo, &entry)
-                    && !may_be_legacy_truncated(repo, &entry)
-                {
+                if !self.cache.is_entry_fresh(&entry) && !may_be_legacy_truncated(repo, &entry) {
                     // The new refresh supersedes the last one's failure: until
                     // it ends, the listing and the cache status say a refresh
                     // is running instead of repeating that failure.
@@ -1047,9 +1055,34 @@ impl GitHubClient {
                         refresh_pending: false,
                     })
                 }
-                _ => Err(error),
+                // Nothing cached: what the failed refresh could list, with
+                // the reason, rather than nothing.
+                _ => match self.take_partial_listing(repo) {
+                    Some(releases) => {
+                        warn!(
+                            "Refreshing releases for {} failed, listing what it found: {}",
+                            repo, error
+                        );
+                        self.cache.set_memory(repo, releases.clone());
+                        Ok(ReleaseListing {
+                            releases: Self::releases_for_app(app_id, releases),
+                            refresh_failure: Some(
+                                RecordedRefreshFailure::from_error(&error).for_listing(None),
+                            ),
+                            refresh_pending: false,
+                        })
+                    }
+                    None => Err(error),
+                },
             },
         }
+    }
+
+    fn take_partial_listing(&self, repo: &str) -> Option<Vec<GitHubRelease>> {
+        self.partial_listings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(repo)
     }
 
     fn recorded_failure(&self, repo: &str) -> Option<RecordedRefreshFailure> {
@@ -1648,8 +1681,22 @@ impl GitHubClient {
             repo
         );
         if repo == AppId::LlamaCpp.github_repo() {
-            self.complete_llama_cpp_listing(repo, &mut all_releases)
-                .await?;
+            let completed = self
+                .complete_llama_cpp_listing(repo, &mut all_releases)
+                .await;
+            let mut partial = self
+                .partial_listings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match completed {
+                Ok(()) => {
+                    partial.remove(repo);
+                }
+                Err(error) => {
+                    partial.insert(repo.to_string(), all_releases);
+                    return Err(error);
+                }
+            }
         }
         Ok(all_releases)
     }
@@ -1762,9 +1809,7 @@ impl WebSource for GitHubClient {
         // Check disk cache validity
         self.cache
             .get_disk_entry(key)
-            .map(|entry| {
-                self.cache.is_entry_fresh(key, &entry) && !may_be_legacy_truncated(key, &entry)
-            })
+            .map(|entry| self.cache.is_entry_fresh(&entry) && !may_be_legacy_truncated(key, &entry))
             .unwrap_or(false)
     }
 

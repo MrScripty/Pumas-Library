@@ -3067,6 +3067,7 @@ fn available_versions_fixture() -> Vec<pumas_library::models::VersionReleaseInfo
             install_availability: None,
             offer: pumas_library::models::ReleaseOffer::Offered,
             latest_stable: true,
+            newer_than_installed: true,
         },
         VersionReleaseInfo {
             tag_name: "v2".into(),
@@ -3086,6 +3087,7 @@ fn available_versions_fixture() -> Vec<pumas_library::models::VersionReleaseInfo
             install_availability: Some(pumas_library::models::InstallAvailability::Unavailable),
             offer: pumas_library::models::ReleaseOffer::Prerelease,
             latest_stable: false,
+            newer_than_installed: false,
         },
     ]
 }

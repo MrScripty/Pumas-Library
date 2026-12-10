@@ -15,13 +15,21 @@
 //! published, GitHub keeps whatever target the publisher passed (v1.1.0 says
 //! `074f1f3`, its tag and its build b12774 are `1715275`).
 //!
+//! Only tags named as stable versions (`v1.1.0`, not `v1.0.0-b12359-b1b770d`)
+//! are looked up, newest version first.
+//!
 //! Each lookup is kept on disk ([`TagMemo`]) and reused while the tag still
-//! points at the same object: the commit and the build release it leads to do
-//! not change. A tag's release, or the finding that it has none, is looked up
-//! again after [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], since GitHub can
-//! publish, change or delete one. After the first listing, a refresh costs
-//! the release page and the tag list, and about once a day a lookup of each
-//! tag's release.
+//! points at the same object: the commit it points at does not change. A
+//! tag's release, the finding that it has none, and its build release are
+//! looked up again after [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], since
+//! GitHub can publish, change or delete them; each tag comes due at its own
+//! time within a second such interval, so the rechecks spread over the day's
+//! refreshes. After the first listing, a refresh costs the release page and
+//! the tag list, and a few rechecks.
+//!
+//! A first listing costs about three requests per stable release. When
+//! GitHub's rate limit refuses one, no further request is made; the listing
+//! holds what was found, and the next refresh continues from there.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -118,9 +126,13 @@ struct TagMemoEntry {
     release_checked_at: Option<u64>,
     /// The build release the tag's release installs, found through its build
     /// pointer and checked to be made from `commit`. A commit has one build
-    /// release, so it is kept while the tag points at the same object.
+    /// release, so it is kept while the tag points at the same object, and
+    /// fetched again by its tag on the same schedule as `release`.
     #[serde(default)]
     build: Option<GitHubRelease>,
+    /// When `build` was last fetched, in seconds since the Unix epoch.
+    #[serde(default)]
+    build_checked_at: Option<u64>,
 }
 
 impl TagMemo {
@@ -147,17 +159,25 @@ impl TagMemo {
     /// Write the memo whole: to a temporary file, then renamed over the old
     /// one. A memo that cannot be written only costs lookups next time.
     async fn save(&self, path: &Path) {
+        // A staging file of its own, so two clients saving at once never
+        // write into one file.
+        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staged = path.with_extension(format!(
+            "json.{}-{}.part",
+            std::process::id(),
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let result = async {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).await?;
             }
-            let staged = path.with_extension("json.part");
             fs::write(&staged, serde_json::to_vec_pretty(self)?).await?;
             fs::rename(&staged, path).await
         }
         .await;
         if let Err(error) = result {
             warn!("Could not write tag memo {}: {error}", path.display());
+            let _ = fs::remove_file(&staged).await;
         }
     }
 
@@ -186,6 +206,7 @@ impl TagMemo {
             release: None,
             release_checked_at: None,
             build: None,
+            build_checked_at: None,
         };
         let entry = self.tags.entry(tag.name.clone()).or_insert_with(fresh);
         if entry.object != tag.object {
@@ -196,7 +217,10 @@ impl TagMemo {
             entry.release = lookup.release;
             entry.release_checked_at = Some(lookup.checked_at);
         }
-        entry.build = found.build.or(entry.build.take());
+        if let Some((build, checked_at)) = found.build {
+            entry.build = Some(build);
+            entry.build_checked_at = Some(checked_at);
+        }
     }
 }
 
@@ -221,7 +245,8 @@ type PairOutcome = (Pairing, Option<(TagRef, Found)>);
 struct Found {
     commit: Option<String>,
     release: Option<ReleaseLookup>,
-    build: Option<GitHubRelease>,
+    /// The build release, and when it was fetched.
+    build: Option<(GitHubRelease, u64)>,
 }
 
 /// A tag's release as looked up by its tag (`None`: the tag has none), and
@@ -229,6 +254,31 @@ struct Found {
 struct ReleaseLookup {
     release: Option<GitHubRelease>,
     checked_at: u64,
+}
+
+/// Whether a lookup of `key` made at `checked_at` is reused at `now`: for
+/// [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], plus a part of as long
+/// again that `key` decides, so a listing's lookups come due at different
+/// refreshes instead of all in one.
+fn is_recent(checked_at: Option<u64>, key: &str, now: u64) -> bool {
+    let recheck = NetworkConfig::GITHUB_TAG_RELEASE_RECHECK.as_secs().max(1);
+    let due_after = recheck + spread(key) % recheck;
+    checked_at.is_some_and(|at| at <= now && now - at < due_after)
+}
+
+/// A stable spread of `key` (FNV-1a), the same in every run.
+fn spread(key: &str) -> u64 {
+    key.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The stable version a tag names (`v1.1.0`, `v1.1.0+cuda`), or `None` for a
+/// tag that does not name one (`v1.0.0-b12359-b1b770d`, `v1`).
+fn stable_tag_version(name: &str) -> Option<semver::Version> {
+    semver::Version::parse(name.strip_prefix('v').unwrap_or(name))
+        .ok()
+        .filter(|version| version.pre.is_empty())
 }
 
 /// GitHub's rate-limit refusal: its service and when to retry.
@@ -295,15 +345,14 @@ impl TagLookups<'_> {
         result
     }
 
-    /// The release published for `tag`, as looked up within
-    /// [`NetworkConfig::GITHUB_TAG_RELEASE_RECHECK`], else from GitHub.
+    /// The release published for `tag`, as looked up recently ([`is_recent`]),
+    /// else from GitHub.
     async fn release(&self, tag: &TagRef) -> Result<ReleaseLookup> {
-        let recheck = NetworkConfig::GITHUB_TAG_RELEASE_RECHECK.as_secs();
         if let Some(entry) = self.prior.current(tag) {
-            let recent = entry
+            if let Some(checked_at) = entry
                 .release_checked_at
-                .filter(|at| *at <= self.now && self.now - *at < recheck);
-            if let Some(checked_at) = recent {
+                .filter(|_| is_recent(entry.release_checked_at, &tag.name, self.now))
+            {
                 return Ok(ReleaseLookup {
                     release: entry.release.clone(),
                     checked_at,
@@ -429,16 +478,40 @@ impl TagLookups<'_> {
         if let Some(build) = listed.iter().find(|build| made_from_commit(build)) {
             return Ok((Pairing::Listed(build.tag_name.clone()), Some((tag, found))));
         }
-        // A build found earlier was checked against the commit then.
-        let memoized = self
-            .prior
-            .current(&tag)
-            .and_then(|entry| entry.build.clone())
-            .filter(|build| is_build(build));
-        if let Some(build) = memoized {
-            let paired = pairing(&build);
-            found.build = Some(build);
-            return Ok((paired, Some((tag, found))));
+        // A build found earlier was checked against the commit then; its
+        // assets are fetched again on the recheck schedule.
+        let memoized = self.prior.current(&tag).and_then(|entry| {
+            let build = entry.build.clone().filter(|build| is_build(build))?;
+            Some((build, entry.build_checked_at))
+        });
+        if let Some((build, checked_at)) = memoized {
+            let key = format!("{}#{}", tag.name, build.tag_name);
+            if is_recent(checked_at, &key, self.now) {
+                return Ok((pairing(&build), Some((tag, found))));
+            }
+            match self
+                .request(self.client.fetch_release_by_tag(self.repo, &build.tag_name))
+                .await
+            {
+                Ok(Some(current)) if is_build(&current) => {
+                    let paired = pairing(&current);
+                    found.build = Some((current, self.now));
+                    return Ok((paired, Some((tag, found))));
+                }
+                // Gone, or no longer a build: the pointer decides again.
+                Ok(_) => {}
+                Err(PumasError::RateLimited { .. }) => {
+                    return Ok((Pairing::Refused, Some((tag, found))));
+                }
+                Err(error) => {
+                    warn!(
+                        "Could not fetch llama.cpp build release {} again, listing it as last \
+                         fetched: {error}",
+                        build.tag_name
+                    );
+                    return Ok((pairing(&build), Some((tag, found))));
+                }
+            }
         }
         let Some(pointer) = release
             .assets
@@ -502,7 +575,7 @@ impl TagLookups<'_> {
             return Ok((Pairing::Unpaired(reason), Some((tag, found))));
         }
         let paired = pairing(&build);
-        found.build = Some(build);
+        found.build = Some((build, self.now));
         Ok((paired, Some((tag, found))))
     }
 }
@@ -562,9 +635,10 @@ impl GitHubClient {
     /// would silently lack releases. A stable release that cannot be fetched
     /// is listed as last fetched, else with the reason; a build pointer that
     /// cannot be followed leaves its release listed with the reason. A
-    /// rate-limit refusal stops every further request and fails the listing.
-    /// What was found is kept for the next listing either way, over what
-    /// earlier listings found.
+    /// rate-limit refusal stops every further request and fails the listing,
+    /// which then holds what could be listed without requests. What was
+    /// found is kept for the next listing either way, over what earlier
+    /// listings found.
     pub(super) async fn complete_llama_cpp_listing(
         &self,
         repo: &str,
@@ -595,13 +669,21 @@ impl GitHubClient {
             .await?;
         found.retain_current(&tags);
 
-        // The stable releases that are not on the page.
-        // The lookups are built before they are streamed: closures that
-        // borrow into a stream's items make the listing future not `Send`.
-        let lookups_by_tag: Vec<_> = tags
+        // The stable releases that are not on the page, newest version
+        // first, so a listing that GitHub's rate limit cuts short holds the
+        // newest. A tag not named as a stable version (an alias of a build)
+        // is never looked up: no stable release is published under it.
+        let mut to_look_up: Vec<(semver::Version, &TagRef)> = tags
             .iter()
             .filter(|tag| !releases.iter().any(|release| release.tag_name == tag.name))
-            .map(|tag| async move { (tag, lookups.release(tag).await) })
+            .filter_map(|tag| Some((stable_tag_version(&tag.name)?, tag)))
+            .collect();
+        to_look_up.sort_by(|a, b| b.0.cmp(&a.0));
+        // The lookups are built before they are streamed: closures that
+        // borrow into a stream's items make the listing future not `Send`.
+        let lookups_by_tag: Vec<_> = to_look_up
+            .into_iter()
+            .map(|(_, tag)| async move { (tag, lookups.release(tag).await) })
             .collect();
         let fetched: Vec<(&TagRef, Result<ReleaseLookup>)> = stream::iter(lookups_by_tag)
             .buffered(concurrency)
@@ -621,8 +703,10 @@ impl GitHubClient {
                         },
                     );
                 }
-                // Fails the listing below.
-                Err(PumasError::RateLimited { .. }) => {}
+                // Fails the listing below; it still holds the last copy.
+                Err(PumasError::RateLimited { .. }) => {
+                    stable.extend(lookups.last_release_lookup(tag).flatten());
+                }
                 // One release GitHub cannot serve does not hold back the
                 // others: it is listed as last fetched, else with the reason.
                 Err(error) => {
@@ -637,10 +721,9 @@ impl GitHubClient {
                 }
             }
         }
-        if let Some(refusal) = lookups.refusal() {
-            return Err(refusal);
-        }
-        // Newest first, after the page, as GitHub lists releases.
+        // Newest first, after the page, as GitHub lists releases. After a
+        // refusal the listing goes on without requests, so it holds what is
+        // known for when nothing else can be listed.
         stable.sort_by(|a, b| b.published_at.cmp(&a.published_at));
         releases.extend(stable);
 
@@ -693,13 +776,13 @@ impl GitHubClient {
                 Pairing::Refused => {}
             }
         }
+        releases.extend(added);
         // A rate-limit refusal is reported over any other failure: it says
         // when to retry.
-        if let Some(error) = lookups.refusal().or(failure) {
-            return Err(error);
+        match lookups.refusal().or(failure) {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
-        releases.extend(added);
-        Ok(())
     }
 
     /// GET a GitHub API resource as JSON, or `None` when GitHub answers 404.
@@ -708,6 +791,16 @@ impl GitHubClient {
         url: &str,
         what: &str,
     ) -> Result<Option<T>> {
+        Ok(self.get_api_page(url, what).await?.map(|(value, _)| value))
+    }
+
+    /// As [`Self::get_api_json`], with the next page GitHub's `Link` header
+    /// names, if any.
+    async fn get_api_page<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        what: &str,
+    ) -> Result<Option<(T, Option<String>)>> {
         let headers = self.api_headers();
         let (result, stats) = retry_async(
             &self.api_retry,
@@ -726,9 +819,10 @@ impl GitHubClient {
                         status_code: Some(status.as_u16()),
                     });
                 }
+                let next = next_page_url(response.headers(), &self.api_base);
                 read_api_json(response, what, self.stall_timeout)
                     .await
-                    .map(Some)
+                    .map(|value| Some((value, next)))
             },
             |error| error.is_retryable(),
         )
@@ -742,7 +836,8 @@ impl GitHubClient {
         result
     }
 
-    /// The repository's tags whose names start with `prefix`, in one request.
+    /// The repository's tags whose names start with `prefix`: one request,
+    /// and one for each further page GitHub's `Link` header names.
     pub(super) async fn fetch_tag_refs(&self, repo: &str, prefix: &str) -> Result<Vec<TagRef>> {
         let url = api_url(
             &self.api_base,
@@ -750,14 +845,21 @@ impl GitHubClient {
             &["git", "matching-refs", "tags", prefix],
         )?;
         let what = format!("{repo} tags starting with {prefix:?}");
-        // GitHub answers an empty list, not 404, when no tag matches.
-        let records: Vec<GitRefRecord> =
-            self.get_api_json(&url, &what)
+        let mut records: Vec<GitRefRecord> = Vec::new();
+        let mut requested = std::collections::HashSet::new();
+        let mut next = Some(url);
+        while let Some(page) = next.take().filter(|page| requested.insert(page.clone())) {
+            // GitHub answers an empty list, not 404, when no tag matches.
+            let (page_records, following): (Vec<GitRefRecord>, _) = self
+                .get_api_page(&page, &what)
                 .await?
                 .ok_or_else(|| PumasError::GitHubApi {
                     message: format!("GitHub found no repository {repo} when listing its tags"),
                     status_code: Some(404),
                 })?;
+            records.extend(page_records);
+            next = following;
+        }
         Ok(records
             .into_iter()
             .filter_map(TagRef::from_record)
@@ -811,6 +913,25 @@ impl GitHubClient {
         self.get_api_json(&url, &format!("{repo} release {tag}"))
             .await
     }
+}
+
+/// The `rel="next"` target of a `Link` header, when it is on the GitHub API
+/// itself (the origin of `api_base`).
+fn next_page_url(headers: &reqwest::header::HeaderMap, api_base: &str) -> Option<String> {
+    let link = headers.get(reqwest::header::LINK)?.to_str().ok()?;
+    let api_origin = Url::parse(api_base).ok()?.origin();
+    link.split(',').find_map(|part| {
+        let (target, params) = part.split_once(';')?;
+        if !params
+            .split(';')
+            .any(|param| param.trim() == r#"rel="next""#)
+        {
+            return None;
+        }
+        let target = target.trim().strip_prefix('<')?.strip_suffix('>')?;
+        let url = Url::parse(target).ok()?;
+        (url.origin() == api_origin).then(|| url.into())
+    })
 }
 
 /// `{api_base}/repos/{repo}/{segments…}`, each segment encoded as one path

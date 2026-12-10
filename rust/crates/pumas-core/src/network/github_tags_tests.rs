@@ -27,6 +27,7 @@ type Routes = Arc<StdMutex<HashMap<String, (u16, String)>>>;
 struct FakeGitHub {
     base: String,
     routes: Routes,
+    headers: Arc<StdMutex<HashMap<String, String>>>,
     requests: Arc<StdMutex<Vec<String>>>,
 }
 
@@ -35,12 +36,15 @@ impl FakeGitHub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let routes: Routes = Arc::default();
+        let headers: Arc<StdMutex<HashMap<String, String>>> = Arc::default();
         let requests: Arc<StdMutex<Vec<String>>> = Arc::default();
-        let (served_routes, seen) = (routes.clone(), requests.clone());
+        let (served_routes, served_headers, seen) =
+            (routes.clone(), headers.clone(), requests.clone());
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let (routes, seen) = (served_routes.clone(), seen.clone());
+                let (routes, route_headers, seen) =
+                    (served_routes.clone(), served_headers.clone(), seen.clone());
                 tokio::spawn(async move {
                     let mut request = Vec::new();
                     let mut chunk = [0_u8; 1024];
@@ -66,11 +70,15 @@ impl FakeGitHub {
                         500 => "Internal Server Error",
                         _ => "Not Found",
                     };
-                    let extra = if status == 403 {
-                        "x-ratelimit-remaining: 0\r\nretry-after: 60\r\n"
+                    let mut extra = if status == 403 {
+                        "x-ratelimit-remaining: 0\r\nretry-after: 60\r\n".to_string()
                     } else {
-                        ""
+                        String::new()
                     };
+                    if let Some(header) = route_headers.lock().unwrap().get(&path) {
+                        extra.push_str(header);
+                        extra.push_str("\r\n");
+                    }
                     let response = format!(
                         "HTTP/1.1 {status} {reason}\r\n{extra}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
@@ -82,8 +90,17 @@ impl FakeGitHub {
         Self {
             base,
             routes,
+            headers,
             requests,
         }
+    }
+
+    /// Send `header` (`name: value`) with the answer to `path`.
+    fn route_header(&self, path: &str, header: impl Into<String>) {
+        self.headers
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), header.into());
     }
 
     fn route(&self, path: &str, status: u16, body: impl Into<String>) {
@@ -236,6 +253,9 @@ async fn stable_releases_beyond_the_release_page_are_listed_with_their_builds() 
 
     let releases = client.get_releases(REPO, true).await.unwrap();
 
+    // A tag not named as a stable version is not looked up.
+    let requests = github.take_requests();
+    assert!(none_contain(&requests, &["v1.0.0-b12359"]), "{requests:?}");
     // The page, then the stable releases found by tag, newest first, then the
     // build releases they install. The tags without a release are not listed.
     assert_eq!(
@@ -284,13 +304,16 @@ async fn stable_releases_beyond_the_release_page_are_listed_with_their_builds() 
     );
 }
 
-/// Make every release lookup in the tag memo as old as the Unix epoch, as
-/// if `NetworkConfig::GITHUB_TAG_RELEASE_RECHECK` had passed.
-fn age_tag_memo(client: &GitHubClient) {
+/// Make the release lookups in the tag memo, and with `builds` the build
+/// lookups too, as old as the Unix epoch: due for a recheck.
+fn age_tag_memo(client: &GitHubClient, builds: bool) {
     let path = client.tag_memo_path(REPO);
     let mut memo: TagMemo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for entry in memo.tags.values_mut() {
         entry.release_checked_at = entry.release_checked_at.map(|_| 0);
+        if builds {
+            entry.build_checked_at = entry.build_checked_at.map(|_| 0);
+        }
     }
     std::fs::write(&path, serde_json::to_vec(&memo).unwrap()).unwrap();
 }
@@ -329,9 +352,9 @@ async fn a_refresh_reuses_what_earlier_listings_found_for_each_tag() {
         ]
     );
 
-    // Once the recheck interval passes, each tag's release is looked up
-    // again, and nothing else is.
-    age_tag_memo(&client);
+    // Once the recheck interval passes, each tag's release and build release
+    // are looked up again, and nothing else is.
+    age_tag_memo(&client, true);
     let rechecked = client.get_releases(REPO, true).await.unwrap();
     assert_eq!(tags(&first), tags(&rechecked));
     let mut requests = github.take_requests();
@@ -340,9 +363,10 @@ async fn a_refresh_reuses_what_earlier_listings_found_for_each_tag() {
         requests,
         [
             format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+            format!("/api/repos/{REPO}/releases/tags/b12359"),
+            format!("/api/repos/{REPO}/releases/tags/b12774"),
             format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
             format!("/api/repos/{REPO}/releases/tags/v1.0.0"),
-            format!("/api/repos/{REPO}/releases/tags/v1.0.0-b12359-b1b770d"),
             format!("/api/repos/{REPO}/releases/tags/v1.1.0"),
             format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
         ]
@@ -492,7 +516,7 @@ async fn a_refused_refresh_keeps_what_earlier_listings_found() {
     let root = TempDir::new().unwrap();
     let client = github.client(&root);
     client.get_releases(REPO, true).await.unwrap();
-    age_tag_memo(&client);
+    age_tag_memo(&client, false);
     rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v0.1.0"));
     client.get_releases(REPO, true).await.unwrap_err();
     github.route(
@@ -576,7 +600,7 @@ async fn a_stable_release_github_cannot_serve_is_listed_with_the_reason() {
     // Once it has been fetched, a later failure lists it as last fetched.
     github.serve_llama_cpp();
     client.get_releases(REPO, true).await.unwrap();
-    age_tag_memo(&client);
+    age_tag_memo(&client, false);
     fail_v110();
     let releases = client.get_releases(REPO, true).await.unwrap();
     let v110 = find(&releases, "v1.1.0");
@@ -627,7 +651,7 @@ async fn an_unreadable_tag_memo_is_rebuilt_from_github() {
 }
 
 #[tokio::test]
-async fn a_llama_cpp_listing_from_before_tag_discovery_is_refreshed() {
+async fn a_listing_of_an_older_schema_is_refreshed() {
     let root = TempDir::new().unwrap();
     let client = GitHubClient::new(root.path().to_path_buf()).unwrap();
     let snapshot = GitHubReleasesCache {
@@ -643,19 +667,15 @@ async fn a_llama_cpp_listing_from_before_tag_discovery_is_refreshed() {
             serde_json::to_vec(&StoredReleasesCache {
                 snapshot: snapshot.clone(),
                 listing_complete: true,
-                stable_tags_listed: false,
+                listing_schema: RELEASE_LISTING_SCHEMA - 1,
             })
             .unwrap(),
         )
         .unwrap();
     }
-    assert!(!client.get_cache_status(REPO).await.is_valid);
-    assert!(
-        client
-            .get_cache_status(AppId::Ollama.github_repo())
-            .await
-            .is_valid
-    );
+    for repo in [REPO, AppId::Ollama.github_repo()] {
+        assert!(!client.get_cache_status(repo).await.is_valid, "{repo}");
+    }
 
     client.cache.set_disk(REPO, &[]).unwrap();
     assert!(client.get_cache_status(REPO).await.is_valid);
@@ -703,4 +723,165 @@ fn tag_refs_keep_tags_of_commits_and_tag_objects_only() {
         TagRef::from_record(record("refs/tags/", "commit", C_B12774)),
         None
     );
+}
+
+#[tokio::test]
+async fn a_build_release_is_fetched_again_on_the_recheck_schedule() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+    client.get_releases(REPO, true).await.unwrap();
+
+    // The build publishes another archive since it was first fetched.
+    let mut build = github.release("b12774", C_B12774, true, "2026-11-01T00:00:00Z");
+    build["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "llama-b12774-bin-ubuntu-vulkan-x64.tar.gz",
+            "size": 1000,
+            "browser_download_url": format!("{}/download/b12774/vulkan", github.base),
+        }));
+    github.route(
+        &format!("/api/repos/{REPO}/releases/tags/b12774"),
+        200,
+        build.to_string(),
+    );
+    age_tag_memo(&client, true);
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(find(&releases, "b12774").assets.len(), 3);
+    let requests = github.take_requests();
+    // Fetched again by its tag; the pointer is not followed again.
+    assert!(
+        none_contain(&requests, &["/download/", "/git/tags/"]),
+        "{requests:?}"
+    );
+
+    // A build release GitHub no longer has leaves its stable release with
+    // the reason.
+    github.route(
+        &format!("/api/repos/{REPO}/releases/tags/b12774"),
+        404,
+        "{}",
+    );
+    age_tag_memo(&client, true);
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    let reason = find(&releases, "v1.1.0")
+        .unavailable_reason
+        .clone()
+        .unwrap();
+    assert!(reason.contains("b12774"), "{reason}");
+}
+
+#[tokio::test]
+async fn with_nothing_cached_a_refused_listing_lists_what_it_found_with_the_reason() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v1.1.0"));
+    let root = TempDir::new().unwrap();
+    let client = Arc::new(github.client(&root));
+
+    let listing = client
+        .release_listing_for_app(AppId::LlamaCpp, false)
+        .await
+        .unwrap();
+
+    let failure = listing.refresh_failure.unwrap();
+    assert!(failure.rate_limited);
+    assert_eq!(failure.cached_at, None);
+    let listed = tags(&listing.releases);
+    assert!(listed.contains(&"b13146+cpu"), "{listed:?}");
+    // A stable release whose build could not be looked up is listed with
+    // the reason.
+    let v111 = listing
+        .releases
+        .iter()
+        .find(|release| release.tag_name == "v1.1.1")
+        .unwrap();
+    let reason = v111.unavailable_reason.as_deref().unwrap();
+    assert!(reason.contains("Refresh the version list"), "{reason}");
+    // Not cached as a complete listing: the next refresh tries again.
+    assert!(!client.get_cache_status(REPO).await.is_valid);
+}
+
+#[tokio::test]
+async fn tag_pages_that_github_links_are_followed() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let refs_path = format!("/api/repos/{REPO}/git/matching-refs/tags/v");
+    let routes = github.routes.lock().unwrap().clone();
+    let all: Vec<Value> = serde_json::from_str(&routes[&refs_path].1).unwrap();
+    let (first, rest) = all.split_at(2);
+    let second_path = format!("{refs_path}?page=2");
+    github.route(&refs_path, 200, Value::Array(first.to_vec()).to_string());
+    github.route_header(
+        &refs_path,
+        format!(
+            "link: <{}{second_path}>; rel=\"next\", <{}{second_path}>; rel=\"last\"",
+            github.base, github.base
+        ),
+    );
+    github.route(&second_path, 200, Value::Array(rest.to_vec()).to_string());
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+
+    assert!(tags(&releases).contains(&"v1.0.0"));
+    assert!(tags(&releases).contains(&"v1.1.0"));
+}
+
+#[test]
+fn only_a_next_page_on_the_api_itself_is_followed() {
+    let link = |value: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::LINK, value.parse().unwrap());
+        headers
+    };
+    let api = "https://api.github.com";
+    assert_eq!(
+        next_page_url(
+            &link(r#"<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=9>; rel="last""#),
+            api
+        )
+        .as_deref(),
+        Some("https://api.github.com/x?page=2")
+    );
+    assert_eq!(
+        next_page_url(
+            &link(r#"<https://api.github.com.example/x?page=2>; rel="next""#),
+            api
+        ),
+        None
+    );
+    assert_eq!(
+        next_page_url(
+            &link(r#"<https://api.github.com/x?page=1>; rel="prev""#),
+            api
+        ),
+        None
+    );
+    assert_eq!(next_page_url(&reqwest::header::HeaderMap::new(), api), None);
+}
+
+#[test]
+fn rechecks_come_due_spread_over_a_second_interval() {
+    let recheck = NetworkConfig::GITHUB_TAG_RELEASE_RECHECK.as_secs();
+    let now = 10 * recheck;
+    let keys: Vec<String> = (0..200).map(|minor| format!("v1.{minor}.0")).collect();
+    let recent_at = |age: u64| {
+        keys.iter()
+            .filter(|key| is_recent(Some(now - age), key, now))
+            .count()
+    };
+    assert_eq!(recent_at(recheck - 1), keys.len());
+    assert_eq!(recent_at(2 * recheck), 0);
+    // Half way through the second interval, some have come due, not all.
+    let halfway = recent_at(recheck + recheck / 2);
+    assert!(halfway > 0 && halfway < keys.len(), "{halfway}");
+    // Never a lookup from the future, nor one never made.
+    assert!(!is_recent(Some(now + 1), "v1.0.0", now));
+    assert!(!is_recent(None, "v1.0.0", now));
 }

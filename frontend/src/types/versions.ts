@@ -35,6 +35,11 @@ export interface VersionRelease {
    * backend decides over the listing.
    */
   latestStable?: boolean;
+  /**
+   * Set on the latest stable release when it is newer than every installed
+   * version, as the backend compares them.
+   */
+  newerThanInstalled?: boolean;
 }
 
 export type VersionStatus = import('@pumas/desktop-contract').VersionStatusOutcome['status'];

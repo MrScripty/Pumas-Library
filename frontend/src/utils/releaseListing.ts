@@ -9,26 +9,8 @@ import type { VersionRelease } from '../types/versions';
  * - An installed version is always listed, even when the backend does not
  *   offer it or the listing no longer carries it.
  * - Pre-releases are listed when the user asks for them.
- * - The new-version indicator compares the installed versions, which only the
- *   GUI holds as they change, with the latest stable release.
+ * - The new-version indicator follows a version installed since the listing.
  */
-
-interface ParsedVersion {
-  major: number;
-  minor: number;
-  patch: number;
-}
-
-// A pre-release part is excluded here: such tags are never stable releases.
-function parseStableVersion(tag: string): ParsedVersion | null {
-  const match = tag.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(\+[0-9A-Za-z.-]+)?$/);
-  if (!match) return null;
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
-}
-
-function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
-}
 
 /** Whether the listing has pre-releases a user can ask to see. */
 export function hasPrereleaseOffers(availableVersions: VersionRelease[]): boolean {
@@ -70,18 +52,11 @@ export function latestStableRelease(availableVersions: VersionRelease[]): Versio
 }
 
 /**
- * Whether the latest stable release is newer than every installed version.
- * Versions compare without their build part, so `v1.1.1+cpu` installed means
- * `v1.1.1+cuda-12` is not a new version.
+ * Whether the latest stable release is newer than every installed version, as
+ * the backend compared them when it listed the releases. A version installed
+ * since counts at once when it is that release.
  */
 export function hasNewerStableRelease(availableVersions: VersionRelease[], installedVersions: string[]): boolean {
   const latest = latestStableRelease(availableVersions);
-  if (!latest) return false;
-  if (installedVersions.includes(latest.tagName)) return false;
-  const latestVersion = parseStableVersion(latest.tagName);
-  if (!latestVersion) return true;
-  return !installedVersions.some((tag) => {
-    const version = parseStableVersion(tag);
-    return version !== null && compareVersions(version, latestVersion) >= 0;
-  });
+  return latest?.newerThanInstalled === true && !installedVersions.includes(latest.tagName);
 }

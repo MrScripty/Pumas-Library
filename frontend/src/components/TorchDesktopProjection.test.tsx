@@ -16,6 +16,7 @@ const release = {
   prerelease: false,
   offer: 'offered' as const,
   latestStable: true,
+  newerThanInstalled: true,
   totalSize: 1024,
 };
 

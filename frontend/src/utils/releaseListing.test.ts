@@ -47,8 +47,8 @@ describe('installable release listing', () => {
   });
 });
 
-function latest(tagName: string): VersionRelease {
-  return { ...release(tagName), latestStable: true };
+function latest(tagName: string, newerThanInstalled = false): VersionRelease {
+  return { ...release(tagName), latestStable: true, newerThanInstalled };
 }
 
 describe('latest stable release', () => {
@@ -60,15 +60,14 @@ describe('latest stable release', () => {
 });
 
 describe('newer stable release', () => {
-  it('compares versions without the build part', () => {
-    const available = [latest('v1.1.1+cuda-12'), release('v1.1.1+cpu'), release('v1.1.0+cpu')];
-    expect(hasNewerStableRelease(available, ['v1.1.1+cpu'])).toBe(false);
-    expect(hasNewerStableRelease(available, ['v1.1.0+cpu'])).toBe(true);
-    expect(hasNewerStableRelease(available, [])).toBe(true);
+  // The backend compares the installed versions; see `version_release_listing`.
+  it('is the backend comparison of the latest stable release', () => {
+    expect(hasNewerStableRelease([latest('v1.1.1', true), release('v1.1.0')], ['v1.1.0'])).toBe(true);
+    expect(hasNewerStableRelease([latest('v1.1.1', false), release('v1.1.0')], ['v1.1.1'])).toBe(false);
+    expect(hasNewerStableRelease([release('b2', true)], [])).toBe(false);
   });
 
-  it('is none without a latest stable release', () => {
-    expect(hasNewerStableRelease([unavailable('v1.2.0'), latest('v1.1.0')], ['v1.1.0'])).toBe(false);
-    expect(hasNewerStableRelease([release('b2', true)], [])).toBe(false);
+  it('is not new once that release is installed', () => {
+    expect(hasNewerStableRelease([latest('v1.1.1', true)], ['v1.1.0', 'v1.1.1'])).toBe(false);
   });
 });

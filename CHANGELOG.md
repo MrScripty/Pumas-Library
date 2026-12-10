@@ -258,6 +258,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Releasing a library's store lease (on Linux and macOS) frees it at once. A
   child process started at the same moment by another thread kept the lock
   until its exec, so the next owner, or the confirmation step of
@@ -278,6 +282,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   ready, no longer sends a shutdown request to `127.0.0.1:80`; the desktop
   closes the backend's stdin, its own shutdown signal. On Windows the quit
   used to wait 30 seconds and then force-kill the backend.
+- A model download shows how far it has come. Its total was unknown
+  whenever one selected file was stored as a plain Git file (a README,
+  license, config or index beside the weights), so explicit-filename and
+  GGUF quant downloads read 0% while gigabytes arrived. The total now counts
+  the size the pinned repository publishes for every selected file, and it
+  is known before the transfer starts. A download admitted without a total
+  (by an earlier release) gets it when it resumes or restarts. How each
+  file is verified is unchanged.
+- Without a known total, the download reports no percentage
+  (`progress: null`) instead of 0%. The library row and the header show the
+  bytes downloaded and the speed instead ("3.83 GB downloaded ·
+  183.0 KB/s"), and the search row's ring waits instead of sitting empty,
+  with the bytes and speed on its button.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds

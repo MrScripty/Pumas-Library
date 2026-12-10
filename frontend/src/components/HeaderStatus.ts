@@ -134,10 +134,17 @@ function getActiveDownloadStatus(
 ): HeaderStatusInfo {
   if (activeModelDownload.status === 'downloading' && activeModelDownloadCount > 0) {
     const modelLabel = activeModelDownloadCount === 1 ? 'model' : 'models';
+    // One download without a known total says how much has arrived.
+    const totalUnknown =
+      activeModelDownload.totalBytes === null || activeModelDownload.totalBytes <= 0;
+    const arrived =
+      activeModelDownloadCount === 1 && totalUnknown && activeModelDownload.downloadedBytes !== null
+        ? ` · ${formatBytes(Math.max(0, activeModelDownload.downloadedBytes))} downloaded`
+        : '';
     return {
       icon: Download,
       spinning: false,
-      text: `Downloading ${activeModelDownloadCount} ${modelLabel}${getActiveDownloadSpeed(activeModelDownload)}`,
+      text: `Downloading ${activeModelDownloadCount} ${modelLabel}${getActiveDownloadSpeed(activeModelDownload)}${arrived}`,
     };
   }
 

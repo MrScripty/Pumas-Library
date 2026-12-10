@@ -494,7 +494,11 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
         package: Some(ImportPackagePlan {
             repo_id: "example/model".into(),
             revision: "c".repeat(40),
-            requested_files: vec!["model.gguf".into(), "config.json".into()],
+            requested_files: vec![
+                "model.gguf".into(),
+                "model-2.gguf".into(),
+                "config.json".into(),
+            ],
             model_id: "llm/example/model".into(),
             selected_artifact_id: "example/model::Q4".into(),
             model_type: "llm".into(),
@@ -508,6 +512,20 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
                     state: PlannedPackageFileState::Local,
                     local_path: Some("/models/incoming/model.gguf".into()),
                     verification: Some(PlannedFileVerification::LfsSha256),
+                    reused_bytes: Some(4096),
+                    fetch_bytes: Some(0),
+                },
+                // A truncated local copy: its bytes are reused and the rest
+                // is fetched.
+                PlannedPackageFile {
+                    repo_path: "model-2.gguf".into(),
+                    size: Some(8192),
+                    sha256: Some("b".repeat(64)),
+                    state: PlannedPackageFileState::Truncated,
+                    local_path: Some("/models/incoming/model-2.gguf".into()),
+                    verification: None,
+                    reused_bytes: Some(3072),
+                    fetch_bytes: Some(5120),
                 },
                 PlannedPackageFile {
                     repo_path: "config.json".into(),
@@ -516,10 +534,12 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
                     state: PlannedPackageFileState::Missing,
                     local_path: None,
                     verification: None,
+                    reused_bytes: Some(0),
+                    fetch_bytes: None,
                 },
             ],
-            missing_files: vec!["config.json".into()],
-            missing_bytes: Some(512),
+            missing_files: vec!["model-2.gguf".into(), "config.json".into()],
+            missing_bytes: Some(5632),
             existing_model_id: Some("llm/example/model".into()),
         }),
         ingest: ImportIngestMode::Download,

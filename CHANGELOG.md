@@ -258,11 +258,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
+  link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
+  loaded whatever CUDA toolkit the host had installed, and on a host without
+  one its CUDA backend silently failed to load and llama.cpp ran on the CPU.
+  On Linux, installing a CUDA build now also installs the newest CUDA runtime
+  and cuBLAS wheels NVIDIA publishes for the build's CUDA major version (at
+  least the toolkit the build was compiled with, read from its asset name),
+  and the NVIDIA wheels they require, into `cuda/lib` of the version with a
+  record of what was installed. Every CUDA toolkit library (`libcu*`,
+  `libnv*`, `libnccl*`, apart from the driver's own) that a file of the build
+  or of those libraries links is checked to be there, and an install that
+  would miss one is refused with its name; a damaged library is refused by
+  name too. The server's library path starts with its own directory and those
+  libraries, then the path Pumas inherited, which some hosts need to reach the
+  driver. On Windows, the CUDA build installs with the
+  `cudart-llama-bin-win-cuda-*` archive upstream publishes beside it, whose
+  DLLs go next to the server, and the import tables of every DLL and
+  executable there are checked the same way, so no CUDA DLL resolves from the
+  host's `PATH`.
+- A Linux llama.cpp CUDA build installed by an earlier Pumas can be repaired
+  in place. The engine's versions show each version that needs a repair, why,
+  and a Repair button with its download size; it downloads NVIDIA's CUDA
+  runtime and cuBLAS into the version with the same verification, record and
+  check as a fresh install, and shows its progress. Until it is repaired,
+  launching it is refused with a reason that names the repair; Pumas never
+  downloads at launch. The JSON-RPC methods `get_version_repair` and
+  `repair_version` (additive) do the same for other clients.
+- llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
+  publishes them without binaries, made from the same commit as one build
+  release (`b12977`). Pumas used to drop them from the version list because
+  they had no archive. Each is now listed in every build its commit's build
+  release publishes (`v1.1.1+cuda-12`), and installs that release's archives.
+  When that build release is older than the listed pages, it is fetched by the
+  tag the versioned release's `nightly-tag.txt` names. A versioned release
+  whose build release cannot be found is listed with the reason it cannot
+  install, and so is one made from a branch or with no build for this
+  platform. The version manager offers the newest patch of each build
+  (`+cuda-12`, `+cpu`) separately, compares versions without the build part,
+  and never lets a release that cannot install hide an older one that can or
+  become the "new version". Build releases are listed as before.
+- The launcher update notice now appears when a newer release exists. The
+  desktop checked a `success` field the update-check reply never had, so the
+  notice never showed.
+- The desktop decodes every backend reply it uses, and the request it sends,
+  with the declaration exported from the Rust type, and refuses a reply that
+  does not match with a reason instead of passing it on. Bridge methods the
+  desktop no longer calls were removed from the renderer; the backend RPC
+  methods remain.
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Releasing a library's store lease (on Linux and macOS) frees it at once. A
   child process started at the same moment by another thread kept the lock
   until its exec, so the next owner, or the confirmation step of
   `--release-stale-instance`, could be refused as if a Pumas process still
   held the library.
+- A model download shows how far it has come. Its total was unknown
+  whenever one selected file was stored as a plain Git file (a README,
+  license, config or index beside the weights), so explicit-filename and
+  GGUF quant downloads read 0% while gigabytes arrived. The total now counts
+  the size the pinned repository publishes for every selected file, and it
+  is known before the transfer starts. A download admitted without a total
+  (by an earlier release) gets it when it resumes or restarts. How each
+  file is verified is unchanged.
+- Without a known total, the download reports no percentage
+  (`progress: null`) instead of 0%. The library row and the header show the
+  bytes downloaded and the speed instead ("3.83 GB downloaded ·
+  183.0 KB/s"), and the search row's ring waits instead of sitting empty,
+  with the bytes and speed on its button.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds
@@ -531,6 +596,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   admits the install and in the installer that all runtimes share. Before,
   only removal, dependency and launch checked the tag at that level, and
   each installer relied on its own check.
+- `serde_json` is now at least 1.0.157, which fixes RUSTSEC-2026-0649
+  (deserializing `RawValue` from a map skipped JSON validation),
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow
+  the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a
+  non-UTF-8 error message). Pumas parses untrusted JSON from model
+  repositories and runtimes, and uses `RawValue`.
 
 ## [0.8.2] - 2026-12-01
 

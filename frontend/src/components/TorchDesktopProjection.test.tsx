@@ -75,7 +75,6 @@ describe('Torch desktop projection', () => {
         { tag: releaseTag, build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'unverified', capabilities: [{ name: 'image', status: 'available', reason: null }] },
       ],
     });
-    const getReleaseOptions = vi.fn();
     const preview = vi.fn().mockResolvedValue({
       status: 'ready', preview: {
         previewId, expiresInSeconds: 300, tag: releaseTag, build: 'auto', python: 'auto', adapter: 'none', extras: [],
@@ -95,7 +94,6 @@ describe('Torch desktop projection', () => {
     const unconditionalStop = vi.fn();
     vi.stubGlobal('electronAPI', {
       get_torch_runtime_options: getOptions,
-      get_torch_release_options: getReleaseOptions,
       preview_torch_runtime: preview,
       get_torch_runtime_probe: probe,
       get_runtime_profiles_snapshot: vi.fn().mockResolvedValue({ success: true, snapshot: { profiles: [
@@ -122,7 +120,6 @@ describe('Torch desktop projection', () => {
     expect(await screen.findByText(/Package and Python resolution, wheel downloads, and installation happen within the install task/)).toBeInTheDocument();
     const confirmInstall = screen.getByRole('button', { name: 'Install Torch' });
     await waitFor(() => expect(confirmInstall).toBeEnabled());
-    expect(getReleaseOptions).not.toHaveBeenCalled();
     fireEvent.click(confirmInstall);
     expect(preview).toHaveBeenCalledWith({ tag: releaseTag, build: 'auto', python: 'auto', extras: [] });
     await waitFor(() => expect(installVersion).toHaveBeenCalledWith(releaseTag, previewId));

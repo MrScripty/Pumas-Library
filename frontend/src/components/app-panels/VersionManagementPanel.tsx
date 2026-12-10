@@ -6,7 +6,8 @@ import { TorchRuntimeProbePanel } from '../TorchRuntimeProbePanel';
 import type { createTorchTrialLifecycleStore } from '../TorchTrialLifecycleStore';
 import type { AppVersionState } from '../../utils/appVersionState';
 import { IconButton } from '../ui';
-import { latestStableRelease } from '../../utils/releaseListing';
+import { hasNewerStableRelease, latestStableRelease } from '../../utils/releaseListing';
+import { VersionRepairNotices } from './VersionRepairNotices';
 
 interface VersionManagementPanelProps {
   appDisplayName: string;
@@ -38,10 +39,10 @@ export function VersionManagementPanel({
   }, [versions.activeVersion]);
 
   const latestVersion = latestStableRelease(versions.availableVersions)?.tagName ?? null;
-  const hasNewVersion = useMemo(() => {
-    if (!latestVersion) return false;
-    return !versions.installedVersions.includes(latestVersion);
-  }, [latestVersion, versions.installedVersions]);
+  const hasNewVersion = useMemo(
+    () => hasNewerStableRelease(versions.availableVersions, versions.installedVersions),
+    [versions.availableVersions, versions.installedVersions]
+  );
 
   const refreshAvailableVersions = useCallback(async () => {
     if (refreshInFlight.current) return;
@@ -99,6 +100,11 @@ export function VersionManagementPanel({
   if (showManager) {
     return (
       <div className="w-full flex-1 flex flex-col gap-2 min-h-0">
+        <VersionRepairNotices
+          appId={versions.appId}
+          installedVersions={versions.installedVersions}
+          onRepaired={() => void versions.refreshAll(false).catch(() => undefined)}
+        />
         <div className="w-full flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-2 text-sm text-[hsl(var(--text-secondary))]">
             <IconButton
@@ -146,6 +152,11 @@ export function VersionManagementPanel({
 
   return (
     <div className="w-full">
+      <VersionRepairNotices
+        appId={versions.appId}
+        installedVersions={versions.installedVersions}
+        onRepaired={() => void versions.refreshAll(false).catch(() => undefined)}
+      />
       <VersionSelector
         appId={versions.appId}
         installedVersions={versions.installedVersions}

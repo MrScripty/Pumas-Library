@@ -12,6 +12,7 @@ import {
   hasRemoteFileGroups,
 } from './RemoteModelListItemState';
 import { ListItem } from './ui';
+import { formatDownloadedBytes } from '../utils/formatters';
 
 interface RemoteModelListItemProps {
   model: RemoteModelInfo;
@@ -64,8 +65,14 @@ export function RemoteModelListItem({
 }: RemoteModelListItemProps) {
   const flags = getRemoteDownloadFlags(downloadStatus);
   const retryHint = formatDownloadRetryHint(downloadStatus);
-  const progressValue = downloadStatus?.progress ?? 0;
+  // Without a known total there is no fraction: the ring waits and the
+  // bytes and speed say how far it has come.
+  const progressValue = flags.hasKnownTotal ? downloadStatus?.progress ?? 0 : 0;
   const progressDegrees = Math.min(360, Math.max(0, Math.round(progressValue * 360)));
+  const progressLabel =
+    flags.isDownloading && !flags.isQueued && !flags.hasKnownTotal
+      ? formatDownloadedBytes(downloadStatus?.downloadedBytes, downloadStatus?.speed)
+      : undefined;
   const hasExactDetails = hasHydratedDetails || hasExactDownloadDetails(model);
   const downloadOptions = hasHydratedDetails ? model.downloadOptions ?? [] : getRemoteDownloadOptions(model);
   const hasFileGroups = hasRemoteFileGroups(downloadOptions);
@@ -97,6 +104,7 @@ export function RemoteModelListItem({
           model={model}
           downloadKey={downloadKey}
           progressDegrees={progressDegrees}
+          progressLabel={progressLabel}
           selectedGroups={selectedGroups}
           selectedTotalBytes={selectedTotalBytes}
           onCancelDownload={onCancelDownload}

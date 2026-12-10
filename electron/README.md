@@ -26,8 +26,8 @@ React renderer
 
 Renderer windows use context isolation and sandboxing. Do not enable direct
 Node access or add a generic IPC/RPC escape hatch. The executable RPC method
-and request registry is `src/rpc-method-registry.ts`; `src/ipc-validation.ts`
-applies it before dispatch.
+contract (request and reply decoders) is `src/rpc-method-registry.ts`;
+`src/ipc-validation.ts` applies it before dispatch.
 
 The preload exposes the whole desktop bridge to any document it runs in, so
 `src/window-security.ts` keeps every renderer on the bundled application
@@ -94,24 +94,31 @@ It does not confer filesystem or recovery authority.
 Request projections describe the canonical desktop outbound spelling accepted
 by Electron's registry and Rust. They do not promise every standalone Rust
 deserialization alias; methods still dispatched through the `Legacy` command
-remain outside the generated contract.
+remain outside the generated contract. A request may nest a type that a reply
+also carries (a runtime profile, a model route): Rust reads a defaulted field
+as optional but always writes it, so the request-side definition is exported as
+`<Name>Input` when the two differ.
 
-Main decodes a request with its exported declaration even when preload already
-did, because a renderer can bypass preload: credential (`set_hf_token`),
-import (`import_model`, `import_batch`), deletion (`delete_model_with_cascade`,
-`get_links_for_model`), the Torch runtime requests, HF download details,
-catalog search, notes/settings mutations and conversion setup. Methods Rust
-decodes as empty are `empty-record` in the registry. `torch_configure` has no
-exported declaration (`TorchServerConfig` lives in `pumas-app-manager`, which
-the inference-disabled contract export does not build), so `ipc-validation.ts`
-mirrors its complete shape by hand. The remaining
-shape-only methods (54 of 178, listed by probing `validateApiCallPayload` with
-an unknown field) accept any object until their Rust request types are
-exported. The status-telemetry, network and library pull snapshots decode with
-the declarations their push notification already uses; the runtime-profiles
-snapshot (`RuntimeProfilesSnapshotResponse`), serving status
-(`ServingStatusResponse`) and HuggingFace search (`HfModelSearchOutcome`) decode
-with their exported Rust declarations too.
+`src/rpc-method-registry.ts` is the renderer's RPC contract: one entry per
+method a preload bridge method calls, each with the decoder for its request
+and for its reply. Main refuses any other method, and a bridge method with no
+renderer caller is deleted together with its entry (the backend keeps the RPC
+method for its other consumers). Preload decodes the request before IPC and the
+reply before the renderer sees it; a value that fails either is a
+`DesktopContractError`, never a fallback value. Main decodes the request again,
+because a renderer can bypass preload. Methods that take no parameters decode
+with `EmptyParams`. Saved S3 sources use the closed Electron decoders in
+`src/s3-sources-contract.ts`; every other decoder is generated from the Rust
+export.
+
+There is no undecoded path: every registered method has both decoders, and
+the request and reply types are the ones the Rust handler reads and writes
+(producer fixtures in `desktop_contract_fixtures()` are checked by
+`test:desktop-contract-conformance`). `tests/rpc-contract-coverage.test.mjs`
+calls every registered method once through the compiled preload and, for each
+one, proves a malformed reply is refused without a retry; a new bridge method
+fails that test until it has a coverage entry (SF-01 in the
+[standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md)).
 
 `pnpm --dir electron run generate:desktop-contract` rebuilds that exporter and
 writes the one checked-in copy of the generated contract to
@@ -150,8 +157,9 @@ never dropped silently. Its reason, naming the failed rule and location, goes
 to `onError`, and the renderer reloads from the RPC snapshot. Decoders never
 put a field's value in a rejection reason. Transport loss reaches the same
 `onError`: main forwards each stream's "ended"/"failed" outcome on
-`<stream>:error` (an `UpdateStreamError`), and a refused subscription is
-reported there too.
+`<stream>:error` (an `UpdateStreamError`), and a refused subscribe or
+unsubscribe is reported there too. Who owns a subscription is described under
+[Sidecar and Events](#sidecar-and-events).
 
 The backend's startup diagnostic is the exception to closed declarations. Rust
 writes one `PUMAS_STARTUP_FAILURE=` line holding a `StartupFailureFrame`
@@ -220,6 +228,45 @@ Electron owns process lifecycle and forwards backend event streams to the
 renderer. It must make startup, ready, timeout, exit, and shutdown outcomes
 distinct. Events coordinate or invalidate cached state; they do not transfer
 durable ownership into Electron.
+
+Update-stream subscriptions are owned per window (`src/stream-subscriptions.ts`).
+Each `onXUpdate` in preload sends `<stream>:subscribe`, and its returned
+function sends `<stream>:unsubscribe`; main counts both against the sending
+window's webContents. This holds for all five streams, the model library
+included. A backend stream runs only while some window holds a subscription to
+it. An unsubscribe that the window does not hold is refused with its reason,
+and preload passes that reason to the subscription's `onError`. When a
+window's webContents is destroyed or its renderer process is gone, only that
+window's subscriptions are released, so a reopened window starts from zero.
+
+Within a window the subscriptions belong to the page (document) that made
+them. Both messages carry a page identity that preload generates once per
+document (128 random bits as 32 lowercase hexadecimal characters); a request
+without one is refused with its reason. When a full-page navigation commits
+(Electron's `did-navigate`: main frame, cross-document, such as a reload from
+the development reload keys, a Vite full reload, `location.reload()` or a
+crash-recovery reload), the previous page is retired and its subscriptions are
+released. The new page starts from zero; if it subscribes to nothing, the
+streams stay stopped. Hash and history navigations within the document
+(`did-navigate-in-page`) keep the page and its counts. A subscribe or
+unsubscribe from a retired page is refused with its reason, so a late message
+from the old document cannot release the new page's subscriptions. On
+Electron 45, `did-navigate` reaches main before any message from the new
+document, even one sent while its preload is evaluated, and messages the old
+document sends while it unloads arrive before it; releasing on `did-navigate`
+therefore never drops the new page's first subscription. Should a page the
+window has not seen subscribe without an observed commit, it is still taken
+as the newer page and the previous page is retired first.
+
+Transport loss never releases a subscription. If a stream ends or fails while
+the backend runs, every subscribed window gets `<stream>:error`, and the
+forwarder keeps running while the bridge reconnects it (from its cursor where
+the stream has one). If the backend exits, main stops every forwarder, tells
+each subscribed window on `<stream>:error`, and keeps the counts. Once a
+backend is ready again, including after a crash restart, each stream that
+still has subscribers starts afresh. If the backend does not return, the
+streams stay stopped with their counts held. The renderer resynchronizes from
+its RPC snapshot on every such error.
 
 A ready backend is health-checked every 30 seconds. Three consecutive failed
 checks mark it hung: Electron sends SIGTERM (SIGKILL after the force-wait on

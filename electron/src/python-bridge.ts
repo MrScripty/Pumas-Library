@@ -45,6 +45,10 @@ export interface PythonBridgeOptions {
   shutdownForceWaitMs?: number;
   /** Timer controller for lifecycle testing */
   timerController?: PythonBridgeTimerController;
+  /** Called each time a backend process becomes ready, including after a crash restart. */
+  onReady?: () => void;
+  /** Called when the live backend process exits, with a bounded description. */
+  onExit?: (reason: string) => void;
 }
 
 interface RPCError {
@@ -73,9 +77,7 @@ export function rpcRequestTimeoutMs(method: string): number {
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.
   if (method === 'get_torch_runtime_options'
-    || method === 'get_torch_release_options'
-    || method === 'preview_torch_runtime'
-    || method === 'find_torch_alternatives') return 900_000;
+    || method === 'preview_torch_runtime') return 900_000;
   if (method === 'trial_torch_runtime') return 90_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only
@@ -402,8 +404,9 @@ export class BackendReadyReader {
 }
 
 export class PythonBridge {
-  private options: Required<Omit<PythonBridgeOptions, 'timerController'>>;
+  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit'>>;
   private timerController: PythonBridgeTimerController;
+  private readonly lifecycleObserver: Pick<PythonBridgeOptions, 'onReady' | 'onExit'>;
   private process: ChildProcess | null = null;
   // Releasing the live slot does not discard the previous owner's cleanup receipt.
   private terminalExit: { child: ChildProcess; outcome: BackendExit } | null = null;
@@ -433,7 +436,8 @@ export class PythonBridge {
   private statusTelemetryUpdateStream: NamedSseStreamOwner;
 
   constructor(options: PythonBridgeOptions) {
-    const { timerController, ...runtimeOptions } = options;
+    const { timerController, onReady, onExit, ...runtimeOptions } = options;
+    this.lifecycleObserver = { onReady, onExit };
     this.options = {
       autoRestart: true,
       maxRestarts: 3,
@@ -627,6 +631,7 @@ export class PythonBridge {
       if (!wasReady) {
         for (const cancel of [...this.pendingRpcCalls]) cancel();
       }
+      this.lifecycleObserver.onExit?.(`the backend exited (code=${code}, signal=${signal})`);
 
       // Continue an admitted runtime-recovery chain even if its replacement
       // fails before readiness. Initial startup refusals never begin this chain.
@@ -675,6 +680,7 @@ export class PythonBridge {
     this.resumeListeningUpdateStreams();
 
     log.info(`${backendLabel} backend bridge started successfully`);
+    this.lifecycleObserver.onReady?.();
   }
 
   /**

@@ -1,5 +1,9 @@
 //! `/v1/artifacts`: list, read and delete generated artifacts (ADR 0010).
 use crate::artifacts::{valid_id, ArtifactStore};
+use crate::contract::generated_artifacts::{
+    ArtifactDeleted, ArtifactListing, ArtifactRefusal, ArtifactRefusalCode,
+    DeleteGeneratedArtifactParams, DeleteGeneratedArtifactReply, GeneratedArtifactsReply,
+};
 use crate::server::AppState;
 use axum::{
     body::Body,
@@ -8,7 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::json;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
@@ -16,32 +19,38 @@ pub(crate) fn store(state: &AppState) -> ArtifactStore {
     ArtifactStore::for_launcher_data(&state.api.launcher_data_dir())
 }
 
-fn refusal(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    (
-        status,
-        Json(json!({"error": {"code": code, "message": message.into()}})),
-    )
-        .into_response()
+fn refusal(status: StatusCode, refusal: ArtifactRefusal) -> Response {
+    (status, Json(refusal)).into_response()
 }
 
-fn not_found(id: &str) -> Response {
+fn not_found_refusal(id: &str) -> ArtifactRefusal {
     let message = if valid_id(id) {
         format!("no generated artifact has id {id}")
     } else {
         "an artifact id is 32 lowercase hexadecimal characters".to_owned()
     };
-    refusal(StatusCode::NOT_FOUND, "artifact_not_found", message)
+    ArtifactRefusal::new(ArtifactRefusalCode::ArtifactNotFound, message)
+}
+
+fn not_found(id: &str) -> Response {
+    refusal(StatusCode::NOT_FOUND, not_found_refusal(id))
+}
+
+fn store_unavailable(error: &std::io::Error, action: &str) -> ArtifactRefusal {
+    tracing::warn!(%error, "generated artifact store failed");
+    ArtifactRefusal::new(
+        ArtifactRefusalCode::ArtifactStoreUnavailable,
+        format!(
+            "the generated-artifact store could not be {action}: {}",
+            error.kind()
+        ),
+    )
 }
 
 fn unavailable(error: std::io::Error) -> Response {
-    tracing::warn!(%error, "generated artifact store failed");
     refusal(
         StatusCode::SERVICE_UNAVAILABLE,
-        "artifact_store_unavailable",
-        format!(
-            "the generated-artifact store could not be read: {}",
-            error.kind()
-        ),
+        store_unavailable(&error, "read"),
     )
 }
 
@@ -60,78 +69,54 @@ async fn list_response(store: &ArtifactStore) -> Response {
 
 /// The listing body shared by `GET /v1/artifacts` and the
 /// `list_generated_artifacts` JSON-RPC method.
-async fn listing(store: &ArtifactStore) -> std::io::Result<serde_json::Value> {
+async fn listing(store: &ArtifactStore) -> std::io::Result<ArtifactListing> {
     let artifacts = store.list().await?;
     let (policy, recent_evictions) = store.retention().await?;
-    let total: u64 = artifacts.iter().map(|record| record.bytes).sum();
-    Ok(json!({
-        "artifacts": artifacts,
-        "total_bytes": total,
-        "retention": policy.view(),
-        "recent_evictions": recent_evictions,
-    }))
-}
-
-fn rpc_refusal(code: &str, message: impl Into<String>) -> serde_json::Value {
-    json!({"error": {"code": code, "message": message.into()}})
+    let total_bytes = artifacts.iter().map(|record| record.bytes).sum();
+    Ok(ArtifactListing {
+        artifacts,
+        total_bytes,
+        retention: policy.view(),
+        recent_evictions,
+    })
 }
 
 /// `list_generated_artifacts` (JSON-RPC, for the desktop): the
 /// `GET /v1/artifacts` body, or `{"error": {code, message}}`.
-pub(crate) async fn rpc_list(state: &AppState) -> serde_json::Value {
+pub(crate) async fn rpc_list(state: &AppState) -> GeneratedArtifactsReply {
     rpc_list_in(&store(state)).await
 }
 
-async fn rpc_list_in(store: &ArtifactStore) -> serde_json::Value {
+async fn rpc_list_in(store: &ArtifactStore) -> GeneratedArtifactsReply {
     match listing(store).await {
-        Ok(listing) => listing,
-        Err(error) => {
-            tracing::warn!(%error, "generated artifact store failed");
-            rpc_refusal(
-                "artifact_store_unavailable",
-                format!(
-                    "the generated-artifact store could not be read: {}",
-                    error.kind()
-                ),
-            )
-        }
+        Ok(listing) => GeneratedArtifactsReply::Listing(listing),
+        Err(error) => GeneratedArtifactsReply::Refused(store_unavailable(&error, "read")),
     }
 }
 
 /// `delete_generated_artifact` (JSON-RPC, for the desktop): `{"id"}` ->
 /// `{"deleted": true}`, or `{"error": {code, message}}` with the reason.
-pub(crate) async fn rpc_delete(state: &AppState, params: &serde_json::Value) -> serde_json::Value {
+pub(crate) async fn rpc_delete(
+    state: &AppState,
+    params: &serde_json::Value,
+) -> DeleteGeneratedArtifactReply {
     rpc_delete_in(&store(state), params).await
 }
 
-async fn rpc_delete_in(store: &ArtifactStore, params: &serde_json::Value) -> serde_json::Value {
-    let id = match params
-        .as_object()
-        .map(|object| (object.len(), object.get("id")))
-    {
-        Some((1, Some(serde_json::Value::String(id)))) => id.as_str(),
-        _ => return rpc_refusal("invalid_request", "params must be {\"id\"}"),
+async fn rpc_delete_in(
+    store: &ArtifactStore,
+    params: &serde_json::Value,
+) -> DeleteGeneratedArtifactReply {
+    let Ok(DeleteGeneratedArtifactParams { id }) = serde_json::from_value(params.clone()) else {
+        return DeleteGeneratedArtifactReply::Refused(ArtifactRefusal::new(
+            ArtifactRefusalCode::InvalidRequest,
+            "params must be {\"id\"}",
+        ));
     };
-    match store.delete(id).await {
-        Ok(true) => json!({"deleted": true}),
-        Ok(false) => {
-            let message = if valid_id(id) {
-                format!("no generated artifact has id {id}")
-            } else {
-                "an artifact id is 32 lowercase hexadecimal characters".to_owned()
-            };
-            rpc_refusal("artifact_not_found", message)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "generated artifact store failed");
-            rpc_refusal(
-                "artifact_store_unavailable",
-                format!(
-                    "the generated-artifact store could not be changed: {}",
-                    error.kind()
-                ),
-            )
-        }
+    match store.delete(&id).await {
+        Ok(true) => DeleteGeneratedArtifactReply::Deleted(ArtifactDeleted { deleted: true }),
+        Ok(false) => DeleteGeneratedArtifactReply::Refused(not_found_refusal(&id)),
+        Err(error) => DeleteGeneratedArtifactReply::Refused(store_unavailable(&error, "changed")),
     }
 }
 
@@ -200,6 +185,7 @@ pub async fn handle_delete_artifact(
 mod tests {
     use super::*;
     use crate::artifacts::RetentionSettings;
+    use serde_json::json;
 
     const WEBM: &[u8] = &[0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81, 0x01];
     const PUBLISHED: u64 = 1_000;
@@ -219,6 +205,10 @@ mod tests {
             .await
             .unwrap();
         (store, id)
+    }
+
+    fn as_json(reply: impl serde::Serialize) -> serde_json::Value {
+        serde_json::to_value(reply).unwrap()
     }
 
     async fn json_body(response: Response) -> serde_json::Value {
@@ -291,7 +281,7 @@ mod tests {
     async fn the_rpc_methods_list_and_delete_with_reasons() {
         let root = tempfile::tempdir().unwrap();
         let (store, id) = store_with_one(root.path()).await;
-        let listing = rpc_list_in(&store).await;
+        let listing = as_json(rpc_list_in(&store).await);
         assert_eq!(listing["artifacts"][0]["id"], json!(id));
         assert_eq!(listing["total_bytes"], json!(WEBM.len()));
         assert!(listing["retention"].is_object());
@@ -302,21 +292,21 @@ mod tests {
             json!({"id": id, "extra": true}),
         ] {
             assert_eq!(
-                rpc_delete_in(&store, &bad).await["error"]["code"],
+                as_json(rpc_delete_in(&store, &bad).await)["error"]["code"],
                 json!("invalid_request")
             );
         }
         assert_eq!(
-            rpc_delete_in(&store, &json!({"id": "nope"})).await["error"]["message"],
+            as_json(rpc_delete_in(&store, &json!({"id": "nope"})).await)["error"]["message"],
             json!("an artifact id is 32 lowercase hexadecimal characters")
         );
         assert_eq!(
-            rpc_delete_in(&store, &json!({"id": id})).await,
+            as_json(rpc_delete_in(&store, &json!({"id": id})).await),
             json!({"deleted": true})
         );
-        let missing = rpc_delete_in(&store, &json!({"id": id})).await;
+        let missing = as_json(rpc_delete_in(&store, &json!({"id": id})).await);
         assert_eq!(missing["error"]["code"], json!("artifact_not_found"));
-        assert_eq!(rpc_list_in(&store).await["artifacts"], json!([]));
+        assert_eq!(as_json(rpc_list_in(&store).await)["artifacts"], json!([]));
     }
 
     #[tokio::test]

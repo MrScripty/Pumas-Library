@@ -43,8 +43,8 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
       const result = await api.get_hf_auth_status();
       setAuthState({
         authenticated: result.authenticated,
-        username: result.username,
-        tokenSource: result.token_source,
+        username: result.username ?? undefined,
+        tokenSource: result.token_source ?? undefined,
       });
     } catch (err) {
       logger.error('Failed to fetch HF auth status', { error: err });

@@ -21,5 +21,6 @@
 mod launcher;
 mod manager;
 
+pub(crate) use launcher::llama_cpp_launch_refusal;
 pub use launcher::{BinaryLaunchConfig, LaunchResult, ProcessLauncher};
 pub use manager::{ProcessManager, RuntimeStopReport, RuntimeStopSkip};

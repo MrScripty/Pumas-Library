@@ -323,6 +323,8 @@ async fn native_transfer(
                 }],
                 unavailable_reason: None,
                 install_availability: None,
+                target_commitish: None,
+                asset_release_tag: None,
             }],
         )
         .unwrap();

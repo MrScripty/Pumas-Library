@@ -17,10 +17,8 @@ import {
 } from '../dist/python-bridge.js';
 
 test('managed-Python Torch requests have finite bridge deadlines', () => {
-  assert.equal(rpcRequestTimeoutMs('get_torch_release_options'), 900_000);
   assert.equal(rpcRequestTimeoutMs('preview_torch_runtime'), 900_000);
   assert.equal(rpcRequestTimeoutMs('trial_torch_runtime'), 90_000);
-  assert.equal(rpcRequestTimeoutMs('find_torch_alternatives'), 900_000);
   assert.equal(rpcRequestTimeoutMs('install_version'), 60_000);
   assert.equal(rpcRequestTimeoutMs('run_model_operation'), 900_000);
   assert.equal(rpcRequestTimeoutMs('get_available_versions'), 900_000);
@@ -64,12 +62,10 @@ test('bridge applies method-specific socket deadlines to Torch requests', async 
   });
   bridge.process = {};
 
-  await bridge.call('get_torch_release_options', { tag: 'v2.10.0' });
   await bridge.call('preview_torch_runtime', { tag: 'v2.10.0' });
   await bridge.call('trial_torch_runtime', { tag: 'v2.10.0', profileId: 'torch-profile' });
-  await bridge.call('find_torch_alternatives', { tag: 'v2.10.0', build: 'cpu', python: 'python3.12' });
   await bridge.call('get_torch_runtime_options', {});
-  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 900_000, 90_000, 900_000, 900_000]);
+  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 90_000, 900_000]);
   assert.equal(timers.pendingCount(), 0);
 });
 
@@ -1508,4 +1504,31 @@ test('a hung backend that exits after SIGTERM is not force-killed', async () => 
   bridge.process = null; // the exit handler released the slot
   await timers.runNext();
   assert.deepEqual(child.signals, ['SIGTERM']);
+});
+
+test('the lifecycle observer hears every backend ready and exit, including a crash restart', async () => {
+  const events = [];
+  const fixture = stopFixture({ options: {
+    onReady: () => events.push(['ready', fixture.bridge.isRunning()]),
+    onExit: (reason) => events.push(['exit', reason, fixture.bridge.isRunning()]),
+  } });
+  const { bridge, children, timers } = fixture;
+  bridge.process = null;
+  bridge.waitForReady = async () => {};
+  await bridge.start();
+  assert.deepEqual(events, [['ready', true]]);
+
+  children[0].exit(1);
+  assert.deepEqual(events.at(-1), ['exit', 'the backend exited (code=1, signal=null)', false]);
+  assert.equal(timers.nextDelay(), 1000, 'the crash takes the restart path');
+  await timers.runNext();
+  await flushMicrotasks();
+  assert.deepEqual(events.at(-1), ['ready', true], 'the replacement backend is announced');
+
+  bridge.call = () => Promise.resolve({ status: 'shutting_down' });
+  const stopped = bridge.stop();
+  children[1].exit();
+  await stopped;
+  assert.deepEqual(events.at(-1), ['exit', 'the backend exited (code=0, signal=null)', false]);
+  assert.equal(events.length, 4);
 });

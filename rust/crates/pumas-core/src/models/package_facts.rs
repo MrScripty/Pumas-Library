@@ -20,6 +20,7 @@ pub(crate) fn default_pumas_model_ref_contract_version() -> u32 {
 
 /// Stable reference to a Pumas model and optional selected artifact.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PumasModelRef {
     #[serde(default = "default_pumas_model_ref_contract_version")]
@@ -50,6 +51,7 @@ impl Default for PumasModelRef {
 
 /// Diagnostic produced while converting legacy references to Pumas refs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelRefMigrationDiagnostic {
     pub code: String,
@@ -60,6 +62,7 @@ pub struct ModelRefMigrationDiagnostic {
 
 /// Artifact family understood by Pumas package-fact producers.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PackageArtifactKind {
     Gguf,
@@ -75,6 +78,7 @@ pub enum PackageArtifactKind {
 
 /// Stable backend hint labels Pumas may expose as advisory package facts.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum BackendHintLabel {
     Transformers,
@@ -89,6 +93,7 @@ pub enum BackendHintLabel {
 
 /// Normalized state for package-file inspection.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PackageFactStatus {
     Present,
@@ -101,6 +106,7 @@ pub enum PackageFactStatus {
 
 /// Package component kind with stable labels for consumer diagnostics.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessorComponentKind {
     Config,
@@ -126,6 +132,7 @@ pub enum ProcessorComponentKind {
 
 /// Source strength for a package fact value.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PackageFactValueSource {
     Header,
@@ -140,6 +147,7 @@ pub enum PackageFactValueSource {
 
 /// Stable logical-size file roles for package evidence.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PackageSizeRole {
     SelectedArtifact,
@@ -154,6 +162,7 @@ pub enum PackageSizeRole {
 
 /// Image-generation family labels produced only from package evidence.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageGenerationFamilyLabel {
     StableDiffusion,
@@ -170,6 +179,7 @@ pub enum ImageGenerationFamilyLabel {
 
 /// Package evidence source used for image-generation family labels.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageGenerationFamilyEvidenceSource {
     PipelineClass,
@@ -181,6 +191,7 @@ pub enum ImageGenerationFamilyEvidenceSource {
 
 /// Source-tagged image-generation family evidence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ImageGenerationFamilyEvidence {
     pub family: ImageGenerationFamilyLabel,
@@ -194,6 +205,7 @@ pub struct ImageGenerationFamilyEvidence {
 
 /// Stable roles for Diffusers-style package components.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DiffusersComponentRole {
     PipelineIndex,
@@ -216,6 +228,7 @@ pub enum DiffusersComponentRole {
 
 /// Component facts from a Diffusers bundle without importing Python classes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct DiffusersComponentFacts {
     pub role: DiffusersComponentRole,
@@ -234,6 +247,7 @@ pub struct DiffusersComponentFacts {
 
 /// Diffusers bundle evidence from `model_index.json` and bounded component configs.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct DiffusersPackageEvidence {
     pub status: PackageFactStatus,
@@ -252,6 +266,7 @@ pub struct DiffusersPackageEvidence {
 
 /// Bounded GGUF metadata evidence from the selected artifact header.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct GgufPackageEvidence {
     pub status: PackageFactStatus,
@@ -285,6 +300,7 @@ pub struct GgufPackageEvidence {
 
 /// Serializable package inspection manifest used for cache/debug contracts.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PackageInspectionManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -293,6 +309,7 @@ pub struct PackageInspectionManifest {
 
 /// One bounded manifest entry that may affect package facts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PackageInspectionManifestEntry {
     pub relative_path: String,
@@ -305,6 +322,7 @@ pub struct PackageInspectionManifestEntry {
 
 /// Source-tagged logical size facts for a selected package artifact.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PackageLogicalSizeFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +336,7 @@ pub struct PackageLogicalSizeFacts {
 
 /// Source-tagged logical size for one bounded package file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PackageFileSizeFact {
     pub relative_path: String,
@@ -331,6 +350,7 @@ pub struct PackageFileSizeFact {
 
 /// Component-level package-file evidence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ProcessorComponentFacts {
     pub kind: ProcessorComponentKind,
@@ -345,6 +365,7 @@ pub struct ProcessorComponentFacts {
 
 /// Transformers/Hugging Face package layout evidence.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct TransformersPackageEvidence {
     pub config_status: PackageFactStatus,
@@ -371,6 +392,7 @@ pub struct TransformersPackageEvidence {
 
 /// Raw and normalized task evidence for routing and validation.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct TaskEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +407,7 @@ pub struct TaskEvidence {
 
 /// Model-provided generation defaults, distinct from Pumas inference settings.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct GenerationDefaultFacts {
     pub status: PackageFactStatus,
@@ -398,6 +421,7 @@ pub struct GenerationDefaultFacts {
 
 /// Custom-code and trust evidence for package consumers.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct CustomCodeFacts {
     pub requires_custom_code: bool,
@@ -413,6 +437,7 @@ pub struct CustomCodeFacts {
 
 /// Class reference discovered from package metadata without importing code.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct PackageClassReference {
     pub kind: ProcessorComponentKind,
@@ -423,6 +448,7 @@ pub struct PackageClassReference {
 
 /// Backend hints as advisory facts, not runtime decisions.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct BackendHintFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -435,6 +461,7 @@ pub struct BackendHintFacts {
 
 /// Artifact-specific package evidence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ResolvedArtifactFacts {
     pub artifact_kind: PackageArtifactKind,
@@ -455,6 +482,7 @@ pub struct ResolvedArtifactFacts {
 
 /// Generic package-fact diagnostic.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelPackageDiagnostic {
     pub code: String,
@@ -517,6 +545,7 @@ pub struct ModelLibraryUpdateEvent {
 
 /// Ordered page of model-library updates after a consumer cursor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelLibraryUpdateFeed {
     pub cursor: String,
@@ -540,6 +569,7 @@ pub struct ModelLibraryUpdateNotification {
 
 /// Startup result for a cursor-based model-library update subscription.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelLibraryUpdateSubscription {
     pub requested_cursor: String,
@@ -564,6 +594,7 @@ impl From<ModelLibraryUpdateFeed> for ModelLibraryUpdateNotification {
 
 /// Consumer-visible freshness/source state for a package-facts summary row.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelPackageFactsSummaryStatus {
     Cached,
@@ -580,6 +611,7 @@ pub enum ModelPackageFactsSummaryStatus {
 
 /// Single model package-facts summary lookup result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelPackageFactsSummaryResult {
     pub model_id: String,
@@ -590,6 +622,7 @@ pub struct ModelPackageFactsSummaryResult {
 
 /// Per-model result for batch package-facts summary hydration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelPackageFactsSummaryBatchItem {
     pub model_id: String,
@@ -601,6 +634,7 @@ pub struct ModelPackageFactsSummaryBatchItem {
 
 /// Startup/list snapshot item for host cache population.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelPackageFactsSummarySnapshotItem {
     pub model_id: String,
@@ -611,6 +645,7 @@ pub struct ModelPackageFactsSummarySnapshotItem {
 
 /// Bounded startup snapshot of cached package-facts summaries plus update cursor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ModelPackageFactsSummarySnapshot {
     pub cursor: String,
@@ -619,6 +654,7 @@ pub struct ModelPackageFactsSummarySnapshot {
 
 /// Versioned inference-facing model package facts.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ResolvedModelPackageFacts {
     pub package_facts_contract_version: u32,
@@ -644,6 +680,7 @@ pub struct ResolvedModelPackageFacts {
 
 /// Compact package-fact summary intended for indexing, list views, and stale checks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct ResolvedModelPackageFactsSummary {
     pub package_facts_contract_version: u32,

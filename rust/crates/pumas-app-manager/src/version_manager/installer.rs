@@ -2894,7 +2894,13 @@ impl VersionInstaller {
             self.slugify_tag(tag),
             Utc::now().format("%Y%m%d-%H%M%S")
         ));
-        let wheel_root = self.versions_dir().join(".cuda-repair-wheels");
+        // Beside the Torch wheel cache, outside the versions directory, whose
+        // entries are versions.
+        let wheel_root = self
+            .launcher_root
+            .join("launcher-data")
+            .join("cache")
+            .join("llama-cpp-cuda-wheels");
         let prepared_root = wheel_root.clone();
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&log_dir)
@@ -2921,7 +2927,8 @@ impl VersionInstaller {
         let acquisition = torch_wheels::TorchWheelAcquisition {
             consumer,
             root: wheel_root,
-            // The attempt lock above serializes every writer of the wheel root.
+            // The version manager's install lock, held for the whole repair,
+            // serializes every writer of the wheel root.
             lease: Arc::new(()),
             cancel_flag: self.cancel_flag.clone(),
             shutdown_flag: self.shutdown_flag.clone(),

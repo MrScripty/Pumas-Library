@@ -98,9 +98,9 @@ pub fn missing_cuda_libraries(binary_dir: &Path, version_dir: &Path) -> Option<S
             .then(|| {
                 "This llama.cpp CUDA build was installed without its own CUDA libraries, so \
                  its CUDA backend would load the host's CUDA toolkit or fall back to the CPU. \
-                 Repair the version to add NVIDIA's CUDA runtime and cuBLAS to it \
-                 (`get_version_repair` reports what the repair downloads and its size, and \
-                 `repair_version` runs it). Pumas downloads nothing at launch."
+                 Open its versions in Pumas and choose Repair: Pumas then downloads \
+                 NVIDIA's CUDA runtime and cuBLAS into this version, and shows the download \
+                 size first. Nothing is downloaded at launch."
                     .to_owned()
             })
     } else {
@@ -182,7 +182,7 @@ mod tests {
         if cfg!(windows) {
             assert!(reason.contains("install it again"), "{reason}");
         } else {
-            assert!(reason.contains("repair_version"), "{reason}");
+            assert!(reason.contains("choose Repair"), "{reason}");
         }
 
         if cfg!(windows) {

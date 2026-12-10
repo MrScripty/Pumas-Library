@@ -95,6 +95,9 @@ import {
   decodeInstallationProgressOutcome,
   decodeCancelInstallationOutcome,
   decodeRemoveVersionOutcome,
+  decodeVersionRepairParams,
+  decodeVersionRepairOutcome,
+  decodeRepairVersionOutcome,
   decodeSwitchVersionOutcome,
   decodeSwitchVersionParams,
   decodeRuntimeLaunchOutcome,
@@ -436,6 +439,20 @@ const electronAPI = {
   },
   remove_version: (tag: string, appId?: string) =>
     validatedApiCall('remove_version', decodeRemoveVersionOutcome, { tag, app_id: appId }),
+  get_version_repair: (tag: string, appId: string) => {
+    const params = requireDecoded(
+      decodeVersionRepairParams({ tag, app_id: appId }),
+      'get_version_repair request'
+    );
+    return validatedApiCall('get_version_repair', decodeVersionRepairOutcome, params);
+  },
+  repair_version: (tag: string, appId: string) => {
+    const params = requireDecoded(
+      decodeVersionRepairParams({ tag, app_id: appId }),
+      'repair_version request'
+    );
+    return validatedApiCall('repair_version', decodeRepairVersionOutcome, params);
+  },
   switch_version: (tag: string, appId?: string) => {
     const params = requireDecoded(
       decodeSwitchVersionParams({ tag, app_id: appId }),

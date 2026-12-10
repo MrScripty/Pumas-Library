@@ -40,6 +40,16 @@ class VersionsAPI {
     return await api.remove_version(tag, appId);
   }
 
+  async getVersionRepair(tag: string, appId: string) {
+    const api = this.getAPI();
+    return await api.get_version_repair(tag, appId);
+  }
+
+  async repairVersion(tag: string, appId: string) {
+    const api = this.getAPI();
+    return await api.repair_version(tag, appId);
+  }
+
   async switchVersion(tag: string, appId?: string) {
     const api = this.getAPI();
     return await api.switch_version(tag, appId);

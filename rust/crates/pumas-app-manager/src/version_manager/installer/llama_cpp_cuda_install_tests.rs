@@ -380,7 +380,7 @@ async fn a_cuda_build_installed_without_its_libraries_is_repaired_in_place() {
     // As an earlier Pumas left it: the build without its CUDA libraries.
     std::fs::remove_dir_all(version_dir.join("cuda")).unwrap();
     let reason = missing_cuda_libraries(&binary_dir, &version_dir).unwrap();
-    assert!(reason.contains("repair_version"), "{reason}");
+    assert!(reason.contains("choose Repair"), "{reason}");
 
     // The repair is offered with what it downloads, before anything is.
     let repair = manager
@@ -441,6 +441,17 @@ async fn a_cuda_build_installed_without_its_libraries_is_repaired_in_place() {
         .filter(|name| name.starts_with('.'))
         .collect();
     assert!(staged.is_empty(), "{staged:?}");
+    // The downloads were cached outside the versions directory, whose
+    // entries are versions.
+    let cached: Vec<_> = std::fs::read_dir(manager.versions_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("wheel") || name.contains("repair"))
+        .collect();
+    assert!(cached.is_empty(), "{cached:?}");
+    let validation = manager.validate_installations().await.unwrap();
+    assert!(validation.orphaned_dirs.is_empty(), "{validation:?}");
+    assert!(validation.removed_tags.is_empty(), "{validation:?}");
 
     // A repaired version needs none, and asking for one says why.
     assert!(manager.version_repair(CUDA_TAG).await.unwrap().is_none());

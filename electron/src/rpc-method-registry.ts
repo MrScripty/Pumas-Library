@@ -58,6 +58,8 @@ export const RPC_METHOD_REGISTRY = {
     'stop_runtime_profile_if_generation',
     'find_torch_alternatives',
     'remove_version',
+    'get_version_repair',
+    'repair_version',
     'cancel_installation',
     'get_installation_progress',
     'validate_installations',
@@ -288,6 +290,13 @@ const REQUIRED_TAG_OPTIONAL_APP_ID_SCHEMA = {
   },
 } as const satisfies RpcRequestSchema;
 
+const REQUIRED_TAG_AND_APP_ID_SCHEMA = {
+  required: {
+    tag: 'string',
+    app_id: 'string',
+  },
+} as const satisfies RpcRequestSchema;
+
 const REQUIRED_DOWNLOAD_ID_SCHEMA = {
   required: {
     download_id: 'string',
@@ -311,6 +320,8 @@ export const RPC_METHOD_REQUEST_SCHEMAS = {
   get_github_cache_status: OPTIONAL_APP_ID_SCHEMA,
   open_active_install: OPTIONAL_APP_ID_SCHEMA,
   remove_version: REQUIRED_TAG_OPTIONAL_APP_ID_SCHEMA,
+  get_version_repair: REQUIRED_TAG_AND_APP_ID_SCHEMA,
+  repair_version: REQUIRED_TAG_AND_APP_ID_SCHEMA,
   get_version_info: REQUIRED_TAG_OPTIONAL_APP_ID_SCHEMA,
   get_model_download_status: REQUIRED_DOWNLOAD_ID_SCHEMA,
   get_model_run_options: {

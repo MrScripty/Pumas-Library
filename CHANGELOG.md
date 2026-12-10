@@ -278,12 +278,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   executable there are checked the same way, so no CUDA DLL resolves from the
   host's `PATH`.
 - A Linux llama.cpp CUDA build installed by an earlier Pumas can be repaired
-  in place: `get_version_repair` reports what the repair downloads and its
-  size, and `repair_version` downloads NVIDIA's CUDA runtime and cuBLAS into
-  the version with the same verification, record and check as a fresh
-  install (its progress is the version's installation progress). Until it is
-  repaired, launching it is refused with a reason that names the repair; Pumas
-  never downloads at launch.
+  in place. The engine's versions show each version that needs a repair, why,
+  and a Repair button with its download size; it downloads NVIDIA's CUDA
+  runtime and cuBLAS into the version with the same verification, record and
+  check as a fresh install, and shows its progress. Until it is repaired,
+  launching it is refused with a reason that names the repair; Pumas never
+  downloads at launch. The JSON-RPC methods `get_version_repair` and
+  `repair_version` (additive) do the same for other clients.
 - llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
   publishes them without binaries, made from the same commit as one build
   release (`b12977`). Pumas used to drop them from the version list because

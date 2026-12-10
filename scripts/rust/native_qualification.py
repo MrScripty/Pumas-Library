@@ -171,11 +171,12 @@ GROUPS = (
         (
             # Linux runs these in the headless job. Publication, cold reconcile
             # and stage cleanup rename and reopen files, so Windows handle and
-            # path semantics need their own run on every pull request.
+            # path semantics need their own run on every pull request. They
+            # run in parallel, as in the release job: the #274 hang needed one
+            # API's watcher to stop while another test was reading a directory.
             f("s3_acquisition::", WINDOWS),
         ),
         features=("--no-default-features", "--features", "s3"),
-        test_args=("--test-threads=1",),
     ),
     Group(
         "inference-disabled",

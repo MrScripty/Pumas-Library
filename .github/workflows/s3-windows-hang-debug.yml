@@ -61,22 +61,32 @@ jobs:
             filter: ''
             exact: false
             threads: 0
-            iterations: 14
+            iterations: 20
           - slot: whole-2
             filter: ''
             exact: false
             threads: 0
-            iterations: 14
+            iterations: 20
           - slot: whole-3
             filter: ''
             exact: false
             threads: 0
-            iterations: 14
+            iterations: 20
           - slot: whole-4
             filter: ''
             exact: false
             threads: 0
-            iterations: 14
+            iterations: 20
+          - slot: whole-5
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 20
+          - slot: whole-6
+            filter: ''
+            exact: false
+            threads: 0
+            iterations: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

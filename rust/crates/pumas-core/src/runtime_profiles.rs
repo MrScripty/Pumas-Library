@@ -648,17 +648,34 @@ impl RuntimeProfileService {
             provider_registry,
             provider_adapters,
         }
+        .with_owned_status_publication()
+    }
+
+    /// Owned sessions publish their own status transitions, including an exit
+    /// nobody asked for, through this service's journal and update stream.
+    fn with_owned_status_publication(mut self) -> Self {
+        self.process_owner = Arc::new(
+            process_owner::RuntimeProfileProcessOwner::with_store_lifetime(
+                self.store_lifetime.clone(),
+            )
+            .with_status_publisher(self.status_publisher()),
+        );
+        self
+    }
+
+    fn status_publisher(&self) -> RuntimeProfileStatusPublisher {
+        RuntimeProfileStatusPublisher {
+            journal: self.event_journal.clone(),
+            updates: self.updates.clone(),
+        }
     }
 
     pub(crate) fn with_store_lifetime(
         mut self,
         lifetime: crate::platform::store_lifetime::StoreLifetime,
     ) -> Self {
-        self.process_owner = Arc::new(
-            process_owner::RuntimeProfileProcessOwner::with_store_lifetime(lifetime.clone()),
-        );
         self.store_lifetime = lifetime;
-        self
+        self.with_owned_status_publication()
     }
 
     pub async fn snapshot(&self) -> Result<RuntimeProfilesSnapshotResponse> {
@@ -1291,12 +1308,38 @@ impl RuntimeProfileService {
         &self,
         status: RuntimeProfileStatus,
     ) -> Result<Option<RuntimeProfileEvent>> {
-        let mut journal = self.event_journal.write().map_err(|_| {
+        self.status_publisher().publish(status)
+    }
+
+    fn publish_feed(&self, feed: RuntimeProfileUpdateFeed) {
+        let _ = self.updates.send(feed);
+    }
+}
+
+/// Records a runtime profile status in the event journal and pushes the
+/// resulting `StatusChanged` event on the update stream. An unchanged status
+/// records nothing and pushes nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct RuntimeProfileStatusPublisher {
+    journal: Arc<RwLock<RuntimeProfileEventJournal>>,
+    updates: broadcast::Sender<RuntimeProfileUpdateFeed>,
+}
+
+impl RuntimeProfileStatusPublisher {
+    pub(crate) fn publish(
+        &self,
+        status: RuntimeProfileStatus,
+    ) -> Result<Option<RuntimeProfileEvent>> {
+        // The send stays under the journal lock so pushed cursors keep journal
+        // order; a broadcast send never blocks.
+        let mut journal = self.journal.write().map_err(|_| {
             PumasError::Other("Failed to acquire runtime profile event journal lock".to_string())
         })?;
         let event = journal.record_status(status);
         if let Some(event) = event.clone() {
-            self.publish_feed(RuntimeProfileUpdateFeed {
+            // A send fails only when no subscriber exists; the journal keeps
+            // the event for the next `list_runtime_profile_updates_since`.
+            let _ = self.updates.send(RuntimeProfileUpdateFeed {
                 cursor: event.cursor.clone(),
                 events: vec![event],
                 stale_cursor: false,
@@ -1304,10 +1347,6 @@ impl RuntimeProfileService {
             });
         }
         Ok(event)
-    }
-
-    fn publish_feed(&self, feed: RuntimeProfileUpdateFeed) {
-        let _ = self.updates.send(feed);
     }
 }
 
@@ -2680,6 +2719,203 @@ mod tests {
         drop(guard);
         let next = service.begin_profile_operation(profile_id);
         assert!(next.is_ok());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn launch_sleeping_fixture(
+        service: &RuntimeProfileService,
+        root: &Path,
+        profile_id: &RuntimeProfileId,
+    ) -> u32 {
+        let spec = service
+            .managed_profile_launch_spec(profile_id.clone())
+            .await
+            .unwrap();
+        let config = crate::process::BinaryLaunchConfig {
+            tag: "fixture".into(),
+            version_dir: root.to_path_buf(),
+            binary_path: PathBuf::from("/bin/sh"),
+            command: None,
+            extra_args: vec!["-c".into(), "exec sleep 30".into()],
+            env_vars: HashMap::new(),
+            pid_file: spec.pid_file.clone(),
+            log_file: Some(spec.log_file.clone()),
+            ready_timeout: Duration::ZERO,
+            health_check_url: None,
+        };
+        let guard = service.begin_profile_operation(profile_id.clone()).unwrap();
+        let receipt = service
+            .process_owner
+            .launch(config, spec, None, None, guard)
+            .await
+            .unwrap();
+        receipt.observation.unwrap().pid.unwrap()
+    }
+
+    /// The next pushed feed, which must be one `StatusChanged` for `profile_id`.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn next_status_change(
+        updates: &mut broadcast::Receiver<RuntimeProfileUpdateFeed>,
+        profile_id: &RuntimeProfileId,
+    ) -> RuntimeProfileUpdateFeed {
+        let feed = tokio::time::timeout(Duration::from_secs(10), updates.recv())
+            .await
+            .expect("a status change is pushed without a status read")
+            .unwrap();
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!(
+            feed.events[0].event_kind,
+            RuntimeProfileEventKind::StatusChanged
+        );
+        assert_eq!(feed.events[0].profile_id.as_ref(), Some(profile_id));
+        feed
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn profile_status(
+        service: &RuntimeProfileService,
+        profile_id: &RuntimeProfileId,
+    ) -> RuntimeProfileStatus {
+        service
+            .snapshot()
+            .await
+            .unwrap()
+            .snapshot
+            .statuses
+            .into_iter()
+            .find(|status| &status.profile_id == profile_id)
+            .unwrap()
+    }
+
+    /// Nothing else is pushed within a settle window.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn assert_no_further_push(updates: &mut broadcast::Receiver<RuntimeProfileUpdateFeed>) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(matches!(
+            updates.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    fn kill_process(pid: u32) {
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    }
+
+    /// SF-03: a managed child that dies without a stop request pushes its
+    /// terminal state on the update stream; nobody has to read status first.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn killed_managed_child_publishes_failed_terminal_state() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        // Align the event journal with the seeded configuration's cursor.
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        let pid = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+
+        next_status_change(&mut updates, &profile_id).await;
+        let running = service.snapshot().await.unwrap().snapshot;
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Running);
+        assert_eq!(status.pid, Some(pid));
+
+        kill_process(pid);
+
+        // The push carries the cursor of the terminal state's journal entry.
+        let terminal = next_status_change(&mut updates, &profile_id).await;
+        let snapshot = service.snapshot().await.unwrap().snapshot;
+        assert_eq!(snapshot.cursor, terminal.cursor);
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Failed);
+        assert!(status
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("Managed runtime exited")));
+        let feed = service
+            .list_updates_since(Some(running.cursor.as_str()))
+            .await
+            .unwrap()
+            .feed;
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!(feed.cursor, terminal.cursor);
+    }
+
+    /// SF-03: a requested stop publishes exactly one terminal `Stopped`, with
+    /// no error and no intermediate `Stopping` push.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn requested_stop_publishes_exactly_one_stopped_state() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        next_status_change(&mut updates, &profile_id).await;
+
+        assert!(service.process_owner.stop(&profile_id).await.unwrap());
+
+        let terminal = next_status_change(&mut updates, &profile_id).await;
+        assert_no_further_push(&mut updates).await;
+        let snapshot = service.snapshot().await.unwrap().snapshot;
+        assert_eq!(snapshot.cursor, terminal.cursor);
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Stopped);
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.pid, None);
+    }
+
+    /// SF-03: after a crash, a relaunch pushes in order Running, Failed,
+    /// Running: the crashed session's terminal push always precedes the new
+    /// session's, because a relaunch is admitted only after the old worker
+    /// (and its final publish) has been joined.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn crash_then_relaunch_publishes_running_failed_running_in_order() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        let mut observed = Vec::new();
+
+        let first = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        next_status_change(&mut updates, &profile_id).await;
+        observed.push(profile_status(&service, &profile_id).await.state);
+
+        kill_process(first);
+        next_status_change(&mut updates, &profile_id).await;
+        observed.push(profile_status(&service, &profile_id).await.state);
+
+        // Draining the crashed session reports its failure and publishes
+        // nothing new: the terminal state was already pushed.
+        assert!(service.process_owner.stop(&profile_id).await.is_err());
+        assert_no_further_push(&mut updates).await;
+
+        let second = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        assert_ne!(second, first);
+        next_status_change(&mut updates, &profile_id).await;
+        let relaunched = profile_status(&service, &profile_id).await;
+        observed.push(relaunched.state);
+        assert_eq!(relaunched.pid, Some(second));
+        assert_eq!(relaunched.last_error, None);
+
+        assert_eq!(
+            observed,
+            vec![
+                RuntimeLifecycleState::Running,
+                RuntimeLifecycleState::Failed,
+                RuntimeLifecycleState::Running,
+            ]
+        );
+        assert_no_further_push(&mut updates).await;
+        assert!(service.process_owner.stop(&profile_id).await.unwrap());
     }
 
     #[tokio::test]

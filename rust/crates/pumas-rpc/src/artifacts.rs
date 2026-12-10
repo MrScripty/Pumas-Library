@@ -15,11 +15,11 @@
 //! artifact is either whole or gone.
 pub mod retention;
 
-use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use crate::contract::generated_artifacts::ArtifactRecord;
 pub use retention::{ArtifactLease, Eviction, RetentionPass, RetentionPolicy, RetentionSettings};
 use retention::{EvictionReason, StoreShared};
 
@@ -36,23 +36,6 @@ fn now_unix() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default()
-}
-
-/// A published artifact as recorded in its manifest.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ArtifactRecord {
-    pub id: String,
-    pub media_type: String,
-    pub bytes: u64,
-    /// Lowercase hexadecimal SHA-256 of the bytes.
-    pub sha256: String,
-    /// The file name inside the artifact directory.
-    pub file: String,
-    /// Seconds since the Unix epoch when Pumas published it.
-    pub created_unix: u64,
-    /// What produced it (capability, model, generation facts).
-    pub facts: serde_json::Value,
 }
 
 /// Why a staged output was not published.

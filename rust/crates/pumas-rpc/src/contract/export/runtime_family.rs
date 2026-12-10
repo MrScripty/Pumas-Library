@@ -1,0 +1,522 @@
+//! Declarations and producer fixtures for system status, runtime profiles,
+//! serving, model operations, generated artifacts, Ollama, plugins and
+//! runtime versions.
+
+use super::super::generated_artifacts::{
+    ArtifactDeleted, ArtifactListing, ArtifactRecord, ArtifactRefusal, ArtifactRefusalCode,
+    DeleteGeneratedArtifactReply, Eviction, EvictionReason, GeneratedArtifactsReply, LimitSource,
+    RetentionView,
+};
+use super::super::model_operations::{
+    ArtifactRef, Availability, AvailabilityReason, CapabilitiesResponse, Capability,
+    CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
+    InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense, ModelOperationReply,
+    OperationError, OperationResponse, OperationResult, OptionBound, OptionChoices, OptionName,
+    OutputFormat, Rejection, RelevanceScore, SemanticTask, UnavailableModality, CONTRACT_VERSION,
+    MAX_BYTES, MAX_EVENT_BYTES,
+};
+use super::super::{
+    LauncherVersionOutcome, OllamaCreateModelOutcome, OllamaModelsOutcome,
+    OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome,
+};
+use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
+use pumas_library::models::{
+    CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
+    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel, ReleaseSize,
+    RuntimeDeviceMode, RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId,
+    ServeModelRequest, ServeModelResponse, ServedModelStatus, ServingStatusSnapshot,
+    UnserveModelResponse,
+};
+use pumas_library::plugins::{ApiEndpoint, PanelSection};
+use pumas_library::PluginLoader;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Declarations with a free-form JSON value, which carry `DesktopJsonValue`.
+pub(super) fn uses_desktop_json_value(name: &str) -> bool {
+    matches!(
+        name,
+        "PluginsOutcome" | "GeneratedArtifactsReply" | "RunModelOperationParams"
+    )
+}
+
+/// Wire refinements of these declarations: free-form JSON is JSON (bounded
+/// numbers), and envelopes whose producer always succeeds say so.
+pub(super) fn refine(name: &str, schema: &mut Value) {
+    let json = || serde_json::json!({"$ref": "#/definitions/DesktopJsonValue"});
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    if name == "OllamaCreateModelOutcome" || name == "OperationStatusOutcome" {
+        object.insert("pumasMutation".into(), true.into());
+    }
+    if name == "ModalityInput" {
+        for variant in object
+            .get_mut("oneOf")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(state) = variant.pointer_mut("/properties/state") {
+                *state = json();
+            }
+        }
+    }
+    let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let free_form: &[&str] = match name {
+        "ApiEndpoint" => &["bodyTemplate"],
+        "PanelSection" => &["config"],
+        "ArtifactRecord" => &["facts"],
+        "DecisionQuestion" => &["instructions", "criteria"],
+        _ => &[],
+    };
+    for field in free_form {
+        if let Some(property) = properties.get_mut(*field) {
+            *property = json();
+        }
+    }
+    if matches!(
+        name,
+        "OllamaModelsOutcome" | "OllamaRunningModelsOutcome" | "PluginsOutcome"
+    ) {
+        properties["success"]["const"] = true.into();
+    }
+    if name == "ArtifactDeleted" {
+        properties["deleted"]["const"] = true.into();
+    }
+}
+
+/// A request declaration describes what Rust deserializes: a field with a
+/// default is optional. A reply declaration describes what Rust serializes:
+/// the same field is always present. The generated TypeScript has one
+/// namespace, so a request-side definition whose shape differs from the
+/// reply-side definition of the same name is renamed `<Name>Input`.
+pub(super) fn separate_request_definitions(schemas: &mut serde_json::Map<String, Value>) {
+    let mut replies = BTreeMap::new();
+    for (name, schema) in schemas.iter() {
+        if name.ends_with("Params") {
+            continue;
+        }
+        for (definition, value) in schema
+            .get("definitions")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            replies.insert(definition.clone(), value.clone());
+        }
+        let mut root = schema.clone();
+        if let Some(root) = root.as_object_mut() {
+            for key in ["$schema", "title", "definitions"] {
+                root.remove(key);
+            }
+        }
+        replies.insert(name.clone(), root);
+    }
+    for (name, schema) in schemas.iter_mut() {
+        if !name.ends_with("Params") {
+            continue;
+        }
+        // Renaming one definition changes the references of those that
+        // contain it, so repeat until no request definition differs.
+        let mut renamed = BTreeSet::new();
+        loop {
+            let differing: Vec<String> = schema
+                .get("definitions")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(definition, value)| {
+                    !renamed.contains(*definition)
+                        && replies
+                            .get(*definition)
+                            .is_some_and(|reply| reply != *value)
+                })
+                .map(|(definition, _)| definition.clone())
+                .collect();
+            if differing.is_empty() {
+                break;
+            }
+            let definitions = schema["definitions"]
+                .as_object_mut()
+                .expect("request definitions");
+            for definition in &differing {
+                let value = definitions.remove(definition).expect("listed definition");
+                definitions.insert(format!("{definition}Input"), value);
+            }
+            rename_references(schema, &differing);
+            renamed.extend(
+                differing
+                    .iter()
+                    .map(|definition| format!("{definition}Input")),
+            );
+        }
+    }
+}
+
+fn rename_references(value: &mut Value, renamed: &[String]) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::String(reference)) = object.get_mut("$ref") {
+                if let Some(name) = reference.strip_prefix("#/definitions/") {
+                    if renamed.iter().any(|definition| definition == name) {
+                        *reference = format!("#/definitions/{name}Input");
+                    }
+                }
+            }
+            for child in object.values_mut() {
+                rename_references(child, renamed);
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                rename_references(child, renamed);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Replies built by the production types and constructors, with optional
+/// fields populated, and requests serialized from the types Rust reads.
+pub(super) fn fixtures() -> anyhow::Result<Value> {
+    let root = tempfile::TempDir::new()?;
+    let profile = RuntimeProfileConfig::default_ollama();
+    let profile_id = profile.profile_id.clone();
+    let serving: ServingStatusSnapshot = serde_json::from_value(
+        super::pull_snapshot_fixtures()?["serving_status"]["snapshot"].take(),
+    )?;
+    let served: ServedModelStatus = serving
+        .served_models
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("the serving fixture has a served model"))?;
+    let serve_error =
+        ModelServeError::non_critical(ModelServeErrorCode::InsufficientMemory, "fixture")
+            .for_model("llm/example/model")
+            .for_profile(profile_id.clone())
+            .for_provider(RuntimeProviderId::Ollama);
+    let serve_request = ServeModelRequest {
+        model_id: "llm/example/model".into(),
+        config: ModelServingConfig {
+            provider: RuntimeProviderId::Ollama,
+            profile_id: profile_id.clone(),
+            device_mode: RuntimeDeviceMode::Gpu,
+            device_id: Some("cuda:0".into()),
+            gpu_layers: Some(-1),
+            tensor_split: Some(vec![0.5, 0.5]),
+            context_size: Some(8192),
+            keep_loaded: true,
+            model_alias: Some("example".into()),
+        },
+    };
+    let mut validation = ModelServeValidationResponse::from_errors(vec![serve_error.clone()]);
+    validation.warnings.push(serve_error.clone());
+    let mut serve_failed = ServeModelResponse::non_critical_failure(serve_error.clone());
+    serve_failed.snapshot = Some(serving.clone());
+
+    let shipped_plugins = PluginLoader::new(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../launcher-data/plugins"),
+    )?
+    .get_enabled();
+    if shipped_plugins.is_empty() {
+        anyhow::bail!("The shipped plugin manifests did not load");
+    }
+    let mut every_field = shipped_plugins[0].clone();
+    every_field.api.insert(
+        "listModels".into(),
+        ApiEndpoint {
+            method: "POST".into(),
+            endpoint: "/api/tags".into(),
+            body_template: Some(serde_json::json!({"name": "{{model}}", "stream": false})),
+            response_mapping: [("models".to_string(), "$.models".to_string())].into(),
+            polling_interval_ms: Some(5000),
+        },
+    );
+    every_field.panel_layout.push(PanelSection {
+        section_type: "connection_info".into(),
+        config: Some(serde_json::json!({"columns": 2, "labels": ["a", null]})),
+    });
+
+    let record = ArtifactRecord {
+        id: "0123456789abcdef0123456789abcdef".into(),
+        media_type: "model/gltf-binary".into(),
+        bytes: 2048,
+        sha256: "a".repeat(64),
+        file: "mesh.glb".into(),
+        created_unix: 1_764_000_000,
+        facts: serde_json::json!({"capability": "mesh_generation", "seed": 7, "nested": [1.5, null]}),
+    };
+    let artifact = ArtifactRef {
+        id: record.id.clone(),
+        media_type: record.media_type.clone(),
+        bytes: record.bytes,
+        sha256: record.sha256.clone(),
+    };
+    let not_found = ArtifactRefusal::new(
+        ArtifactRefusalCode::ArtifactNotFound,
+        "no generated artifact has id 0123456789abcdef0123456789abcdef",
+    );
+
+    let completed = |result| {
+        serde_json::to_value(ModelOperationReply::Completed(OperationResponse {
+            contract_version: CONTRACT_VERSION,
+            request_id: "fixture-request".into(),
+            result,
+        }))
+    };
+    let failed = |request_id: Option<String>, rejection: Rejection, admitted| ErrorResponse {
+        contract_version: CONTRACT_VERSION,
+        request_id,
+        error: OperationError::new(rejection, admitted),
+    };
+    let descriptor = CapabilityDescriptor {
+        capability: Capability::MeshGeneration,
+        semantic_task: SemanticTask::ImageTo3d,
+        input_formats: vec![InputFormat::PngBase64, InputFormat::Prompt],
+        output_formats: vec![OutputFormat::MeshArtifact],
+        input_modalities: vec![Modality::Image],
+        output_modalities: vec![Modality::Mesh],
+        streaming: true,
+        availability: Availability::unavailable(AvailabilityReason::RuntimeUnavailable),
+        option_bounds: vec![OptionBound {
+            option: OptionName::Resolution,
+            minimum: 512.0,
+            maximum: 1536.0,
+            multiple_of: Some(512.0),
+            offset: Some(0.0),
+            default: Some(1024.0),
+        }],
+        voices: vec!["narrator".into()],
+        option_choices: vec![OptionChoices {
+            option: ChoiceOptionName::TextureFormat,
+            values: vec!["webp".into(), "png".into()],
+            default: Some("webp".into()),
+        }],
+    };
+    let capabilities = CapabilitiesResponse {
+        supported_contract_versions: vec![CONTRACT_VERSION],
+        model: "example".into(),
+        profile: profile_id.as_str().into(),
+        max_request_bytes: MAX_BYTES,
+        max_response_bytes: MAX_BYTES,
+        max_stream_event_bytes: MAX_EVENT_BYTES,
+        context_tokens: Some(8192),
+        license: Some(ModelLicense {
+            declared: "other".into(),
+            license_file: Some("LICENSE".into()),
+            model_card_file: Some("README.md".into()),
+        }),
+        modalities: ModalitySet {
+            input: vec![Modality::Image, Modality::Text],
+            output: vec![Modality::Mesh],
+            unavailable: vec![UnavailableModality {
+                modality: Modality::Audio,
+                reason: "the runtime has no audio encoder".into(),
+            }],
+        },
+        capabilities: vec![descriptor],
+    };
+
+    Ok(serde_json::json!({
+        "disk_space": DiskSpaceResponse {
+            success: true,
+            error: Some("fixture".into()),
+            total: 1_000_000_000_000,
+            used: 400_000_000_000,
+            free: 600_000_000_000,
+            percent: 40.0,
+        },
+        "launcher_version": serde_json::to_value(LauncherVersionOutcome::decode(
+            LauncherUpdater::new(root.path()).get_version_info(),
+        )?)?,
+        "launcher_update_check": UpdateCheckResult {
+            has_update: true,
+            current_commit: "abc1234".into(),
+            latest_commit: "def5678".into(),
+            commits_behind: 2,
+            commits: vec![CommitInfo {
+                hash: "def5678".into(),
+                message: "fix: something".into(),
+                author: "Fixture".into(),
+                date: "2026-12-01T00:00:00Z".into(),
+            }],
+            branch: "main".into(),
+            current_version: "0.8.2".into(),
+            latest_version: Some("0.9.0".into()),
+            release_name: Some("Pumas 0.9.0".into()),
+            release_url: Some("https://github.com/example/releases/0.9.0".into()),
+            download_url: Some("https://github.com/example/releases/0.9.0/pumas.AppImage".into()),
+            published_at: Some("2026-12-01T00:00:00Z".into()),
+            error: Some("fixture".into()),
+        },
+        "plugins": serde_json::to_value(PluginsOutcome::new(shipped_plugins))?,
+        "plugins_every_field": serde_json::to_value(PluginsOutcome::new(vec![every_field]))?,
+        "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
+        "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
+        "operation_status_failed_because": serde_json::to_value(
+            OperationStatusOutcome::failed_because("No active version set"),
+        )?,
+        "runtime_profile_mutation": RuntimeProfileMutationResponse::success(Some(profile_id.clone())),
+        "runtime_profile_mutation_failed": RuntimeProfileMutationResponse {
+            success: false,
+            error: Some("fixture".into()),
+            profile_id: Some(profile_id.clone()),
+            snapshot_required: false,
+        },
+        "runtime_profile_launch": LaunchResponse {
+            success: true,
+            error: None,
+            log_path: Some("/fixture/logs/ollama.log".into()),
+            ready: Some(true),
+        },
+        "runtime_profile_launch_refused": LaunchResponse {
+            success: false,
+            error: Some("Runtime profile not found: missing".into()),
+            log_path: None,
+            ready: Some(false),
+        },
+        "runtime_profile_stopped": serde_json::to_value(RuntimeProfileStopOutcome { success: true })?,
+        "runtime_profile_not_stopped": serde_json::to_value(RuntimeProfileStopOutcome { success: false })?,
+        "serving_validation": validation,
+        "serving_validation_valid": ModelServeValidationResponse::from_errors(vec![]),
+        "serve_model": ServeModelResponse {
+            success: true,
+            error: Some("fixture".into()),
+            loaded: true,
+            loaded_models_unchanged: false,
+            status: Some(served),
+            load_error: Some(serve_error),
+            snapshot: Some(serving.clone()),
+        },
+        "serve_model_failed": serve_failed,
+        "unserve_model": UnserveModelResponse {
+            success: true,
+            error: Some("The owned runtime profile could not be stopped".into()),
+            unloaded: true,
+            snapshot: Some(serving),
+        },
+        "model_operation_replies": [
+            completed(OperationResult::Text { text: "hello".into(), finish_reason: FinishReason::Stop })?,
+            completed(OperationResult::Embeddings { vectors: vec![vec![0.25, -1.5]] })?,
+            completed(OperationResult::Image { png_base64: "AA==".into(), seed: 7 })?,
+            completed(OperationResult::Decisions {
+                answers: [
+                    ("choice".to_string(), DecisionAnswer::Choice {
+                        choice: "yes".into(),
+                        probabilities: [("yes".to_string(), 0.75), ("no".to_string(), 0.25)].into(),
+                        confidence: 0.5,
+                    }),
+                    ("score".to_string(), DecisionAnswer::Score {
+                        score: 1.5,
+                        legend: [("0".to_string(), "low".to_string())].into(),
+                        probabilities: [("0".to_string(), 1.0)].into(),
+                        confidence: 1.0,
+                    }),
+                    ("noul".to_string(), DecisionAnswer::Noul { noul: 0.9 }),
+                ].into(),
+                input_tokens: Some(12),
+            })?,
+            completed(OperationResult::RelevanceScores {
+                results: vec![RelevanceScore { index: 1, relevance_score: 3.5 }],
+                input_tokens: Some(40),
+            })?,
+            completed(OperationResult::Video {
+                artifact: ArtifactRef { media_type: "video/mp4".into(), ..artifact.clone() },
+                width: 832, height: 480, frames: 33, fps: 16, seed: 1,
+            })?,
+            completed(OperationResult::Mesh { artifact, vertices: 1200, faces: 2400, seed: 3 })?,
+            completed(OperationResult::Audio {
+                encoding: super::super::model_operations::AudioEncoding::PcmS16le,
+                sample_rate_hz: 24000, channels: 1, sample_count: 2, data_base64: "AAAA".into(),
+            })?,
+            serde_json::to_value(ModelOperationReply::Failed(failed(
+                Some("fixture-request".into()),
+                Rejection::new(ErrorCode::ProviderFailure, "provider returned HTTP 500"),
+                true,
+            )))?,
+            serde_json::to_value(ModelOperationReply::Failed(failed(
+                None,
+                ErrorCode::InvalidRequest.into(),
+                false,
+            )))?,
+        ],
+        "model_capabilities_replies": [
+            serde_json::to_value(ModelCapabilitiesReply::Described(Box::new(capabilities)))?,
+            serde_json::to_value(ModelCapabilitiesReply::Failed(failed(
+                None,
+                Rejection::new(ErrorCode::ModelNotFound, "no served model \"example\""),
+                false,
+            )))?,
+        ],
+        "generated_artifacts": serde_json::to_value(GeneratedArtifactsReply::Listing(ArtifactListing {
+            total_bytes: record.bytes,
+            artifacts: vec![record],
+            retention: RetentionView {
+                max_bytes: Some(10_000_000_000),
+                max_bytes_source: Some(LimitSource::Default),
+                max_bytes_unavailable_reason: None,
+                max_age_seconds: None,
+                max_age_source: None,
+                max_age_unavailable_reason: Some("PUMAS_GENERATED_ARTIFACTS_MAX_AGE_SECONDS is not a number".into()),
+            },
+            recent_evictions: vec![Eviction {
+                id: "fedcba9876543210fedcba9876543210".into(),
+                media_type: "video/webm".into(),
+                bytes: 9,
+                created_unix: 1_000,
+                evicted_unix: 1_061,
+                reason: EvictionReason::Age,
+            }],
+        }))?,
+        "generated_artifacts_refused": serde_json::to_value(GeneratedArtifactsReply::Refused(
+            ArtifactRefusal::new(
+                ArtifactRefusalCode::ArtifactStoreUnavailable,
+                "the generated-artifact store could not be read: permission denied",
+            ),
+        ))?,
+        "generated_artifact_deleted": serde_json::to_value(DeleteGeneratedArtifactReply::Deleted(
+            ArtifactDeleted { deleted: true },
+        ))?,
+        "generated_artifact_not_deleted": serde_json::to_value(DeleteGeneratedArtifactReply::Refused(not_found))?,
+        "ollama_models": serde_json::to_value(OllamaModelsOutcome::new(vec![OllamaModel {
+            name: "example:latest".into(),
+            size: 4_000_000_000,
+            digest: "b".repeat(64),
+            modified_at: "2026-12-01T00:00:00Z".into(),
+        }]))?,
+        "ollama_running_models": serde_json::to_value(OllamaRunningModelsOutcome::new(vec![OllamaRunningModel {
+            name: "example:latest".into(),
+            size: 4_000_000_000,
+            digest: "b".repeat(64),
+            size_vram: 3_000_000_000,
+            expires_at: "2026-12-01T00:05:00Z".into(),
+        }]))?,
+        "ollama_model_created": serde_json::to_value(OllamaCreateModelOutcome::created("example:latest".into()))?,
+        "ollama_model_refused": serde_json::to_value(OllamaCreateModelOutcome::refused(
+            "Model file is not GGUF format (found .safetensors)".into(),
+        ))?,
+        "release_size": ReleaseSize {
+            tag: "v2.7.0".into(),
+            archive_size: 1_000_000,
+            dependencies_size: Some(2_500_000_000),
+            total_size: 2_501_000_000,
+            is_estimated: true,
+        },
+        "release_size_archive_only": ReleaseSize {
+            tag: "v2.7.0".into(),
+            archive_size: 1_000_000,
+            dependencies_size: None,
+            total_size: 1_000_000,
+            is_estimated: true,
+        },
+        // Requests serialized from the types the handlers deserialize.
+        "upsert_runtime_profile_request": {"profile": profile},
+        "set_model_runtime_route_request": {"route": {
+            "provider": "ollama", "model_id": "llm/example/model", "profile_id": "ollama-default", "auto_load": true,
+        }},
+        "serve_model_request": {"request": serve_request},
+    }))
+}

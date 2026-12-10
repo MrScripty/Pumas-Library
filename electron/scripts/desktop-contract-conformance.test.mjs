@@ -883,3 +883,282 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
   assert.equal(contract.decodeServingStatusResponse({...fixtures.serving_status,
     snapshot: {...serving, served_models: [{...serving.served_models[0], extra: 1}]}}).status, 'invalid');
 });
+
+// SF-01 family B1: model import, Hugging Face auth and search requests,
+// download start and conversion requests.
+test('model-import and Hugging Face auth replies decode every producer variant', () => {
+  for (const [key, decode] of [
+    ['import_batch', contract.decodeImportBatchOutcome],
+    ['import_batch_empty', contract.decodeImportBatchOutcome],
+    ['import_external_diffusers', contract.decodeModelImportResult],
+    ['import_path_classifications', contract.decodeImportPathClassificationsOutcome],
+    ['model_import_plans', contract.decodeModelImportPlansOutcome],
+    ['source_import_started', contract.decodeSourceImportStartedOutcome],
+    ['reidentification', contract.decodeReidentificationOutcome],
+    ['source_lookup_status', contract.decodeSourceLookupStatusOutcome],
+    ['source_lookup_status_idle', contract.decodeSourceLookupStatusOutcome],
+    ['hf_metadata_lookup_found', contract.decodeHfMetadataLookupOutcome],
+    ['hf_metadata_lookup_not_found', contract.decodeHfMetadataLookupOutcome],
+    ['hf_metadata_lookup_failed', contract.decodeHfMetadataLookupOutcome],
+    ['sharded_sets', contract.decodeShardedSetsOutcome],
+    ['file_type_valid', contract.decodeFileTypeValidationResponse],
+    ['file_type_error', contract.decodeFileTypeValidationResponse],
+    ['embedded_metadata_gguf', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_safetensors', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_failed', contract.decodeEmbeddedMetadataOutcome],
+    ['embedded_metadata_unsupported', contract.decodeEmbeddedMetadataOutcome],
+    ['hf_auth_authenticated', contract.decodeHfAuthOutcome],
+    ['hf_auth_anonymous', contract.decodeHfAuthOutcome],
+    ['hf_token_mutation', contract.decodeSuccessOutcome],
+  ]) {
+    const value = fixtures[key];
+    assert.ok(value !== undefined, key);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value);
+    if (!Array.isArray(value)) assert.equal(decode({...value, extra: true}).status, 'invalid', key);
+  }
+  // The real classifier and shard detector ran on temporary files.
+  assert.ok(fixtures.import_path_classifications.length >= 4);
+  assert.ok(Object.values(fixtures.sharded_sets.sets).some((files) => files.length === 2));
+  assert.equal(contract.decodeImportPathClassificationsOutcome([]).status, 'invalid');
+  // Variants keep their discriminants: a lookup cannot be found without metadata.
+  const found = fixtures.hf_metadata_lookup_found;
+  const failed = fixtures.hf_metadata_lookup_failed;
+  for (const value of [{...found, metadata: null}, {...found, found: false}, {...failed, success: true},
+    {...fixtures.hf_metadata_lookup_not_found, metadata: found.metadata}]) {
+    assert.equal(contract.decodeHfMetadataLookupOutcome(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  const read = fixtures.embedded_metadata_safetensors;
+  for (const value of [{...read, metadata: {n: Number.MAX_SAFE_INTEGER + 2}}, {...read, file_type: 'bin'},
+    {...fixtures.embedded_metadata_failed, metadata: {}}, {...read, success: false}]) {
+    assert.equal(contract.decodeEmbeddedMetadataOutcome(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  // The auth status names the account, never the token.
+  for (const key of ['hf_auth_authenticated', 'hf_auth_anonymous']) {
+    assert.deepEqual(Object.keys(fixtures[key]).sort(), ['authenticated', 'success', 'token_source', 'username']);
+  }
+  assert.equal(contract.decodeHfAuthOutcome({...fixtures.hf_auth_authenticated, token: 'hf_x'}).status, 'invalid');
+});
+
+test('model-import, search, download-start and conversion requests match the Rust request types', () => {
+  const decoders = {
+    import_external_diffusers_directory: contract.decodeExternalDiffusersImportParams,
+    classify_model_import_paths: contract.decodeClassifyModelImportPathsParams,
+    plan_model_import: contract.decodePlanModelImportParams,
+    start_source_import: contract.decodeStartSourceImportParams,
+    reidentify_imported_models: contract.decodeReidentifyImportedModelsParams,
+    lookup_hf_metadata_for_file: contract.decodeModelFileParams,
+    validate_file_type: contract.decodeModelFileParams,
+    lookup_hf_metadata_for_bundle_directory: contract.decodeBundleDirectoryParams,
+    detect_sharded_sets: contract.decodeDetectShardedSetsParams,
+    search_hf_models: contract.decodeSearchHfModelsParams,
+    start_model_download_from_hf: contract.decodeDownloadModelFromHfParams,
+    start_model_conversion: contract.decodeStartModelConversionParams,
+    cancel_model_conversion: contract.decodeConversionIdParams,
+  };
+  const probes = fixtures.model_import_request_probes;
+  assert.ok(probes.some((probe) => probe.accepted) && probes.some((probe) => !probe.accepted));
+  for (const probe of probes) {
+    const result = decoders[probe.method](probe.params);
+    assert.equal(result.status, probe.accepted ? 'valid' : 'invalid', JSON.stringify(probe));
+    if (probe.accepted) assert.deepEqual(JSON.parse(JSON.stringify(result.value)), probe.params);
+  }
+  assert.equal(contract.decodePlanModelImportParams({items: []}).status, 'invalid');
+  assert.equal(contract.decodeClassifyModelImportPathsParams({paths: []}).status, 'invalid');
+  assert.equal(contract.decodeModelFileParams({file_path: '/m/a.gguf', filename: 'a.gguf'}).status, 'invalid');
+});
+
+test('model-library and link replies decode the actual producer values (SF-01 family B2)', () => {
+  const cases = {
+    related_models: contract.decodeRelatedModelsOutcome,
+    related_models_empty: contract.decodeRelatedModelsOutcome,
+    resolved_model_package_facts: contract.decodeResolvedModelPackageFacts,
+    model_package_facts_summary: contract.decodeModelPackageFactsSummaryResult,
+    model_package_facts_summary_missing: contract.decodeModelPackageFactsSummaryResult,
+    model_package_facts_summary_snapshot: contract.decodeModelPackageFactsSummarySnapshot,
+    model_library_updates_feed: contract.decodeModelLibraryUpdateNotification,
+    model_library_updates_feed_stale: contract.decodeModelLibraryUpdateNotification,
+    pumas_model_ref: contract.decodePumasModelRef,
+    pumas_model_ref_minimal: contract.decodePumasModelRef,
+    refetch_model_metadata: contract.decodeRefetchModelMetadataOutcome,
+    model_documents: contract.decodeModelDocumentsResponse,
+    model_documents_empty: contract.decodeModelDocumentsResponse,
+    companion_backfill: contract.decodeCompanionBackfillReport,
+    companion_backfill_dry_run_empty: contract.decodeCompanionBackfillReport,
+    scan_shared_storage: contract.decodeSharedStorageScanOutcome,
+    migration_dry_run: contract.decodeMigrationDryRunOutcome,
+    migration_execution: contract.decodeMigrationExecutionOutcome,
+    migration_reports: contract.decodeMigrationReportsOutcome,
+    migration_reports_empty: contract.decodeMigrationReportsOutcome,
+    migration_report_deleted: contract.decodeMigrationReportDeletedOutcome,
+    migration_report_not_deleted: contract.decodeMigrationReportDeletedOutcome,
+    migration_reports_pruned: contract.decodeMigrationReportsPrunedOutcome,
+    delete_model_with_cascade: contract.decodeDeleteModelResponse,
+    clean_broken_links: contract.decodeCleanBrokenLinksResponse,
+    remove_orphaned_links: contract.decodeRemoveOrphanedLinksOutcome,
+    file_link_count: contract.decodeFileLinkCountOutcome,
+    files_writable: contract.decodeFilesWritableOutcome,
+    set_model_link_exclusion: contract.decodeBaseResponse,
+    set_model_link_exclusion_refused: contract.decodeBaseResponse,
+    link_exclusions: contract.decodeLinkExclusionsResponse,
+  };
+  for (const [key, decode] of Object.entries(cases)) {
+    const value = fixtures[key];
+    assert.ok(value !== undefined, `producer fixture ${key}`);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value, key);
+    assert.equal(decode({...value, extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // The real link-count and writability handlers produced these values.
+  assert.equal(fixtures.file_link_count.count, 2);
+  assert.deepEqual(fixtures.files_writable.results.map((entry) => entry.writable), [true, true, false]);
+  // Variants keep their meaning: a refusal carries its reason, success none.
+  assert.equal(fixtures.set_model_link_exclusion_refused.success, false);
+  for (const value of [{success: true, error: 'contradiction'}, {success: false}]) {
+    assert.equal(contract.decodeBaseResponse(value).status, 'invalid', JSON.stringify(value));
+  }
+  // Nested records are closed; free-form JSON stays free-form.
+  const facts = fixtures.resolved_model_package_facts;
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    artifact: {...facts.artifact, extra: true}}).status, 'invalid');
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    artifact: {...facts.artifact, artifact_kind: 'tarball'}}).status, 'invalid');
+  assert.equal(contract.decodeResolvedModelPackageFacts({...facts,
+    generation_defaults: {...facts.generation_defaults, defaults: {any: [1, {deep: null}]}}}).status, 'valid');
+  const refetched = fixtures.refetch_model_metadata;
+  assert.equal(contract.decodeRefetchModelMetadataOutcome({...refetched, metadata: [1]}).status, 'invalid');
+  assert.equal(contract.decodeRefetchModelMetadataOutcome({...refetched, success: false}).status, 'invalid');
+  assert.equal(contract.decodeModelLibraryUpdateNotification({...fixtures.model_library_updates_feed,
+    events: [{...fixtures.model_library_updates_feed.events[0], change_kind: 'renamed'}]}).status, 'invalid');
+  assert.equal(contract.decodeSharedStorageScanOutcome({success: true,
+    result: {...fixtures.scan_shared_storage.result, modelsFound: -1}}).status, 'invalid');
+});
+
+test('model-library and link requests never admit what the backend refuses (SF-01 family B2)', () => {
+  const decoders = {
+    set_model_category: contract.decodeSetModelCategoryParams,
+    get_link_health: contract.decodeGetLinkHealthParams,
+    remove_orphaned_links: contract.decodeVersionTagParams,
+    get_file_link_count: contract.decodeFilePathParams,
+    check_files_writable: contract.decodeFilePathsParams,
+    set_model_link_exclusion: contract.decodeSetModelLinkExclusionParams,
+    get_link_exclusions: contract.decodeAppIdParams,
+    get_related_models: contract.decodeGetRelatedModelsParams,
+    model_package_facts_summary_snapshot: contract.decodeModelPackageFactsSummarySnapshotParams,
+    list_model_library_updates_since: contract.decodeModelLibraryUpdatesSinceParams,
+    resolve_pumas_model_ref: contract.decodeResolvePumasModelRefParams,
+    backfill_model_companion_files: contract.decodeBackfillModelCompanionFilesParams,
+    backfill_library_companion_files: contract.decodeBackfillLibraryCompanionFilesParams,
+    delete_model_migration_report: contract.decodeDeleteModelMigrationReportParams,
+    prune_model_migration_reports: contract.decodePruneModelMigrationReportsParams,
+  };
+  const probes = fixtures.model_library_request_probes;
+  assert.ok(Array.isArray(probes) && probes.length > 0);
+  const admittedByDesktop = new Set();
+  for (const probe of probes) {
+    const decode = decoders[probe.method];
+    assert.ok(decode, `decoder for ${probe.method}`);
+    const result = decode(probe.params);
+    // A declaration may be stricter than the backend (canonical spelling
+    // only), never looser; for these canonical probes the two agree exactly.
+    assert.equal(result.status === 'valid', probe.accepted, JSON.stringify(probe).slice(0, 160));
+    if (result.status === 'valid') {
+      assert.deepEqual(JSON.parse(JSON.stringify(result.value)), probe.params);
+      assert.equal(decode({...probe.params, extra: true}).status, 'invalid', `${probe.method} is closed`);
+      admittedByDesktop.add(probe.method);
+    }
+  }
+  assert.deepEqual([...admittedByDesktop].sort(), Object.keys(decoders).sort(),
+    'every method has an admitted canonical request');
+});
+
+test('runtime, serving, model-operation, artifact, Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
+  const replies = [
+    ['disk_space', contract.decodeDiskSpaceResponse],
+    ['launcher_version', contract.decodeLauncherVersionOutcome],
+    ['launcher_update_check', contract.decodeUpdateCheckResult],
+    ['plugins', contract.decodePluginsOutcome],
+    ['plugins_every_field', contract.decodePluginsOutcome],
+    ['operation_status_success', contract.decodeOperationStatusOutcome],
+    ['operation_status_failed', contract.decodeOperationStatusOutcome],
+    ['operation_status_failed_because', contract.decodeOperationStatusOutcome],
+    ['runtime_profile_mutation', contract.decodeRuntimeProfileMutationResponse],
+    ['runtime_profile_mutation_failed', contract.decodeRuntimeProfileMutationResponse],
+    ['runtime_profile_launch', contract.decodeLaunchResponse],
+    ['runtime_profile_launch_refused', contract.decodeLaunchResponse],
+    ['runtime_profile_stopped', contract.decodeRuntimeProfileStopOutcome],
+    ['runtime_profile_not_stopped', contract.decodeRuntimeProfileStopOutcome],
+    ['serving_validation', contract.decodeModelServeValidationResponse],
+    ['serving_validation_valid', contract.decodeModelServeValidationResponse],
+    ['serve_model', contract.decodeServeModelResponse],
+    ['serve_model_failed', contract.decodeServeModelResponse],
+    ['unserve_model', contract.decodeUnserveModelResponse],
+    ...fixtures.model_operation_replies.map((_, index) => [`model_operation_replies.${index}`, contract.decodeModelOperationReply]),
+    ...fixtures.model_capabilities_replies.map((_, index) => [`model_capabilities_replies.${index}`, contract.decodeModelCapabilitiesReply]),
+    ['generated_artifacts', contract.decodeGeneratedArtifactsReply],
+    ['generated_artifacts_refused', contract.decodeGeneratedArtifactsReply],
+    ['generated_artifact_deleted', contract.decodeDeleteGeneratedArtifactReply],
+    ['generated_artifact_not_deleted', contract.decodeDeleteGeneratedArtifactReply],
+    ['ollama_models', contract.decodeOllamaModelsOutcome],
+    ['ollama_running_models', contract.decodeOllamaRunningModelsOutcome],
+    ['ollama_model_created', contract.decodeOllamaCreateModelOutcome],
+    ['ollama_model_refused', contract.decodeOllamaCreateModelOutcome],
+    ['release_size', contract.decodeReleaseSize],
+    ['release_size_archive_only', contract.decodeReleaseSize],
+  ];
+  const fixture = (key) => key.split('.').reduce((value, part) => value[part], fixtures);
+  // The text, embeddings, image, decisions, relevance, video, mesh and audio
+  // results, then an admitted and a refused failure.
+  assert.equal(fixtures.model_operation_replies.length, 10);
+  assert.ok(fixtures.plugins.plugins.length >= 5, 'the shipped plugin manifests load');
+  for (const [key, decode] of replies) {
+    const value = fixture(key);
+    const result = decode(value);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), value, key);
+    assert.equal(decode({...value, extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // Envelopes whose producer always succeeds, and a refusal without its reason.
+  for (const [value, decode] of [
+    [{...fixtures.ollama_models, success: false}, contract.decodeOllamaModelsOutcome],
+    [{...fixtures.plugins, success: false}, contract.decodePluginsOutcome],
+    [{success: false}, contract.decodeOperationStatusOutcome],
+    [{success: true, error: 'contradiction'}, contract.decodeOperationStatusOutcome],
+    [{success: false}, contract.decodeOllamaCreateModelOutcome],
+    [{deleted: false}, contract.decodeDeleteGeneratedArtifactReply],
+    [{error: {code: 'unknown', message: 'x'}}, contract.decodeGeneratedArtifactsReply],
+    [{...fixtures.release_size, total_size: -1}, contract.decodeReleaseSize],
+    [{...fixtures.disk_space, total: Number.MAX_SAFE_INTEGER + 2}, contract.decodeDiskSpaceResponse],
+  ]) {
+    assert.equal(decode(value).status, 'invalid', JSON.stringify(value).slice(0, 120));
+  }
+  // Nested records are closed; free-form plugin and artifact JSON stays open.
+  const [plugin] = fixtures.plugins_every_field.plugins;
+  assert.equal(contract.decodePluginsOutcome({...fixtures.plugins_every_field,
+    plugins: [{...plugin, extra: true}]}).status, 'invalid');
+  const listing = fixtures.generated_artifacts;
+  assert.equal(contract.decodeGeneratedArtifactsReply({...listing,
+    artifacts: [{...listing.artifacts[0], facts: {anything: [1, 'two', {three: null}]}}]}).status, 'valid');
+  assert.equal(contract.decodeGeneratedArtifactsReply({...listing,
+    artifacts: [{...listing.artifacts[0], extra: 1}]}).status, 'invalid');
+});
+
+test('runtime-profile and serving requests serialized from the Rust types decode', () => {
+  for (const [key, decode] of [
+    ['upsert_runtime_profile_request', contract.decodeUpsertRuntimeProfileParams],
+    ['set_model_runtime_route_request', contract.decodeSetModelRuntimeRouteParams],
+    ['serve_model_request', contract.decodeServeModelParams],
+    ['serve_model_request', contract.decodeValidateModelServingConfigParams],
+  ]) {
+    const result = decode(fixtures[key]);
+    assert.equal(result.status, 'valid', `${key}: ${result.message}`);
+    assert.equal(decode({...fixtures[key], extra: true}).status, 'invalid', `${key} is closed`);
+  }
+  // Rust reads omitted defaulted fields; the declaration does too.
+  const {enabled, device, scheduler, ...minimal} = fixtures.upsert_runtime_profile_request.profile;
+  assert.ok(enabled !== undefined && device !== undefined && scheduler !== undefined);
+  assert.equal(contract.decodeUpsertRuntimeProfileParams({profile: minimal}).status, 'valid');
+  assert.equal(contract.decodeUpsertRuntimeProfileParams({profile: {...minimal, provider: 'unknown'}}).status, 'invalid');
+});

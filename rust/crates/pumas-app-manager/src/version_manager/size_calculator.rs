@@ -17,20 +17,7 @@ use std::path::PathBuf;
 use tokio::fs;
 use tracing::{debug, warn};
 
-/// Size information for a release.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReleaseSize {
-    /// The version tag
-    pub tag: String,
-    /// Size of the release archive in bytes
-    pub archive_size: u64,
-    /// Estimated size of dependencies in bytes (None if not calculated)
-    pub dependencies_size: Option<u64>,
-    /// Total estimated size (archive + dependencies)
-    pub total_size: u64,
-    /// Whether the size is an estimate vs. exact measurement
-    pub is_estimated: bool,
-}
+pub use pumas_library::models::ReleaseSize;
 
 /// Detailed breakdown of release size for UI display.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -258,6 +258,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The launcher update notice now appears when a newer release exists. The
+  desktop checked a `success` field the update-check reply never had, so the
+  notice never showed.
+- The desktop decodes every backend reply it uses, and the request it sends,
+  with the declaration exported from the Rust type, and refuses a reply that
+  does not match with a reason instead of passing it on. Bridge methods the
+  desktop no longer calls were removed from the renderer; the backend RPC
+  methods remain.
+
 - A managed runtime that exits or crashes by itself now shows as stopped after
   an error straight away. Its session pushes the terminal state (and its
   start) as a runtime-profile `status_changed` event, so the desktop updates

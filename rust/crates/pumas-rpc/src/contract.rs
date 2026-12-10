@@ -37,6 +37,20 @@ use std::path::Path;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3;
 pub(crate) use s3::*;
+mod model_import;
+pub(crate) use model_import::*;
+// Wire types of plugin-gated handlers, ungated for the contract export.
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+mod desktop_runtime;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+pub(crate) use desktop_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+pub(crate) mod generated_artifacts;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+pub(crate) mod model_operations;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
@@ -56,6 +70,8 @@ pub(crate) use s3_prefix::*;
 pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
+mod model_library;
+pub(crate) use model_library::*;
 
 const MAX_METHOD_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 4 * 1024;
@@ -1089,6 +1105,7 @@ impl ShutdownOutcome {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LauncherVersionOutcome {
     success: bool,
@@ -1104,7 +1121,11 @@ impl LauncherVersionOutcome {
     }
 }
 
+/// The outcome of an operation with no result value (`open_path`,
+/// `open_url`, `open_active_install`, `restart_launcher`): success, or the
+/// reason it failed.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct OperationStatusOutcome {
     success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1123,6 +1144,15 @@ impl OperationStatusOutcome {
         Self {
             success: false,
             error: Some(Cow::Borrowed("The requested operation failed.")),
+        }
+    }
+
+    /// Failed, with the public reason.
+    #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+    pub(crate) fn failed_because(reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            success: false,
+            error: Some(reason.into()),
         }
     }
 }
@@ -1210,7 +1240,9 @@ impl HfModelSearchOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct HfAuthOutcome {
+    #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
     success: bool,
     authenticated: bool,
     username: Option<String>,
@@ -1229,6 +1261,7 @@ impl From<HfAuthStatus> for HfAuthOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
@@ -1273,6 +1306,7 @@ impl RemoveOrphanedLinksOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileLinkCountOutcome {
     success: bool,
     count: u64,
@@ -1288,6 +1322,7 @@ impl FileLinkCountOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FilesWritableOutcome {
     success: bool,
     results: Vec<FileWritableOutcome>,
@@ -1303,6 +1338,7 @@ impl FilesWritableOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileWritableOutcome {
     path: String,
     writable: bool,
@@ -6961,7 +6997,9 @@ fn hf_download_details_requests() -> Vec<(Value, bool)> {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct RuntimeLaunchParams {}
 
+/// `check_launcher_updates` request. `force_refresh` bypasses the cached check.
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct CheckLauncherUpdatesParams {
     #[serde(default, alias = "forceRefresh")]
@@ -6984,6 +7022,7 @@ struct SetHfTokenParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct GetLinkHealthParams {
     #[serde(default, alias = "versionTag")]
@@ -6991,6 +7030,7 @@ struct GetLinkHealthParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct VersionTagParams {
     #[serde(alias = "versionTag")]
@@ -7015,6 +7055,7 @@ struct ResolveModelDeclarationsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathParams {
     #[serde(alias = "filePath")]
@@ -7022,6 +7063,7 @@ struct FilePathParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathsParams {
     #[serde(alias = "filePaths")]
@@ -7029,6 +7071,7 @@ struct FilePathsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct SetModelLinkExclusionParams {
     #[serde(alias = "modelId")]
@@ -7040,6 +7083,7 @@ struct SetModelLinkExclusionParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct AppIdParams {
     #[serde(alias = "appId")]
@@ -7048,6 +7092,7 @@ struct AppIdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct StartModelConversionParams {
     #[serde(alias = "modelId")]
     model_id: String,
@@ -7064,6 +7109,7 @@ struct StartModelConversionParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct ConversionIdParams {
     #[serde(alias = "conversionId")]
     conversion_id: String,
@@ -7154,7 +7200,9 @@ struct SetupQuantizationBackendParams {
     backend: String,
 }
 
+/// `open_path` request: an existing local path to open in the file manager.
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct OpenPathParams {
     path: String,
@@ -7168,6 +7216,7 @@ struct OpenUrlParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct DownloadModelFromHfParams {
     #[serde(alias = "repoId")]
     repo_id: String,

@@ -10,15 +10,113 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Parse an RPC params object into a typed command at the handler boundary.
+///
+/// Typed params accept a field's camelCase spelling as a serde alias, and
+/// serde refuses an object carrying both spellings as a duplicate field. The
+/// v1 handlers read the snake_case key first and ignored the other, so when
+/// both are present the camelCase one is dropped before decoding.
 pub(crate) fn parse_params<T>(method: &str, params: &Value) -> pumas_library::Result<T>
 where
     T: DeserializeOwned,
 {
-    serde_json::from_value(params.clone()).map_err(|error| {
+    serde_json::from_value(preferring_snake_case(params)).map_err(|error| {
         pumas_library::PumasError::InvalidParams {
             message: format!("Invalid params for {method}: {error}"),
         }
     })
+}
+
+/// A copy of `params` without the camelCase twin of any top-level snake_case
+/// key it also carries (`appId` beside `app_id`).
+fn preferring_snake_case(params: &Value) -> Value {
+    let Some(object) = params.as_object() else {
+        return params.clone();
+    };
+    let mut kept = object.clone();
+    for key in object.keys().filter(|key| key.contains('_')) {
+        let mut camel = String::with_capacity(key.len());
+        let mut upper = false;
+        for character in key.chars() {
+            if character == '_' {
+                upper = true;
+            } else if upper {
+                camel.extend(character.to_uppercase());
+                upper = false;
+            } else {
+                camel.push(character);
+            }
+        }
+        if camel != *key {
+            kept.remove(&camel);
+        }
+    }
+    Value::Object(kept)
+}
+
+/// The JSON type an optional v1 request field must have to be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OptionalParam {
+    Bool,
+    Text,
+    /// A non-negative integer.
+    Count,
+    TextList,
+}
+
+impl OptionalParam {
+    fn admits(self, value: &Value) -> bool {
+        match self {
+            Self::Bool => value.is_boolean(),
+            Self::Text => value.is_string(),
+            Self::Count => value.as_u64().is_some(),
+            Self::TextList => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Bool => "a boolean",
+            Self::Text => "a string",
+            Self::Count => "a non-negative integer",
+            Self::TextList => "a list of strings",
+        }
+    }
+}
+
+/// Keep the v1 behaviour of handlers that read an optional field leniently:
+/// a field of the wrong type was ignored (its default applied), not refused.
+/// Typed decoding would refuse it, so such a field is dropped before decoding
+/// and the drop is logged with the method and field name, never the value.
+/// A listed field set to `null` was read as absent, so it is dropped too
+/// (without a warning). The API stays additive for external clients; the
+/// desktop's own request declarations remain strict.
+pub(crate) fn ignoring_malformed_optionals(
+    method: &str,
+    params: &Value,
+    fields: &[(&str, OptionalParam)],
+) -> Value {
+    let Some(object) = params.as_object() else {
+        return params.clone();
+    };
+    let mut kept = object.clone();
+    for (field, kind) in fields {
+        if let Some(value) = object.get(*field) {
+            if value.is_null() {
+                kept.remove(*field);
+            } else if !kind.admits(value) {
+                kept.remove(*field);
+                tracing::warn!(
+                    method,
+                    field,
+                    expected = kind.describe(),
+                    "Ignored an optional RPC parameter of the wrong type; its default applies"
+                );
+            }
+        }
+    }
+    Value::Object(kept)
 }
 
 /// Validate a required string that serde has already parsed.
@@ -456,6 +554,51 @@ pub(crate) async fn detect_sandbox_environment() -> (bool, &'static str, Vec<&'s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_optionals_are_dropped_and_wellformed_kept() {
+        use super::{ignoring_malformed_optionals, OptionalParam::*};
+        let params = serde_json::json!({
+            "force_refresh": "yes", "forceRefresh": true, "limit": -5, "offset": 3,
+            "kind": 7, "requirements": ["torch", 1], "tags": ["a"], "dry_run": null,
+            "app_id": "ollama",
+        });
+        let kept = ignoring_malformed_optionals(
+            "fixture_method",
+            &params,
+            &[
+                ("force_refresh", Bool),
+                ("forceRefresh", Bool),
+                ("limit", Count),
+                ("offset", Count),
+                ("kind", Text),
+                ("requirements", TextList),
+                ("tags", TextList),
+                ("dry_run", Bool),
+            ],
+        );
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "forceRefresh": true, "offset": 3, "tags": ["a"], "app_id": "ollama",
+            })
+        );
+        // Both spellings of one field: the v1 handlers read the snake_case key.
+        assert_eq!(
+            super::preferring_snake_case(&serde_json::json!({
+                "app_id": "ollama", "appId": "torch", "force_refresh": true,
+                "forceRefresh": false, "tag": "v1", "modelId": "kept",
+            })),
+            serde_json::json!({
+                "app_id": "ollama", "force_refresh": true, "tag": "v1", "modelId": "kept",
+            })
+        );
+        // Not an object: left for the typed decoder to refuse with its reason.
+        assert_eq!(
+            ignoring_malformed_optionals("m", &serde_json::json!([1]), &[]),
+            serde_json::json!([1])
+        );
+    }
+
     use super::*;
     use serde::Deserialize;
     use serde_json::json;

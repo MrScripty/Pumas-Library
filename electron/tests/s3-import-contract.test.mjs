@@ -59,7 +59,7 @@ test('S3 IPC admits a closed anonymous request with exact source pins and copies
     { endpoint: 'http://source.invalid' }, { endpoint: 'https://user:synthetic-secret@source.invalid' },
     { filename: '../weights.gguf' }, { operation_id: id.toUpperCase() }]) {
     assert.throws(() => validateApiCallPayload('start_s3_model_import', { ...request, ...patch }),
-      error => error.message === 'Invalid API params for method: start_s3_model_import');
+      error => error.message.startsWith('Invalid API params for method: start_s3_model_import:') && !error.message.includes('synthetic-'));
   }
   assert.equal(validateApiCallPayload('get_s3_model_import', { operation_id: null }).params.operation_id, null);
   assert.equal(validateApiCallPayload('cancel_s3_model_import', { operation_id: id }).params.operation_id, id);
@@ -97,7 +97,7 @@ test('bundle IPC requires a bounded complete per-file pin set and preserves ephe
   const decoded=validateApiCallPayload('start_authenticated_s3_model_bundle_import',{source:bundle,credentials});
   assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)),{source:bundle,credentials});assert.notEqual(decoded.params.credentials,credentials);
   for(const patch of [{version_id:'null'},{key:'../bad'},{logical_path:'../data.json'},{logical_path:'CON.json'},{sha256:'bad'},{credentials}]) {
-    assert.throws(()=>validateApiCallPayload('start_s3_model_bundle_import',{...bundle,files:[bundle.files[0],{...bundle.files[1],...patch}]}),error=>error.message==='Invalid S3 bundle parameters');
+    assert.throws(()=>validateApiCallPayload('start_s3_model_bundle_import',{...bundle,files:[bundle.files[0],{...bundle.files[1],...patch}]}),error=>error.message.startsWith('Invalid API params for method: start_s3_model_bundle_import:')&&!error.message.includes('synthetic-'));
   }
   for(const files of [[],[bundle.files[0]],Array(33).fill(bundle.files[0])]) assert.throws(()=>validateApiCallPayload('start_s3_model_bundle_import',{...bundle,files}));
   assert.throws(()=>validateApiCallPayload('start_authenticated_s3_model_bundle_import',{source:bundle,credentials:{...credentials,profile:credentials.secret_access_key}}),error=>!String(error).includes(credentials.secret_access_key));

@@ -4582,7 +4582,18 @@ impl ModelLibrary {
             ));
         }
 
-        if !path.is_absolute() && !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        // A relative input names a path under the library root, never under
+        // the process's working directory, and must stay inside the library.
+        let library_root = tokio::fs::canonicalize(&self.library_root)
+            .await
+            .unwrap_or_else(|_| self.library_root.clone());
+        let relative = !path.is_absolute();
+        let path = if relative {
+            self.library_root.join(&path)
+        } else {
+            path
+        };
+        if relative && !tokio::fs::try_exists(&path).await.unwrap_or(false) {
             return Ok(unresolved_model_ref(
                 input,
                 "unknown_model_id",
@@ -4600,6 +4611,14 @@ impl ModelLibrary {
                 ));
             }
         };
+        if relative && !canonical_input.starts_with(&library_root) {
+            return Ok(unresolved_model_ref(
+                input,
+                "relative_path_outside_library",
+                "a relative model reference is resolved against the Pumas library and must \
+                 stay inside it",
+            ));
+        }
 
         for model_id in self.index.get_all_ids()? {
             let Some(record) = self.index.get(&model_id)? else {
@@ -4620,7 +4639,7 @@ impl ModelLibrary {
             }
         }
 
-        if canonical_input.starts_with(&self.library_root) {
+        if canonical_input.starts_with(&library_root) {
             return Ok(unresolved_model_ref(
                 input,
                 "legacy_path_not_indexed",

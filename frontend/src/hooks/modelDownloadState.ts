@@ -2,7 +2,8 @@ export interface DownloadStatus {
   downloadId: string;
   libraryModelId?: string | null;
   status: 'queued' | 'downloading' | 'pausing' | 'paused' | 'cancelling' | 'completed' | 'cancelled' | 'error';
-  progress: number;
+  /** Fraction of a known total; absent while the total is unknown. */
+  progress?: number;
   repoId?: string;
   selectedArtifactId?: string | null;
   artifactId?: string | null;
@@ -99,8 +100,8 @@ function shouldReplaceSelection(current: DownloadStatus, candidate: DownloadStat
     return candidateBytes > currentBytes;
   }
 
-  const currentProgress = current.progress;
-  const candidateProgress = candidate.progress;
+  const currentProgress = current.progress ?? 0;
+  const candidateProgress = candidate.progress ?? 0;
   return candidateProgress > currentProgress;
 }
 
@@ -119,7 +120,7 @@ function toRepoDownloadCandidate(
       downloadId: download.downloadId,
       libraryModelId: download.libraryModelId,
       status,
-      progress: typeof download.progress === 'number' ? download.progress : 0,
+      progress: optionalNumber(download.progress),
       repoId: download.repoId,
       selectedArtifactId: download.selectedArtifactId,
       artifactId: download.artifactId,

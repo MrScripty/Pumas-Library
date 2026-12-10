@@ -6,12 +6,19 @@
 
 use super::*;
 
+mod model_library;
+use pumas_library::models::{
+    CompanionBackfillReport, ModelDocumentsResponse, ModelPackageFactsSummaryResult,
+    ModelPackageFactsSummarySnapshot, PumasModelRef, ResolvedModelPackageFacts,
+};
+
 // Matches the non-transforming relative identity policy in core and RPC admission.
 const MODEL_LOOKUP_ID_PATTERN: &str = r"^(?![A-Za-z]:)(?!.*(?:^|/)\.{1,2}(?:/|$))[^\\/\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+(?:/[^\\/\u0000-\u0020\u007F-\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+)*$";
 
 use crate::handlers::ImportModelParams;
 use crate::startup_failure::StartupFailureFrame;
 use pumas_library::model_library::ModelImportSpec;
+use pumas_library::models::{FileTypeValidationResponse, ModelImportResult};
 use pumas_library::models::{
     LibraryStatusResponse, ModelLibraryUpdateNotification, NetworkStatusResponse,
     RouterProfileSyncStatus, RuntimeProfileUpdateFeed, RuntimeProfilesSnapshotResponse,
@@ -19,6 +26,23 @@ use pumas_library::models::{
     StatusTelemetryUpdateNotification,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
+
+// System status, runtime profiles, serving, model operations, generated
+// artifacts, Ollama, plugins and runtime versions.
+mod runtime_family;
+use super::generated_artifacts::{
+    DeleteGeneratedArtifactParams, DeleteGeneratedArtifactReply, GeneratedArtifactsReply,
+};
+use super::model_operations::{
+    ModelCapabilitiesReply, ModelOperationReply, RunModelOperationParams,
+};
+use pumas_library::models::{
+    DiskSpaceResponse, LaunchResponse, ModelServeValidationResponse, ReleaseSize,
+    RuntimeProfileMutationResponse, ServeModelResponse, UnserveModelResponse,
+};
+
+/// `get_model_capabilities` request: the `GET /v1/capabilities` query.
+type GetModelCapabilitiesParams = super::model_operations::CapabilityQuery;
 
 /// `import_batch` request. The handler reads `imports` as
 /// `Vec<ModelImportSpec>` (`handlers/models/imports.rs`); this names that
@@ -28,6 +52,13 @@ use schemars::{generate::SchemaSettings, JsonSchema};
 struct ImportBatchParams {
     imports: Vec<ModelImportSpec>,
 }
+
+/// Request of a method that takes no parameters. The desktop sends `{}`; a
+/// field is refused before it reaches the backend.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[allow(dead_code)]
+struct EmptyParams {}
 
 /// Conformance values are made by the production constructors and real ticket
 /// issuer. Temporary filesystem identity is deliberately not normalized.
@@ -560,6 +591,13 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     for (key, value) in pull_snapshot_fixtures()?.as_object().into_iter().flatten() {
         fixtures[key] = value.clone();
     }
+    for (key, value) in runtime_family::fixtures()?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        fixtures[key] = value.clone();
+    }
     for (key, value) in super::torch_runtime_fixtures()?
         .as_object()
         .into_iter()
@@ -568,6 +606,13 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         fixtures[key] = value.clone();
     }
     for (key, value) in super::runtime_provider_fixtures()?
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        fixtures[key] = value.clone();
+    }
+    for (key, value) in super::model_import_fixtures()?
         .as_object()
         .into_iter()
         .flatten()
@@ -840,6 +885,9 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         fixtures["router_sync_pending"],
         fixtures["router_sync_unavailable"],
     ]);
+    for (key, value) in model_library::fixtures(root.path(), &runtime)? {
+        fixtures[key] = value;
+    }
     Ok(fixtures)
 }
 
@@ -987,6 +1035,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckVersionDependenciesParams,
         CheckVersionDependenciesOutcome,
         // Mutating requests the desktop decodes before dispatch (ELE-03).
+        EmptyParams,
         SetHfTokenParams,
         ModelIdParams,
         ImportModelParams,
@@ -998,7 +1047,113 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         RuntimeProfilesSnapshotResponse,
         ServingStatusResponse,
         HfModelSearchOutcome,
+        // Model import, Hugging Face auth and search, download start and
+        // conversion (SF-01 family B1).
+        ExternalDiffusersImportParams,
+        ClassifyModelImportPathsParams,
+        PlanModelImportParams,
+        StartSourceImportParams,
+        ReidentifyImportedModelsParams,
+        ModelFileParams,
+        BundleDirectoryParams,
+        DetectShardedSetsParams,
+        SearchHfModelsParams,
+        DownloadModelFromHfParams,
+        StartModelConversionParams,
+        ConversionIdParams,
+        ImportBatchOutcome,
+        ModelImportResult,
+        ImportPathClassificationsOutcome,
+        ModelImportPlansOutcome,
+        SourceImportStartedOutcome,
+        ReidentificationOutcome,
+        SourceLookupStatusOutcome,
+        HfMetadataLookupOutcome,
+        ShardedSetsOutcome,
+        FileTypeValidationResponse,
+        EmbeddedMetadataOutcome,
+        HfAuthOutcome,
+        // Model library and links (SF-01 family B2).
+        GetRelatedModelsParams,
+        RelatedModelsOutcome,
+        SetModelCategoryParams,
+        ResolvedModelPackageFacts,
+        ModelPackageFactsSummaryResult,
+        ModelPackageFactsSummarySnapshotParams,
+        ModelPackageFactsSummarySnapshot,
+        ModelLibraryUpdatesSinceParams,
+        ResolvePumasModelRefParams,
+        PumasModelRef,
+        RefetchModelMetadataOutcome,
+        ModelDocumentsResponse,
+        BackfillModelCompanionFilesParams,
+        BackfillLibraryCompanionFilesParams,
+        CompanionBackfillReport,
+        SharedStorageScanOutcome,
+        MigrationDryRunOutcome,
+        MigrationExecutionOutcome,
+        MigrationReportsOutcome,
+        DeleteModelMigrationReportParams,
+        MigrationReportDeletedOutcome,
+        PruneModelMigrationReportsParams,
+        MigrationReportsPrunedOutcome,
+        DeleteModelResponse,
+        CleanBrokenLinksResponse,
+        GetLinkHealthParams,
+        VersionTagParams,
+        RemoveOrphanedLinksOutcome,
+        FilePathParams,
+        FileLinkCountOutcome,
+        FilePathsParams,
+        FilesWritableOutcome,
+        SetModelLinkExclusionParams,
+        BaseResponse,
+        AppIdParams,
+        LinkExclusionsResponse,
+        // System status, runtime profiles, serving, model operations,
+        // generated artifacts, Ollama, plugins and runtime versions (SF-01).
+        DiskSpaceResponse,
+        LauncherVersionOutcome,
+        CheckLauncherUpdatesParams,
+        UpdateCheckResult,
+        PluginsOutcome,
+        OpenPathParams,
+        OperationStatusOutcome,
+        RuntimeAppParams,
+        UpsertRuntimeProfileParams,
+        DeleteRuntimeProfileParams,
+        SetModelRuntimeRouteParams,
+        ClearModelRuntimeRouteParams,
+        RuntimeProfileMutationResponse,
+        LaunchRuntimeProfileParams,
+        LaunchResponse,
+        StopRuntimeProfileParams,
+        RuntimeProfileStopOutcome,
+        ValidateModelServingConfigParams,
+        ModelServeValidationResponse,
+        ServeModelParams,
+        ServeModelResponse,
+        UnserveModelParams,
+        UnserveModelResponse,
+        RunModelOperationParams,
+        ModelOperationReply,
+        GetModelCapabilitiesParams,
+        ModelCapabilitiesReply,
+        GeneratedArtifactsReply,
+        DeleteGeneratedArtifactParams,
+        DeleteGeneratedArtifactReply,
+        OllamaConnectionParams,
+        OllamaModelsOutcome,
+        OllamaRunningModelsOutcome,
+        OllamaCreateModelParams,
+        OllamaCreateModelOutcome,
+        OllamaModelNameParams,
+        GetAvailableVersionsParams,
+        RuntimeVersionParams,
+        CalculateReleaseSizeParams,
+        ReleaseSize,
     );
+    runtime_family::separate_request_definitions(&mut schemas);
     Ok(serde_json::json!({
         "format": "pumas-desktop-contract-1",
         "dialect": "http://json-schema.org/draft-07/schema#",
@@ -1286,7 +1441,10 @@ fn schema<T: JsonSchema>() -> Result<Value, serde_json::Error> {
             | "LibraryModelMetadataOutcome"
             | "LibraryModelMetadataResponse"
             | "UpdateInferenceSettingsParams"
-    ) {
+            | "EmbeddedMetadataOutcome"
+    ) || model_library::uses_desktop_json_value(&T::schema_name())
+        || runtime_family::uses_desktop_json_value(&T::schema_name())
+    {
         schema["definitions"]["DesktopJsonValue"] = serde_json::json!({
             "anyOf":[
                 {"type":"null"}, {"type":"boolean"}, {"type":"string"},
@@ -1333,6 +1491,8 @@ fn sdk_size_pattern() -> String {
 // These named wire refinements project existing constructor invariants, not
 // authorization. The generator owns their executable TypeScript projection.
 fn refine_named(name: &str, schema: &mut Value) {
+    model_library::refine(name, schema);
+    runtime_family::refine(name, schema);
     if name == "S3ImportParams" {
         let definitions = schema.get("definitions").cloned();
         let mut versioned = schema.clone();
@@ -1699,6 +1859,11 @@ fn refine_named(name: &str, schema: &mut Value) {
             properties.insert("component_manifest".into(),serde_json::json!({"type":"array","items":{"$ref":"#/definitions/BundleComponentManifestEntry"}}));
         }
     }
+    if name == "EmbeddedMetadataRead" {
+        // Metadata as stored in the file: any JSON value.
+        object["properties"]["metadata"] =
+            serde_json::json!({"$ref":"#/definitions/DesktopJsonValue"});
+    }
     if name == "EmbeddedMetadataResponse" {
         object.insert(
             "required".into(),
@@ -2027,6 +2192,7 @@ fn constrain_representation(value: &mut Value) {
                 Some("uint16") => Some((0.0, f64::from(u16::MAX))),
                 Some("uint32") => Some((0.0, f64::from(u32::MAX))),
                 Some("uint64") => Some((0.0, MAX_JS_SAFE_INTEGER as f64)),
+                Some("int64") => Some((-(MAX_JS_SAFE_INTEGER as f64), MAX_JS_SAFE_INTEGER as f64)),
                 Some("int32") => Some((f64::from(i32::MIN), f64::from(i32::MAX))),
                 Some("float") => Some((-f64::from(f32::MAX), f64::from(f32::MAX))),
                 Some("double") => Some((-f64::MAX, f64::MAX)),

@@ -24,6 +24,7 @@ const model: RemoteModelInfo = {
 };
 
 const idleFlags: RemoteDownloadFlags = {
+  hasKnownTotal: false,
   isDownloading: false,
   isErrored: false,
   isPaused: false,

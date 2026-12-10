@@ -10,7 +10,9 @@
 //! `PR_SET_PDEATHSIG`, so it does not outlive a crashed Pumas.
 
 use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
-use super::{RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard};
+use super::{
+    RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard, RuntimeProfileStatusPublisher,
+};
 use crate::models::{
     LaunchResponse, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProfileId,
     RuntimeProfileStatus,
@@ -60,6 +62,9 @@ pub struct OwnedRuntimeProfileLaunchReceipt {
 pub(crate) struct RuntimeProfileProcessOwner {
     store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     registry: Mutex<Registry>,
+    /// Where sessions push their own status transitions. Without one (unit
+    /// fixtures) the status is still read on demand through `statuses`.
+    status_publisher: Option<RuntimeProfileStatusPublisher>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +89,33 @@ struct Session {
     state: Mutex<SessionState>,
     observer_stop: tokio::sync::watch::Sender<bool>,
     observer_terminal: tokio::sync::watch::Sender<Option<bool>>,
+    status_publisher: Option<RuntimeProfileStatusPublisher>,
+}
+
+impl Session {
+    /// Push the session's current status, so a process that exits or fails by
+    /// itself reaches update-stream subscribers without anyone reading status.
+    /// Called after the state lock is released: the journal lock is taken
+    /// before session locks when a snapshot overlays owned statuses.
+    fn publish_status(&self) {
+        let Some(publisher) = &self.status_publisher else {
+            return;
+        };
+        let Ok(status) = self.state.lock().map(|state| state.status.clone()) else {
+            tracing::warn!(
+                profile_id = self.spec.profile_id.as_str(),
+                "Runtime status not published: session poisoned"
+            );
+            return;
+        };
+        if let Err(error) = publisher.publish(status) {
+            tracing::warn!(
+                profile_id = self.spec.profile_id.as_str(),
+                %error,
+                "Runtime status not published"
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -194,7 +226,16 @@ impl RuntimeProfileProcessOwner {
         Self {
             store_lifetime,
             registry: Mutex::default(),
+            status_publisher: None,
         }
+    }
+
+    pub(crate) fn with_status_publisher(
+        mut self,
+        publisher: RuntimeProfileStatusPublisher,
+    ) -> Self {
+        self.status_publisher = Some(publisher);
+        self
     }
 
     pub(crate) fn ensure_inactive(&self, profile_id: &RuntimeProfileId) -> Result<()> {
@@ -297,6 +338,7 @@ impl RuntimeProfileProcessOwner {
                     .ok_or_else(|| failure("Runtime generation exhausted"))?;
                 let session = Arc::new(Session {
                     store_lifetime: self.store_lifetime.clone(),
+                    status_publisher: self.status_publisher.clone(),
                     observer_stop: tokio::sync::watch::channel(false).0,
                     observer_terminal: tokio::sync::watch::channel(None).0,
                     generation: registry.generation,
@@ -778,6 +820,8 @@ async fn drain_session(session: &Session) -> Result<bool> {
                     .map_err(|_| failure("Runtime process session poisoned"))?;
                 state.observer_error = Some(format!("Router observer failed: {error}"));
                 state.status.state = RuntimeLifecycleState::Failed;
+                drop(state);
+                session.publish_status();
             }
         }
         let terminal_observer = {
@@ -807,6 +851,8 @@ async fn drain_session(session: &Session) -> Result<bool> {
                     .map_err(|_| failure("Runtime process session poisoned"))?;
                 state.observer_error = Some(format!("Terminal observer failed: {error}"));
                 state.status.state = RuntimeLifecycleState::Failed;
+                drop(state);
+                session.publish_status();
             }
         }
         let worker = {
@@ -827,6 +873,7 @@ async fn drain_session(session: &Session) -> Result<bool> {
                 .state
                 .lock()
                 .map_err(|_| failure("Runtime process session poisoned"))?;
+            let failed = outcome.is_err();
             if let Err(error) = outcome {
                 state.terminal = Some(Err(format!("Runtime worker failed: {error}")));
                 state.status.state = RuntimeLifecycleState::Failed;
@@ -834,6 +881,10 @@ async fn drain_session(session: &Session) -> Result<bool> {
                 session.observer_terminal.send_replace(Some(false));
             }
             state.joined = true;
+            drop(state);
+            if failed {
+                session.publish_status();
+            }
         }
         let completion = {
             let mut state = session
@@ -1082,6 +1133,7 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                 context_size: session.context_size,
             }));
         }
+        session.publish_status();
         drop(guard);
         loop {
             #[cfg(target_os = "linux")]
@@ -1194,6 +1246,9 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
             None => Ok(spawned),
         });
     }
+    // The terminal state (Failed for an exit nobody requested, Stopped after a
+    // requested stop) is pushed here, not discovered when status is next read.
+    session.publish_status();
 }
 
 #[cfg(all(

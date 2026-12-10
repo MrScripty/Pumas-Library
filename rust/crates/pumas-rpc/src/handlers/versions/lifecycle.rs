@@ -1,6 +1,9 @@
 //! Version lifecycle handlers.
 
-use crate::handlers::{get_version_manager, require_str_param, require_version_manager};
+use crate::contract::{RuntimeAppParams, RuntimeVersionParams};
+use crate::handlers::{
+    get_version_manager, parse_params, require_str_param, require_version_manager,
+};
 use crate::server::AppState;
 use serde_json::Value;
 use tracing::warn;
@@ -9,7 +12,7 @@ pub async fn get_installed_versions(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::InstalledVersionsOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_installed_versions", params)?.app_id;
     if let Some(vm) = get_version_manager(state, &app_id_str).await {
         let versions = vm.get_installed_versions().await?;
         Ok(crate::contract::InstalledVersionsOutcome::new(versions))
@@ -22,7 +25,7 @@ pub async fn get_active_version(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::SelectedVersionOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_active_version", params)?.app_id;
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let version = vm.get_active_version().await?;
         Ok(crate::contract::SelectedVersionOutcome::new(version))
@@ -35,7 +38,7 @@ pub async fn get_default_version(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::SelectedVersionOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_default_version", params)?.app_id;
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let version = vm.get_default_version().await?;
         Ok(crate::contract::SelectedVersionOutcome::new(version))
@@ -94,8 +97,10 @@ pub async fn remove_version(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::RemoveVersionOutcome> {
-    let tag = require_str_param(params, "tag", "tag")?;
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let RuntimeVersionParams {
+        app_id: app_id_str,
+        tag,
+    } = parse_params("remove_version", params)?;
     let vm = require_version_manager(state, app_id_str).await?;
     let result = vm.remove_version(&tag).await?;
     Ok(crate::contract::RemoveVersionOutcome::new(result))
@@ -105,7 +110,7 @@ pub async fn cancel_installation(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::CancelInstallationOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("cancel_installation", params)?.app_id;
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let result = vm.cancel_installation().await?;
         Ok(crate::contract::CancelInstallationOutcome::new(result))
@@ -118,7 +123,7 @@ pub async fn get_installation_progress(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<crate::contract::InstallationProgressOutcome> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let app_id_str = parse_params::<RuntimeAppParams>("get_installation_progress", params)?.app_id;
     if let Some(vm) = get_version_manager(state, app_id_str).await {
         let progress = vm.get_installation_progress().await;
         crate::contract::InstallationProgressOutcome::new(progress)

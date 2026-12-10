@@ -1,3 +1,4 @@
+import type { RuntimeProfileMutationResponse as DesktopRuntimeProfileMutationResponse } from '@pumas/desktop-contract';
 import type {
   RuntimeProfileConfig as DesktopRuntimeProfileConfig,
   RuntimeProfileStatus as DesktopRuntimeProfileStatus,
@@ -105,7 +106,5 @@ export interface RuntimeProfileUpdateFeedResponse extends BaseResponse {
   feed: RuntimeProfileUpdateFeed;
 }
 
-export interface RuntimeProfileMutationResponse extends BaseResponse {
-  profile_id?: string | null;
-  snapshot_required: boolean;
-}
+// Declared by the backend (profile and route mutations) and generated.
+export type RuntimeProfileMutationResponse = DesktopRuntimeProfileMutationResponse;

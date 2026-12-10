@@ -8,6 +8,7 @@ use std::collections::HashMap;
 /// How the app is installed and managed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum InstallationType {
     /// Standalone binary download (Ollama, etc.)
     Binary,
@@ -23,6 +24,7 @@ pub enum InstallationType {
 /// App capabilities that affect available features.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct AppCapabilities {
     /// Whether the app supports version management.
     #[serde(default)]
@@ -47,6 +49,7 @@ pub struct AppCapabilities {
 /// Connection configuration for the app.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ConnectionConfig {
     /// Default port the app runs on.
     pub default_port: u16,
@@ -65,6 +68,7 @@ fn default_protocol() -> String {
 /// Version filtering rules for GitHub releases.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct VersionFilter {
     /// Whether to include pre-release versions.
     #[serde(default)]
@@ -80,6 +84,7 @@ pub struct VersionFilter {
 /// Model format compatibility.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelCompatibility {
     /// Supported model formats (gguf, safetensors, etc.).
     #[serde(default)]
@@ -92,6 +97,7 @@ pub struct ModelCompatibility {
 /// An API endpoint definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ApiEndpoint {
     /// HTTP method (GET, POST, etc.).
     #[serde(default = "default_method")]
@@ -116,6 +122,7 @@ fn default_method() -> String {
 /// Python-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct PythonConfig {
     /// Requirements file name.
     #[serde(default = "default_requirements")]
@@ -139,6 +146,7 @@ fn default_entry_point() -> String {
 /// A panel section type for the UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct PanelSection {
     /// Section type identifier.
     #[serde(rename = "type")]
@@ -151,6 +159,7 @@ pub struct PanelSection {
 /// Complete plugin configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct PluginConfig {
     /// Unique runtime identifier (e.g., "ollama", "llama-cpp").
     pub id: String,

@@ -976,6 +976,12 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SuccessOutcome,
         CancelInstallationOutcome,
         RemoveVersionOutcome,
+        VersionRepairOutcome,
+        VersionRepairPlan,
+        VersionRepairPackage,
+        RepairVersionOutcome,
+        RepairVersionStarted,
+        RepairVersionFailed,
         SwitchVersionOutcome,
         SetDefaultVersionOutcome,
         SetDefaultVersionParams,
@@ -2128,8 +2134,11 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "LibraryModelMetadataResponse"
             | "ModelIndexRefreshOutcome"
             | "RuntimeProvidersOutcome"
-            | "ModelRunOptionsOutcome" => Some(true),
+            | "ModelRunOptionsOutcome"
+            | "VersionRepairOutcome"
+            | "RepairVersionStarted" => Some(true),
             "InstallVersionFailed"
+            | "RepairVersionFailed"
             | "DownloadStartedFailure"
             | "DownloadStatusMissingOutcome"
             | "HfDownloadDetailsFailure"

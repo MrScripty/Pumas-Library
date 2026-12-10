@@ -2,8 +2,10 @@
 //!
 //! Handles downloading, extracting, and setting up new versions.
 
+mod llama_cpp_cuda;
 #[cfg(test)]
 mod native_archive_tests;
+mod native_links;
 mod onnx_cuda;
 mod onnx_cuda_availability;
 #[cfg(test)]
@@ -23,6 +25,10 @@ pub(crate) use torch::retry_pending_torch_cleanup;
 pub(crate) use torch::TorchPublicationPause;
 pub(crate) use torch::TorchVersionsLock;
 pub(crate) use torch_wheels::TORCH_WHEEL_CONSUMER;
+
+/// Acquisition consumer scope that owns the CUDA library wheels a repair adds
+/// to an installed llama.cpp CUDA build.
+pub(crate) const LLAMA_CPP_CUDA_REPAIR_CONSUMER: &str = "runtime.llama.cpp.cuda-libraries";
 
 use crate::version_manager::progress::{InstallationProgressTracker, ProgressUpdate};
 use chrono::Utc;
@@ -321,6 +327,65 @@ struct LiveNativeAttempt {
     record: Option<pumas_library::acquisition::AcquisitionRecord>,
     /// Files its workspace already holds in full (by logical path).
     finished: Vec<String>,
+}
+
+/// What an install does with the CUDA selection kept by its unfinished
+/// attempt.
+enum KeptCudaSelection {
+    /// Nothing usable was kept: resolve against the indexes as they are now.
+    Absent,
+    /// Resume the kept selection.
+    Resume(Box<onnx_cuda::CudaWheelSelection>),
+    /// A wheel the kept selection still needs is gone: resolve again without it.
+    Replace(onnx_cuda::VanishedWheel),
+}
+
+/// The repair of an installed llama.cpp CUDA build that lacks its CUDA
+/// libraries: where they go and which NVIDIA wheels provide them.
+pub(crate) struct LlamaCppCudaRepair {
+    version_dir: PathBuf,
+    binary_dir: PathBuf,
+    platform: python_index::WheelPlatform,
+    selection: onnx_cuda::CudaWheelSelection,
+}
+
+impl LlamaCppCudaRepair {
+    /// Bytes the repair downloads, as the package index lists them.
+    pub(crate) fn download_bytes(&self) -> u64 {
+        self.selection
+            .wheels
+            .iter()
+            .filter_map(|wheel| wheel.size)
+            .sum()
+    }
+
+    /// Each wheel the repair downloads: project, version, file and size.
+    pub(crate) fn packages(&self) -> Vec<CudaRepairPackage> {
+        self.selection
+            .wheels
+            .iter()
+            .map(|wheel| CudaRepairPackage {
+                project: wheel.project.clone(),
+                version: wheel.version.clone(),
+                file: wheel.filename.clone(),
+                size: wheel.size,
+            })
+            .collect()
+    }
+
+    /// The CUDA major version of the libraries.
+    pub(crate) fn cuda_major(&self) -> u32 {
+        self.selection.cuda_major
+    }
+}
+
+/// One NVIDIA wheel a CUDA repair downloads.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CudaRepairPackage {
+    pub project: String,
+    pub version: String,
+    pub file: String,
+    pub size: Option<u64>,
 }
 
 const NATIVE_CLEANUP_STATUS_PREFIX: &str = "Installed output verified; ";
@@ -1623,6 +1688,9 @@ pub struct VersionInstaller {
     shutdown_flag: Arc<AtomicBool>,
     github_client: Option<Arc<GitHubClient>>,
     acquisition_consumer: Option<Arc<AcquisitionConsumer>>,
+    /// The acquisition scope that downloads the CUDA libraries a repair adds
+    /// to an installed llama.cpp CUDA build.
+    cuda_repair_consumer: Option<Arc<AcquisitionConsumer>>,
     /// Where the CUDA libraries of ONNX Runtime CUDA builds are resolved
     /// from, and what the version listing knows about which builds install.
     cuda: Arc<CudaAvailability>,
@@ -1699,6 +1767,7 @@ impl VersionInstaller {
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             github_client: None,
             acquisition_consumer: None,
+            cuda_repair_consumer: None,
             cuda: Arc::new(CudaAvailability::new(CudaWheelSources::official())),
             torch_control: Arc::new(TorchInstallControl::new()),
             torch_cleanup: Arc::new(TorchCleanupTasks::default()),
@@ -1806,6 +1875,14 @@ impl VersionInstaller {
         consumer: Option<Arc<AcquisitionConsumer>>,
     ) -> Self {
         self.acquisition_consumer = consumer;
+        self
+    }
+
+    pub(crate) fn with_cuda_repair_consumer(
+        mut self,
+        consumer: Option<Arc<AcquisitionConsumer>>,
+    ) -> Self {
+        self.cuda_repair_consumer = consumer;
         self
     }
 
@@ -2518,7 +2595,6 @@ impl VersionInstaller {
         live: Option<&LiveNativeAttempt>,
         from_wheel: bool,
     ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
-        use pumas_library::acquisition::AcquisitionPhase;
         use pumas_library::onnx_runtime_distribution as distribution;
         if runtime != NativeRuntime::OnnxRuntime {
             return Ok(None);
@@ -2542,8 +2618,408 @@ impl VersionInstaller {
             distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
                 message: format!("ONNX Runtime release {tag} does not have a semantic version"),
             })?;
-        let mut replaced = None;
-        let mut excluded = std::collections::BTreeSet::new();
+        let (excluded, replaced) = match self
+            .kept_cuda_selection(tag, live, platform, cuda_major, from_wheel)
+            .await?
+        {
+            KeptCudaSelection::Resume(selection) => return Ok(Some((*selection, None))),
+            KeptCudaSelection::Replace(vanished) => (
+                std::collections::BTreeSet::from([vanished.filename]),
+                Some(vanished.reason),
+            ),
+            KeptCudaSelection::Absent => (std::collections::BTreeSet::new(), None),
+        };
+        // What an install finds also answers the version listing. A refusal
+        // names the listed builds that install instead. Resolution only reads
+        // package indexes, so a cancel or shutdown abandons it at once instead
+        // of waiting for slow requests.
+        let resolution = async {
+            match onnx_cuda::resolve_excluding(
+                self.cuda.sources(),
+                tag,
+                &release,
+                cuda_major,
+                platform,
+                &excluded,
+            )
+            .await
+            {
+                Ok(selection) => {
+                    self.cuda
+                        .record(tag, onnx_cuda_availability::CudaBuildOutcome::Installs);
+                    Ok(selection)
+                }
+                Err(error) => match onnx_cuda_availability::refusal_reason(&error) {
+                    None => Err(error),
+                    Some(reason) => {
+                        self.cuda.record(
+                            tag,
+                            onnx_cuda_availability::CudaBuildOutcome::Unavailable(reason.clone()),
+                        );
+                        Err(PumasError::InstallationFailed {
+                            message: self.cuda.explain(tag, &reason).await,
+                        })
+                    }
+                },
+            }
+        };
+        let selection = tokio::select! {
+            selection = resolution => selection?,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+        };
+        info!(
+            "Selected the CUDA {cuda_major} libraries for {tag}: {}",
+            onnx_cuda::describe(&selection)
+        );
+        Ok(Some((selection, replaced)))
+    }
+
+    /// The NVIDIA CUDA library wheels a Linux llama.cpp CUDA build installs
+    /// with it (`asset_name` is its build archive), or `None` for every other
+    /// build, with the reason when a kept selection had to be replaced. A
+    /// retried install keeps the selection it started with, as for ONNX
+    /// Runtime. Windows CUDA builds take upstream's CUDA runtime archive
+    /// instead (see [`llama_cpp_cuda`]).
+    async fn llama_cpp_cuda_selection(
+        &self,
+        tag: &str,
+        asset_name: &str,
+        live: Option<&LiveNativeAttempt>,
+    ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
+        let Some(toolkit) = pumas_library::llama_cpp_distribution::cuda_toolkit(asset_name) else {
+            return Ok(None);
+        };
+        if !cfg!(target_os = "linux") {
+            return Ok(None);
+        }
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "llama.cpp {tag} is a CUDA {toolkit} build. Pumas installs a CUDA build \
+                     with NVIDIA's CUDA libraries, whose wheels it takes for Linux x64 and \
+                     Windows x64 only, not {}-{}, and never loads the host's CUDA toolkit; \
+                     install the Vulkan or CPU build instead",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            }
+        })?;
+        let (excluded, replaced) = match self
+            .kept_cuda_selection(tag, live, platform, toolkit.major, false)
+            .await?
+        {
+            KeptCudaSelection::Resume(selection) => return Ok(Some((*selection, None))),
+            KeptCudaSelection::Replace(vanished) => (
+                std::collections::BTreeSet::from([vanished.filename]),
+                Some(vanished.reason),
+            ),
+            KeptCudaSelection::Absent => (std::collections::BTreeSet::new(), None),
+        };
+        // Resolution only reads package indexes, so a cancel or shutdown
+        // abandons it at once instead of waiting for slow requests.
+        let selection = tokio::select! {
+            selection = llama_cpp_cuda::resolve(
+                self.cuda.sources(),
+                tag,
+                asset_name,
+                toolkit,
+                platform,
+                &excluded,
+            ) => selection?,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+        };
+        info!(
+            "Selected the CUDA {} libraries for {tag}: {}",
+            toolkit.major,
+            onnx_cuda::describe(&selection)
+        );
+        Ok(Some((selection, replaced)))
+    }
+
+    /// The CUDA runtime archive upstream publishes beside the Windows llama.cpp
+    /// CUDA build `asset_name` of `release`, verified like the build itself:
+    /// its manifest and download URL. `None` for every other build.
+    async fn llama_cpp_windows_cuda_runtime(
+        &self,
+        tag: &str,
+        release: &GitHubRelease,
+        asset_name: &str,
+    ) -> Result<Option<(pumas_library::acquisition::ArtifactManifest, String)>> {
+        let Some(cudart) =
+            pumas_library::llama_cpp_distribution::windows_cudart_asset_name(asset_name)
+        else {
+            return Ok(None);
+        };
+        let github = self
+            .github_client
+            .as_ref()
+            .ok_or_else(|| PumasError::Config {
+                message: "llama.cpp requires the configured shared GitHub asset resolver".into(),
+            })?;
+        let publisher_tag = release.asset_release();
+        let selection = github
+            .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &cudart)
+            .await
+            .map_err(|error| PumasError::InstallationFailed {
+                message: format!(
+                    "llama.cpp {tag} is a CUDA build whose CUDA runtime DLLs upstream publishes \
+                     as {cudart}, which could not be verified: {error}. Pumas does not load the \
+                     host's CUDA toolkit"
+                ),
+            })?;
+        Ok(Some((
+            selection.manifest().clone(),
+            selection.download_url().to_owned(),
+        )))
+    }
+
+    /// What repairing the installed llama.cpp version `tag` would download:
+    /// the NVIDIA CUDA library wheels an installed Linux CUDA build lacks
+    /// because an earlier Pumas installed it without them. `None` when the
+    /// version needs no repair: it is not a CUDA build, or its libraries are
+    /// installed. Resolving reads the package index; nothing is downloaded.
+    ///
+    /// The CUDA major version comes from the `libcudart.so.N` the installed
+    /// backend links; the newest release of it is selected, as for a fresh
+    /// install.
+    pub(crate) async fn llama_cpp_cuda_repair_plan(
+        &self,
+        tag: &str,
+    ) -> Result<Option<LlamaCppCudaRepair>> {
+        if self.app_id != AppId::LlamaCpp || !cfg!(target_os = "linux") {
+            return Ok(None);
+        }
+        Self::validate_native_tag(tag)?;
+        let version_dir = self.versions_dir().join(tag);
+        let lookup_dir = version_dir.clone();
+        let lookup_tag = tag.to_owned();
+        let inspected = tokio::task::spawn_blocking(move || -> Result<Option<(PathBuf, u32)>> {
+            if !path_exists_sync(&lookup_dir)? {
+                return Err(PumasError::VersionNotFound { tag: lookup_tag });
+            }
+            if pumas_library::cuda_libraries::installed_cuda_library_dir(&lookup_dir).is_some() {
+                return Ok(None);
+            }
+            let Ok(binary_dir) = llama_cpp_cuda::backend_dir(&lookup_dir) else {
+                return Ok(None);
+            };
+            let major = llama_cpp_cuda::linked_cuda_major(&binary_dir)?.ok_or_else(|| {
+                PumasError::InstallationFailed {
+                    message: format!(
+                        "llama.cpp {lookup_tag} has a CUDA backend that links no CUDA runtime \
+                         (libcudart.so); Pumas cannot tell which CUDA libraries it needs. Remove \
+                         this version and install it again"
+                    ),
+                }
+            })?;
+            Ok(Some((binary_dir, major)))
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair inspection failed: {error}")))??;
+        let Some((binary_dir, major)) = inspected else {
+            return Ok(None);
+        };
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "NVIDIA publishes the CUDA library wheels Pumas installs for Linux x64 \
+                     only, not {}",
+                    std::env::consts::ARCH
+                ),
+            }
+        })?;
+        let backend = binary_dir
+            .strip_prefix(&version_dir)
+            .unwrap_or(&binary_dir)
+            .join(pumas_library::llama_cpp_distribution::cuda_backend_library());
+        self.cuda.refresh();
+        let selection = llama_cpp_cuda::resolve(
+            self.cuda.sources(),
+            tag,
+            &backend.to_string_lossy(),
+            pumas_library::llama_cpp_distribution::CudaToolkit { major, minor: 0 },
+            platform,
+            &std::collections::BTreeSet::new(),
+        )
+        .await?;
+        Ok(Some(LlamaCppCudaRepair {
+            version_dir,
+            binary_dir,
+            platform,
+            selection,
+        }))
+    }
+
+    /// Download the CUDA libraries an installed llama.cpp CUDA build lacks and
+    /// add them to the version (see [`Self::llama_cpp_cuda_repair_plan`]).
+    /// The wheels are downloaded resumably and verified against their index
+    /// SHA-256 with the shared acquisition, and installed with the same
+    /// extraction, record and linked-library check as a fresh install. A
+    /// cancelled or failed repair leaves the version as it was; verified
+    /// wheels are kept so a retry does not download them again.
+    pub(crate) async fn repair_llama_cpp_cuda_libraries(&self, tag: &str) -> Result<()> {
+        let _attempt =
+            self.torch_attempt_lock
+                .try_lock()
+                .map_err(|_| PumasError::InstallationFailed {
+                    message: "A llama.cpp installation or repair is already active".into(),
+                })?;
+        let consumer = self
+            .cuda_repair_consumer
+            .clone()
+            .ok_or_else(|| PumasError::Config {
+                message: "llama.cpp CUDA repair requires the shared acquisition service".into(),
+            })?;
+        let repair = self.llama_cpp_cuda_repair_plan(tag).await?.ok_or_else(|| {
+            PumasError::InvalidParams {
+                message: format!(
+                    "llama.cpp {tag} needs no repair: it is not a Linux CUDA build, or its CUDA \
+                     libraries are installed"
+                ),
+            }
+        })?;
+        let log_dir = self.logs_dir();
+        let log_path = log_dir.join(format!(
+            "repair-llama-cpp-{}-{}.log",
+            self.slugify_tag(tag),
+            Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        // Beside the Torch wheel cache, outside the versions directory, whose
+        // entries are versions.
+        let wheel_root = self
+            .launcher_root
+            .join("launcher-data")
+            .join("cache")
+            .join("llama-cpp-cuda-wheels");
+        let prepared_root = wheel_root.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&log_dir)
+                .map_err(|error| PumasError::io_with_path(error, &log_dir))?;
+            std::fs::create_dir_all(&prepared_root)
+                .map_err(|error| PumasError::io_with_path(error, &prepared_root))
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair setup failed: {error}")))??;
+        {
+            let mut tracker = self.progress_tracker.write().await;
+            tracker.start_installation(
+                tag,
+                Some(repair.download_bytes()),
+                None,
+                Some(log_path.to_string_lossy().as_ref()),
+            );
+        }
+        let client = torch_wheels::wheel_http_client(torch_wheels::WHEEL_TRANSFER_STALL_TIMEOUT)
+            .map_err(|error| PumasError::Network {
+                message: "Failed to create the CUDA library download client".into(),
+                cause: Some(error.to_string()),
+            })?;
+        let acquisition = torch_wheels::TorchWheelAcquisition {
+            consumer,
+            root: wheel_root,
+            // The version manager's install lock, held for the whole repair,
+            // serializes every writer of the wheel root.
+            lease: Arc::new(()),
+            cancel_flag: self.cancel_flag.clone(),
+            shutdown_flag: self.shutdown_flag.clone(),
+            progress: self.progress_tracker.clone(),
+            log_path,
+            client,
+            retry: AcquisitionRetryPolicy {
+                attempts: Some(InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS),
+                elapsed: std::time::Duration::ZERO,
+                backoff: RetryConfig::new()
+                    .with_max_attempts(InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS)
+                    .with_base_delay(std::time::Duration::from_secs(2)),
+            },
+        };
+        let wheels = repair
+            .selection
+            .wheels
+            .iter()
+            .map(|wheel| {
+                torch_wheels::LockedWheel::new(&wheel.project, &wheel.url, &wheel.sha256)
+                    .map_err(|reason| PumasError::InstallationFailed { message: reason })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let held = acquisition
+            .hold(
+                &format!("llama.cpp-cuda-repair:{tag}"),
+                wheels.clone(),
+                true,
+            )
+            .await?
+            .map_err(|reason| PumasError::InstallationFailed {
+                message: format!(
+                    "The CUDA libraries of llama.cpp {tag} cannot be downloaded: {reason}"
+                ),
+            })?;
+        let files: Vec<PathBuf> = wheels.iter().map(|wheel| held.file(wheel)).collect();
+        let LlamaCppCudaRepair {
+            version_dir,
+            binary_dir,
+            platform,
+            selection,
+        } = repair;
+        let installed = tokio::task::spawn_blocking(move || {
+            let opened = files
+                .iter()
+                .map(|path| File::open(path).map_err(|error| PumasError::io_with_path(error, path)))
+                .collect::<Result<Vec<_>>>()?;
+            llama_cpp_cuda::install_repaired_libraries(
+                opened,
+                &selection,
+                &version_dir,
+                &binary_dir,
+                platform,
+            )
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair installation failed: {error}")))
+        .and_then(|result| result);
+        let outcome = if installed.is_ok() {
+            torch_wheels::WheelUse::Consumed
+        } else {
+            torch_wheels::WheelUse::Retain
+        };
+        let finished = held.finish(outcome).await;
+        installed?;
+        finished?;
+        let mut tracker = self.progress_tracker.write().await;
+        tracker.update_stage(
+            InstallationStage::Setup,
+            100.0,
+            Some("CUDA libraries installed"),
+        );
+        tracker.complete_installation(true);
+        Ok(())
+    }
+
+    /// The CUDA selection kept with the unfinished attempt `live` of `tag`,
+    /// when it serves this install (`platform`, `cuda_major`; and a build
+    /// installed from its `onnxruntime-gpu` wheel only when it names that
+    /// wheel too). Only wheels the attempt does not hold in full yet are
+    /// checked against the index, and none when its download is already
+    /// complete; a retry that needs no download needs no network.
+    async fn kept_cuda_selection(
+        &self,
+        tag: &str,
+        live: Option<&LiveNativeAttempt>,
+        platform: python_index::WheelPlatform,
+        cuda_major: u32,
+        from_wheel: bool,
+    ) -> Result<KeptCudaSelection> {
+        use pumas_library::acquisition::AcquisitionPhase;
         if let Some((live, selection)) = live.and_then(|live| {
             live.selection
                 .as_ref()
@@ -2595,68 +3071,19 @@ impl VersionInstaller {
                     "Resuming the CUDA {cuda_major} libraries selected for {tag}: {}",
                     onnx_cuda::describe(selection)
                 );
-                return Ok(Some((selection.clone(), None)));
+                return Ok(KeptCudaSelection::Resume(Box::new(selection.clone())));
             };
             warn!(
                 "The CUDA {cuda_major} libraries selected for {tag} cannot be downloaded any \
                  more ({}); resolving them again",
                 vanished.reason
             );
-            excluded.insert(vanished.filename);
-            replaced = Some(vanished.reason);
-        } else {
-            // An install reads the indexes as they are now. (A replacement
-            // reuses the pages the check just read.)
-            self.cuda.refresh();
+            return Ok(KeptCudaSelection::Replace(vanished));
         }
-        // What an install finds also answers the version listing. A refusal
-        // names the listed builds that install instead. Resolution only reads
-        // package indexes, so a cancel or shutdown abandons it at once instead
-        // of waiting for slow requests.
-        let resolution = async {
-            match onnx_cuda::resolve_excluding(
-                self.cuda.sources(),
-                tag,
-                &release,
-                cuda_major,
-                platform,
-                &excluded,
-            )
-            .await
-            {
-                Ok(selection) => {
-                    self.cuda
-                        .record(tag, onnx_cuda_availability::CudaBuildOutcome::Installs);
-                    Ok(selection)
-                }
-                Err(error) => match onnx_cuda_availability::refusal_reason(&error) {
-                    None => Err(error),
-                    Some(reason) => {
-                        self.cuda.record(
-                            tag,
-                            onnx_cuda_availability::CudaBuildOutcome::Unavailable(reason.clone()),
-                        );
-                        Err(PumasError::InstallationFailed {
-                            message: self.cuda.explain(tag, &reason).await,
-                        })
-                    }
-                },
-            }
-        };
-        let selection = tokio::select! {
-            selection = resolution => selection?,
-            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
-                return Err(Self::cancellation_error());
-            }
-            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
-                return Err(Self::cancellation_error());
-            }
-        };
-        info!(
-            "Selected the CUDA {cuda_major} libraries for {tag}: {}",
-            onnx_cuda::describe(&selection)
-        );
-        Ok(Some((selection, replaced)))
+        // An install reads the indexes as they are now. (A replacement
+        // reuses the pages the check just read.)
+        self.cuda.refresh();
+        Ok(KeptCudaSelection::Absent)
     }
 
     /// Replace the live attempt of `tag` when its retained download cannot
@@ -2845,16 +3272,31 @@ impl VersionInstaller {
             runtime == NativeRuntime::OnnxRuntime && onnx_runtime_wheels::is_wheel_release(release);
 
         // A CUDA build of ONNX Runtime brings its CUDA runtime and cuDNN
-        // libraries: they join the runtime in one verified download set.
-        let live = if runtime == NativeRuntime::OnnxRuntime {
+        // libraries, and a Linux CUDA build of llama.cpp its CUDA runtime and
+        // cuBLAS: they join the runtime in one verified download set.
+        let llama_cpp_cuda_asset = if runtime == NativeRuntime::LlamaCpp {
+            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+            pumas_library::llama_cpp_distribution::cuda_toolkit(&asset.name)
+                .map(|_| asset.name.clone())
+        } else {
+            None
+        };
+        let live = if runtime == NativeRuntime::OnnxRuntime || llama_cpp_cuda_asset.is_some() {
             self.live_native_attempt(&consumer, tag).await?
         } else {
             None
         };
-        let (cuda, replaced) = match self
-            .onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
-            .await?
-        {
+        let selected = match &llama_cpp_cuda_asset {
+            Some(asset_name) => {
+                self.llama_cpp_cuda_selection(tag, asset_name, live.as_ref())
+                    .await?
+            }
+            None => {
+                self.onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
+                    .await?
+            }
+        };
+        let (cuda, replaced) = match selected {
             Some((selection, replaced)) => (Some(selection), replaced),
             None => (None, None),
         };
@@ -2887,11 +3329,10 @@ impl VersionInstaller {
                     ),
                 })?;
             // GitHub discovery appends a runtime flavor to the upstream release
-            // tag. Resolve the publisher release, while retaining the full local tag.
-            let publisher_tag = release
-                .tag_name
-                .rsplit_once('+')
-                .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+            // tag, and a llama.cpp versioned release installs the assets of its
+            // build release. Resolve the release that publishes the asset, while
+            // retaining the full local tag.
+            let publisher_tag = release.asset_release();
             let selection = github
                 .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
                 .await
@@ -2915,15 +3356,36 @@ impl VersionInstaller {
                 None,
             )
         };
-        let (manifest, source_urls) = match &cuda {
-            None => (runtime_manifest, vec![download_url.clone()]),
-            Some(cuda) => (
-                onnx_cuda::composite_manifest(&runtime_manifest, cuda)?,
-                std::iter::once(download_url.clone())
-                    .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
-                    .collect(),
-            ),
+        // A Windows llama.cpp CUDA build brings the CUDA runtime DLLs upstream
+        // publishes beside it.
+        let companion = if runtime == NativeRuntime::LlamaCpp && cfg!(windows) {
+            self.llama_cpp_windows_cuda_runtime(tag, release, &asset_name)
+                .await?
+        } else {
+            None
         };
+        let (manifest, source_urls) = if cuda.is_none() && companion.is_none() {
+            (runtime_manifest, vec![download_url.clone()])
+        } else {
+            let install_set = if runtime == NativeRuntime::LlamaCpp {
+                &llama_cpp_cuda::LLAMA_CPP_CUDA_SET
+            } else {
+                &onnx_cuda::ONNX_RUNTIME_CUDA_SET
+            };
+            let wheels = cuda.as_ref().map_or(&[][..], |cuda| cuda.wheels.as_slice());
+            let archives: Vec<&pumas_library::acquisition::ArtifactManifest> =
+                std::iter::once(&runtime_manifest)
+                    .chain(companion.as_ref().map(|(manifest, _)| manifest))
+                    .collect();
+            (
+                onnx_cuda::install_set_manifest(install_set, &archives, wheels)?,
+                std::iter::once(download_url.clone())
+                    .chain(companion.as_ref().map(|(_, url)| url.clone()))
+                    .chain(wheels.iter().map(|wheel| wheel.url.clone()))
+                    .collect(),
+            )
+        };
+        let companion_files = usize::from(companion.is_some());
         let total_size = manifest.total_bytes();
         self.check_cancelled()?;
 
@@ -3173,10 +3635,17 @@ impl VersionInstaller {
                         Box::new(host),
                         move |use_set| async move {
                             let archive = use_set.open_file(0).await?;
+                            let companion = if companion_files > 0 {
+                                Some(use_set.open_file(1).await?)
+                            } else {
+                                None
+                            };
                             let mut cuda_wheels = Vec::new();
                             if let Some(cuda) = &cuda_for_prepare {
                                 for index in 0..cuda.wheels.len() {
-                                    cuda_wheels.push(use_set.open_file(index + 1).await?);
+                                    cuda_wheels.push(
+                                        use_set.open_file(index + 1 + companion_files).await?,
+                                    );
                                 }
                             }
                             let stage_for_extract = stage.clone();
@@ -3224,10 +3693,20 @@ impl VersionInstaller {
                                             &asset_name,
                                         )?,
                                     }
+                                    if let Some(companion) = companion {
+                                        let unpacked = stage_for_extract.join(".cuda-runtime");
+                                        std::fs::create_dir(&unpacked)
+                                            .map_err(|error| PumasError::io_with_path(error, &unpacked))?;
+                                        VersionInstaller::extract_zip_from(companion, &unpacked)?;
+                                        llama_cpp_cuda::place_windows_runtime(
+                                            &unpacked,
+                                            &llama_cpp_cuda::backend_dir(&stage_for_extract)?,
+                                        )?;
+                                    }
                                     if let Some(cuda) = &cuda_for_prepare {
                                         let platform = python_index::WheelPlatform::cuda_host()
                                             .ok_or_else(|| PumasError::InstallationFailed {
-                                                message: "ONNX Runtime CUDA libraries exist only for Linux x64 and Windows x64".into(),
+                                                message: format!("NVIDIA's CUDA library wheels for {runtime_name} exist only for Linux x64 and Windows x64"),
                                             })?;
                                         onnx_cuda::extract_libraries(
                                             cuda_wheels,
@@ -3235,6 +3714,15 @@ impl VersionInstaller {
                                             &stage_for_extract,
                                             platform,
                                         )?;
+                                        if runtime == NativeRuntime::LlamaCpp {
+                                            llama_cpp_cuda::check_linked_libraries(
+                                                &llama_cpp_cuda::backend_dir(&stage_for_extract)?,
+                                                &pumas_library::cuda_libraries::join_relative(
+                                                    &stage_for_extract,
+                                                    pumas_library::cuda_libraries::CUDA_LIBRARY_DIR,
+                                                ),
+                                            )?;
+                                        }
                                     }
                                     if runtime == NativeRuntime::Basalt {
                                         Self::prepare_basalt_python(
@@ -4024,7 +4512,12 @@ impl VersionInstaller {
                 message: "Extracted llama.cpp server is empty".into(),
             });
         }
-        let launch_binary = Self::install_llama_cpp_launch_binary(version_dir, &server_binary)?;
+        // A Linux CUDA build's wrapper searches the CUDA libraries Pumas
+        // installs with it, never the host's.
+        let cuda = cfg!(target_os = "linux")
+            && pumas_library::llama_cpp_distribution::cuda_toolkit(asset_name).is_some();
+        let launch_binary =
+            Self::install_llama_cpp_launch_binary(version_dir, &server_binary, cuda)?;
         Self::make_binary_executable(&launch_binary)?;
 
         info!(
@@ -4294,7 +4787,11 @@ impl VersionInstaller {
         Ok(())
     }
 
-    fn install_llama_cpp_launch_binary(version_dir: &Path, source: &Path) -> Result<PathBuf> {
+    fn install_llama_cpp_launch_binary(
+        version_dir: &Path,
+        source: &Path,
+        cuda: bool,
+    ) -> Result<PathBuf> {
         let binary_name = if cfg!(windows) {
             "llama-server.exe"
         } else {
@@ -4337,8 +4834,18 @@ impl VersionInstaller {
                     message: "llama.cpp binary is outside staged output".into(),
                 }
             })?;
+            // The version's own directories first; the inherited path last,
+            // since some hosts reach the driver only through it.
+            let library_path = if cuda {
+                format!(
+                    "\"$BINARY_DIR:$ROOT/{}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"",
+                    pumas_library::cuda_libraries::CUDA_LIBRARY_DIR
+                )
+            } else {
+                "\"$BINARY_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"".to_owned()
+            };
             let wrapper = format!(
-                "#!/bin/sh\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nBINARY_DIR=\"$ROOT\"/{}\nexport LD_LIBRARY_PATH=\"$BINARY_DIR${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nexec \"$BINARY_DIR/{}\" \"$@\"\n",
+                "#!/bin/sh\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nBINARY_DIR=\"$ROOT\"/{}\nexport LD_LIBRARY_PATH={library_path}\nexec \"$BINARY_DIR/{}\" \"$@\"\n",
                 shell_single_quote(&relative_dir.to_string_lossy()),
                 binary_file.to_string_lossy().replace('"', "\\\"")
             );
@@ -4357,6 +4864,9 @@ impl VersionInstaller {
 
         #[cfg(not(unix))]
         {
+            // Windows CUDA builds load their CUDA runtime DLLs from beside the
+            // archive's server, which launches use; no search path is set.
+            let _ = cuda;
             std::fs::copy(source, &final_path).map_err(|e| PumasError::Io {
                 message: format!(
                     "Failed to copy llama.cpp server binary into launch path: {}",
@@ -5221,6 +5731,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
         let (progress, _updates) = mpsc::channel(1);
         let error = installer
@@ -5897,7 +6409,8 @@ mod tests {
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let launch_binary =
-            VersionInstaller::install_llama_cpp_launch_binary(&version_dir, &source).unwrap();
+            VersionInstaller::install_llama_cpp_launch_binary(&version_dir, &source, false)
+                .unwrap();
         VersionInstaller::make_binary_executable(&launch_binary).unwrap();
 
         assert_eq!(launch_binary, version_dir.join("bin/llama-server"));

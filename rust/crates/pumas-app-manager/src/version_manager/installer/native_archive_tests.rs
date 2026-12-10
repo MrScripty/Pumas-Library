@@ -171,6 +171,8 @@ fn ollama_release(fixture: &OllamaFixture, size: u64) -> GitHubRelease {
         dependencies_size: None,
         unavailable_reason: None,
         install_availability: None,
+        target_commitish: None,
+        asset_release_tag: None,
     }
 }
 

@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 db002fa9fee6e70093d022db1210b56db557bdb1f7f19dd5e9af176cdd4d8a3e. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 c8ff6845ea6be69ae1c2fb473d4fbb3c460a3ada045fc25d03a5122bc2d1d58e. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -359,6 +359,9 @@ export type ReleaseSize = { "archive_size": number; "dependencies_size": number 
 export type RelevanceScore = { "index": number; "relevance_score": number };
 export type RemoveOrphanedLinksOutcome = { "removed": number; "success": true };
 export type RemoveVersionOutcome = { "success": boolean };
+export type RepairVersionFailed = { "error": string; "success": false };
+export type RepairVersionOutcome = (RepairVersionStarted) | (RepairVersionFailed);
+export type RepairVersionStarted = { "message": string; "success": true };
 export type ResolvedArtifactFacts = { "artifact_kind": PackageArtifactKind; "companion_artifacts"?: ReadonlyArray<string>; "entry_path": string; "logical_size"?: (PackageLogicalSizeFacts) | (null); "selected_files"?: ReadonlyArray<string>; "sibling_files"?: ReadonlyArray<string>; "storage_kind": StorageKind; "validation_errors"?: ReadonlyArray<AssetValidationError>; "validation_state": AssetValidationState };
 export type ResolvedModelPackageFacts = { "artifact": ResolvedArtifactFacts; "backend_hints": BackendHintFacts; "components"?: ReadonlyArray<ProcessorComponentFacts>; "custom_code": CustomCodeFacts; "diagnostics"?: ReadonlyArray<ModelPackageDiagnostic>; "diffusers"?: (DiffusersPackageEvidence) | (null); "generation_defaults": GenerationDefaultFacts; "gguf"?: (GgufPackageEvidence) | (null); "inspection_manifest"?: (PackageInspectionManifest) | (null); "model_ref": PumasModelRef; "package_facts_contract_version": number; "task": TaskEvidence; "transformers"?: (TransformersPackageEvidence) | (null) };
 export type ResolvedModelPackageFactsSummary = { "artifact_kind": PackageArtifactKind; "backend_hints": BackendHintFacts; "config_status": PackageFactStatus; "diagnostic_codes"?: ReadonlyArray<string>; "diffusers_pipeline_class"?: string | null; "entry_path": string; "generation_config_status": PackageFactStatus; "generation_defaults_status": PackageFactStatus; "gguf_architecture"?: string | null; "image_generation_family_evidence"?: ReadonlyArray<ImageGenerationFamilyEvidence>; "model_ref": PumasModelRef; "package_facts_contract_version": number; "processor_status": PackageFactStatus; "requires_custom_code": boolean; "storage_kind": StorageKind; "task": TaskEvidence; "tokenizer_status": PackageFactStatus; "validation_state": AssetValidationState };
@@ -555,6 +558,9 @@ export type VersionFilter = { "excludePatterns": ReadonlyArray<string>; "include
 export type VersionInfoOutcome = { "info": RuntimeVersionInfo; "success": true };
 export type VersionReleaseAsset = { "downloadUrl": string; "name": string; "size": number };
 export type VersionReleaseInfo = { "archiveSize": number | null; "assets": ReadonlyArray<VersionReleaseAsset>; "body": string | null; "dependenciesSize": number | null; "htmlUrl": string; "installAvailability": (InstallAvailability) | (null); "installing": boolean | null; "name": string; "prerelease": boolean; "publishedAt": string; "tagName": string; "totalSize": number | null; "unavailableReason": string | null };
+export type VersionRepairOutcome = { "repair": (VersionRepairPlan) | (null); "success": true };
+export type VersionRepairPackage = { "file": string; "project": string; "size": number | null; "version": string };
+export type VersionRepairPlan = { "download_bytes": number; "packages": ReadonlyArray<VersionRepairPackage>; "reason": string; "tag": string };
 export type VersionStatusOutcome = { "status": RuntimeVersionStatus; "success": true };
 export type VersionTagParams = { "version_tag": string };
 export type VideoEncoding = ("mp4") | ("webm");
@@ -699,6 +705,9 @@ export declare function decodeRelatedModelsOutcome(input: unknown): DecodeOutcom
 export declare function decodeReleaseSize(input: unknown): DecodeOutcome<ReleaseSize>;
 export declare function decodeRemoveOrphanedLinksOutcome(input: unknown): DecodeOutcome<RemoveOrphanedLinksOutcome>;
 export declare function decodeRemoveVersionOutcome(input: unknown): DecodeOutcome<RemoveVersionOutcome>;
+export declare function decodeRepairVersionFailed(input: unknown): DecodeOutcome<RepairVersionFailed>;
+export declare function decodeRepairVersionOutcome(input: unknown): DecodeOutcome<RepairVersionOutcome>;
+export declare function decodeRepairVersionStarted(input: unknown): DecodeOutcome<RepairVersionStarted>;
 export declare function decodeResolvePumasModelRefParams(input: unknown): DecodeOutcome<ResolvePumasModelRefParams>;
 export declare function decodeResolvedModelPackageFacts(input: unknown): DecodeOutcome<ResolvedModelPackageFacts>;
 export declare function decodeRouterProfileSyncStatus(input: unknown): DecodeOutcome<RouterProfileSyncStatus>;
@@ -813,5 +822,8 @@ export declare function decodeUpsertRuntimeProfileParams(input: unknown): Decode
 export declare function decodeValidateInstallationsOutcome(input: unknown): DecodeOutcome<ValidateInstallationsOutcome>;
 export declare function decodeValidateModelServingConfigParams(input: unknown): DecodeOutcome<ValidateModelServingConfigParams>;
 export declare function decodeVersionInfoOutcome(input: unknown): DecodeOutcome<VersionInfoOutcome>;
+export declare function decodeVersionRepairOutcome(input: unknown): DecodeOutcome<VersionRepairOutcome>;
+export declare function decodeVersionRepairPackage(input: unknown): DecodeOutcome<VersionRepairPackage>;
+export declare function decodeVersionRepairPlan(input: unknown): DecodeOutcome<VersionRepairPlan>;
 export declare function decodeVersionStatusOutcome(input: unknown): DecodeOutcome<VersionStatusOutcome>;
 export declare function decodeVersionTagParams(input: unknown): DecodeOutcome<VersionTagParams>;

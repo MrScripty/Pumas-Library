@@ -195,44 +195,10 @@ pub const fn library_relative_path() -> &'static str {
     }
 }
 
-/// The directory, relative to an installed CUDA version, that holds the
-/// NVIDIA CUDA runtime and cuDNN shared libraries Pumas installs with it. The
-/// ONNX host's library search path points here.
-pub const CUDA_LIBRARY_DIR: &str = "cuda/lib";
-
-/// The record, relative to an installed CUDA version, of the NVIDIA packages
-/// and library digests that filled [`CUDA_LIBRARY_DIR`].
-pub const CUDA_LIBRARIES_RECORD: &str = "cuda/libraries.json";
-
-/// `relative` (one of the `/`-separated paths above) under `root`, joined
-/// component by component so it uses the platform's separator.
-pub fn join_relative(root: &std::path::Path, relative: &str) -> std::path::PathBuf {
-    relative
-        .split('/')
-        .fold(root.to_path_buf(), |path, component| path.join(component))
-}
-
-/// The CUDA library directory Pumas installed with the version at
-/// `version_dir`, if it has one.
-pub fn installed_cuda_library_dir(version_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let directory = join_relative(version_dir, CUDA_LIBRARY_DIR);
-    let installed = std::fs::symlink_metadata(&directory)
-        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-        && join_relative(version_dir, CUDA_LIBRARIES_RECORD).is_file();
-    installed.then_some(directory)
-}
-
-/// The environment variable the platform's dynamic loader searches for the
-/// libraries a loaded library depends on, and the separator of its entries.
-pub const fn library_search_path_variable() -> Option<(&'static str, char)> {
-    if cfg!(target_os = "windows") {
-        Some(("PATH", ';'))
-    } else if cfg!(target_os = "linux") {
-        Some(("LD_LIBRARY_PATH", ':'))
-    } else {
-        None
-    }
-}
+pub use crate::cuda_libraries::{
+    installed_cuda_library_dir, join_relative, library_search_path_variable, CUDA_LIBRARIES_RECORD,
+    CUDA_LIBRARY_DIR,
+};
 
 /// Parse the upstream release version from a release or installed tag.
 ///

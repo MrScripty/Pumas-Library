@@ -293,7 +293,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   When that build release is older than the listed pages, it is fetched by the
   tag the versioned release's `nightly-tag.txt` names. A versioned release
   whose build release cannot be found is listed with the reason it cannot
-  install. Build releases are listed as before.
+  install, and so is one made from a branch or with no build for this
+  platform. Build releases are listed as before.
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Releasing a library's store lease (on Linux and macOS) frees it at once. A
   child process started at the same moment by another thread kept the lock
   until its exec, so the next owner, or the confirmation step of

@@ -303,29 +303,36 @@ const FIT_FIELDS = [
   {
     key: 'fit_target_mib',
     label: 'GPU Memory Margin (MiB)',
-    help: "Kept free on each GPU when Pumas places MoE experts (llama.cpp --fit-target). Empty: the llama.cpp build's default.",
+    min: 0,
+    help: "Kept free on the GPU (llama.cpp --fit-target). Empty: the llama.cpp build's default.",
   },
   {
     key: 'fit_min_context',
     label: 'Minimum Fitted Context',
-    help: "Context reserved when none is requested (llama.cpp --fit-ctx). Empty: the llama.cpp build's default.",
+    min: 1,
+    help: "Context reserved when none is requested (llama.cpp --fit-ctx). Empty or 0: the llama.cpp build's default.",
   },
   {
     key: 'ubatch_size',
     label: 'Physical Batch',
-    help: "Batch llama.cpp reserves compute buffers for (--ubatch-size). Empty: the llama.cpp build's default.",
+    min: 1,
+    help: "Batch llama.cpp reserves compute buffers for (--ubatch-size). Empty or 0: the llama.cpp build's default.",
   },
 ] as const;
 
 function FitSettingsFields({ draft, onUpdateDraft }: DraftFieldProps) {
   return (
     <>
+      <p className="col-span-full text-xs text-[hsl(var(--launcher-text-muted)/0.75)]">
+        These apply only when Pumas places the experts of a mixture-of-experts model: one visible GPU,
+        GPU Layers empty or -1, and no tensor split. A value already in the launch arguments wins.
+      </p>
       {FIT_FIELDS.map((field) => (
         <label key={field.key} className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
           <span>{field.label}</span>
           <input
             type="number"
-            min={0}
+            min={field.min}
             value={draft[field.key]}
             onChange={(event) => onUpdateDraft(field.key, event.target.value)}
             className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"

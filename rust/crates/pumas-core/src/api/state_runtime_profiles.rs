@@ -492,19 +492,12 @@ async fn apply_llama_cpp_expert_placement(
             return Ok(());
         }
     };
-    // The profile's values, else the build's own defaults; a physical batch
-    // the launch arguments already set wins.
-    let profile = &launch_spec.device;
-    let fit = crate::runtime_profiles::llama_cpp_placement::FitSettings {
-        target_mib: profile
-            .fit_target_mib
-            .map_or(defaults.target_mib, u64::from),
-        min_context: profile
-            .fit_min_context
-            .map_or(defaults.min_context, u64::from),
-        ubatch: arg_value(&launch_spec.extra_args, "--ubatch-size")
-            .or(profile.ubatch_size.map(u64::from))
-            .unwrap_or(defaults.ubatch),
+    let fit = match llama_cpp_fit_settings(&launch_spec.extra_args, &launch_spec.device, defaults) {
+        Ok(fit) => fit,
+        Err(reason) => {
+            tracing::info!("llama.cpp {model_id}: {reason}; llama.cpp places the weights");
+            return Ok(());
+        }
     };
     let devices = if device.cpu_moe_layers.is_some() {
         Ok(Vec::new())
@@ -540,6 +533,39 @@ async fn apply_llama_cpp_expert_placement(
     })?;
     tracing::info!("llama.cpp {model_id}: {decision}");
     Ok(())
+}
+
+/// The `--fit` values a placement uses: each one already in the launch
+/// arguments, else the profile's, else the build's own default. A zero batch
+/// or minimum context is not a value llama.cpp can use and counts as unset. A
+/// `--fit-target` with one margin per device keeps llama.cpp's own placement.
+fn llama_cpp_fit_settings(
+    args: &[String],
+    profile: &RuntimeDeviceSettings,
+    defaults: crate::runtime_profiles::llama_cpp_placement::LlamaCppFitDefaults,
+) -> std::result::Result<crate::runtime_profiles::llama_cpp_placement::FitSettings, String> {
+    let positive = |value: &u64| *value > 0;
+    let given = |flag: &str| args.iter().any(|arg| arg == flag);
+    let target_mib = match arg_value(args, "--fit-target") {
+        Some(value) => value,
+        None if given("--fit-target") => {
+            return Err("the launch arguments set --fit-target per device".into())
+        }
+        None => profile
+            .fit_target_mib
+            .map_or(defaults.target_mib, u64::from),
+    };
+    Ok(crate::runtime_profiles::llama_cpp_placement::FitSettings {
+        target_mib,
+        min_context: arg_value(args, "--fit-ctx")
+            .filter(positive)
+            .or(profile.fit_min_context.map(u64::from).filter(positive))
+            .unwrap_or(defaults.min_context),
+        ubatch: arg_value(args, "--ubatch-size")
+            .filter(positive)
+            .or(profile.ubatch_size.map(u64::from).filter(positive))
+            .unwrap_or(defaults.ubatch),
+    })
 }
 
 /// The `--fit` defaults the llama.cpp build installed at `version_dir`
@@ -728,7 +754,16 @@ fn place_llama_cpp_experts(
         return Ok("split across GPUs; llama.cpp places the experts".to_string());
     }
     let devices = match devices {
-        Ok(devices) if !devices.is_empty() => devices,
+        Ok(devices) if devices.len() == 1 => devices,
+        // llama.cpp splits the layers across several GPUs by count, and
+        // `--n-cpu-moe` lightens only the first layers, so one budget summed
+        // over the GPUs could overfill the last one.
+        Ok(devices) if devices.len() > 1 => {
+            return Ok(format!(
+                "{} GPUs are visible and no split is set; llama.cpp places the experts",
+                devices.len()
+            ))
+        }
         Ok(_) => return Ok("no GPU memory reading; llama.cpp places the experts".to_string()),
         Err(reason) => return Ok(format!("{reason}; llama.cpp places the experts")),
     };
@@ -845,6 +880,7 @@ fn apply_device_visibility_override_env(
 ) {
     for key in [
         "CUDA_VISIBLE_DEVICES",
+        "CUDA_DEVICE_ORDER",
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
     ] {
@@ -860,6 +896,10 @@ fn apply_device_visibility_override_env(
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());
+                // Number CUDA devices in PCI bus order, as the driver's own
+                // tools (and Pumas's GPU readings) do, so a device id names
+                // the same GPU everywhere.
+                env_vars.insert("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string());
                 env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), device_id.to_string());
                 env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), device_id.to_string());
             }
@@ -1180,6 +1220,100 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
+        assert_eq!(
+            launch_spec
+                .env_vars
+                .get("CUDA_DEVICE_ORDER")
+                .map(String::as_str),
+            Some("PCI_BUS_ID")
+        );
+    }
+
+    #[test]
+    fn several_visible_gpus_without_a_split_keep_llama_cpp_placement() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let devices = (0..2)
+            .map(
+                |index| crate::runtime_profiles::llama_cpp_placement::MeasuredDevice {
+                    label: format!("GPU {index} (Test GPU)"),
+                    free_bytes: 24 * GIB,
+                },
+            )
+            .collect();
+        let mut args = vec!["--n-gpu-layers".to_string(), "-1".to_string()];
+        let decision = place_llama_cpp_experts(
+            &mut args,
+            &gpu_device(),
+            &moe_facts(),
+            None,
+            Ok(devices),
+            FIT,
+        )
+        .unwrap();
+        assert!(
+            decision.contains("2 GPUs are visible and no split is set"),
+            "{decision}"
+        );
+        assert_eq!(args, ["--n-gpu-layers", "-1"]);
+    }
+
+    #[test]
+    fn fit_values_in_the_launch_arguments_win_and_zero_is_unset() {
+        let defaults = crate::runtime_profiles::llama_cpp_placement::LlamaCppFitDefaults {
+            target_mib: 1024,
+            min_context: 4096,
+            ubatch: 512,
+        };
+        let strings = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let profile = RuntimeDeviceSettings {
+            fit_target_mib: Some(2048),
+            fit_min_context: Some(8192),
+            ubatch_size: Some(256),
+            ..gpu_device()
+        };
+
+        // No arguments: the profile's values.
+        let fit = llama_cpp_fit_settings(&[], &profile, defaults).unwrap();
+        assert_eq!(
+            (fit.target_mib, fit.min_context, fit.ubatch),
+            (2048, 8192, 256)
+        );
+
+        // Arguments win over the profile, for every value alike.
+        let args = strings(&[
+            "--fit-target",
+            "512",
+            "--fit-ctx",
+            "2048",
+            "--ubatch-size",
+            "128",
+        ]);
+        let fit = llama_cpp_fit_settings(&args, &profile, defaults).unwrap();
+        assert_eq!(
+            (fit.target_mib, fit.min_context, fit.ubatch),
+            (512, 2048, 128)
+        );
+
+        // A zero batch or minimum context is unset, in the arguments or the
+        // profile; a zero margin is a real margin.
+        let zero = RuntimeDeviceSettings {
+            fit_target_mib: Some(0),
+            fit_min_context: Some(0),
+            ubatch_size: Some(0),
+            ..gpu_device()
+        };
+        let fit =
+            llama_cpp_fit_settings(&strings(&["--ubatch-size", "0"]), &zero, defaults).unwrap();
+        assert_eq!(
+            (fit.target_mib, fit.min_context, fit.ubatch),
+            (0, 4096, 512)
+        );
+
+        // One margin per device is llama.cpp's to apply.
+        let refusal =
+            llama_cpp_fit_settings(&strings(&["--fit-target", "1024,2048"]), &profile, defaults)
+                .unwrap_err();
+        assert!(refusal.contains("per device"), "{refusal}");
     }
 
     #[test]

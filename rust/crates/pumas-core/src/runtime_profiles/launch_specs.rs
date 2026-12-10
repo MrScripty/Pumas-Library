@@ -566,6 +566,10 @@ fn apply_device_visibility_env(
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = profile.device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());
+                // Number CUDA devices in PCI bus order, as the driver's own
+                // tools (and Pumas's GPU readings) do, so a device id names
+                // the same GPU everywhere.
+                env_vars.insert("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string());
                 env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), device_id.to_string());
                 env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), device_id.to_string());
             }

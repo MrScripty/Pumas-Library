@@ -2484,6 +2484,14 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
+        // Device 1 is counted in PCI bus order, as nvidia-smi counts it.
+        assert_eq!(
+            gpu_spec
+                .env_vars
+                .get("CUDA_DEVICE_ORDER")
+                .map(String::as_str),
+            Some("PCI_BUS_ID")
+        );
         assert_eq!(
             gpu_spec
                 .env_vars

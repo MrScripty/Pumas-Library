@@ -15,14 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and moves only the routed expert weights of the first N layers to system
   memory (`--n-cpu-moe N`), which generates much faster than moving whole
   layers. N is chosen at each launch from the model's tensor table, the KV
-  cache and compute buffers, and the memory free at that moment on every GPU
-  llama.cpp will see (the profile's device, or each visible GPU); the choice
-  is in the launch log. A GPU placement that cannot fit even with every expert
-  in system memory is refused with the memory it needs and the free memory of
-  each GPU measured; a hybrid placement then leaves whole-layer placement to
-  llama.cpp. The device margin, minimum fitted context and physical batch are
-  the profile's values (new optional `fit_target_mib`, `fit_min_context` and
-  `ubatch_size`, in the profile editor too) or the installed llama.cpp build's
+  cache and compute buffers, and the memory free at that moment on the one GPU
+  llama.cpp will see (the profile's device, or the only visible GPU); with
+  several visible GPUs and no split, llama.cpp places the experts itself. The
+  choice is in the launch log. A GPU placement that cannot fit even with every
+  expert in system memory is refused with the memory it needs and the free
+  memory of the GPU measured; a hybrid placement then leaves whole-layer
+  placement to llama.cpp. A profile's device id now also sets
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA numbers GPUs as nvidia-smi does. The
+  device margin, minimum fitted context and physical batch are the values in
+  the launch arguments, else the profile's (new optional `fit_target_mib`,
+  `fit_min_context` and `ubatch_size`, in the profile editor too; a zero
+  batch or context counts as unset), else the installed llama.cpp build's
   own defaults from its `--help`, and are passed to llama.cpp explicitly
   (`--fit-target`, `--fit-ctx`, `--ubatch-size`) so both size the placement
   with the same values; a build without them keeps its own placement. The new

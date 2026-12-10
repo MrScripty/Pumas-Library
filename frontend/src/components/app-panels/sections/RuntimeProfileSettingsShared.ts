@@ -23,6 +23,14 @@ export type RuntimeProfileDraft = {
   device_mode: RuntimeDeviceMode;
   device_id: string;
   gpu_layers: string;
+  /** Layers whose MoE experts stay in system memory; empty lets Pumas choose. */
+  cpu_moe_layers: string;
+  /** llama.cpp `--fit-target` MiB per GPU; empty uses the build's default. */
+  fit_target_mib: string;
+  /** llama.cpp `--fit-ctx`; empty uses the build's default. */
+  fit_min_context: string;
+  /** llama.cpp `--ubatch-size`; empty uses the build's default. */
+  ubatch_size: string;
   /** Installed runtime version to launch; empty follows the active version. */
   runtime_version: string;
 };

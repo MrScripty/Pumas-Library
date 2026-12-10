@@ -118,6 +118,11 @@ pub struct ModelServingConfig {
     pub gpu_layers: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tensor_split: Option<Vec<f32>>,
+    /// Layers of a mixture-of-experts model whose routed expert weights stay
+    /// in system memory (llama.cpp `--n-cpu-moe`); unset lets Pumas choose
+    /// from the model's tensors and the free GPU memory at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_moe_layers: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_size: Option<u32>,
     #[serde(default)]
@@ -509,6 +514,7 @@ mod tests {
             device_id: Some("cuda:0".to_string()),
             gpu_layers: Some(32),
             tensor_split: Some(vec![1.0, 2.0]),
+            cpu_moe_layers: None,
             context_size: Some(4096),
             keep_loaded: true,
             model_alias: Some("local-model".to_string()),
@@ -587,6 +593,7 @@ mod tests {
         let config = ModelServingConfig {
             gpu_layers: Some(-2),
             tensor_split: Some(vec![1.0, 0.0]),
+            cpu_moe_layers: None,
             context_size: Some(0),
             model_alias: Some("   ".to_string()),
             device_id: Some("".to_string()),

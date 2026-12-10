@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- llama.cpp expert offload for mixture-of-experts models. When a GGUF whose
+  own header declares experts (`<arch>.expert_count`) does not fit in the free
+  GPU memory, a GPU or hybrid llama.cpp launch now keeps every layer on the GPU
+  and moves only the routed expert weights of the first N layers to system
+  memory (`--n-cpu-moe N`), which generates much faster than moving whole
+  layers. N is chosen at each launch from the model's tensor table, the KV
+  cache and compute buffers, and the memory free at that moment on the one GPU
+  llama.cpp will see (the profile's device, or the only visible GPU); with
+  several visible GPUs and no split, llama.cpp places the experts itself. The
+  choice is in the launch log. A GPU placement that cannot fit even with every
+  expert in system memory is refused with the memory it needs and the free
+  memory of the GPU measured; a hybrid placement then leaves whole-layer
+  placement to llama.cpp. A profile's device id now also sets
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA numbers GPUs as nvidia-smi does. The
+  device margin, minimum fitted context and physical batch are the values in
+  the launch arguments, else the profile's (new optional `fit_target_mib`,
+  `fit_min_context` and `ubatch_size`, in the profile editor too; a zero
+  batch or context counts as unset), else the installed llama.cpp build's
+  own defaults from its `--help`, and are passed to llama.cpp explicitly
+  (`--fit-target`, `--fit-ctx`, `--ubatch-size`) so both size the placement
+  with the same values; a build without them keeps its own placement. The new
+  optional `cpu_moe_layers` on a runtime profile's device settings (and on a
+  serve request's config, and in the profile editor) fixes N instead. A
+  profile that sets its own number of GPU layers keeps layer offload. A GGUF
+  header with an out-of-range block index, block count or alignment is
+  refused, and its attention sizes cannot overflow the estimate.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

@@ -124,6 +124,7 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         pid_file: root.join("server.pid"),
         log_file: root.join("server.log"),
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
+        device: Default::default(),
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),

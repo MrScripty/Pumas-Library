@@ -236,7 +236,7 @@ mod tests {
             serde_json::json!([
                 {"provider_mode": "llama_cpp_router", "controls": ["context_size"]},
                 {"provider_mode": "llama_cpp_dedicated",
-                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size"]},
+                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size", "cpu_moe_layers"]},
             ])
         );
         assert_eq!(providers[1]["app_id"], "llama-cpp");

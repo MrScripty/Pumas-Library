@@ -14,6 +14,7 @@ fn request() -> ServeModelRequest {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
             context_size: None,
             keep_loaded: true,
             model_alias: Some("example".into()),

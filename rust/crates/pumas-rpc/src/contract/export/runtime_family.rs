@@ -207,6 +207,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             device_id: Some("cuda:0".into()),
             gpu_layers: Some(-1),
             tensor_split: Some(vec![0.5, 0.5]),
+            cpu_moe_layers: Some(12),
             context_size: Some(8192),
             keep_loaded: true,
             model_alias: Some("example".into()),

@@ -149,6 +149,10 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
   const extra = {
     PUMAS_GUI_ACCEPTANCE_PROBE_LOG: probeLog,
     PUMAS_RPC_BINARY: inputs.backend,
+    // The backend finds its library registry through the platform's known
+    // config folder, which on Windows ignores APPDATA; name it explicitly so
+    // no run touches the user's registry.
+    PUMAS_REGISTRY_DB_PATH: path.join(directory, 'registry.db'),
   };
   if (options.launcherRoot !== undefined) extra.PUMAS_LAUNCHER_ROOT = options.launcherRoot;
   if (options.openDialogPath !== undefined) extra.PUMAS_GUI_ACCEPTANCE_OPEN_DIALOG_PATH = options.openDialogPath;
@@ -175,10 +179,16 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
   child.stderr?.on('data', appendLog);
   let exited = false;
   const exit = new Promise((resolve) => {
-    child.once('exit', (code, signal) => {
+    const settle = (code, signal) => {
       exited = true;
       resolve({ code, signal });
-    });
+    };
+    child.once('exit', settle);
+    // The listener is attached after launch returns; an application that has
+    // already exited will not emit again.
+    if (child.exitCode !== null || child.signalCode !== null) {
+      settle(child.exitCode, child.signalCode);
+    }
   });
 
   const run = {
@@ -186,8 +196,22 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
     directory,
     userData,
     application,
-    exit,
     probe: () => readProbe(probeLog),
+    /** Resolve with the exit code and signal, or fail once the time is up. */
+    async waitForExit(timeoutMs = 30_000) {
+      let timer;
+      const timedOut = new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${name}: the application did not exit within ${timeoutMs} ms\n${formatProbe(readProbe(probeLog))}`)),
+          timeoutMs
+        );
+      });
+      try {
+        return await Promise.race([exit, timedOut]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     async waitForProbe(predicate, description, timeoutMs = REVEAL_TIMEOUT_MS) {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
@@ -222,7 +246,10 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
         ]);
       }
       if (!exited) killTree(child);
-      const result = await exit;
+      const result = await Promise.race([
+        exit,
+        new Promise((resolve) => setTimeout(() => resolve({ code: null, signal: 'exit-not-observed' }), 30_000)),
+      ]);
       logOpen = false;
       fs.closeSync(electronLog);
       if (evidence) {

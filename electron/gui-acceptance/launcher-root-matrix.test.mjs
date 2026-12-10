@@ -101,7 +101,7 @@ describe(`launcher-root matrix (${inputs.variant} renderer)`, () => {
 
       await page.getByRole('button', { name: 'Select Library' }).click();
       await run.waitForProbe((event) => event.event === 'relaunch-requested', 'the restart request');
-      const { code } = await run.exit;
+      const { code } = await run.waitForExit();
       assert.equal(code, 0, `the application did not quit cleanly for its restart\n${formatProbe(run.probe())}`);
       const saved = JSON.parse(fs.readFileSync(path.join(run.userData, 'launcher-root.json'), 'utf8'));
       assert.equal(fs.realpathSync(saved.launcherRoot), fs.realpathSync(chosen));

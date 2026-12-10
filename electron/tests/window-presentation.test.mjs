@@ -231,7 +231,46 @@ test('a capture answers only for the stage it was requested in', () => {
   // before the commit was painted: it must not stand in for the proof.
   beforeMarker({ markerPresent: false });
   assert.equal(harness.calls.show, 0);
+  assert.equal(captures.length, 0, 'the earlier copy was still pending, so none was stacked');
+  harness.scheduler.fireDelay(100);
   captures.shift()({ markerPresent: false });
+  assert.equal(harness.calls.show, 1);
+});
+
+test('the repaint retry keeps asking for a repaint but holds one surface copy at a time', () => {
+  // A full-window copy can outlast the retry interval on a slow or software
+  // renderer; stacking a copy per retry would pile them up until the deadline.
+  const captures = [];
+  let invalidations = 0;
+  const harness = createHarness({
+    invalidatePresentationFrame: () => {
+      invalidations += 1;
+    },
+    capturePresentationFrame: (onFrame, onUnavailable) => {
+      captures.push({ onFrame, onUnavailable });
+    },
+  });
+  harness.owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  harness.owner.browserReady();
+  for (let retry = 0; retry < 5; retry += 1) {
+    harness.scheduler.fireDelay(100);
+  }
+  assert.equal(invalidations, 6);
+  assert.equal(captures.length, 1);
+
+  // An unavailable copy frees the slot for the next retry.
+  const first = captures.shift();
+  first.onUnavailable();
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 1);
+  // A second settlement of the first copy cannot free the slot the second holds.
+  first.onUnavailable();
+  harness.scheduler.fireDelay(100);
+  assert.equal(captures.length, 1);
+  captures.shift().onFrame({ markerPresent: true });
+  assert.equal(harness.calls.show, 0);
+  assert.equal(captures.length, 1, 'removal requests a copy for the next stage once the slot is free');
+  captures.shift().onFrame({ markerPresent: false });
   assert.equal(harness.calls.show, 1);
 });
 

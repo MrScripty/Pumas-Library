@@ -424,24 +424,48 @@ export function createWindowPresentationOwner(
       frameChallengeFailed(challenge);
       return;
     }
+    requestPresentationCapture(challenge);
+  }
+
+  /**
+   * Copy the page once, unless a copy is already pending for this challenge:
+   * a full-window capture can outlast the retry interval on a slow or software
+   * renderer, so the retry keeps asking for a repaint but never stacks copies.
+   */
+  function requestPresentationCapture(challenge: FrameChallenge): void {
+    if (challenge.captureInFlight) {
+      return;
+    }
     // A capture answers for the stage it was requested in: one requested
     // before the marker was observed must not stand in for a later frame.
     const stage = challenge.stage;
     const ownsCapture = () =>
       frameChallenge === challenge && challenge.active && challenge.stage === stage;
+    let settled = false;
+    const settle = (): boolean => {
+      if (settled) {
+        return false;
+      }
+      settled = true;
+      challenge.captureInFlight = false;
+      return true;
+    };
+    challenge.captureInFlight = true;
     try {
       adapter.capturePresentationFrame(
         (frame) => {
-          if (ownsCapture()) {
+          if (settle() && ownsCapture()) {
             handlePresentationFrame(challenge, frame);
           }
         },
         () => {
           // The subscription and the retry still own progress.
+          settle();
         }
       );
     } catch {
       // As above: an unavailable capture is not a barrier failure.
+      settle();
     }
   }
 
@@ -546,6 +570,7 @@ export function createWindowPresentationOwner(
       markerRemovalSettled: false,
       subscriptionActive: true,
       frameSequence: 0,
+      captureInFlight: false,
       stage: 'inserting-marker',
     };
     nextFrameChallengeId += 1;
@@ -754,6 +779,7 @@ interface FrameChallenge {
   frameSequence: number;
   markerFrameSequence?: number;
   repaintRetry?: unknown;
+  captureInFlight: boolean;
   stage: FrameChallengeStage;
 }
 

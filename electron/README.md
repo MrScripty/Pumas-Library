@@ -219,7 +219,8 @@ request can produce no subscription frame, so while it waits main repeats the
 request every 100 ms together with a copy of the page's current surface
 (`capturePage` with `stayHidden`); a copy counts only for the step it was
 requested in, so one taken before the marker was seen never stands in for the
-proof. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+proof. Only one copy is pending at a time: on a slow renderer the repaint
+request keeps repeating while the copy finishes. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
 revealing a frame that might be stale or blank. If the renderer has not
 committed by the presentation deadline, main tells it the visibility timed out.
 If it still has not committed after a further grace period, main ends the
@@ -328,9 +329,13 @@ PUMAS_GUI_ACCEPTANCE_RENDERER="$PWD/frontend/dist" PUMAS_GUI_ACCEPTANCE_VARIANT=
   xvfb-run -a pnpm --dir electron test:gui-acceptance
 ```
 
-Every launch gets its own Electron user data, home and XDG directories and a
-scratch library, so the run never touches your library, settings, registry
-or a running Pumas window. On Linux, run it under `xvfb-run` (or another X
+Every launch gets its own Electron user data, home and XDG directories (on
+Windows, `APPDATA` and `LOCALAPPDATA`), its own library registry
+(`PUMAS_REGISTRY_DB_PATH`) and a scratch library, so the run never touches
+your library, settings, registry or a running Pumas window. On Windows the
+backend still finds its Hugging Face token file through the system's known
+folder, which ignores `APPDATA`, so a local run there reads (never writes) a
+token you saved in Pumas. On Linux, run it under `xvfb-run` (or another X
 display of its own); it refuses a Wayland session. Chromium's sandbox stays
 on, so Ubuntu 24.04 needs unprivileged user namespaces
 (`sysctl kernel.apparmor_restrict_unprivileged_userns=0`), as CI sets.

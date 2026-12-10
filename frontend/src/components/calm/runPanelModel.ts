@@ -165,7 +165,7 @@ export function buildServingConfig(
       controls.tensorSplit && draft.tensorSplit.trim()
         ? draft.tensorSplit.split(',').map((value) => Number(value.trim()))
         : null,
-    context_size: controls.contextSize && draft.contextSize.trim() ? Number(draft.contextSize) : null,
+    context_size: controls.contextSize ? requestedContextTokens(parseContextEntry(draft.contextSize)) : null,
     keep_loaded: draft.keepLoaded,
     model_alias: draft.modelAlias.trim() ? draft.modelAlias.trim() : null,
   };
@@ -234,17 +234,114 @@ export const DEVICE_MODE_HINTS: Record<RuntimeDeviceMode, string> = {
   specific_device: 'One graphics card you name.',
 };
 
-/** Context steps up to the model's trained context, when its header declares one. */
+/** Slider ceiling when the model header declares no trained context. */
+const FALLBACK_CONTEXT_CEILING = 131072;
+const FIRST_CONTEXT_STEP = 2048;
+
+/**
+ * Context steps doubling from 2K up to the model's trained context, ending on
+ * it, when its header declares one. The ceiling is the model's own fact, not
+ * a fixed limit; a model whose header is silent gets the fallback ceiling.
+ */
 export function contextSteps(trained: number | null | undefined): number[] {
-  const ceiling = trained && trained > 0 ? trained : 131072;
+  const ceiling = trained && trained > 0 ? trained : FALLBACK_CONTEXT_CEILING;
   const steps: number[] = [];
-  for (let tokens = 2048; tokens <= ceiling; tokens *= 2) {
+  for (let tokens = FIRST_CONTEXT_STEP; tokens <= ceiling; tokens *= 2) {
     steps.push(tokens);
   }
   if (trained && trained > 0 && steps.at(-1) !== trained) {
     steps.push(trained);
   }
   return steps;
+}
+
+/**
+ * The slider position (1-based; 0 is the engine default) of the step nearest
+ * to `tokens` on the doubling scale, so a typed count moves the slider to
+ * the closest stop while the typed count itself is kept.
+ */
+export function nearestStepPosition(steps: readonly number[], tokens: number): number {
+  let best = -1;
+  let bestDistance = Infinity;
+  steps.forEach((step, index) => {
+    const distance = Math.abs(Math.log2(step / tokens));
+    if (distance < bestDistance) {
+      best = index;
+      bestDistance = distance;
+    }
+  });
+  return best + 1;
+}
+
+/**
+ * Which slider positions (0 is the engine default, 1..stepCount the context
+ * steps) carry a scale label: both ends and an even subset between them, so
+ * a model trained on 1M tokens does not crowd eleven labels under the slider.
+ */
+export function contextScalePositions(stepCount: number, maxLabels = 6): number[] {
+  if (stepCount + 1 <= maxLabels) {
+    return Array.from({ length: stepCount + 1 }, (_, position) => position);
+  }
+  const stride = Math.ceil(stepCount / (maxLabels - 1));
+  const positions: number[] = [];
+  for (let position = 0; position < stepCount; position += stride) {
+    // Leave room before the final label rather than crowding it.
+    if (position === 0 || stepCount - position >= stride / 2) {
+      positions.push(position);
+    }
+  }
+  positions.push(stepCount);
+  return positions;
+}
+
+/**
+ * The largest context a serving request can carry: the request's
+ * `context_size` is an unsigned 32-bit count in the backend contract.
+ */
+const REQUEST_CONTEXT_MAX = 0xffff_ffff;
+
+export type ContextEntry =
+  | { kind: 'default' }
+  | { kind: 'tokens'; tokens: number }
+  | { kind: 'invalid'; reason: string };
+
+/**
+ * Reads the typed context length. Empty means the engine default; digit
+ * grouping such as "1,048,576" is accepted. Anything else is refused with
+ * the reason, never coerced into a different request.
+ */
+export function parseContextEntry(text: string): ContextEntry {
+  const compact = text.replace(/[\s,_]/g, '');
+  if (!compact) {
+    return { kind: 'default' };
+  }
+  if (!/^\d+$/.test(compact)) {
+    return { kind: 'invalid', reason: 'Enter a whole number of tokens, or leave it empty for the engine default.' };
+  }
+  const tokens = Number(compact);
+  if (tokens === 0) {
+    return { kind: 'invalid', reason: 'Enter more than zero tokens, or leave it empty for the engine default.' };
+  }
+  if (tokens > REQUEST_CONTEXT_MAX) {
+    return {
+      kind: 'invalid',
+      reason: `Enter at most ${REQUEST_CONTEXT_MAX.toLocaleString()} tokens; a run request cannot carry more.`,
+    };
+  }
+  return { kind: 'tokens', tokens };
+}
+
+export function requestedContextTokens(entry: ContextEntry): number | null {
+  return entry.kind === 'tokens' ? entry.tokens : null;
+}
+
+/**
+ * Whether a requested context passes the model's trained context. Engines
+ * may still accept it (llama.cpp warns and continues), so the panel warns
+ * with this reason; it neither refuses nor clamps.
+ */
+export function exceedsTrainedContext(tokens: number | null, trained: number | null | undefined): boolean {
+  return tokens !== null && Boolean(trained && trained > 0 && tokens > trained);
 }
 
 export function formatServeError(error: ModelServeError | null): string | null {

@@ -284,6 +284,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The run panel's context length reads correctly for long-context models and
+  can be typed. Token counts use M for mebi-token multiples, so a model trained
+  on 1,048,576 tokens shows "1M" instead of "1024K", and counts that are not
+  round are marked approximate ("~97.7K"); the step's heading and the slider's
+  spoken value also give the exact count, such as "1M tokens (1,048,576)". A
+  token field beside the slider takes an exact count, moves the slider to the
+  nearest stop and runs with the typed count; it replaces the "Exact context"
+  field under More settings. A value that is not a whole positive count is
+  refused with the reason, and a count past the model's trained context gets a
+  warning saying so rather than a clamp. The slider still ends at the model's
+  own trained context and labels a readable subset of its stops. Editing the
+  context right after a preset was chosen could be lost when the panel
+  initialised its settings; that no longer happens.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

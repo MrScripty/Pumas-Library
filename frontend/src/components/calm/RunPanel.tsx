@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -26,12 +26,17 @@ import { useModelServingActions } from '../model-serve/useModelServingActions';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
 import type { Engine } from './engines';
-import { formatGb, formatTokens } from './format';
+import { describeTokens, formatGb, formatTokens } from './format';
 import type { MemoryPreview } from './MemoryBand';
 import {
   buildServingConfig,
+  contextScalePositions,
   contextSteps,
+  exceedsTrainedContext,
   formatServeError,
+  nearestStepPosition,
+  parseContextEntry,
+  requestedContextTokens,
   DEVICE_MODE_HINTS,
   DEVICE_MODE_LABELS,
   initialProfileFor,
@@ -161,6 +166,8 @@ export function RunPanel({
     keepLoaded: true,
     modelAlias: '',
   });
+  // The model and preset the draft was initialised for.
+  const [draftFor, setDraftFor] = useState<string | null>(null);
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
 
@@ -218,6 +225,25 @@ export function RunPanel({
   ]);
 
   const selectedProfile = providerProfiles.find((profile) => profile.profile_id === profileId);
+  const draftTarget = selectedProfile
+    ? `${model.id}\0${selectedProfile.profile_id}\0${selectedProfile.provider}\0${selectedProfile.provider_mode}`
+    : null;
+  // Initialise the draft once per model and preset while rendering, so the
+  // panel never commits, and never accepts input, against the previous
+  // preset's draft. (Doing this in an effect let an edit made before the
+  // effect ran be overwritten.)
+  if (selectedProfile && draftTarget !== draftFor) {
+    setDraftFor(draftTarget);
+    setDraft({
+      deviceMode: selectedProfile.device.mode,
+      deviceId: selectedProfile.device.device_id ?? '',
+      gpuLayers: selectedProfile.device.gpu_layers?.toString() ?? '',
+      tensorSplit: selectedProfile.device.tensor_split?.join(',') ?? '',
+      contextSize: '',
+      keepLoaded: true,
+      modelAlias: '',
+    });
+  }
   const allowed = requestControlsFor(descriptor, selectedProfile);
   const controls = runControls(allowed, draft.deviceMode);
   const effectiveMode: RuntimeDeviceMode = controls.deviceMode
@@ -242,22 +268,12 @@ export function RunPanel({
     observation
   );
 
-  // Initialise the draft once per model and preset; seed the context from a
-  // running instance's request without overwriting an edit.
+  // Seed the context from a running instance's request, once per model and
+  // preset, without overwriting an edit.
   useEffect(() => {
-    if (!selectedProfile) return;
-    const key = `${model.id}\0${selectedProfile.profile_id}\0${selectedProfile.provider}\0${selectedProfile.provider_mode}`;
-    if (draftTargetRef.current?.key !== key) {
-      draftTargetRef.current = { key, contextEdited: false, contextHydrated: false };
-      setDraft({
-        deviceMode: selectedProfile.device.mode,
-        deviceId: selectedProfile.device.device_id ?? '',
-        gpuLayers: selectedProfile.device.gpu_layers?.toString() ?? '',
-        tensorSplit: selectedProfile.device.tensor_split?.join(',') ?? '',
-        contextSize: '',
-        keepLoaded: true,
-        modelAlias: '',
-      });
+    if (!selectedProfile || !draftTarget) return;
+    if (draftTargetRef.current?.key !== draftTarget) {
+      draftTargetRef.current = { key: draftTarget, contextEdited: false, contextHydrated: false };
     }
     const target = draftTargetRef.current;
     const requested =
@@ -274,11 +290,18 @@ export function RunPanel({
       target.contextHydrated = true;
       setDraft((current) => ({ ...current, contextSize: requested.toString() }));
     }
-  }, [model.id, observation, selectedProfile]);
+  }, [draftTarget, model.id, observation, selectedProfile]);
 
   const update = (patch: Partial<RunDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const setContext = (value: string) => {
-    if (draftTargetRef.current) draftTargetRef.current.contextEdited = true;
+    if (draftTarget) {
+      const current = draftTargetRef.current;
+      draftTargetRef.current = {
+        key: draftTarget,
+        contextEdited: true,
+        contextHydrated: current?.key === draftTarget && current.contextHydrated,
+      };
+    }
     update({ contextSize: value });
   };
 
@@ -342,7 +365,7 @@ export function RunPanel({
   const refresh = () =>
     Promise.all([runtimeProfiles.refreshRuntimeProfiles(), servingStatus.refreshServingStatus()]);
   const start = async () => {
-    if (aliasError) return;
+    if (aliasError || contextError) return;
     try {
       await actions.serveModel(buildServingConfig(selectedProfile, draft, controls));
     } finally {
@@ -357,10 +380,16 @@ export function RunPanel({
     }
   };
 
-  const steps = contextSteps(options?.trained_context_tokens ?? null);
-  const contextValue = draft.contextSize.trim() ? Number(draft.contextSize) : null;
-  const sliderIndex =
-    contextValue === null ? 0 : Math.max(1, steps.filter((step) => step <= contextValue).length);
+  const trainedContext = options?.trained_context_tokens ?? null;
+  const steps = contextSteps(trainedContext);
+  const contextEntry = parseContextEntry(draft.contextSize);
+  const contextValue = requestedContextTokens(contextEntry);
+  const contextError = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry.reason : null;
+  const contextOverTrained = exceedsTrainedContext(contextValue, trainedContext);
+  const sliderIndex = contextValue === null ? 0 : nearestStepPosition(steps, contextValue);
+  const scalePositions = contextScalePositions(steps.length);
+  const contextNoteId = `ctx-note-${model.id}`;
+  const contextIssueId = `ctx-issue-${model.id}`;
   const memory = options?.memory;
   const fitOk = estimate?.fit === 'fits';
   const fixChoice =
@@ -692,35 +721,74 @@ export function RunPanel({
             {controls.contextSize && (
               <fieldset className="step">
                 <legend className="step-h">
-                  <StepNumber n={3} done={true} />
+                  <StepNumber n={3} done={!contextError} />
                   Context length
-                  <span className="aside">{contextValue ? `${formatTokens(contextValue)} tokens` : 'Engine default'}</span>
+                  <span className="aside">
+                    {contextValue !== null
+                      ? describeTokens(contextValue)
+                      : contextError
+                        ? 'Not a token count'
+                        : 'Engine default'}
+                  </span>
                 </legend>
                 <div className="ctx">
-                  <input
-                    type="range"
-                    min={0}
-                    max={steps.length}
-                    step={1}
-                    value={sliderIndex}
-                    aria-label="Context length"
-                    aria-valuetext={contextValue ? `${contextValue} tokens` : 'Engine default'}
-                    onChange={(event) => {
-                      const index = Number(event.target.value);
-                      setContext(index === 0 ? '' : String(steps[index - 1]));
-                    }}
-                  />
-                  <div className="ctx-scale" aria-hidden="true">
-                    <span data-current={sliderIndex === 0}>Default</span>
-                    {steps.map((step, index) => (
-                      <span key={step} data-current={sliderIndex === index + 1}>
-                        {formatTokens(step)}
-                      </span>
-                    ))}
+                  <div className="ctx-row">
+                    <div className="ctx-track">
+                      <input
+                        type="range"
+                        min={0}
+                        max={steps.length}
+                        step={1}
+                        value={sliderIndex}
+                        aria-label="Context length"
+                        aria-valuetext={contextValue !== null ? describeTokens(contextValue) : 'Engine default'}
+                        aria-describedby={contextNoteId}
+                        onChange={(event) => {
+                          const index = Number(event.target.value);
+                          setContext(index === 0 ? '' : String(steps[index - 1]));
+                        }}
+                      />
+                      <div className="ctx-scale" aria-hidden="true">
+                        {scalePositions.map((position) => (
+                          <span
+                            key={position}
+                            data-current={sliderIndex === position}
+                            data-edge={position === 0 ? 'start' : position === steps.length ? 'end' : undefined}
+                            style={{ '--at': steps.length ? position / steps.length : 0 } as CSSProperties}
+                          >
+                            {position === 0 ? 'Default' : formatTokens(steps[position - 1] ?? 0)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      className="input ctx-tokens"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      placeholder="Default"
+                      aria-label="Context length in tokens"
+                      aria-invalid={Boolean(contextError)}
+                      aria-describedby={contextError || contextOverTrained ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
+                      value={draft.contextSize}
+                      onChange={(event) => setContext(event.target.value)}
+                    />
                   </div>
-                  <p className="note" style={{ margin: '8px 0 0' }}>
-                    How much text the model can keep in mind at once. More context uses more memory.
-                    {options?.trained_context_tokens ? ` This model was trained on ${formatTokens(options.trained_context_tokens)}.` : ''}
+                  {contextError ? (
+                    <p className="ctx-issue err" id={contextIssueId} role="alert">
+                      <TriangleAlert className="i sm" aria-hidden="true" />
+                      {contextError}
+                    </p>
+                  ) : contextOverTrained && trainedContext ? (
+                    <p className="ctx-issue warn" id={contextIssueId} role="status">
+                      <TriangleAlert className="i sm" aria-hidden="true" />
+                      Longer than the {describeTokens(trainedContext)} this model was trained on. The engine may refuse
+                      it, or answers past that length may degrade.
+                    </p>
+                  ) : null}
+                  <p className="note" id={contextNoteId} style={{ margin: '8px 0 0' }}>
+                    How much text the model can keep in mind at once. More context uses more memory. Type an exact
+                    count, or leave it empty for the engine default.
+                    {trainedContext ? ` This model was trained on ${describeTokens(trainedContext)}.` : ''}
                   </p>
                 </div>
               </fieldset>
@@ -776,19 +844,6 @@ export function RunPanel({
                   <input className="input" value={draft.tensorSplit} onChange={(event) => update({ tensorSplit: event.target.value })} />
                 </label>
               )}
-              {controls.contextSize && (
-                <label className="field">
-                  <span>
-                    Exact context<small>Tokens; empty for the engine default</small>
-                  </span>
-                  <input
-                    className="input"
-                    inputMode="numeric"
-                    value={draft.contextSize}
-                    onChange={(event) => setContext(event.target.value)}
-                  />
-                </label>
-              )}
               <div className="field">
                 <span id={`keep-${model.id}`}>
                   Keep loaded<small>Stay in memory when idle</small>
@@ -831,7 +886,7 @@ export function RunPanel({
           type="button"
           className="btn big primary"
           onClick={() => void start()}
-          disabled={Boolean(blockReason) || Boolean(aliasError) || startBlocked || !engine}
+          disabled={Boolean(blockReason) || Boolean(aliasError) || Boolean(contextError) || startBlocked || !engine}
         >
           <Play className="i" aria-hidden="true" />
           {engine ? `Run on ${engine.name}` : 'Run'}

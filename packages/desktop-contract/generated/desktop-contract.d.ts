@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 e4a40b817bbbff1345df24327bded7bb2441a5e332a8c0336bfa39be1f654c86. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 8b8319ffb53397ebe4a19d47605e57d9856abef54bc10d0dcdd9ce4911b24405. DO NOT EDIT.
 export type AppResources = { "ollama"?: (AppResourceUsage) | (null) };
 export type AppResourceUsage = { "gpu_memory"?: number | null; "ram_memory"?: number | null };
 export type AvailableVersionsOutcome = (AvailableVersionsSuccess) | (AvailableVersionsRateLimited);
@@ -147,6 +147,9 @@ export type QuantOption = { "backend": (QuantBackend) | (null); "bitsPerWeight":
 export type RamResources = { "total": number; "usage": number };
 export type RecoverDownloadParams = { "modelId": string; "recoveryToken": string };
 export type RemoveVersionOutcome = { "success": boolean };
+export type RepairVersionFailed = { "error": string; "success": false };
+export type RepairVersionOutcome = (RepairVersionStarted) | (RepairVersionFailed);
+export type RepairVersionStarted = { "message": string; "success": true };
 export type RouterCatalogState = "current" | "pending" | "uncertain";
 export type RouterObservationState = "connecting" | "current" | "unavailable";
 export type RouterProfileSyncStatus = ({ "catalog_state": "current" | "pending"; "generation": number; "last_error": string | null; "observation_state": RouterObservationState; "pending_model_ids": ReadonlyArray<string>; "profile_id": string }) | ({ "catalog_state": "uncertain"; "generation": number; "last_error": string | null; "observation_state": "unavailable"; "pending_model_ids": ReadonlyArray<string>; "profile_id": string });
@@ -290,6 +293,10 @@ export type ValidateInstallationsOutcome = { "orphaned_dirs": ReadonlyArray<stri
 export type VersionInfoOutcome = { "info": RuntimeVersionInfo; "success": true };
 export type VersionReleaseAsset = { "downloadUrl": string; "name": string; "size": number };
 export type VersionReleaseInfo = { "archiveSize": number | null; "assets": ReadonlyArray<VersionReleaseAsset>; "body": string | null; "dependenciesSize": number | null; "htmlUrl": string; "installAvailability": (InstallAvailability) | (null); "installing": boolean | null; "name": string; "prerelease": boolean; "publishedAt": string; "tagName": string; "totalSize": number | null; "unavailableReason": string | null };
+export type VersionRepairOutcome = { "repair": (VersionRepairPlan) | (null); "success": true };
+export type VersionRepairPackage = { "file": string; "project": string; "size": number | null; "version": string };
+export type VersionRepairParams = { "app_id": string; "tag": string };
+export type VersionRepairPlan = { "download_bytes": number; "packages": ReadonlyArray<VersionRepairPackage>; "reason": string; "tag": string };
 export type VersionStatusOutcome = { "status": RuntimeVersionStatus; "success": true };
 
 export type DecodeOutcome<T> = { readonly status: 'valid'; readonly value: T } | { readonly status: 'invalid' | 'unsupported' | 'unavailable'; readonly message: string };
@@ -357,6 +364,9 @@ export declare function decodePreviewTorchRuntimeParams(input: unknown): DecodeO
 export declare function decodePublicError(input: unknown): DecodeOutcome<PublicError>;
 export declare function decodeRecoverDownloadParams(input: unknown): DecodeOutcome<RecoverDownloadParams>;
 export declare function decodeRemoveVersionOutcome(input: unknown): DecodeOutcome<RemoveVersionOutcome>;
+export declare function decodeRepairVersionFailed(input: unknown): DecodeOutcome<RepairVersionFailed>;
+export declare function decodeRepairVersionOutcome(input: unknown): DecodeOutcome<RepairVersionOutcome>;
+export declare function decodeRepairVersionStarted(input: unknown): DecodeOutcome<RepairVersionStarted>;
 export declare function decodeRouterProfileSyncStatus(input: unknown): DecodeOutcome<RouterProfileSyncStatus>;
 export declare function decodeRuntimeLaunchOutcome(input: unknown): DecodeOutcome<RuntimeLaunchOutcome>;
 export declare function decodeRuntimeLaunchParams(input: unknown): DecodeOutcome<RuntimeLaunchParams>;
@@ -446,4 +456,8 @@ export declare function decodeUpdateModelNotesParams(input: unknown): DecodeOutc
 export declare function decodeUpdateStreamError(input: unknown): DecodeOutcome<UpdateStreamError>;
 export declare function decodeValidateInstallationsOutcome(input: unknown): DecodeOutcome<ValidateInstallationsOutcome>;
 export declare function decodeVersionInfoOutcome(input: unknown): DecodeOutcome<VersionInfoOutcome>;
+export declare function decodeVersionRepairOutcome(input: unknown): DecodeOutcome<VersionRepairOutcome>;
+export declare function decodeVersionRepairPackage(input: unknown): DecodeOutcome<VersionRepairPackage>;
+export declare function decodeVersionRepairParams(input: unknown): DecodeOutcome<VersionRepairParams>;
+export declare function decodeVersionRepairPlan(input: unknown): DecodeOutcome<VersionRepairPlan>;
 export declare function decodeVersionStatusOutcome(input: unknown): DecodeOutcome<VersionStatusOutcome>;

@@ -832,7 +832,7 @@ mod tests {
         // Installed before Pumas brought the CUDA libraries: not launched.
         fs::remove_file(version_dir.join("cuda").join("libraries.json")).unwrap();
         let reason = llama_cpp_launch_refusal(&version_dir).unwrap();
-        assert!(reason.contains("repair_version"), "{reason}");
+        assert!(reason.contains("choose Repair"), "{reason}");
     }
 
     #[test]

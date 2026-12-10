@@ -1206,33 +1206,42 @@ impl GitHubClient {
                     .filter(|commit| is_commit_sha(commit));
                 let Some((build, build_variants)) = commit.and_then(|commit| builds.get(commit))
                 else {
-                    // A versioned release whose build release could not be
-                    // found is listed with the reason it cannot install.
+                    // A release that installs nothing here is listed with the
+                    // reason, never dropped silently.
                     let pointer = release
                         .assets
                         .iter()
                         .any(|asset| asset.name == LLAMA_CPP_BUILD_POINTER);
-                    return match commit {
-                        Some(commit) if pointer => vec![GitHubRelease {
-                            unavailable_reason: Some(format!(
-                                "llama.cpp {} publishes no binaries of its own; they are in \
-                                 the build release made from the same commit ({}), which its \
-                                 {LLAMA_CPP_BUILD_POINTER} names, and that release could not \
-                                 be found on GitHub. Refresh the version list, or install a \
-                                 build release",
-                                release.tag_name,
-                                &commit[..commit.len().min(12)]
-                            )),
-                            install_availability: Some(
-                                crate::models::InstallAvailability::Unavailable,
-                            ),
-                            assets: Vec::new(),
-                            archive_size: None,
-                            total_size: None,
-                            ..release.clone()
-                        }],
-                        _ => Vec::new(),
+                    let reason = match commit {
+                        Some(commit) if pointer => format!(
+                            "llama.cpp {} publishes no binaries of its own; they are in the \
+                             build release made from the same commit ({}), which its \
+                             {LLAMA_CPP_BUILD_POINTER} names, and that release could not be \
+                             found on GitHub. Refresh the version list, or install a build \
+                             release",
+                            release.tag_name,
+                            &commit[..commit.len().min(12)]
+                        ),
+                        None if pointer => format!(
+                            "llama.cpp {} publishes no binaries of its own, and GitHub reports \
+                             a branch ({}) rather than a commit as what it was made from, so \
+                             its build release cannot be identified. Install a build release",
+                            release.tag_name,
+                            release.target_commitish.as_deref().unwrap_or("none")
+                        ),
+                        _ => format!(
+                            "llama.cpp {} publishes no build for {os}-{arch}",
+                            release.tag_name
+                        ),
                     };
+                    return vec![GitHubRelease {
+                        unavailable_reason: Some(reason),
+                        install_availability: Some(crate::models::InstallAvailability::Unavailable),
+                        assets: Vec::new(),
+                        archive_size: None,
+                        total_size: None,
+                        ..release.clone()
+                    }];
                 };
                 build_variants
                     .iter()
@@ -2738,8 +2747,14 @@ mod tests {
                 false,
                 vec![github_asset("nightly-tag.txt", 7)],
             ),
-            // A branch is not a commit.
+            // A branch is not a commit, and nothing here installs.
             release("v0.9.0", "master", false, Vec::new()),
+            release(
+                "v0.9.1",
+                "master",
+                false,
+                vec![github_asset("nightly-tag.txt", 7)],
+            ),
         ];
 
         let listed = GitHubClient::expand_llama_cpp_releases_for_platform(releases, "linux", "x64");
@@ -2754,11 +2769,25 @@ mod tests {
                 "b12978+cuda-12",
                 "b12977+cpu",
                 "b12977+cuda-12",
-                "v1.0.0"
+                "v1.0.0",
+                "v0.9.0",
+                "v0.9.1"
             ]
         );
+        // A release that installs nothing here says why.
+        let reason = |index: usize| listed[index].unavailable_reason.clone().unwrap_or_default();
+        assert!(
+            reason(listed.len() - 2).contains("publishes no build for linux-x64"),
+            "{}",
+            reason(listed.len() - 2)
+        );
+        assert!(
+            reason(listed.len() - 1).contains("a branch (master)"),
+            "{}",
+            reason(listed.len() - 1)
+        );
         // Its build release could not be found: listed with the reason.
-        let unpaired = listed.last().unwrap();
+        let unpaired = &listed[listed.len() - 3];
         assert!(unpaired.assets.is_empty());
         let reason = unpaired.unavailable_reason.as_deref().unwrap();
         assert!(

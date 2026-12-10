@@ -10,7 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diffusers.models.transformers.transformer_z_image import ZImageTransformer2DModel
 
 try:
-    from nunchaku_compat import PumasNunchakuZImageTransformer
+    from nunchaku import NunchakuZImageTransformer2DModel
+    from nunchaku_compat import declared_class
+
+    PumasNunchakuZImageTransformer = declared_class(
+        "NunchakuZImageTransformer2DModel", NunchakuZImageTransformer2DModel
+    )
 except ModuleNotFoundError as error:
     # Nunchaku is the one optional extra; a runtime installed without it
     # has no boundary to check. Any other missing module is a failure.

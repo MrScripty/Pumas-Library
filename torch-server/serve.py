@@ -1,7 +1,8 @@
 """Torch Inference Server - Entry Point.
 
 Starts a FastAPI server that provides:
-  - /v1/*   OpenAI-compatible API endpoints
+  - /v1/*   a private, OpenAI-shaped text subset (models, chat and
+            completions); clients use the Pumas /v1 gateway, not this server
   - /api/*  Pumas control endpoints (load/unload/status/devices)
             plus the private image, speech and video provider operations
   - /health Health check endpoint

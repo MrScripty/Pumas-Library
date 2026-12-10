@@ -95,6 +95,9 @@ import {
   decodeInstallationProgressOutcome,
   decodeCancelInstallationOutcome,
   decodeRemoveVersionOutcome,
+  decodeVersionRepairParams,
+  decodeVersionRepairOutcome,
+  decodeRepairVersionOutcome,
   decodeSwitchVersionOutcome,
   decodeSwitchVersionParams,
   decodeRuntimeLaunchOutcome,
@@ -257,35 +260,52 @@ function updateListener<T>(
 }
 
 /**
+ * Identifies this document to main's stream-subscription owner, created on the
+ * first subscription. Preload runs once per document, so a reload or full-page
+ * navigation gets a new identity; main releases the previous page's
+ * subscriptions when the new page commits.
+ */
+let streamPageIdentity: string | null = null;
+
+function streamPage(): string {
+  streamPageIdentity ??= Array.from(
+    globalThis.crypto.getRandomValues(new Uint8Array(16)),
+    (byte) => byte.toString(16).padStart(2, '0')
+  ).join('');
+  return streamPageIdentity;
+}
+
+/**
  * Subscribe to one update stream: decoded payloads go to `callback`; an
  * undeliverable payload, a transport failure reported by main on
- * `<stream>:error`, or a failed subscription goes to `onError`.
+ * `<stream>:error`, or a refused subscribe or unsubscribe goes to `onError`.
+ * Main counts each subscription for this window's current page and runs the
+ * backend stream only while one is held.
  */
 function subscribeUpdateStream<T>(
   stream: string,
   decode: (value: unknown) => DecodeOutcome<T>,
-  callbacks: UpdateCallbacks<T>,
-  { refcounted }: { refcounted: boolean }
+  callbacks: UpdateCallbacks<T>
 ): () => void {
   const listener = updateListener(stream, decode, callbacks);
   const errorListener = updateListener(`${stream} error`, decodeUpdateStreamError, {
     callback: (error) => callbacks.onError(error.message),
     onError: callbacks.onError,
   });
+  const reportRefusal = (action: 'subscribe to' | 'unsubscribe from') => (error: unknown) => {
+    const message = (error as { message?: unknown } | null)?.message;
+    callbacks.onError(typeof message === 'string' && message.length > 0
+      ? message
+      : `Failed to ${action} ${stream} updates`);
+  };
   ipcRenderer.on(`${stream}:update`, listener);
   ipcRenderer.on(`${stream}:error`, errorListener);
-  if (refcounted) {
-    void ipcRenderer.invoke(`${stream}:subscribe`).catch((error: unknown) => {
-      const message = (error as { message?: unknown } | null)?.message;
-      callbacks.onError(typeof message === 'string' && message.length > 0
-        ? message
-        : `Failed to subscribe to ${stream} updates`);
-    });
-  }
+  const page = streamPage();
+  void ipcRenderer.invoke(`${stream}:subscribe`, page).catch(reportRefusal('subscribe to'));
   return () => {
     ipcRenderer.removeListener(`${stream}:update`, listener);
     ipcRenderer.removeListener(`${stream}:error`, errorListener);
-    if (refcounted) void ipcRenderer.invoke(`${stream}:unsubscribe`).catch(() => {});
+    void ipcRenderer.invoke(`${stream}:unsubscribe`, page).catch(reportRefusal('unsubscribe from'));
   };
 }
 
@@ -419,6 +439,20 @@ const electronAPI = {
   },
   remove_version: (tag: string, appId?: string) =>
     validatedApiCall('remove_version', decodeRemoveVersionOutcome, { tag, app_id: appId }),
+  get_version_repair: (tag: string, appId: string) => {
+    const params = requireDecoded(
+      decodeVersionRepairParams({ tag, app_id: appId }),
+      'get_version_repair request'
+    );
+    return validatedApiCall('get_version_repair', decodeVersionRepairOutcome, params);
+  },
+  repair_version: (tag: string, appId: string) => {
+    const params = requireDecoded(
+      decodeVersionRepairParams({ tag, app_id: appId }),
+      'repair_version request'
+    );
+    return validatedApiCall('repair_version', decodeRepairVersionOutcome, params);
+  },
   switch_version: (tag: string, appId?: string) => {
     const params = requireDecoded(
       decodeSwitchVersionParams({ tag, app_id: appId }),
@@ -1089,27 +1123,27 @@ const electronAPI = {
     callback: (notification: ModelLibraryUpdateNotification) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('model-library', decodeModelLibraryUpdateNotification,
-    { callback, onError }, { refcounted: false }),
+    { callback, onError }),
   onModelDownloadUpdate: (
     callback: (notification: ModelDownloadUpdateOutcome) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('model-download', decodeModelDownloadUpdateOutcome,
-    { callback, onError }, { refcounted: true }),
+    { callback, onError }),
   onRuntimeProfileUpdate: (
     callback: (notification: RuntimeProfileUpdateFeed) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('runtime-profile', decodeRuntimeProfileUpdateFeed,
-    { callback, onError }, { refcounted: true }),
+    { callback, onError }),
   onServingStatusUpdate: (
     callback: (notification: ServingStatusUpdateFeed) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('serving-status', decodeServingStatusUpdateFeed,
-    { callback, onError }, { refcounted: true }),
+    { callback, onError }),
   onStatusTelemetryUpdate: (
     callback: (notification: StatusTelemetryUpdateNotification) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('status-telemetry', decodeStatusTelemetryUpdateNotification,
-    { callback, onError }, { refcounted: true }),
+    { callback, onError }),
 
   // ========================================
   // File Utilities (for drag-and-drop)

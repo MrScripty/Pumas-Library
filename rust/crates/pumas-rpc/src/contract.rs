@@ -49,6 +49,8 @@ mod s3_sources;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod version_repair;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
 pub(crate) use s3_persisted::*;
@@ -56,6 +58,8 @@ pub(crate) use s3_prefix::*;
 pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use version_repair::*;
 
 const MAX_METHOD_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 4 * 1024;

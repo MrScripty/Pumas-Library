@@ -2235,6 +2235,10 @@ impl VersionInstaller {
         progress_tx: mpsc::Sender<ProgressUpdate>,
         torch_selection: Option<super::torch_preview::TorchInstallSelection>,
     ) -> Result<()> {
+        // Every runtime's installer joins the tag onto its versions directory,
+        // so the shared dispatch refuses a tag that is not one directory name
+        // before any runtime-specific path is built.
+        super::validate_version_tag(tag)?;
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
             AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp => {
@@ -2890,7 +2894,13 @@ impl VersionInstaller {
             self.slugify_tag(tag),
             Utc::now().format("%Y%m%d-%H%M%S")
         ));
-        let wheel_root = self.versions_dir().join(".cuda-repair-wheels");
+        // Beside the Torch wheel cache, outside the versions directory, whose
+        // entries are versions.
+        let wheel_root = self
+            .launcher_root
+            .join("launcher-data")
+            .join("cache")
+            .join("llama-cpp-cuda-wheels");
         let prepared_root = wheel_root.clone();
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&log_dir)
@@ -2917,7 +2927,8 @@ impl VersionInstaller {
         let acquisition = torch_wheels::TorchWheelAcquisition {
             consumer,
             root: wheel_root,
-            // The attempt lock above serializes every writer of the wheel root.
+            // The version manager's install lock, held for the whole repair,
+            // serializes every writer of the wheel root.
             lease: Arc::new(()),
             cancel_flag: self.cancel_flag.clone(),
             shutdown_flag: self.shutdown_flag.clone(),

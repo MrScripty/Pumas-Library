@@ -31,6 +31,12 @@ const WEAK_CATEGORY_SOURCES: &[&str] = &[
     "model-type-resolver-medium-hints",
 ];
 
+/// Whether a category resting on `source` is weak evidence: a fallback or a
+/// lone task tag, never enough on its own to restate a recorded category.
+pub(crate) fn is_weak_category_source(source: Option<&str>) -> bool {
+    source.is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source))
+}
+
 /// What the consistency check found, and what a repair did or would do.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LibraryConsistencyReport {
@@ -404,9 +410,7 @@ impl ModelLibrary {
                 plan.new_family
             ),
         };
-        let weak_evidence = source
-            .as_deref()
-            .is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source));
+        let weak_evidence = is_weak_category_source(source.as_deref());
         let target_row_is_stale = target.as_deref().is_some_and(|target| {
             self.index
                 .get(target)

@@ -208,7 +208,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                     )
 
     def test_route_maps_lease_states_and_releases_after_backend_failure(self):
-        from diffusion import FLUX2_KLEIN
+        from image_generation import DIFFUSERS_IMAGE
         import torch
 
         out_of_memory_error = getattr(
@@ -247,8 +247,8 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 model_path="fixture",
                 device="cpu",
                 state=SlotState.READY,
-                model_type=FLUX2_KLEIN,
-                _loaded=LoadedModel(adapter, None, torch.device("cpu"), FLUX2_KLEIN),
+                model_type=DIFFUSERS_IMAGE,
+                _loaded=LoadedModel(adapter, None, torch.device("cpu"), DIFFUSERS_IMAGE),
             )
             manager.slots["text-fixture"] = ModelSlot(
                 slot_id="text-fixture",
@@ -322,7 +322,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             _run_with_test_executor(exercise_route())
 
     def test_route_keeps_actual_device_lock_until_worker_stops(self):
-        from diffusion import FLUX2_KLEIN
+        from image_generation import DIFFUSERS_IMAGE
         import torch
 
         started = threading.Event()
@@ -349,8 +349,8 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 model_path="fixture",
                 device="cpu",
                 state=SlotState.READY,
-                model_type=FLUX2_KLEIN,
-                _loaded=LoadedModel(Adapter(), None, torch.device("cpu"), FLUX2_KLEIN),
+                model_type=DIFFUSERS_IMAGE,
+                _loaded=LoadedModel(Adapter(), None, torch.device("cpu"), DIFFUSERS_IMAGE),
             )
             endpoint = next(
                 route.endpoint for route in app.routes if route.path == "/api/images/generate"
@@ -387,7 +387,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
         _run_with_test_executor(exercise_route())
 
     def test_route_waits_for_blocked_worker_before_mapping_delayed_oom(self):
-        from diffusion import FLUX2_KLEIN
+        from image_generation import DIFFUSERS_IMAGE
         import torch
 
         out_of_memory_error = getattr(
@@ -424,8 +424,8 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 model_path="fixture",
                 device="cpu",
                 state=SlotState.READY,
-                model_type=FLUX2_KLEIN,
-                _loaded=LoadedModel(adapter, None, torch.device("cpu"), FLUX2_KLEIN),
+                model_type=DIFFUSERS_IMAGE,
+                _loaded=LoadedModel(adapter, None, torch.device("cpu"), DIFFUSERS_IMAGE),
             )
             endpoint = next(
                 route.endpoint for route in app.routes if route.path == "/api/images/generate"

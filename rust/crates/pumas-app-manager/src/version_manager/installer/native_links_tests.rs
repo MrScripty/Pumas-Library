@@ -133,6 +133,10 @@ fn the_libraries_an_elf_file_links_are_read_from_its_dynamic_section() {
     let whole = elf_needing(&["libcublas.so.12"]);
     assert_eq!(elf(&whole[..whole.len() - 70]), Links::Malformed);
     assert_eq!(elf(&whole[..40]), Links::Malformed);
+    // Section headers stripped: what it links cannot be read.
+    let mut stripped = whole.clone();
+    stripped[0x3c..0x3e].copy_from_slice(&0u16.to_le_bytes());
+    assert_eq!(elf(&stripped), Links::Malformed);
     let mut elf32 = whole.clone();
     elf32[4] = 1;
     assert_eq!(elf(&elf32), Links::Malformed);

@@ -109,7 +109,10 @@ fn elf_needed(file: &mut (impl Read + Seek)) -> Option<Vec<String>> {
     let section_offset = u64_at(&header, 0x28)?;
     let entry_size = u64::from(u16_at(&header, 0x3a)?);
     let count = u64::from(u16_at(&header, 0x3c)?);
-    if entry_size < 64 || count > MAX_ELF_SECTIONS {
+    // Without section headers (a stripped file) Pumas cannot find the
+    // dynamic section, so it cannot tell what the file links: unreadable,
+    // never "links nothing".
+    if count == 0 || entry_size < 64 || count > MAX_ELF_SECTIONS {
         return None;
     }
     let table = read_exact_at(file, section_offset, entry_size.checked_mul(count)?)?;

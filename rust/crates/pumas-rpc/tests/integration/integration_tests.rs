@@ -1082,7 +1082,10 @@ mod tests {
 
     #[cfg(feature = "inference-plugins")]
     #[tokio::test]
-    async fn test_serving_torch_missing_checkpoint_is_non_critical_and_not_loaded() {
+    /// A package of single-file transformers that declares no base pipeline
+    /// to load over is refused before any runtime starts.
+    async fn test_serving_torch_transformer_without_a_declared_base_is_non_critical_and_not_loaded()
+    {
         if !can_bind_local_tcp_for_tests() {
             return;
         }

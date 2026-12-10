@@ -292,6 +292,10 @@ const electronAPI = {
   },
   remove_version: (tag: string, appId: string) =>
     apiCall('remove_version', { tag, app_id: appId }),
+  get_version_repair: (tag: string, appId: string) =>
+    apiCall('get_version_repair', { tag, app_id: appId }),
+  repair_version: (tag: string, appId: string) =>
+    apiCall('repair_version', { tag, app_id: appId }),
   switch_version: (tag: string, appId?: string) => {
     const params = requireDecoded(
       decodeSwitchVersionParams({ tag, app_id: appId }),

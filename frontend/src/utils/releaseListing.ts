@@ -10,21 +10,32 @@ import type { VersionRelease } from '../types/versions';
  *   pre-release when its publisher does or when its tag carries a semantic
  *   version pre-release part (`v0.21.3-rc0`).
  * - For semantic version tags, only the newest patch of each major.minor is
- *   offered (`v1.1.3` hides `v1.1.2`; `v1.2.0` is still offered). Tags that
- *   are not semantic versions are offered as published.
+ *   offered (`v1.1.3` hides `v1.1.2`; `v1.2.0` is still offered), separately
+ *   for each build a `+…` part names (`v1.1.1+cuda-12`, `v1.1.1+cpu`): the
+ *   build part never orders versions. Tags that are not semantic versions are
+ *   offered as published.
+ * - A release the backend reports cannot install here is still listed, with
+ *   its reason, but never hides an older one that can, and is never the
+ *   "new version".
  */
 
 interface ParsedVersion {
   major: number;
   minor: number;
   patch: number;
+  /** The `+…` build part, or empty. */
+  build: string;
 }
 
 // A pre-release part is excluded here: such tags are never stable releases.
 function parseStableVersion(tag: string): ParsedVersion | null {
-  const match = tag.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/);
+  const match = tag.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(\+[0-9A-Za-z.-]+)?$/);
   if (!match) return null;
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), build: match[4] ?? '' };
+}
+
+function installsHere(release: VersionRelease): boolean {
+  return release.installAvailability !== 'unavailable';
 }
 
 function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
@@ -32,21 +43,29 @@ function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
 }
 
 function newestPatchPerMinor(stable: VersionRelease[]): Set<string> {
-  const newest = new Map<string, { release: VersionRelease; version: ParsedVersion }>();
+  type Newest = Map<string, { release: VersionRelease; version: ParsedVersion }>;
+  // The newest release of each line and build, and the newest that installs.
+  const newest: Newest = new Map();
+  const newestInstallable: Newest = new Map();
   const offered = new Set<string>();
+  const keep = (map: Newest, line: string, release: VersionRelease, version: ParsedVersion) => {
+    const current = map.get(line);
+    if (!current || compareVersions(version, current.version) > 0) {
+      map.set(line, { release, version });
+    }
+  };
   for (const release of stable) {
     const version = parseStableVersion(release.tagName);
     if (!version) {
       offered.add(release.tagName);
       continue;
     }
-    const line = `${version.major}.${version.minor}`;
-    const current = newest.get(line);
-    if (!current || compareVersions(version, current.version) > 0) {
-      newest.set(line, { release, version });
-    }
+    const line = `${version.major}.${version.minor}${version.build}`;
+    keep(newest, line, release, version);
+    if (installsHere(release)) keep(newestInstallable, line, release, version);
   }
   for (const { release } of newest.values()) offered.add(release.tagName);
+  for (const { release } of newestInstallable.values()) offered.add(release.tagName);
   return offered;
 }
 
@@ -73,11 +92,12 @@ export function installableReleaseListing(
 }
 
 /**
- * The newest stable release: the highest semantic version when tags are
- * semantic versions, otherwise the first stable release upstream lists.
+ * The newest stable release that installs here: the highest semantic version
+ * when tags are semantic versions, otherwise the first such release upstream
+ * lists.
  */
 export function latestStableRelease(availableVersions: VersionRelease[]): VersionRelease | null {
-  const stable = availableVersions.filter((release) => !release.prerelease);
+  const stable = availableVersions.filter((release) => !release.prerelease && installsHere(release));
   let latest: { release: VersionRelease; version: ParsedVersion } | null = null;
   for (const release of stable) {
     const version = parseStableVersion(release.tagName);
@@ -86,4 +106,21 @@ export function latestStableRelease(availableVersions: VersionRelease[]): Versio
     }
   }
   return latest?.release ?? stable[0] ?? null;
+}
+
+/**
+ * Whether the latest stable release is newer than every installed version.
+ * Versions compare without their build part, so `v1.1.1+cpu` installed means
+ * `v1.1.1+cuda-12` is not a new version.
+ */
+export function hasNewerStableRelease(availableVersions: VersionRelease[], installedVersions: string[]): boolean {
+  const latest = latestStableRelease(availableVersions);
+  if (!latest) return false;
+  if (installedVersions.includes(latest.tagName)) return false;
+  const latestVersion = parseStableVersion(latest.tagName);
+  if (!latestVersion) return true;
+  return !installedVersions.some((tag) => {
+    const version = parseStableVersion(tag);
+    return version !== null && compareVersions(version, latestVersion) >= 0;
+  });
 }

@@ -46,9 +46,11 @@ import type {
   GetVersionInfoResponse,
   InstallationProgressResponse,
   RemoveVersionResponse,
+  RepairVersionResponse,
   SetDefaultVersionResponse,
   SwitchVersionResponse,
   VersionActionResponse,
+  VersionRepairResponse,
   VersionStatusResponse,
 } from './api-versions';
 
@@ -74,6 +76,8 @@ export interface DesktopBridgeRuntimeAPI {
   get_torch_runtime_probe(tag: string): Promise<TorchRuntimeProbeReport>;
   trial_torch_runtime(tag: string, profileId: string): Promise<TorchStartupTrialOutcome>;
   remove_version(tag: string, appId: string): Promise<RemoveVersionResponse>;
+  get_version_repair(tag: string, appId: string): Promise<VersionRepairResponse>;
+  repair_version(tag: string, appId: string): Promise<RepairVersionResponse>;
   switch_version(tag: string, appId?: string): Promise<SwitchVersionResponse>;
   get_version_info(tag: string, appId: string): Promise<GetVersionInfoResponse>;
   get_default_version(appId: string): Promise<GetDefaultVersionResponse>;

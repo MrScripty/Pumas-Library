@@ -172,6 +172,19 @@ fn runtime_profile_binary_launch_config(
     launcher_root: &Path,
     launch_spec: &RuntimeProfileLaunchSpec,
 ) -> std::result::Result<BinaryLaunchConfig, PumasError> {
+    if matches!(
+        launch_spec.launch_strategy,
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppRouter
+                | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
+        )
+    ) {
+        if let Some(reason) = crate::process::llama_cpp_launch_refusal(version_dir) {
+            return Err(PumasError::InvalidParams {
+                message: format!("llama.cpp {tag} cannot be launched: {reason}"),
+            });
+        }
+    }
     let config = match launch_spec.launch_strategy {
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::TorchServe) => {
             BinaryLaunchConfig::torch(

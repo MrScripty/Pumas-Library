@@ -115,7 +115,7 @@ cap-std = { version = "4.0.3", default-features = false }
 cap-primitives = { version = "4.0.3", default-features = false }
 
 # File system watching
-notify = "7"
+notify = "9"
 
 # Cross-language bindings
 uniffi = "0.28"

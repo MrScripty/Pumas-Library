@@ -267,6 +267,8 @@ def collect(features=()):
             "block2",
             "dispatch2",
             "objc2",
+            "objc2-core-foundation",
+            "objc2-core-services",
             "objc2-encode",
             "base64-simd",
             "vsimd",

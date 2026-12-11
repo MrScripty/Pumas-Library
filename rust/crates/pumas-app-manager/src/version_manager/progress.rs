@@ -263,6 +263,48 @@ impl PersistOrder {
         Ok(())
     }
 
+    /// Remove the state file if it holds a completed installation from an
+    /// earlier session, or cannot be read. The file is read, judged and
+    /// removed under the order's lock, so a newer snapshot another tracker
+    /// writes meanwhile is never the one removed.
+    fn remove_stale(&self, state_path: &Path) {
+        let _settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match std::fs::read(state_path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => warn!(
+                "Removing unreadable installation state {}: {}",
+                state_path.display(),
+                err
+            ),
+            Ok(bytes) => match serde_json::from_slice::<InstallationProgressState>(&bytes) {
+                Ok(state) if state.completed_at.is_none() => return,
+                Ok(state) => debug!(
+                    "Clearing stale completed installation state for {} from previous session",
+                    state.tag
+                ),
+                // A torn, empty or otherwise unreadable record can never be
+                // reloaded; keeping it would only mislead its readers.
+                Err(err) => warn!(
+                    "Removing unreadable installation state {}: {}",
+                    state_path.display(),
+                    err
+                ),
+            },
+        }
+        if let Err(err) = std::fs::remove_file(state_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "Failed to remove progress state {}: {}",
+                    state_path.display(),
+                    err
+                );
+            }
+        }
+    }
+
     /// Remove the state file and fence off every older pending write.
     fn remove(&self, state_path: &Path, generation: u64) {
         let mut settled = self
@@ -344,39 +386,11 @@ impl InstallationProgressTracker {
     async fn clear_stale_state_file_async(&self) {
         let state_path = self.cache_dir.join(&self.state_filename);
         remove_abandoned_temp_files(&state_path).await;
-        let exists: bool = fs::try_exists(&state_path).await.unwrap_or_default();
-        if !exists {
-            return;
-        }
-
-        match fs::read_to_string(&state_path).await {
-            Ok(json) => {
-                match serde_json::from_str::<InstallationProgressState>(&json) {
-                    Ok(state) => {
-                        if state.completed_at.is_some() {
-                            debug!(
-                                "Clearing stale completed installation state for {} from previous session",
-                                state.tag
-                            );
-                            let _ = fs::remove_file(&state_path).await;
-                        }
-                    }
-                    Err(err) => {
-                        // A torn or otherwise unreadable record can never be
-                        // reloaded; keeping it would only mislead its readers.
-                        warn!(
-                            "Removing unreadable installation state {}: {}",
-                            state_path.display(),
-                            err
-                        );
-                        let _ = fs::remove_file(&state_path).await;
-                    }
-                }
-            }
-            Err(_) => {
-                // If we can't read the file, remove it to be safe
-                let _ = fs::remove_file(&state_path).await;
-            }
+        let persistence = self.persistence.clone();
+        if let Err(err) =
+            tokio::task::spawn_blocking(move || persistence.remove_stale(&state_path)).await
+        {
+            warn!("Stale progress state cleanup task failed: {}", err);
         }
     }
 
@@ -1237,6 +1251,9 @@ mod tests {
         tracker.start_installation("v1", None, None, None);
         tracker.update_stage(InstallationStage::Download, 0.0, None);
         tracker.update_download_progress(10, Some(1000), None);
+        // As if the first write had just happened, however slow the runner.
+        *tracker.last_transfer_persist.lock().unwrap() =
+            Some(Instant::now() + TRANSFER_PERSIST_INTERVAL);
         tracker.update_download_progress(20, Some(1000), None);
         let saved = read_state_file(temp_dir.path()).unwrap();
         assert_eq!(saved["downloadedBytes"], 10);
@@ -1295,6 +1312,26 @@ mod tests {
                 .await;
         assert!(!path.exists());
         assert!(tracker.get_current_state().is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_removes_torn_bytes_and_completed_records_but_keeps_in_progress_ones() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("installation-state.json");
+        // A splice inside a multi-byte character is not even UTF-8.
+        std::fs::write(&path, b"{\"tag\": \"b\xe2\x80").unwrap();
+        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
+        assert!(!path.exists());
+
+        let mut writer = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        writer.start_installation("v1", None, None, None);
+        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
+        assert!(path.exists());
+
+        writer.complete_installation(true);
+        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
+        assert!(!path.exists());
+        writer.clear();
     }
 
     #[test]

@@ -5,9 +5,11 @@
 //! Each launch records its PID with an identity sidecar (see
 //! `platform::process_identity`). A PID file left by a crashed session is
 //! reclaimed only when its record proves the recorded process is gone; a live
-//! or unprovable record still blocks the launch, with a reason. On Linux the
-//! child leader is bound to its supervising worker thread with
-//! `PR_SET_PDEATHSIG`, so it does not outlive a crashed Pumas.
+//! or unprovable record still blocks the launch, with a reason. A child does
+//! not outlive a crashed Pumas: on Linux its leader is bound to its
+//! supervising worker thread with `PR_SET_PDEATHSIG`, on Windows its Job is
+//! kill-on-close, and on macOS a watcher in its process group ends the group
+//! (see `ManagedChild::spawn_bound_to_thread`).
 
 use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
 use super::{
@@ -168,29 +170,42 @@ fn failure(message: impl Into<String>) -> PumasError {
 /// Why this process owner does not launch a provider's binary profile on an
 /// operating system (`std::env::consts::OS`), if it does not.
 ///
-/// Every platform supervises the process tree it launches: a Linux process
-/// group whose leader dies with its supervising thread, a Windows
-/// kill-on-close Job that dies with Pumas, a macOS process group. What differs
-/// is what keeps a child from outliving a crashed Pumas, and which runtimes
-/// were qualified on top of that:
+/// Every platform supervises the process tree it launches and keeps it from
+/// outliving a crashed Pumas:
+///
+/// - on Linux, a process group whose leader dies with its supervising thread
+///   (`PR_SET_PDEATHSIG`);
+/// - on Windows, a kill-on-close Job that dies with Pumas;
+/// - on macOS, a process group with a member that ends the group when Pumas's
+///   end of its pipe closes.
+///
+/// On top of that, each runtime is qualified per platform:
 ///
 /// - Linux qualifies every binary runtime.
-/// - Windows qualifies the runtimes whose whole lifecycle rests on the Job
-///   (start, listener attribution from the Job's TCP table, stop and restart
-///   by terminating the Job): Torch, ONNX Runtime and trellis.cpp. llama.cpp
-///   router observation is Linux-only, and Ollama, llama.cpp and Basalt were
-///   not qualified there.
-/// - macOS has no kernel parent-death binding, so only the Pumas-owned Torch
-///   sidecar and ONNX host qualify: they watch their parent themselves.
+/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp and llama.cpp. Their
+///   whole lifecycle rests on the Job: start, listener attribution from the
+///   Job's TCP table, and stop and restart by terminating the Job.
+/// - macOS qualifies Torch, ONNX Runtime and llama.cpp.
+///
+/// A refusal names the qualified runtimes. It also says whether the refused
+/// runtime is planned for that platform or out of scope there, and why.
 fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str) -> Option<String> {
     use crate::models::RuntimeProviderId as Provider;
     let (platform, qualified): (&str, &[Provider]) = match os {
         "linux" => return None,
         "windows" => (
             "Windows",
-            &[Provider::Torch, Provider::OnnxRuntime, Provider::TrellisCpp],
+            &[
+                Provider::Torch,
+                Provider::OnnxRuntime,
+                Provider::TrellisCpp,
+                Provider::LlamaCpp,
+            ],
         ),
-        "macos" => ("macOS", &[Provider::Torch, Provider::OnnxRuntime]),
+        "macos" => (
+            "macOS",
+            &[Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp],
+        ),
         other => (other, &[]),
     };
     let name = |provider: Provider| match provider {
@@ -211,11 +226,39 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        format!(
+        let mut reason = format!(
             "{} profiles cannot be launched as managed processes on {platform}; the managed \
              runtimes qualified there are: {supported}",
             name(provider)
-        )
+        );
+        if let Some(plan) = platform_plan(provider, os) {
+            reason.push_str(". ");
+            reason.push_str(plan);
+        }
+        reason
+    })
+}
+
+/// Whether a runtime refused on a platform is planned there or out of scope,
+/// and why. `None` on a platform Pumas does not support at all.
+fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option<&'static str> {
+    use crate::models::RuntimeProviderId as Provider;
+    Some(match (provider, os) {
+        (Provider::Ollama, "windows" | "macos") => {
+            "A managed Ollama is not planned there: run Ollama yourself and add it as an \
+             external profile"
+        }
+        (Provider::Basalt, "windows") => {
+            "Basalt is not yet qualified on Windows: Basalt publishes Windows x64 builds, but \
+             Pumas has not qualified them"
+        }
+        (Provider::Basalt, "macos") => {
+            "Basalt is out of scope on macOS: Basalt publishes no macOS build"
+        }
+        (Provider::TrellisCpp, "macos") => {
+            "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"
+        }
+        _ => return None,
     })
 }
 
@@ -287,11 +330,11 @@ impl RuntimeProfileProcessOwner {
         model_path: Option<PathBuf>,
         context_size: Option<u32>,
         guard: RuntimeProfileOperationGuard,
-        #[cfg(target_os = "linux")] observer: Option<super::router_observer::RouterObserverContext>,
+        observer: Option<super::router_observer::RouterObserverContext>,
     ) -> Result<OwnedRuntimeProfileLaunchReceipt> {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
-            let _ = (config, spec, model_path, context_size, guard);
+            let _ = (config, spec, model_path, context_size, guard, observer);
             Err(failure(
                 "Owned binary runtime profiles are unsupported on this platform",
             ))
@@ -303,10 +346,7 @@ impl RuntimeProfileProcessOwner {
             if let Some(reason) = platform_launch_refusal(spec.provider, std::env::consts::OS) {
                 return Err(failure(reason));
             }
-            #[cfg(target_os = "linux")]
             let router_models = RouterModelState::for_spec(&spec);
-            #[cfg(not(target_os = "linux"))]
-            let router_models = None;
             let session = {
                 let mut registry = self
                     .registry
@@ -385,7 +425,6 @@ impl RuntimeProfileProcessOwner {
                 armed: true,
             };
             // No await between registration, worker retention and gate release.
-            #[cfg(target_os = "linux")]
             if let Some(observer) = observer {
                 let mut state = session
                     .state
@@ -551,7 +590,6 @@ impl RuntimeProfileProcessOwner {
         .ok_or_else(|| failure("Runtime endpoint listener is not owned by the admitted child"))?
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn router_observation_preset(
         &self,
         id: &RuntimeProfileId,
@@ -1039,7 +1077,6 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
     let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        #[cfg(target_os = "linux")]
         if let Some(models) = &session.router_models {
             RouterModelState::capture(models)?;
         }
@@ -1135,8 +1172,9 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         }
         session.publish_status();
         drop(guard);
+        #[cfg(not(target_os = "linux"))]
+        let listener = child.as_ref().expect("owned child").listener_custody();
         loop {
-            #[cfg(target_os = "linux")]
             if let Some(models) = &session.router_models {
                 RouterModelState::process_pending(models, |receipt| {
                     if session.stop.load(Ordering::Acquire)
@@ -1150,14 +1188,22 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                             "Managed runtime receipt is no longer current and running",
                         ));
                     }
-                    if crate::platform::linux_group::observe_exit(pid)
+                    #[cfg(target_os = "linux")]
+                    let exited = crate::platform::linux_group::observe_exit(pid)
                         .map_err(|e| failure(e.to_string()))?
-                        .is_some()
-                        || !crate::platform::runtime_listener::owns_listener(
-                            pid,
-                            &session.spec.endpoint_url,
-                        )
-                        .map_err(|e| {
+                        .is_some();
+                    #[cfg(target_os = "linux")]
+                    let owned = crate::platform::runtime_listener::owns_listener(
+                        pid,
+                        &session.spec.endpoint_url,
+                    );
+                    // An unreaped leader holds its PID; a dead one owns no listener.
+                    #[cfg(not(target_os = "linux"))]
+                    let exited = !crate::platform::process::is_process_alive(pid);
+                    #[cfg(not(target_os = "linux"))]
+                    let owned = listener.owns_listener(&session.spec.endpoint_url);
+                    if exited
+                        || !owned.map_err(|e| {
                             failure(format!("Runtime listener attribution unavailable: {e}"))
                         })?
                     {
@@ -1191,7 +1237,6 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         state.status.state = RuntimeLifecycleState::Stopping;
     }
     session.observer_stop.send_replace(true);
-    #[cfg(target_os = "linux")]
     if let Some(models) = &session.router_models {
         RouterModelState::reject_pending(models);
     }

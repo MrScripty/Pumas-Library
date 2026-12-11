@@ -242,13 +242,15 @@ async fn exercise_shutdown(include_native: bool) {
         #[cfg(all(feature = "inference-plugins", feature = "test-support"))]
         if let Some((manager, mut source, native_release)) = native {
             assert!(native_release.is_none());
-            assert!(!manager.version_path("b1234+cpu").unwrap().exists());
+            assert!(!manager.version_path(native_fixture_tag()).unwrap().exists());
             // The public refusal is observed after the server's drain, before
             // the fixture itself ever invokes the manager's shutdown method.
-            let refusal =
-                tokio::time::timeout(Duration::from_secs(3), manager.install_version("b1234+cpu"))
-                    .await
-                    .unwrap();
+            let refusal = tokio::time::timeout(
+                Duration::from_secs(3),
+                manager.install_version(native_fixture_tag()),
+            )
+            .await
+            .unwrap();
             assert!(matches!(refusal,
                 Err(pumas_library::PumasError::InstallationFailed { ref message })
                     if message == "Version manager is shutting down"));
@@ -270,6 +272,17 @@ impl Drop for SourceTask {
         if let Some(task) = self.0.take() {
             task.abort();
         }
+    }
+}
+
+/// The variant the native fixture's one archive is listed as on this host. The
+/// flavorless macOS arm64 build is listed as Metal.
+#[cfg(all(feature = "inference-plugins", feature = "test-support"))]
+fn native_fixture_tag() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "b1234+metal"
+    } else {
+        "b1234+cpu"
     }
 }
 
@@ -383,7 +396,7 @@ async fn native_transfer(
     )
     .await
     .unwrap();
-    let mut progress = manager.install_version("b1234+cpu").await.unwrap();
+    let mut progress = manager.install_version(native_fixture_tag()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(update) = progress.recv().await {
             if matches!(update, ProgressUpdate::Download { downloaded_bytes, .. } if downloaded_bytes > 0) { return; }

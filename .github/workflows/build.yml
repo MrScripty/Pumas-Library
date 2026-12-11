@@ -632,6 +632,73 @@ jobs:
           path: torch-native-evidence/
           if-no-files-found: ignore
 
+  # llama.cpp as a managed runtime on each host, through a real pumas-rpc:
+  # today's upstream release installed through Pumas, a tiny GGUF downloaded
+  # through Pumas, dedicated and router profiles served, restarted and
+  # stopped, and a killed backend leaving no llama.cpp process behind. Hosted
+  # runners have no NVIDIA GPU: Windows also installs the newest CUDA 12 build
+  # to check that its CUDA runtime DLLs land beside the server.
+  llama-cpp-native-e2e:
+    name: llama.cpp native RPC E2E (${{ matrix.os }})
+    needs: lint-workflows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            variant: cpu
+            device: cpu
+            install_only: ''
+          - os: windows-2025
+            variant: cpu
+            device: cpu
+            install_only: --install-only cuda-12
+          - os: macos-15
+            variant: metal
+            device: gpu
+            install_only: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: llama-cpp-native-e2e-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: scripts/release/acceptance.python-version
+      - name: Build native RPC for llama.cpp acceptance
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
+      # The backend lists llama.cpp releases through the GitHub API; the job's
+      # short-lived token keeps shared runner IPs off the anonymous rate limit.
+      - name: Accept llama.cpp install, serving, restart, stop and crash cleanup (${{ runner.os }})
+        env:
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
+          VARIANT: ${{ matrix.variant }}
+          DEVICE: ${{ matrix.device }}
+          INSTALL_ONLY: ${{ matrix.install_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # INSTALL_ONLY is a flag and its value, or empty.
+          python scripts/acceptance/llama_cpp_managed_acceptance.py \
+            rust/target/debug/pumas-rpc "$RUNNER_TEMP/llama-cpp-root" \
+            --variant "$VARIANT" --device "$DEVICE" $INSTALL_ONLY \
+            --evidence llama-cpp-native-evidence/evidence.json
+      - name: Upload native llama.cpp acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-cpp-native-${{ runner.os }}
+          path: llama-cpp-native-evidence/
+          if-no-files-found: ignore
+
   build-rust:
     name: Rust release (${{ matrix.os }})
     needs: lint-workflows

@@ -52,7 +52,9 @@ describe('describeTokens', () => {
   it('states the exact count beside the short form, grouped the way the context field reads it', () => {
     expect(describeTokens(1048576)).toBe('1M tokens (1,048,576)');
     expect(formatTokenCount(1048576)).toBe('1,048,576');
-    expect(describeTokens(12000)).toBe(`~11.7K tokens (${formatTokenCount(12000)})`);
+    expect(describeTokens(12000)).toBe('12,000 tokens');
+    expect(describeTokens(100000)).toBe('100,000 tokens');
+    expect(describeTokens(1000000)).toBe('1,000,000 tokens');
   });
 
   it('does not repeat a count that is already exact', () => {

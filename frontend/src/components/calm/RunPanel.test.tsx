@@ -242,7 +242,7 @@ describe('RunPanel', () => {
     const slider = screen.getByRole('slider', { name: 'Context length' });
     // 128K is the seventh stop from 2K.
     expect(slider).toHaveValue('7');
-    expect(slider).toHaveAttribute('aria-valuetext', `~97.7K tokens (${formatTokenCount(100000)})`);
+    expect(slider).toHaveAttribute('aria-valuetext', '100,000 tokens');
     fireEvent.click(run);
     await waitFor(() => expect(serveModel).toHaveBeenCalledTimes(1));
     expect(serveModel.mock.calls[0]?.[0]).toMatchObject({ context_size: 100000 });

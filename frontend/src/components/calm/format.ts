@@ -60,10 +60,12 @@ export function formatTokensExact(tokens: number): string {
 }
 
 /**
- * A context length stated without ambiguity: "1M tokens (1,048,576)", or
- * "512 tokens" when the short form is already exact.
+ * A context length stated without ambiguity or approximation:
+ * "1M tokens (1,048,576)" for a binary round count, and just the count when
+ * that is the exact form already ("100,000 tokens", "512 tokens").
  */
 export function describeTokens(tokens: number): string {
-  const short = formatTokens(tokens);
-  return short === String(tokens) ? `${short} tokens` : `${short} tokens (${formatTokenCount(tokens)})`;
+  const short = formatTokensExact(tokens);
+  const count = formatTokenCount(tokens);
+  return short === count || short === String(tokens) ? `${short} tokens` : `${short} tokens (${count})`;
 }

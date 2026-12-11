@@ -286,10 +286,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The run panel's context length reads correctly for long-context models and
   can be typed. Token counts use M for mebi-token multiples, so a model trained
-  on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading, the
-  slider's spoken value and the engine page give the exact count, such as
-  "1M tokens (1,048,576)" or "100,000 tokens", and a scale label is never an
-  approximation (a 1,000,000-token model's top stop reads "1,000,000"). A
+  on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading and
+  the slider's spoken value give the exact count, such as
+  "1M tokens (1,048,576)" or "100,000 tokens"; the engine page shows a served
+  context as "1M" or "100,000", and a scale label is never an approximation
+  (a 1,000,000-token model's top stop reads "1,000,000"). A
   token field beside the slider takes an exact count, moves the slider to the
   nearest stop and runs with the typed count; it replaces the "Exact context"
   field under More settings. A value that is not a whole positive count is

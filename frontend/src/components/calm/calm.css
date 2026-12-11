@@ -292,9 +292,25 @@
 .calm .verdict.unknown svg { color: var(--text-3); }
 .calm .verdict .fix { margin-left: auto; text-decoration: underline; text-underline-offset: 3px; color: var(--text); white-space: nowrap; }
 
-.calm .ctx input[type=range] { width: 100%; accent-color: var(--hue); }
-.calm .ctx-scale { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-3); padding: 0 2px; }
+.calm .ctx-row { display: grid; grid-template-columns: 1fr 112px; gap: 12px; align-items: start; }
+.calm .ctx-track { min-width: 0; }
+.calm .ctx input[type=range] { width: 100%; margin: 0; height: 32px; accent-color: var(--hue); }
+/* Labels sit under their slider stops: the thumb (about 16px) travels the
+   track width less its own width, so a stop at fraction --at is centred there. */
+.calm .ctx-scale { position: relative; height: 16px; font-size: 11.5px; color: var(--text-3); }
+.calm .ctx-scale span {
+  position: absolute; top: 0; white-space: nowrap;
+  left: calc(8px + (100% - 16px) * var(--at)); transform: translateX(-50%);
+}
+.calm .ctx-scale span[data-edge="start"] { left: 0; transform: none; }
+.calm .ctx-scale span[data-edge="end"] { left: auto; right: 0; transform: none; }
 .calm .ctx-scale span[data-current="true"] { color: var(--text); font-weight: 600; }
+.calm .ctx-tokens { font-variant-numeric: tabular-nums; text-align: right; }
+.calm .ctx-tokens[aria-invalid="true"] { border-color: var(--error); }
+.calm .ctx-issue { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0 0; font-size: 12.5px; }
+.calm .ctx-issue svg { flex: none; margin-top: 1px; }
+.calm .ctx-issue.err { color: var(--error); }
+.calm .ctx-issue.warn { color: var(--warn); }
 
 .calm details.adv { margin-top: 18px; border-top: 1px solid var(--rule-soft); padding-top: 12px; }
 .calm details.adv summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); }

@@ -26,7 +26,7 @@ import { useModelServingActions } from '../model-serve/useModelServingActions';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
 import type { Engine } from './engines';
-import { describeTokens, formatGb, formatTokens } from './format';
+import { describeTokens, formatGb, formatTokensExact } from './format';
 import type { MemoryPreview } from './MemoryBand';
 import {
   buildServingConfig,
@@ -809,7 +809,7 @@ export function RunPanel({
                             data-edge={position === 0 ? 'start' : position === steps.length ? 'end' : undefined}
                             style={{ '--at': steps.length ? position / steps.length : 0 } as CSSProperties}
                           >
-                            {position === 0 ? 'Default' : formatTokens(steps[position - 1] ?? 0)}
+                            {position === 0 ? 'Default' : formatTokensExact(steps[position - 1] ?? 0)}
                           </span>
                         ))}
                       </div>

@@ -55,7 +55,7 @@ export function formatTokenCount(tokens: number): string {
 export function formatTokensExact(tokens: number): string {
   const short = formatTokens(tokens);
   // A whole number of K can still be inexact in M (1332K is "~1.3M").
-  const exact = (tokens < 1024 || tokens % 1024 === 0) && !short.startsWith('~');
+  const exact = tokens >= 1024 && tokens % 1024 === 0 && !short.startsWith('~');
   return exact ? short : formatTokenCount(tokens);
 }
 
@@ -67,5 +67,5 @@ export function formatTokensExact(tokens: number): string {
 export function describeTokens(tokens: number): string {
   const short = formatTokensExact(tokens);
   const count = formatTokenCount(tokens);
-  return short === count || short === String(tokens) ? `${short} tokens` : `${short} tokens (${count})`;
+  return short === count ? `${short} tokens` : `${short} tokens (${count})`;
 }

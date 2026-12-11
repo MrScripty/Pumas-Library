@@ -232,6 +232,15 @@ describe('RunPanel', () => {
     expect(screen.queryByText(/1024K/)).not.toBeInTheDocument();
   });
 
+  it('labels a ceiling that is not a binary round count exactly', async () => {
+    getRunOptions.mockResolvedValue({ success: true, options: options('fits', 1000000) });
+    const { container } = mountWithContainer();
+    await screen.findByRole('slider', { name: 'Context length' });
+    const labels = [...container.querySelectorAll('.ctx-scale span')].map((label) => label.textContent);
+    expect(labels).toEqual(['Default', '8K', '64K', '1,000,000']);
+    expect(screen.getByText(/trained on 1,000,000 tokens\./)).toBeInTheDocument();
+  });
+
   it('takes a typed context, moves the slider to the nearest stop and runs with the exact count', async () => {
     getRunOptions.mockResolvedValue({ success: true, options: options('fits', 1048576) });
     mount();

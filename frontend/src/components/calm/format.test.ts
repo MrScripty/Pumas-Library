@@ -41,6 +41,7 @@ describe('formatTokensExact', () => {
     expect(formatTokensExact(100000)).toBe('100,000');
     expect(formatTokensExact(32000)).toBe('32,000');
     expect(formatTokensExact(512)).toBe('512');
+    expect(formatTokensExact(1000)).toBe('1,000');
     expect(formatTokensExact(1572864)).toBe('1.5M');
     // Whole K, but not exact in M.
     expect(formatTokensExact(1363968)).toBe('1,363,968');
@@ -59,5 +60,6 @@ describe('describeTokens', () => {
 
   it('does not repeat a count that is already exact', () => {
     expect(describeTokens(512)).toBe('512 tokens');
+    expect(describeTokens(1000)).toBe('1,000 tokens');
   });
 });

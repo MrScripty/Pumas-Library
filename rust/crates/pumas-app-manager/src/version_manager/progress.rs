@@ -116,8 +116,10 @@ pub struct InstallationProgressTracker {
 }
 
 /// In-flight transfers report once per network chunk. The file is a
-/// diagnostic that Pumas does not reload, so their snapshots reach it at most this
-/// often; every other change, and a transfer's end, is written at once.
+/// diagnostic that Pumas does not reload, so their snapshots reach it at most
+/// this often: an update within this interval of the last written one is
+/// skipped, and the file catches up at the next written update. Every other
+/// change, and a transfer's end, is written at once.
 const TRANSFER_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Orders the state file's writes and removals.
@@ -860,12 +862,12 @@ impl InstallationProgressTracker {
             }
         };
         let (state_path, json, generation) = snapshot;
-        // Written on the caller's thread before the change is reported, so
-        // the file holds the new state whenever a caller observes it, except
-        // that in-flight transfer updates may lag by up to
-        // `TRANSFER_PERSIST_INTERVAL` and a failed write is only logged. The
+        // Written on the caller's thread before the change is reported. The
         // file is a few hundred bytes; stage changes are rare and chunk-rate
-        // transfer updates are throttled by `persist_transfer_state`.
+        // transfer updates are throttled by `persist_transfer_state`. It is
+        // not a mirror of this tracker: skipped transfer updates appear only
+        // with the next written one, a failed write is only logged, and
+        // another app's tracker may since have written a newer snapshot.
         if let Err(err) = self.persistence.write(&state_path, &json, generation) {
             warn!("{}", err);
         }
@@ -874,9 +876,10 @@ impl InstallationProgressTracker {
 
     /// Load state from disk (for recovery).
     ///
-    /// Pumas does not call this. The file is a diagnostic: it may lag an
-    /// in-flight transfer by up to `TRANSFER_PERSIST_INTERVAL`, may miss a
-    /// write that failed, and is not fsynced.
+    /// Pumas does not call this. The file is a diagnostic: it may omit
+    /// in-flight transfer updates skipped by the throttle, may miss a write
+    /// that failed, may hold another app's newer snapshot, and is not
+    /// fsynced.
     pub fn load_from_disk(&mut self) -> Option<InstallationProgress> {
         let state_path = self.cache_dir.join(&self.state_filename);
         if !state_path.exists() {

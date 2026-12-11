@@ -338,6 +338,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `latestStable` and `newerThanInstalled` fields; the install dialog gains a
   "Show pre-releases" option, so a daily build can still be installed.
   Installed versions are always listed.
+- Closing the library on Windows could hang another thread forever. When the
+  model-library watcher stopped, it closed its directory handle before the
+  last change notification was handled. That notification then re-armed a
+  directory watch on the closed handle number, which Windows may already have
+  given to another thread's open directory. The re-armed watch blocked that
+  directory until something changed in it, so listing or closing it on the
+  other thread never returned. The watcher's file-notification library is
+  now notify 9. It waits for the pending notification before closing the
+  handle. This was the S3 acquisition test hang on Windows (#274).
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

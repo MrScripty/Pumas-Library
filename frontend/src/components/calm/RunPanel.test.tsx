@@ -270,11 +270,34 @@ describe('RunPanel', () => {
     await waitFor(() => expect(run).toBeEnabled());
     const typed = screen.getByRole('textbox', { name: 'Context length in tokens' });
     fireEvent.change(typed, { target: { value: '32k' } });
-    expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number of tokens, or leave it empty for the engine default.');
+    const reason = 'Enter a whole number of tokens, or leave it empty for the engine default.';
+    expect(screen.getByText(reason).closest('[role="status"]')).toHaveAttribute('id', typed.getAttribute('aria-describedby')?.split(' ')[0]);
     expect(typed).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('slider', { name: 'Context length' })).toHaveAttribute('aria-valuetext', 'Not a token count');
     expect(run).toBeDisabled();
     fireEvent.change(typed, { target: { value: '32768' } });
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(run).toBeEnabled();
+  });
+
+  it('holds Run without interrupting while a grouped count is being typed', async () => {
+    mount();
+    const run = await screen.findByRole('button', { name: 'Run on llama.cpp' });
+    await waitFor(() => expect(run).toBeEnabled());
+    const typed = screen.getByRole('textbox', { name: 'Context length in tokens' });
+    const reason = 'Enter a whole number of tokens, or leave it empty for the engine default.';
+    fireEvent.focus(typed);
+    fireEvent.change(typed, { target: { value: '16,' } });
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(typed).toHaveAttribute('aria-invalid', 'false');
+    expect(run).toBeDisabled();
+    // Left unfinished, the reason is given.
+    fireEvent.blur(typed);
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(typed).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.focus(typed);
+    fireEvent.change(typed, { target: { value: '16,384' } });
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
     expect(run).toBeEnabled();
   });
 
@@ -328,6 +351,21 @@ describe('RunPanel', () => {
     const view = mountWithContainer();
     const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
     await waitFor(() => expect(typed).toHaveValue('16384'));
+    fireEvent.change(typed, { target: { value: '8192' } });
+    servingState.rows = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded', context_size: 32768 },
+    ];
+    view.rerender(panel());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(typed).toHaveValue('8192');
+  });
+
+  it('keeps an edit when a running instance appears after it', async () => {
+    const view = mountWithContainer();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeEnabled());
     fireEvent.change(typed, { target: { value: '8192' } });
     servingState.rows = [
       { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded', context_size: 32768 },

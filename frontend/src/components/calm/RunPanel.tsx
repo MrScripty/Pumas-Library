@@ -168,6 +168,9 @@ export function RunPanel({
   });
   // The model and preset the draft was initialised for.
   const [draftFor, setDraftFor] = useState<string | null>(null);
+  // Whether the context field has focus: a grouped count cut short is not
+  // called out while it is still being typed.
+  const [contextFocused, setContextFocused] = useState(false);
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
 
@@ -365,7 +368,7 @@ export function RunPanel({
   const refresh = () =>
     Promise.all([runtimeProfiles.refreshRuntimeProfiles(), servingStatus.refreshServingStatus()]);
   const start = async () => {
-    if (aliasError || contextError) return;
+    if (aliasError || contextRefusal) return;
     try {
       await actions.serveModel(buildServingConfig(selectedProfile, draft, controls));
     } finally {
@@ -384,8 +387,22 @@ export function RunPanel({
   const steps = contextSteps(trainedContext);
   const contextEntry = parseContextEntry(draft.contextSize);
   const contextValue = requestedContextTokens(contextEntry);
-  const contextError = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry.reason : null;
+  // A refused entry always blocks Run. Its reason is shown at once, except
+  // for a grouped count cut short ("1,048,") while the field has focus,
+  // which every grouped entry passes through on the way to a valid count.
+  const contextRefusal = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry : null;
+  const contextError =
+    contextRefusal && !(contextRefusal.incomplete && contextFocused) ? contextRefusal.reason : null;
+  const contextSummary =
+    contextValue !== null
+      ? describeTokens(contextValue)
+      : contextError
+        ? 'Not a token count'
+        : contextRefusal
+          ? 'Incomplete'
+          : 'Engine default';
   const contextOverTrained = exceedsTrainedContext(contextValue, trainedContext);
+  const contextIssue = contextError ?? (contextOverTrained && trainedContext ? 'over-trained' : null);
   const sliderIndex = contextValue === null ? 0 : nearestStepPosition(steps, contextValue);
   const scalePositions = contextScalePositions(steps.length);
   const contextNoteId = `ctx-note-${model.id}`;
@@ -721,15 +738,9 @@ export function RunPanel({
             {controls.contextSize && (
               <fieldset className="step">
                 <legend className="step-h">
-                  <StepNumber n={3} done={!contextError} />
+                  <StepNumber n={3} done={!contextRefusal} />
                   Context length
-                  <span className="aside">
-                    {contextValue !== null
-                      ? describeTokens(contextValue)
-                      : contextError
-                        ? 'Not a token count'
-                        : 'Engine default'}
-                  </span>
+                  <span className="aside">{contextSummary}</span>
                 </legend>
                 <div className="ctx">
                   <div className="ctx-row">
@@ -741,8 +752,8 @@ export function RunPanel({
                         step={1}
                         value={sliderIndex}
                         aria-label="Context length"
-                        aria-valuetext={contextValue !== null ? describeTokens(contextValue) : 'Engine default'}
-                        aria-describedby={contextNoteId}
+                        aria-valuetext={contextSummary}
+                        aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
                         onChange={(event) => {
                           const index = Number(event.target.value);
                           setContext(index === 0 ? '' : String(steps[index - 1]));
@@ -774,22 +785,27 @@ export function RunPanel({
                       placeholder="Default"
                       aria-label="Context length in tokens"
                       aria-invalid={Boolean(contextError)}
-                      aria-describedby={contextError || contextOverTrained ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
+                      aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
                       value={draft.contextSize}
                       onChange={(event) => setContext(event.target.value)}
+                      onFocus={() => setContextFocused(true)}
+                      onBlur={() => setContextFocused(false)}
                     />
                   </div>
-                  {contextError ? (
-                    <p className="ctx-issue err" id={contextIssueId} role="alert">
-                      <TriangleAlert className="i sm" aria-hidden="true" />
-                      {contextError}
-                    </p>
-                  ) : contextOverTrained && trainedContext ? (
-                    <p className="ctx-issue warn" id={contextIssueId} role="status">
-                      <TriangleAlert className="i sm" aria-hidden="true" />
-                      Longer than the {describeTokens(trainedContext)} this model was trained on.
-                    </p>
-                  ) : null}
+                  {/* Always present, so a reason that appears is announced. */}
+                  <div id={contextIssueId} role="status">
+                    {contextError ? (
+                      <p className="ctx-issue err">
+                        <TriangleAlert className="i sm" aria-hidden="true" />
+                        {contextError}
+                      </p>
+                    ) : contextOverTrained && trainedContext ? (
+                      <p className="ctx-issue warn">
+                        <TriangleAlert className="i sm" aria-hidden="true" />
+                        Longer than the {describeTokens(trainedContext)} this model was trained on.
+                      </p>
+                    ) : null}
+                  </div>
                   <p className="note" id={contextNoteId} style={{ margin: '8px 0 0' }}>
                     How much text the model can keep in mind at once. More context uses more memory. Type an exact
                     count, or leave it empty for the engine default.
@@ -891,7 +907,7 @@ export function RunPanel({
           type="button"
           className="btn big primary"
           onClick={() => void start()}
-          disabled={Boolean(blockReason) || Boolean(aliasError) || Boolean(contextError) || startBlocked || !engine}
+          disabled={Boolean(blockReason) || Boolean(aliasError) || Boolean(contextRefusal) || startBlocked || !engine}
         >
           <Play className="i" aria-hidden="true" />
           {engine ? `Run on ${engine.name}` : 'Run'}

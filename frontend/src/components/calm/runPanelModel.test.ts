@@ -211,6 +211,19 @@ describe('parseContextEntry', () => {
     expect(invalidReason('0')).toMatch(/more than zero/);
   });
 
+  it('marks a grouped count cut short as incomplete, and nothing else', () => {
+    const incomplete = (text: string) => {
+      const entry = parseContextEntry(text);
+      return entry.kind === 'invalid' && entry.incomplete;
+    };
+    for (const text of ['1,', '1,0', '1,04', '1,048,', '1,048,5', '1_048_', '1,5']) {
+      expect(incomplete(text)).toBe(true);
+    }
+    for (const text of ['abc', '1.5', '32k', '8,19,2', '1,048_5', '1234,', '0']) {
+      expect(incomplete(text)).toBe(false);
+    }
+  });
+
   it('refuses a count the run request cannot carry instead of clamping it', () => {
     expect(parseContextEntry('4294967295')).toEqual({ kind: 'tokens', tokens: 4294967295 });
     expect(invalidReason('4294967296')).toMatch(/cannot carry more/);

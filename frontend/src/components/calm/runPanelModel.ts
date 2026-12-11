@@ -312,10 +312,20 @@ const REQUEST_CONTEXT_MAX = 0xffff_ffff;
  */
 const TOKEN_COUNT_PATTERN = /^(?:\d+|\d{1,3}([,_ \u00a0\u202f])\d{3}(?:\1\d{3})*)$/;
 
+/** A grouped count still being typed: "1,", "1,04", "1,048,5". */
+const PARTIAL_TOKEN_COUNT_PATTERN = /^\d{1,3}([,_ \u00a0\u202f])(?:\d{3}\1)*\d{0,2}$/;
+
 export type ContextEntry =
   | { kind: 'default' }
   | { kind: 'tokens'; tokens: number }
-  | { kind: 'invalid'; reason: string };
+  /**
+   * Not a request. `incomplete` marks an entry that is a grouped count cut
+   * short, which typing passes through; it is refused like any other, but
+   * the panel need not interrupt the typing to say so.
+   */
+  | { kind: 'invalid'; reason: string; incomplete: boolean };
+
+const NOT_A_COUNT = 'Enter a whole number of tokens, or leave it empty for the engine default.';
 
 /**
  * Reads the typed context length. Empty means the engine default; digit
@@ -328,16 +338,17 @@ export function parseContextEntry(text: string): ContextEntry {
     return { kind: 'default' };
   }
   if (!TOKEN_COUNT_PATTERN.test(trimmed)) {
-    return { kind: 'invalid', reason: 'Enter a whole number of tokens, or leave it empty for the engine default.' };
+    return { kind: 'invalid', reason: NOT_A_COUNT, incomplete: PARTIAL_TOKEN_COUNT_PATTERN.test(trimmed) };
   }
   const tokens = Number(trimmed.replace(/\D/g, ''));
   if (tokens === 0) {
-    return { kind: 'invalid', reason: 'Enter more than zero tokens, or leave it empty for the engine default.' };
+    return { kind: 'invalid', reason: 'Enter more than zero tokens, or leave it empty for the engine default.', incomplete: false };
   }
   if (tokens > REQUEST_CONTEXT_MAX) {
     return {
       kind: 'invalid',
       reason: `Enter at most ${formatTokenCount(REQUEST_CONTEXT_MAX)} tokens; a run request cannot carry more.`,
+      incomplete: false,
     };
   }
   return { kind: 'tokens', tokens };

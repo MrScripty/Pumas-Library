@@ -317,6 +317,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The model library's columns line up across rows and groups at every window
+  width: every row shares one column template, a row's modalities cell no
+  longer shifts the cells after it when that column is hidden, and cells that
+  truncate show their full text on hover.
+
 - Closing the library on Windows could hang another thread forever. When the
   model-library watcher stopped, it closed its directory handle before the
   last change notification was handled. That notification then re-armed a

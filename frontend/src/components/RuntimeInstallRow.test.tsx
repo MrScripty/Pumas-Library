@@ -98,6 +98,34 @@ describe('runtime installs in the Downloads list', () => {
     expect(screen.queryByText('No downloads in progress.')).not.toBeInTheDocument();
   });
 
+  it('says a cancelled or failing install is stopping while it unwinds', () => {
+    expect(runtimeInstallStatus('llama-cpp', { ...downloading, error: 'Installation cancelled by user' }))
+      .toEqual({ percent: null, text: 'Stopping', label: 'Stopping: Installation cancelled by user' });
+  });
+
+  it('marks rows the list could not refresh', () => {
+    render(
+      <LocalModelsList
+        modelGroups={[]}
+        filter="downloads"
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        selectedAppId={null}
+        totalModels={0}
+        hasFilters={true}
+        relatedModelsById={{}}
+        expandedRelated={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        onToggleRelated={vi.fn()}
+        onOpenRelatedUrl={vi.fn()}
+        runtimeInstalls={[install]}
+        runtimeInstallsError="backend restarting"
+      />
+    );
+    expect(screen.getByText('Runtime install · not refreshed: backend restarting')).toBeVisible();
+  });
+
   it('offers no open control when no engine opens the install', () => {
     renderDownloads([{ ...install, provider: null }]);
     const group = screen.getByRole('region', { name: /Runtimes/ });

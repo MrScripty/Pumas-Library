@@ -86,7 +86,7 @@ export default function InferencePluginsApp() {
   const runtimeProfiles = useRuntimeProfiles();
   const servingStatus = useServingStatus();
   const { providers } = useRuntimeProviders();
-  const { installs: runtimeInstalls } = useRuntimeInstalls();
+  const { installs: runtimeInstalls, error: runtimeInstallsError } = useRuntimeInstalls();
   const plugins = useEnginePlugins();
 
   const selectedProvider = view.kind === 'engine' ? view.provider : null;
@@ -363,6 +363,7 @@ export default function InferencePluginsApp() {
             onChooseExistingLibrary={chooseLibraryRoot}
             runtimeInstalls={runtimeInstallViews}
             onOpenRuntimeInstall={openRuntimeInstall}
+            runtimeInstallsError={runtimeInstallsError}
           />
         )}
         {runTarget && (

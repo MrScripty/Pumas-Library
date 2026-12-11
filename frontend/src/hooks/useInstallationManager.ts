@@ -168,6 +168,12 @@ export function useInstallationManager({
    * A later attempt of the same tag has another start time and is followed.
    */
   const settledInstallRef = useRef<SettledAttempt | null>(null);
+  /**
+   * The list answer naming an install this renderer lost contact with. The
+   * shared list keeps an unchanged answer, so only a newer answer (the
+   * backend reachable and the install moving) follows it again.
+   */
+  const lostContactInstallRef = useRef<RuntimeInstallEntry | null>(null);
   activeInstallRef.current = activeInstall;
 
   renderIdentityRef.current = { appId: resolvedAppId, enabled: isEnabled };
@@ -247,6 +253,9 @@ export function useInstallationManager({
     // Only an attempt the backend reported ended is settled. One this
     // renderer lost contact with may still run, and the list follows it again.
     const listed = activeInstallRef.current;
+    if (!endedInBackend && listed?.appId === lifecycle.appId) {
+      lostContactInstallRef.current = listed;
+    }
     if (terminalProgress && endedInBackend) {
       settledInstallRef.current = {
         appId: lifecycle.appId,
@@ -472,6 +481,7 @@ export function useInstallationManager({
       || installingTag !== null
       || pendingInstallTagRef.current === activeInstall.tag
       || isSettledAttempt(settledInstallRef.current, activeInstall)
+      || lostContactInstallRef.current === activeInstall
     ) {
       return;
     }

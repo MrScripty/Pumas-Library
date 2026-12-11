@@ -657,13 +657,21 @@ describe('useInstallationManager', () => {
         await Promise.resolve();
       });
     }
-    // The lifecycle gave up, but the backend still lists the same attempt:
-    // it is followed again, and picks up once progress can be read.
-    expect(getInstallationProgressMock.mock.calls.length).toBeGreaterThan(MAX_CONSECUTIVE_PROGRESS_FAILURES);
+    // The lifecycle gave up. The list's last answer (unchanged) is not
+    // followed again, so the lost contact stays visible.
+    await act(async () => {
+      vi.advanceTimersByTime(getInstallationPollDelay(MAX_CONSECUTIVE_PROGRESS_FAILURES) * 4);
+      await Promise.resolve();
+    });
+    expect(getInstallationProgressMock).toHaveBeenCalledTimes(MAX_CONSECUTIVE_PROGRESS_FAILURES);
+    expect(result.current.installingTag).toBeNull();
+    expect(result.current.installNetworkStatus).toBe('failed');
+    expect(result.current.installationProgress?.success).toBe(false);
+
+    // A newer answer still names the attempt: it is followed again.
     getInstallationProgressMock.mockResolvedValue(activeWireProgress);
     rerender({ activeInstall: { ...listed } });
     await act(async () => {
-      vi.advanceTimersByTime(getInstallationPollDelay(MAX_CONSECUTIVE_PROGRESS_FAILURES));
       await Promise.resolve();
     });
     expect(result.current.installingTag).toBe('v1.2.3');

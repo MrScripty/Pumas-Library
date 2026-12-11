@@ -40,6 +40,10 @@ export function runtimeInstallStatus(appId: string, progress: InstallationProgre
   if (!progress) {
     return { percent: null, text: 'Starting', label: 'Starting installation' };
   }
+  if (progress.error) {
+    // A cancelled or failing install is listed until it has unwound.
+    return { percent: null, text: 'Stopping', label: `Stopping: ${progress.error}` };
+  }
   const overall = Math.max(0, Math.min(100, Math.round(progress.overall_progress || 0)));
   const percent = progress.stage === 'download' || overall > 0 ? overall : null;
   const total = progress.total_size ?? 0;
@@ -61,9 +65,11 @@ interface RuntimeInstallRowProps {
   install: RuntimeInstallView;
   /** Opens the runtime's version manager. Offered only when an engine opens it. */
   onOpen?: (appId: string) => void;
+  /** Why the list could not be read again; the row is then its last known state. */
+  stale?: string | null;
 }
 
-export function RuntimeInstallRow({ install, onOpen }: RuntimeInstallRowProps) {
+export function RuntimeInstallRow({ install, onOpen, stale = null }: RuntimeInstallRowProps) {
   const status = runtimeInstallStatus(install.appId, install.progress);
   const title = `${install.name} ${install.tag}`;
   const total = install.progress?.total_size ?? null;
@@ -76,7 +82,7 @@ export function RuntimeInstallRow({ install, onOpen }: RuntimeInstallRowProps) {
       </span>
       <span className="name">
         <span className="n1" title={title}>{title}</span>
-        <span className="n2">Runtime install</span>
+        <span className="n2">{stale ? `Runtime install · not refreshed: ${stale}` : 'Runtime install'}</span>
       </span>
       <span className="cell fmt">RUNTIME</span>
       <span className="cell quant" />

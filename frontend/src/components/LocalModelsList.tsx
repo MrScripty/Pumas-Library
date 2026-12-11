@@ -97,6 +97,8 @@ interface LocalModelsListProps {
   runtimeInstalls?: readonly RuntimeInstallView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Why the runtime install list could not be read again, if it could not. */
+  runtimeInstallsError?: string | null;
 }
 
 export function LocalModelsList({
@@ -133,6 +135,7 @@ export function LocalModelsList({
   isChoosingExistingLibrary = false,
   runtimeInstalls = NO_RUNTIME_INSTALLS,
   onOpenRuntimeInstall,
+  runtimeInstallsError = null,
 }: LocalModelsListProps) {
   const serving = useMemo(
     () => projectServingState(servedModels, routerProfiles, servingControlObservation),
@@ -202,7 +205,8 @@ export function LocalModelsList({
           </h2>
           <ul className="rows">
             {listedRuntimeInstalls.map((install) => (
-              <RuntimeInstallRow key={install.appId} install={install} onOpen={onOpenRuntimeInstall} />
+              <RuntimeInstallRow key={install.appId} install={install} onOpen={onOpenRuntimeInstall}
+                stale={runtimeInstallsError} />
             ))}
           </ul>
         </section>

@@ -78,6 +78,8 @@ export interface ModelManagerProps {
   runtimeInstalls?: readonly RuntimeInstallView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Why the runtime install list could not be read again, if it could not. */
+  runtimeInstallsError?: string | null;
 }
 
 interface ModelWorkspaceProps extends ModelManagerProps {
@@ -150,6 +152,7 @@ export function ModelManager({
   onChooseExistingLibrary,
   runtimeInstalls = [],
   onOpenRuntimeInstall,
+  runtimeInstallsError = null,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
@@ -405,6 +408,7 @@ export function ModelManager({
             isChoosingExistingLibrary={isChoosingExistingLibrary}
             runtimeInstalls={runtimeInstalls}
             onOpenRuntimeInstall={onOpenRuntimeInstall}
+            runtimeInstallsError={runtimeInstallsError}
           />
         )
       )}

@@ -110,7 +110,15 @@ pub struct InstallationProgressTracker {
     network_activity: NetworkActivityRegistry,
     /// Orders persisted snapshots; shared by every tracker of this file.
     persistence: Arc<PersistOrder>,
+    /// When an in-flight transfer last reached the file (see
+    /// [`Self::persist_transfer_state`]).
+    last_transfer_persist: Mutex<Option<Instant>>,
 }
+
+/// In-flight transfers report once per network chunk. The file is a
+/// diagnostic that is never reloaded, so their snapshots reach it at most this
+/// often; every other change, and a transfer's end, is written at once.
+const TRANSFER_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Orders the state file's writes and removals.
 ///
@@ -320,6 +328,7 @@ impl InstallationProgressTracker {
             state: Mutex::new(None),
             network_activity: NetworkActivityRegistry::new(),
             persistence,
+            last_transfer_persist: Mutex::new(None),
         }
     }
 
@@ -474,7 +483,7 @@ impl InstallationProgressTracker {
             state.overall_progress = self.calculate_overall_progress(state);
         }
         drop(guard);
-        let _ = self.persist_state();
+        self.persist_transfer_state(active);
     }
 
     /// Record network transfer details without changing stage completion.
@@ -513,6 +522,25 @@ impl InstallationProgressTracker {
                 .filter(|speed| speed.is_finite() && *speed >= 0.0);
         }
         drop(guard);
+        self.persist_transfer_state(active);
+    }
+
+    /// Persist a transfer update, at most once per
+    /// [`TRANSFER_PERSIST_INTERVAL`] while the transfer is in flight, so
+    /// chunk-rate updates do not each cost a file replacement on the caller's
+    /// thread. The update that ends a transfer is always written.
+    fn persist_transfer_state(&self, active: bool) {
+        let now = Instant::now();
+        {
+            let mut last = self
+                .last_transfer_persist
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if active && last.is_some_and(|at| now.duration_since(at) < TRANSFER_PERSIST_INTERVAL) {
+                return;
+            }
+            *last = active.then_some(now);
+        }
         let _ = self.persist_state();
     }
 
@@ -820,7 +848,9 @@ impl InstallationProgressTracker {
         let (state_path, json, generation) = snapshot;
         // Written before the change is reported, so the file has settled
         // whenever a caller observes the new state. The file is a few hundred
-        // bytes; the write costs what the detached writes it replaces did.
+        // bytes and is written on the caller's thread: stage changes are rare
+        // and chunk-rate transfer updates are throttled by
+        // `persist_transfer_state`.
         if let Err(err) = self.persistence.write(&state_path, &json, generation) {
             warn!("{}", err);
         }
@@ -1193,6 +1223,27 @@ mod tests {
         assert!(!abandoned_own_id.exists());
         assert!(in_flight.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn in_flight_transfer_updates_are_throttled_but_their_end_is_written() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        tracker.start_installation("v1", None, None, None);
+        tracker.update_stage(InstallationStage::Download, 0.0, None);
+        tracker.update_download_progress(10, Some(1000), None);
+        tracker.update_download_progress(20, Some(1000), None);
+        let saved = read_state_file(temp_dir.path()).unwrap();
+        assert_eq!(saved["downloadedBytes"], 10);
+        assert_eq!(
+            tracker.get_current_state().unwrap().downloaded_bytes,
+            Some(20)
+        );
+
+        tracker.update_download_progress(1000, Some(1000), None);
+        let saved = read_state_file(temp_dir.path()).unwrap();
+        assert_eq!(saved["downloadedBytes"], 1000);
+        tracker.clear();
     }
 
     #[test]

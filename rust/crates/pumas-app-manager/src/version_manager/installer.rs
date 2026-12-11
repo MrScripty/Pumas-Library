@@ -2063,9 +2063,16 @@ impl VersionInstaller {
                         &versions_for_cleanup,
                         relative_workspace,
                     )?;
-                    if actual_workspace != expected_workspace {
-                        // `actual_workspace` was computed for `workspace`
-                        // under the current root: probe that same path.
+                    if actual_workspace.relative_target != expected_workspace.relative_target {
+                        // The record names other staging than this attempt's:
+                        // nothing here can say whether it remains.
+                        return Ok(NativeCleanupReport::retained(
+                            "Native staging cleanup pending: workspace target changed",
+                        ));
+                    }
+                    if actual_workspace.root_identity != expected_workspace.root_identity {
+                        // Same target, so the recorded staging is `workspace`
+                        // under the current root: probe that path.
                         return Ok(native_root_changed_report(
                             &workspace,
                             "Native staging workspace root changed",
@@ -3225,8 +3232,6 @@ impl VersionInstaller {
             .await?;
         if let Some(pending) = report.pending_message() {
             warn!("Superseded install attempt of {tag}: {pending}");
-        } else if let NativeCleanupReport::AbsentUnbound { reason } = &report {
-            warn!("Superseded install attempt of {tag}: {reason}");
         }
         Ok(true)
     }

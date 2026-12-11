@@ -329,7 +329,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   leave a torn file. A torn or unreadable file, and temporary files left
   behind by a process that stopped mid-write (untouched for a minute), are
   removed at startup with a warning. A failed write is logged and never fails
-  the install step that changed the progress.
+  the install step that changed the progress. Download progress that is still
+  in flight reaches the file at most once a second.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

@@ -281,7 +281,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
         return response;
       });
     const onRefreshVersions = vi.fn();
-    const { result } = renderHook(() => useInstallationManager({
+    const { result, unmount } = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions,
     }));
 
@@ -318,8 +318,9 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(result.current.installingTag).toBe(running.tag);
     expect(result.current.installationProgress?.tag).toBe(running.tag);
 
-    // With nothing followed, a refused start is shown at once and taken back,
-    // and never polled.
+    // With nothing followed, a refused start is taken back and never polled.
+    // The first hook goes first, so its poll timer cannot add a request.
+    unmount();
     const idle = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions,
     }));

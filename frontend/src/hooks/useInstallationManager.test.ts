@@ -282,6 +282,108 @@ describe('useInstallationManager', () => {
     expect(result.current.installingTag).toBe('v1.2.3');
   });
 
+  it('leaves another app shown alone when a start accepted after the switch was asked first', async () => {
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    const admission = deferred<InstallVersionOutcome>();
+    installVersionApiMock.mockReturnValue(admission.promise);
+    const { result, rerender } = renderHook<
+      ReturnType<typeof useInstallationManager>,
+      { appId: string; activeInstall: RuntimeInstallEntry | null }
+    >(
+      ({ appId, activeInstall }) => useInstallationManager({
+        appId,
+        availableVersions,
+        activeInstall,
+        onRefreshVersions: vi.fn().mockResolvedValue(undefined),
+      }),
+      { initialProps: { appId: 'torch', activeInstall: listedInstall('torch', 'v1.2.3') } }
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.installingTag).toBe('v1.2.3');
+
+    let installation: Promise<boolean> | undefined;
+    await act(async () => {
+      installation = result.current.installVersion('v2.0.0');
+      await Promise.resolve();
+    });
+    rerender({ appId: 'ollama', activeInstall: null });
+    getInstallationProgressMock.mockClear();
+    await act(async () => {
+      admission.resolve({ success: true, message: 'Installation of v2.0.0 started' });
+      await installation;
+      await Promise.resolve();
+    });
+
+    expect(result.current.installingTag).toBeNull();
+    expect(result.current.installationProgress).toBeNull();
+    expect(getInstallationProgressMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes versions and follows the new attempt when a start asked first is accepted', async () => {
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
+      availableVersions,
+      activeInstall: listedInstall('torch', 'v1.2.3'),
+      onRefreshVersions,
+    }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.installingTag).toBe('v1.2.3');
+
+    getInstallationProgressMock.mockResolvedValue({ ...activeWireProgress, tag: 'v2.0.0' });
+    await act(async () => {
+      await result.current.installVersion('v2.0.0');
+      await Promise.resolve();
+    });
+
+    expect(onRefreshVersions).toHaveBeenCalledTimes(1);
+    expect(result.current.installingTag).toBe('v2.0.0');
+    expect(result.current.installationProgress?.tag).toBe('v2.0.0');
+  });
+
+  it('follows a listed install after its own refused start, not as lost contact', async () => {
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    const admission = deferred<InstallVersionOutcome>();
+    installVersionApiMock.mockReturnValue(admission.promise);
+    const { result, rerender } = renderHook(
+      ({ activeInstall }) => useInstallationManager({
+        appId: 'torch',
+        availableVersions,
+        activeInstall,
+        onRefreshVersions: vi.fn().mockResolvedValue(undefined),
+      }),
+      { initialProps: { activeInstall: null as RuntimeInstallEntry | null } }
+    );
+
+    let refusal: Promise<unknown> | undefined;
+    await act(async () => {
+      refusal = result.current.installVersion('v1.2.3').catch((error: unknown) => error);
+      await Promise.resolve();
+    });
+    // Another window started the same version meanwhile; the list names it.
+    rerender({ activeInstall: listedInstall('torch', 'v1.2.3') });
+    await act(async () => {
+      admission.resolve({
+        success: false,
+        error: 'Version installation failed: torch v1.2.3 is already being installed',
+      });
+      await refusal;
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(await refusal).toBeInstanceOf(APIError);
+    expect(result.current.installingTag).toBe('v1.2.3');
+    expect(result.current.installationProgress?.tag).toBe('v1.2.3');
+  });
+
   it('does not follow a finished install again from the answer that listed it', async () => {
     getInstallationProgressMock.mockResolvedValue({
       ...activeWireProgress,

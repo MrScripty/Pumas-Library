@@ -222,6 +222,12 @@ export function useInstallationManager({
       && generationRef.current === lifecycle.generation;
   }, []);
 
+  /** True while the hook still shows, enabled and mounted, the app of this render. */
+  const showsThisApp = useCallback(() => {
+    const renderIdentity = renderIdentityRef.current;
+    return mountedRef.current && renderIdentity.enabled && renderIdentity.appId === resolvedAppId;
+  }, [resolvedAppId]);
+
   const beginInstallationLifecycle = useCallback((tag: string): InstallationLifecycle => {
     generationRef.current += 1;
     stopInstallPolling();
@@ -241,7 +247,7 @@ export function useInstallationManager({
   const finishInstallationLifecycle = useCallback((
     lifecycle: InstallationLifecycle,
     terminalProgress?: InstallationProgress,
-    /** False when the end shown is this renderer's (lost contact), not the backend's. */
+    /** False when this renderer lost contact; true when the backend ended or refused the attempt. */
     endedInBackend = Boolean(terminalProgress)
   ) => {
     if (!isCurrentLifecycle(lifecycle)) {
@@ -529,12 +535,24 @@ export function useInstallationManager({
       if (!result.success) {
         throw new APIError(result.error || 'Failed to install version', 'install_version');
       }
-      runPollRef.current(lifecycle ?? beginInstallationLifecycle(tag));
+      if (lifecycle !== null) {
+        runPollRef.current(lifecycle);
+      } else if (showsThisApp()) {
+        // Accepted, so the install followed before has ended in the backend.
+        // This attempt's progress takes its place; refresh the versions that
+        // end may have installed, which its own poll no longer will.
+        void Promise.resolve().then(onRefreshVersions).catch((error: unknown) => {
+          logger.error('Failed to refresh versions after an install ended', { error, tag });
+        });
+        runPollRef.current(beginInstallationLifecycle(tag));
+      }
+      // Another app shown now follows this install from the list on return.
       void refreshRuntimeInstalls();
       return true;
     } catch (error) {
       if (lifecycle !== null) {
-        finishInstallationLifecycle(lifecycle);
+        // The start is taken back; nothing was lost contact with or settled.
+        finishInstallationLifecycle(lifecycle, undefined, true);
       }
       if (error instanceof APIError) {
         logger.error('API error installing version', { error: error.message, endpoint: error.endpoint, tag });
@@ -545,7 +563,14 @@ export function useInstallationManager({
       }
       throw error;
     }
-  }, [beginInstallationLifecycle, finishInstallationLifecycle, isEnabled, resolvedAppId]);
+  }, [
+    beginInstallationLifecycle,
+    finishInstallationLifecycle,
+    isEnabled,
+    onRefreshVersions,
+    resolvedAppId,
+    showsThisApp,
+  ]);
 
   const cancelInstallation = useCallback(async () => {
     if (!isAPIAvailable() || !isEnabled) {

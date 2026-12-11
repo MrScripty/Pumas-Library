@@ -310,6 +310,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A native runtime installed before volume identities were reboot-stable
+  (an older llama.cpp build, for example) no longer reappears as an
+  installation at every startup. Its custody record names the versions
+  folder by a device number, which a reboot can give to another drive, so
+  startup recovery found the folder "changed" and kept reporting a staging
+  cleanup that could never run. Whenever a recorded root no longer matches
+  (for this reason or because the root really moved) and nothing is staged
+  under the current root, recovery now settles: the version reads as
+  installed, and the reason is logged once per startup instead of being
+  published as installation progress. Staging that is present is still kept
+  for reconciliation and reported. When the version's own install-attempt
+  record binds a root that no longer matches, removing or reinstalling it is
+  still refused, now with a reason that says so.
+- The installation progress file (`launcher-data/cache/installation-state.json`)
+  is replaced whole through a temporary file and a rename, and every
+  tracker that shares it writes in the order its snapshots were taken, so an
+  older snapshot never replaces a newer one. Its writes used to run detached
+  and could overlap, so a shorter record could land over a longer one and
+  leave a torn file. A torn or unreadable file, and temporary files left
+  behind by a process that stopped mid-write (untouched for a minute), are
+  removed at startup with a warning. A failed write is logged and never fails
+  the install step that changed the progress. Download progress that is still
+  in flight reaches the file at most once a second.
 - The version manager lists every stable llama.cpp release. llama.cpp now
   publishes stable `vX.Y.Z` releases beside its daily `bNNNNN` builds; a
   stable release carries no binaries of its own, only the name of the build

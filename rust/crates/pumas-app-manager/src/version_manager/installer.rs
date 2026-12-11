@@ -411,6 +411,15 @@ pub(crate) enum NativeCleanupReport {
     DiagnosticPending {
         reason: String,
     },
+    /// Nothing is staged under the current root, but the root no longer
+    /// matches the identity the custody recorded. A legacy custody record
+    /// names its root by a device number, which a reboot can give to another
+    /// volume, so this happens without any change on disk. Nothing here can
+    /// be reclaimed and no retry changes the identities, so the outcome
+    /// settles with its reason instead of staying pending.
+    AbsentUnbound {
+        reason: String,
+    },
 }
 
 impl NativeCleanupReport {
@@ -420,12 +429,21 @@ impl NativeCleanupReport {
         }
     }
 
+    /// Gate for callers that go on to reuse, replace or remove what the
+    /// custody names. An unbound root is not proof of ownership, so it stays
+    /// a refusal here; only startup recovery settles it.
     pub(crate) fn into_result(self) -> Result<()> {
         match self {
             Self::Removed | Self::Absent => Ok(()),
             Self::Retained { reason } | Self::DiagnosticPending { reason } => {
                 Err(PumasError::InstallationFailed { message: reason })
             }
+            Self::AbsentUnbound { reason } => Err(PumasError::InstallationFailed {
+                message: format!(
+                    "Refusing to reuse or remove a native install whose recorded root \
+                     cannot be proven to be this one: {reason}"
+                ),
+            }),
         }
     }
 
@@ -440,6 +458,29 @@ impl NativeCleanupReport {
     }
 }
 
+/// The outcome of a cleanup whose recorded root identity no longer matches.
+/// Staging that is present stays retained for reconciliation: it is never
+/// removed under a root that cannot be proven to be the recorded one. Absent
+/// staging leaves nothing to reclaim here, whatever changed the identity, so
+/// the outcome settles with its reason. Staging left under a root that really
+/// moved is out of reach from here either way, and retrying cannot reach it.
+fn native_root_changed_report(staging: &Path, cause: &str) -> NativeCleanupReport {
+    match path_exists_sync(staging) {
+        Ok(false) => NativeCleanupReport::AbsentUnbound {
+            reason: format!(
+                "{cause}; no staging exists under the current root, so nothing here is left \
+                 to clean (the recorded root may have moved, or a legacy identity recorded \
+                 by device number may name another volume after a reboot)"
+            ),
+        },
+        Ok(true) => NativeCleanupReport::retained(format!(
+            "{cause}; staging at {} is kept for reconciliation",
+            staging.display()
+        )),
+        Err(error) => NativeCleanupReport::retained(format!("{cause}; {error}")),
+    }
+}
+
 fn cleanup_native_workspace_if_present(
     versions: &Path,
     identity: &NativeAttemptIdentity,
@@ -450,8 +491,9 @@ fn cleanup_native_workspace_if_present(
         match binding.matches_root(versions) {
             Ok(true) => {}
             Ok(false) => {
-                return NativeCleanupReport::retained(
-                    "Native staging root binding changed; reconciliation required",
+                return native_root_changed_report(
+                    &directory,
+                    "Native staging root binding changed",
                 )
             }
             Err(error) => return NativeCleanupReport::retained(error),
@@ -2025,9 +2067,19 @@ impl VersionInstaller {
                         &versions_for_cleanup,
                         relative_workspace,
                     )?;
-                    if actual_workspace != expected_workspace {
+                    if actual_workspace.relative_target != expected_workspace.relative_target {
+                        // The record names other staging than this attempt's:
+                        // nothing here can say whether it remains.
                         return Ok(NativeCleanupReport::retained(
-                            "Native staging cleanup pending: workspace root changed",
+                            "Native staging cleanup pending: workspace target changed",
+                        ));
+                    }
+                    if actual_workspace.root_identity != expected_workspace.root_identity {
+                        // Same target, so the recorded staging is `workspace`
+                        // under the current root: probe that path.
+                        return Ok(native_root_changed_report(
+                            &workspace,
+                            "Native staging workspace root changed",
                         ));
                     }
                     Ok(cleanup_native_workspace_if_present(
@@ -2140,6 +2192,11 @@ impl VersionInstaller {
                     .await;
             }
         } else {
+            if let NativeCleanupReport::AbsentUnbound { reason } = report {
+                // Settled: the installed output is verified and nothing is
+                // staged here. Not an installation, so not progress.
+                warn!("{:?} {tag}: {reason}", self.app_id);
+            }
             let mut tracker = self.progress_tracker.write().await;
             if tracker.get_current_state().as_ref().is_some_and(|state| {
                 state.tag.as_deref() == Some(tag) && has_native_cleanup_pending(state)
@@ -5909,6 +5966,22 @@ mod tests {
                 retired
             };
             assert_eq!(std::fs::read(original.join("owned")).unwrap(), b"owned");
+            if replace_root {
+                // Nothing staged under the replacement root: the outcome
+                // settles without touching the record, and still refuses
+                // every caller that would reuse or remove the custody.
+                std::fs::remove_dir_all(&path).unwrap();
+                let attempt_file = native_attempt_path(&versions, "fixture");
+                let record_before = std::fs::read(&attempt_file).unwrap();
+                let lock = NativeVersionsLock::try_acquire(&versions).unwrap();
+                let report = cleanup_native_workspace_if_present(&versions, &record, lock);
+                assert!(matches!(report, NativeCleanupReport::AbsentUnbound { .. }));
+                assert!(report.pending_message().is_none());
+                assert_eq!(std::fs::read(&attempt_file).unwrap(), record_before);
+                let error = report.into_result().unwrap_err().to_string();
+                assert!(error.contains("Refusing"), "{error}");
+                assert!(!path.exists());
+            }
         }
         let root = tempfile::tempdir().unwrap();
         let first = NativeInstallWorkspace::create(root.path(), "missing").unwrap();
@@ -6062,6 +6135,26 @@ mod tests {
         assert!(NativeVersionsLock::try_acquire(root.path()).is_err());
         drop(workspace);
         drop(custody);
+    }
+
+    #[test]
+    fn an_unbound_root_settles_only_in_recovery_and_still_refuses_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let report = native_root_changed_report(&root.path().join("absent"), "root changed");
+        assert!(report.pending_message().is_none());
+        let error = report.into_result().unwrap_err().to_string();
+        assert!(error.contains("Refusing"), "{error}");
+        assert!(error.contains("root changed"), "{error}");
+
+        let staged = root.path().join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let report = native_root_changed_report(&staged, "root changed");
+        assert!(report
+            .pending_message()
+            .unwrap()
+            .contains("kept for reconciliation"));
+        assert!(report.into_result().is_err());
+        assert!(staged.is_dir());
     }
 
     #[test]

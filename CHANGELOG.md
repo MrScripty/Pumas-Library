@@ -325,6 +325,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   own trained context and labels a readable subset of its stops. Editing the
   context right after a preset was chosen could be lost when the panel
   initialised its settings; that no longer happens.
+- The version manager lists every stable llama.cpp release. llama.cpp now
+  publishes stable `vX.Y.Z` releases beside its daily `bNNNNN` builds; a
+  stable release carries no binaries of its own, only the name of the build
+  it was made from. Pumas read one page of releases, which the daily builds
+  fill, so it listed at most one or two stable versions. It now finds the
+  stable releases from the repository's `v*` tags and pairs each with the
+  build of the commit its tag points at; a stable release that cannot be
+  fetched or paired is listed with the reason. What each tag led to is kept
+  between refreshes, so after the first a refresh costs two GitHub API calls
+  and a few rechecks, which come due spread over a day or two. A rate-limit
+  refusal stops the lookups and keeps what was found; with nothing cached,
+  what was found is listed with the reason instead of nothing. Release
+  listings now record a schema version per repository, so a llama.cpp
+  listing written before this change is refreshed at once and installs as
+  before while it is served. The lookups stop short of the GitHub API
+  requests the other runtimes' listings need before the limit resets (a
+  recheck they cannot make lists what was found before), and a
+  build pointer that cannot be paired is remembered with its reason until
+  its recheck. After an install or removal the version manager reads its
+  listing again from the cache, so the new-version indicator follows the
+  installed versions. Which releases the version manager offers
+  (the newest patch of each minor version, and pre-releases only when asked
+  for), which is the latest stable release, and whether it is newer than the
+  installed versions are now decided by the backend and reported in each
+  listed release's new `offer` (`offered`, `prerelease` or `superseded`),
+  `latestStable` and `newerThanInstalled` fields; the install dialog gains a
+  "Show pre-releases" option, so a daily build can still be installed.
+  Installed versions are always listed.
 - Closing the library on Windows could hang another thread forever. When the
   model-library watcher stopped, it closed its directory handle before the
   last change notification was handled. That notification then re-armed a

@@ -75,6 +75,11 @@ pub(crate) struct DownloadSeed {
     /// The file is published outside LFS; `sha256` was computed from a local
     /// copy whose size and Git blob id equal the published ones.
     pub attested: bool,
+    /// The local copy is a prefix of the published file (`size` bytes of
+    /// it). It seeds the download's partial file, and the download resumes
+    /// after it; `sha256` is the published digest the complete file must
+    /// have, checked when the rest has arrived.
+    pub partial: bool,
 }
 
 /// Name the operation and path on an I/O error that has none, so a refusal
@@ -152,13 +157,20 @@ fn place_download_seeds(
     let stage_path = stage.display_path().to_path_buf();
     let copied = (|| -> Result<()> {
         for seed in seeds {
-            let staged_path = stage_path.join(&seed.repo_path);
+            // A prefix seeds the partial file the download resumes.
+            let staged_name = if seed.partial {
+                format!("{}.part", seed.repo_path)
+            } else {
+                seed.repo_path.clone()
+            };
+            let staged_path = stage_path.join(&staged_name);
             let mut input = std::fs::File::open(&seed.local_path)
                 .map_err(|error| seed_io("open the local copy", &seed.local_path, error))?;
             let mut output = stage
-                .create_import_file(&seed.repo_path)
+                .create_import_file(&staged_name)
                 .map_err(|error| seed_io("create the staged seed file", &staged_path, error))?;
             let mut hasher = Sha256::new();
+            let mut copied = 0_u64;
             let mut buffer = vec![0_u8; 8 * 1024 * 1024];
             loop {
                 let read = input
@@ -168,6 +180,7 @@ fn place_download_seeds(
                     break;
                 }
                 hasher.update(&buffer[..read]);
+                copied += read as u64;
                 output
                     .write_all(&buffer[..read])
                     .map_err(|error| seed_io("write the staged seed file", &staged_path, error))?;
@@ -178,6 +191,21 @@ fn place_download_seeds(
             // Close both files now, before the stage is renamed or removed.
             drop(output);
             drop(input);
+            if seed.partial {
+                // Its digest is checked when the rest has arrived; here it
+                // must still be the prefix the plan measured.
+                if copied != seed.size {
+                    return Err(PumasError::Validation {
+                        field: "import.source".into(),
+                        message: format!(
+                            "{} changed since the plan ({copied} bytes, planned {}); plan again",
+                            seed.local_path.display(),
+                            seed.size
+                        ),
+                    });
+                }
+                continue;
+            }
             let actual = hex::encode(hasher.finalize());
             if !actual.eq_ignore_ascii_case(&seed.sha256) {
                 return Err(PumasError::HashMismatch {

@@ -147,6 +147,12 @@ pub(crate) struct DownloadState {
     /// from its durable record. Display only: it carries no recovery or
     /// custody meaning, so lifecycle checks keep reading `error`.
     pub restored_failure: Option<String>,
+    /// Non-fatal events the user should know about, oldest first: a file
+    /// whose bytes on disk were not its start was fetched whole, for
+    /// example. They never mean the download failed (`error` does), and
+    /// they are kept with the saved download across pause, resume and
+    /// restart.
+    pub notices: Vec<String>,
     /// Current retry attempt for the active file (1-based while retrying).
     pub retry_attempt: u32,
     /// Retry limit for the active file (`None` means unlimited).
@@ -371,6 +377,7 @@ impl DownloadState {
             download_request: Some(entry.download_request.clone()),
             known_sha256: entry.known_sha256.clone(),
             huggingface_evidence: entry.huggingface_evidence.clone(),
+            notices: entry.notices.clone(),
         }
     }
 }
@@ -589,5 +596,29 @@ mod restored_failure_tests {
 
         let paused = restored(&persisted("paused", None));
         assert_eq!(paused.displayed_error(), None);
+    }
+
+    #[test]
+    fn a_restored_download_keeps_its_notices_and_they_are_never_an_error() {
+        let notice = "The 500 bytes of weights.gguf already on disk were not the start of \
+                      the published file; they were discarded and the file is fetched whole";
+        let mut entry = persisted("paused", None);
+        entry.notices.push(notice.into());
+        // Saved and read back, as across a restart.
+        let saved = serde_json::to_value(&entry).unwrap();
+        assert_eq!(saved["notices"], serde_json::json!([notice]));
+        let state = restored(&serde_json::from_value(saved).unwrap());
+        assert_eq!(state.notices, vec![notice.to_string()]);
+        assert_eq!(state.error, None);
+        assert_eq!(state.displayed_error(), None);
+
+        // Records written before notices existed read as having none, and a
+        // record without notices is saved without the field.
+        let legacy = persisted("paused", None);
+        assert!(legacy.notices.is_empty());
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("notices")
+            .is_none());
     }
 }

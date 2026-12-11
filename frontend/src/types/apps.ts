@@ -58,6 +58,8 @@ export interface ModelInfo {
   downloadedBytes?: number;
   /** Current transfer speed in bytes per second. */
   downloadSpeed?: number;
+  /** Non-fatal events the download reported, such as a file fetched whole. */
+  downloadNotices?: string[];
   wasDequantized?: boolean;
   convertedFrom?: string;
   repoId?: string;

@@ -60,6 +60,13 @@ pub struct PersistedDownload {
     /// before reasons were persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Non-fatal events the user should know about, oldest first: a file
+    /// whose bytes on disk were not its start was fetched whole, for
+    /// example. They never mean the download failed (`error` does), and
+    /// they are kept with the saved download across pause, resume and
+    /// restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 fn deserialize_required_revision<'de, D>(
@@ -2168,6 +2175,41 @@ impl DownloadPersistence {
         )
     }
 
+    /// Keep a non-fatal notice with this owner's admitted download, so it
+    /// survives pause, resume and restart. A notice already kept is not
+    /// repeated.
+    pub(crate) fn record_admitted_notice(
+        &self,
+        download_id: &str,
+        attempt_id: &str,
+        notice: &str,
+    ) -> Result<bool> {
+        let transaction = self.transaction(StoreOperation::UpdateStatus)?;
+        let mut data = self.load_data_strict(&transaction)?;
+        if data.recovery_revocations.contains_key(download_id)
+            || data.lifecycle_quarantines.contains_key(download_id)
+            || data
+                .queue_admissions
+                .get(download_id)
+                .is_none_or(|admission| admission.attempt_id != attempt_id)
+            || !self.confirmed_admission_ids()?.contains(attempt_id)
+        {
+            return Ok(false);
+        }
+        let Some(entry) = data
+            .downloads
+            .iter_mut()
+            .find(|entry| entry.download_id == download_id)
+        else {
+            return Ok(false);
+        };
+        if !entry.notices.iter().any(|kept| kept == notice) {
+            entry.notices.push(notice.to_string());
+        }
+        self.write_data(&transaction, &mut data)?;
+        Ok(true)
+    }
+
     fn update_admitted(
         &self,
         download_id: &str,
@@ -3785,6 +3827,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
 
         store.revoke("dl-revoked").unwrap();
@@ -3823,6 +3866,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         store.admit_test_download(&entry).unwrap();
         assert_eq!(store.load_all().len(), 1);
@@ -3843,6 +3887,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         }
     }
 

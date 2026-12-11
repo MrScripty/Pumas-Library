@@ -37,7 +37,7 @@ function progress(overrides: Partial<DownloadProgressOutcome> = {}): DownloadPro
     repoId: 'czl/CLM-v0.1-8B-GGUF', selectedArtifactId: 'artifact-outq2',
     progress: 0.9875525236129761, downloadedBytes: 8149772661, totalBytes: 8252495488,
     speed: null, etaSeconds: null, modelName: 'CLM-v0.1-8B-GGUF', modelType: 'reranker',
-    retryAttempt: null, retryLimit: null, retrying: null, nextRetryDelaySeconds: null,
+    retryAttempt: null, retryLimit: null, retrying: null, nextRetryDelaySeconds: null, notices: [],
     error: null, ...overrides };
 }
 

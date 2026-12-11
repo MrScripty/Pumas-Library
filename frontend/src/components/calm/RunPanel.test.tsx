@@ -1,14 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelRunOptions, RuntimeProfileConfig } from '../../types/api-runtime-profiles';
 import { TEST_RUNTIME_PROVIDERS } from '../../test/runtimeProviders';
 import { projectEngines } from './engines';
 import { formatTokenCount } from './format';
 
-const { getRunOptions, serveModel, profileState, actionState } = vi.hoisted(() => ({
+const { getRunOptions, serveModel, profileState, actionState, servingState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
+  servingState: { rows: [] as Array<Record<string, unknown>> },
   actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
@@ -34,7 +35,7 @@ vi.mock('../../hooks/useServingStatus', () => ({
   useServingStatus: () => ({
     servedModels: [],
     routerProfiles: [],
-    controlObservation: { kind: 'known', rows: [] },
+    controlObservation: { kind: 'known', rows: servingState.rows },
     refreshServingStatus: vi.fn(),
   }),
 }));
@@ -112,7 +113,11 @@ function mount(onOpenEngine = vi.fn(), onPreviewChange = vi.fn()) {
 }
 
 function mountWithContainer(onOpenEngine = vi.fn(), onPreviewChange = vi.fn()) {
-  return render(
+  return render(panel(onOpenEngine, onPreviewChange));
+}
+
+function panel(onOpenEngine = vi.fn(), onPreviewChange = vi.fn()) {
+  return (
     <div className="calm">
       <RunPanel
         model={{ id: 'llm/qwen', name: 'Qwen', category: 'llm', format: 'gguf', size: 5 * GIB }}
@@ -136,6 +141,7 @@ describe('RunPanel', () => {
     actionState.messageSource = null;
     actionState.servedStatus = null;
     profileState.statuses = [];
+    servingState.rows = [];
   });
 
   it('names the preset and runtime version of a running model instead of its instance id', async () => {
@@ -285,6 +291,59 @@ describe('RunPanel', () => {
     fireEvent.click(run);
     await waitFor(() => expect(serveModel).toHaveBeenCalledTimes(1));
     expect(serveModel.mock.calls[0]?.[0]).toMatchObject({ context_size: 65536 });
+  });
+
+  it('keeps a context typed as soon as the field appears', async () => {
+    mount();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    fireEvent.change(typed, { target: { value: '12345' } });
+    // Let every pending effect of the preset selection run.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeEnabled());
+    expect(typed).toHaveValue('12345');
+  });
+
+  it('starts a fresh draft when the placement switches to another preset', async () => {
+    mount();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    fireEvent.change(typed, { target: { value: '12345' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'CPU' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'CPU' })).toBeChecked());
+    expect(screen.getByRole('textbox', { name: 'Context length in tokens' })).toHaveValue('');
+  });
+
+  it('seeds the context from a running instance once and never over an edit', async () => {
+    servingState.rows = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded', context_size: 16384 },
+    ];
+    const view = mountWithContainer();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    await waitFor(() => expect(typed).toHaveValue('16384'));
+    fireEvent.change(typed, { target: { value: '8192' } });
+    servingState.rows = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded', context_size: 32768 },
+    ];
+    view.rerender(panel());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(typed).toHaveValue('8192');
+  });
+
+  it('marks a scale label only when the request is exactly that stop', async () => {
+    const { container } = mountWithContainer();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    const current = () => [...container.querySelectorAll('.ctx-scale span[data-current="true"]')].map((label) => label.textContent);
+    expect(current()).toEqual(['Default']);
+    fireEvent.change(typed, { target: { value: '8192' } });
+    expect(current()).toEqual(['8K']);
+    // Past the trained 32K the slider sits on 32K, but the request is not 32K.
+    fireEvent.change(typed, { target: { value: '65536' } });
+    expect(current()).toEqual([]);
+    fireEvent.change(typed, { target: { value: 'abc' } });
+    expect(current()).toEqual([]);
   });
 
   it('keeps Run disabled with the reason when no preset exists', async () => {

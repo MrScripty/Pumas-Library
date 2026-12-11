@@ -22,6 +22,12 @@ describe('formatTokens', () => {
     expect(formatTokens(2000000)).toBe('~1.91M');
   });
 
+  it('rounds whole units from 1000 and moves a count that rounds to 1024K up to M', () => {
+    expect(formatTokens(1030000)).toBe('~1006K');
+    expect(formatTokens(1048000)).toBe('~1023K');
+    expect(formatTokens(1048575)).toBe('~1M');
+  });
+
   it('shows small counts as they are', () => {
     expect(formatTokens(1000)).toBe('1000');
     expect(formatTokens(512)).toBe('512');
@@ -29,8 +35,9 @@ describe('formatTokens', () => {
 });
 
 describe('describeTokens', () => {
-  it('states the exact count beside the short form', () => {
-    expect(describeTokens(1048576)).toBe(`1M tokens (${formatTokenCount(1048576)})`);
+  it('states the exact count beside the short form, grouped the way the context field reads it', () => {
+    expect(describeTokens(1048576)).toBe('1M tokens (1,048,576)');
+    expect(formatTokenCount(1048576)).toBe('1,048,576');
     expect(describeTokens(12000)).toBe(`~11.7K tokens (${formatTokenCount(12000)})`);
   });
 

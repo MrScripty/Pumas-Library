@@ -172,14 +172,18 @@ describe('contextScalePositions', () => {
     expect(positions).toEqual([0, 2, 4, 6, 8, 10]);
   });
 
-  it('keeps the last label clear of its neighbour', () => {
-    for (let count = 1; count <= 24; count += 1) {
+  it('keeps a full stride before the last label when it thins them', () => {
+    // 128K (also the fallback ceiling) and 512K have odd step counts.
+    expect(contextScalePositions(7)).toEqual([0, 2, 4, 7]);
+    expect(contextScalePositions(9)).toEqual([0, 2, 4, 6, 9]);
+    for (let count = 6; count <= 24; count += 1) {
       const positions = contextScalePositions(count);
+      const stride = Math.ceil(count / 5);
       expect(positions.length).toBeLessThanOrEqual(6);
       expect(positions[0]).toBe(0);
       expect(positions.at(-1)).toBe(count);
       const gaps = positions.slice(1).map((position, index) => position - (positions[index] ?? 0));
-      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1);
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(stride);
     }
   });
 });

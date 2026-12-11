@@ -14,6 +14,7 @@ import type {
   ServingRequestControl,
 } from '../../types/api-runtime-profiles';
 import type { ModelServeError, ModelServingConfig } from '../../types/api-serving';
+import { formatTokenCount } from './format';
 
 export interface RunControls {
   /** The request may choose the device mode per load. */
@@ -285,8 +286,8 @@ export function contextScalePositions(stepCount: number, maxLabels = 6): number[
   const stride = Math.ceil(stepCount / (maxLabels - 1));
   const positions: number[] = [];
   for (let position = 0; position < stepCount; position += stride) {
-    // Leave room before the final label rather than crowding it.
-    if (position === 0 || stepCount - position >= stride / 2) {
+    // Keep at least a full stride before the final label rather than crowding it.
+    if (position === 0 || stepCount - position >= stride) {
       positions.push(position);
     }
   }
@@ -325,7 +326,7 @@ export function parseContextEntry(text: string): ContextEntry {
   if (tokens > REQUEST_CONTEXT_MAX) {
     return {
       kind: 'invalid',
-      reason: `Enter at most ${REQUEST_CONTEXT_MAX.toLocaleString()} tokens; a run request cannot carry more.`,
+      reason: `Enter at most ${formatTokenCount(REQUEST_CONTEXT_MAX)} tokens; a run request cannot carry more.`,
     };
   }
   return { kind: 'tokens', tokens };

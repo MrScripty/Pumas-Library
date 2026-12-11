@@ -752,7 +752,13 @@ export function RunPanel({
                         {scalePositions.map((position) => (
                           <span
                             key={position}
-                            data-current={sliderIndex === position}
+                            // Only the value the run will request is marked, not
+                            // the stop a typed count is nearest to.
+                            data-current={
+                              position === 0
+                                ? contextEntry.kind === 'default'
+                                : steps[position - 1] === contextValue
+                            }
                             data-edge={position === 0 ? 'start' : position === steps.length ? 'end' : undefined}
                             style={{ '--at': steps.length ? position / steps.length : 0 } as CSSProperties}
                           >

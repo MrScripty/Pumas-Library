@@ -117,6 +117,21 @@ interface ProgressRequest {
   promise: Promise<boolean>;
 }
 
+/** An install attempt that a lifecycle here followed to its end. */
+interface SettledAttempt {
+  appId: string;
+  tag: string;
+  /** Every start time the attempt was seen with (its progress, the list's answer). */
+  startedAt: readonly string[];
+}
+
+/** Whether `listed` names the settled attempt, or has no start to tell it apart by yet. */
+function isSettledAttempt(settled: SettledAttempt | null, listed: RuntimeInstallEntry): boolean {
+  if (!settled || settled.appId !== listed.appId || settled.tag !== listed.tag) return false;
+  const startedAt = listed.progress?.started_at ?? null;
+  return startedAt === null || settled.startedAt.includes(startedAt);
+}
+
 export function useInstallationManager({
   appId,
   enabled = true,
@@ -148,11 +163,11 @@ export function useInstallationManager({
   const runPollRef = useRef<(lifecycle: InstallationLifecycle) => void>(() => {});
   const activeInstallRef = useRef<RuntimeInstallEntry | null>(activeInstall);
   /**
-   * The backend answer a finished lifecycle was last seen in. That answer
-   * still lists the install until the backend is asked again, so it must not
-   * start following the install a second time.
+   * The attempt the last lifecycle followed to its end. A list answer read
+   * before that end can still arrive and name it; it is not followed again.
+   * A later attempt of the same tag has another start time and is followed.
    */
-  const settledInstallRef = useRef<RuntimeInstallEntry | null>(null);
+  const settledInstallRef = useRef<SettledAttempt | null>(null);
   activeInstallRef.current = activeInstall;
 
   renderIdentityRef.current = { appId: resolvedAppId, enabled: isEnabled };
@@ -227,13 +242,19 @@ export function useInstallationManager({
 
     stopInstallPolling();
     generationRef.current += 1;
+    const listed = activeInstallRef.current;
+    settledInstallRef.current = {
+      appId: lifecycle.appId,
+      tag: terminalProgress?.tag || lifecycle.tag,
+      startedAt: [
+        terminalProgress?.started_at,
+        lastProgressRef.current?.started_at,
+        listed?.tag === lifecycle.tag ? listed.progress?.started_at : undefined,
+      ].filter((startedAt): startedAt is string => Boolean(startedAt)),
+    };
     resetTracking();
     followedTagRef.current = null;
     setInstallingTag(null);
-    const listed = activeInstallRef.current;
-    if (listed && (listed.tag === lifecycle.tag || listed.tag === terminalProgress?.tag)) {
-      settledInstallRef.current = listed;
-    }
     // Other surfaces (Downloads, the title bar) list installs from the backend.
     void refreshRuntimeInstalls();
 
@@ -443,7 +464,7 @@ export function useInstallationManager({
       || activeInstall.appId !== resolvedAppId
       || installingTag !== null
       || pendingInstallTagRef.current === activeInstall.tag
-      || settledInstallRef.current === activeInstall
+      || isSettledAttempt(settledInstallRef.current, activeInstall)
     ) {
       return;
     }

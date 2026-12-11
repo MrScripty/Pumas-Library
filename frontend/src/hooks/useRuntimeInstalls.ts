@@ -7,6 +7,10 @@
  * progress, so the store reads it: often while an install runs and seldom
  * while none does. Reading starts with the first subscriber and stops with
  * the last, and an answer that arrives after reading stopped is dropped.
+ *
+ * When an install leaves the list, the store asks the backend how that
+ * attempt ended. A failure is kept, with the backend's reason, until the
+ * user dismisses it, so a failure seen from another page is not lost.
  */
 
 import { useEffect, useSyncExternalStore } from 'react';
@@ -14,6 +18,7 @@ import { api, isAPIAvailable } from '../api/adapter';
 import type { RuntimeInstallsResponse } from '../types/api-versions';
 import type { InstallationProgress } from '../types/versions';
 import { getLogger } from '../utils/logger';
+import { isInstallationCancellation } from '../components/InstallDialogHelpers';
 import { projectInstallationProgress } from './installationProgressTracking';
 
 const logger = getLogger('useRuntimeInstalls');
@@ -31,15 +36,27 @@ export interface RuntimeInstallEntry {
   progress: InstallationProgress | null;
 }
 
+/** A runtime installation that ended in failure, as the backend reported it. */
+export interface RuntimeInstallFailure {
+  appId: string;
+  tag: string;
+  /** The backend's reason. */
+  error: string;
+  /** When the attempt started; tells this attempt from a later one. */
+  startedAt: string;
+}
+
 export interface RuntimeInstallsState {
   installs: readonly RuntimeInstallEntry[];
+  /** Failed attempts not yet dismissed, newest last. */
+  failures: readonly RuntimeInstallFailure[];
   /** True once the backend has answered. */
   loaded: boolean;
   /** Why the latest read failed; the last answer is kept meanwhile. */
   error: string | null;
 }
 
-const INITIAL_STATE: RuntimeInstallsState = { installs: [], loaded: false, error: null };
+const INITIAL_STATE: RuntimeInstallsState = { installs: [], failures: [], loaded: false, error: null };
 
 let currentState: RuntimeInstallsState = INITIAL_STATE;
 const listeners = new Set<() => void>();
@@ -56,6 +73,40 @@ export function projectRuntimeInstalls(response: RuntimeInstallsResponse): Runti
     tag: install.tag,
     progress: install.progress ? projectInstallationProgress(install.progress) : null,
   }));
+}
+
+/**
+ * How the attempt of `left` ended, from the backend's progress for its app:
+ * a failure with its reason, or null for success, cancellation, a later
+ * attempt or no answer.
+ */
+async function endedInFailure(left: RuntimeInstallEntry): Promise<RuntimeInstallFailure | null> {
+  try {
+    const response = await api.get_installation_progress(left.appId);
+    const progress = response ? projectInstallationProgress(response) : null;
+    if (!progress || progress.tag !== left.tag || !progress.completed_at || progress.success !== false) {
+      return null;
+    }
+    const error = progress.error?.trim() || 'The installation failed.';
+    if (isInstallationCancellation(new Error(error), false)) return null;
+    return { appId: left.appId, tag: left.tag, error, startedAt: progress.started_at };
+  } catch (caught) {
+    logger.warn('Failed to read how a runtime install ended', {
+      appId: left.appId,
+      error: caught instanceof Error ? caught.message : String(caught),
+    });
+    return null;
+  }
+}
+
+/** Keep failures of apps that are not installing again; add new ones. */
+function mergeFailures(
+  failures: readonly RuntimeInstallFailure[],
+  installs: readonly RuntimeInstallEntry[],
+  added: readonly RuntimeInstallFailure[]
+): RuntimeInstallFailure[] {
+  const replaced = new Set([...installs.map((install) => install.appId), ...added.map((failure) => failure.appId)]);
+  return [...failures.filter((failure) => !replaced.has(failure.appId)), ...added];
 }
 
 function setState(next: RuntimeInstallsState) {
@@ -104,7 +155,25 @@ export function refreshRuntimeInstalls(): Promise<void> {
       }
       const response = await api.list_runtime_installs();
       if (readGeneration !== generation) return;
-      setState({ installs: projectRuntimeInstalls(response), loaded: true, error: null });
+      const installs = projectRuntimeInstalls(response);
+      const left = currentState.installs.filter(
+        (previous) => !installs.some((install) => install.appId === previous.appId)
+      );
+      setState({
+        installs,
+        failures: mergeFailures(currentState.failures, installs, []),
+        loaded: true,
+        error: null,
+      });
+      if (left.length === 0) return;
+      const ended = (await Promise.all(left.map(endedInFailure))).filter(
+        (failure): failure is RuntimeInstallFailure => failure !== null
+      );
+      if (readGeneration !== generation || ended.length === 0) return;
+      setState({
+        ...currentState,
+        failures: mergeFailures(currentState.failures, currentState.installs, ended),
+      });
     } catch (caught) {
       if (readGeneration !== generation) return;
       const message = caught instanceof Error && caught.message.trim()
@@ -129,6 +198,16 @@ export function refreshRuntimeInstalls(): Promise<void> {
   };
   flight = current;
   return current.promise;
+}
+
+/** Forget a failed attempt the user has seen. */
+export function dismissRuntimeInstallFailure(appId: string, startedAt: string) {
+  const failures = currentState.failures.filter(
+    (failure) => !(failure.appId === appId && failure.startedAt === startedAt)
+  );
+  if (failures.length !== currentState.failures.length) {
+    setState({ ...currentState, failures });
+  }
 }
 
 function subscribe(listener: () => void) {

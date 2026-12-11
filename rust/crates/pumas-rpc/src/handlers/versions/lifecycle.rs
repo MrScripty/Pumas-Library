@@ -152,7 +152,7 @@ pub async fn list_runtime_installs(
             continue;
         };
         let progress = manager.get_installation_progress().await;
-        installs.push(RuntimeInstall::new(app_id, tag, progress)?);
+        installs.extend(RuntimeInstall::new(app_id, tag, progress));
     }
     Ok(RuntimeInstallsOutcome::new(installs))
 }

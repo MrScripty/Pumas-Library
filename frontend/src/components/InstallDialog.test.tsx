@@ -274,8 +274,8 @@ describe('InstallDialog', () => {
   });
 
   it('shows a refused start beside its version and keeps the running install', async () => {
-    const reason = 'Version installation failed: ollama v0.22.1 is already being installed, and ollama installs '
-      + 'one version at a time. Follow or cancel it in Downloads, then try again.';
+    const reason = 'Version installation failed: ollama v0.22.1 is stopping after a cancel request. '
+      + 'Try again when it has stopped.';
     const onInstallVersion = vi.fn().mockRejectedValue(new APIError(reason, 'install_version'));
     render(
       <InstallDialog

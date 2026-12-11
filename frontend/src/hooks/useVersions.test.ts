@@ -11,15 +11,22 @@ import type {
 const {
   isApiAvailableMock,
   useInstallationManagerMock,
+  useRuntimeInstallsMock,
   useVersionFetchingMock,
 } = vi.hoisted(() => ({
   isApiAvailableMock: vi.fn<() => boolean>(),
   useInstallationManagerMock: vi.fn(),
+  useRuntimeInstallsMock: vi.fn(),
   useVersionFetchingMock: vi.fn(),
 }));
 
 vi.mock('../api/adapter', () => ({
   isAPIAvailable: isApiAvailableMock,
+}));
+
+vi.mock('./useRuntimeInstalls', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./useRuntimeInstalls')>()),
+  useRuntimeInstalls: useRuntimeInstallsMock,
 }));
 
 vi.mock('./useVersionFetching', () => ({
@@ -107,6 +114,7 @@ describe('useVersions', () => {
       fetchAvailableVersions: vi.fn().mockResolvedValue(undefined),
       setDefaultVersion: vi.fn().mockResolvedValue(undefined),
     });
+    useRuntimeInstallsMock.mockReturnValue({ installs: [], failures: [], loaded: true, error: null });
     useInstallationManagerMock.mockReturnValue({
       installingTag: null,
       installationProgress,
@@ -160,6 +168,22 @@ describe('useVersions', () => {
     });
 
     expect(refreshAllMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the manager the install the backend lists for its app only', () => {
+    const torchInstall = { appId: 'torch', tag: 'v2.0.0', progress: null };
+    useRuntimeInstallsMock.mockReturnValue({
+      installs: [{ appId: 'llama-cpp', tag: 'b1', progress: null }, torchInstall],
+      failures: [],
+      loaded: true,
+      error: null,
+    });
+
+    renderHook(() => useVersions({ appId: 'torch' }));
+
+    expect(useInstallationManagerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appId: 'torch', activeInstall: torchInstall })
+    );
   });
 
   it('projects installation identity only from the installation manager', () => {

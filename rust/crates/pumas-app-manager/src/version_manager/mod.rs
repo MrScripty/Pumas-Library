@@ -1109,9 +1109,13 @@ impl VersionManager {
         }
         let app = self.app_id;
         let message = match self.get_installing_tag().await {
+            // A cancelled attempt keeps admission until it has unwound.
+            Some(tag) if self.cancel_flag.load(Ordering::SeqCst) => format!(
+                "{app} {tag} is stopping after a cancel request. Try again when it has stopped."
+            ),
             Some(tag) => format!(
-                "{app} {tag} is already being installed, and {app} installs one version at a \
-                 time. Follow or cancel it in Downloads, then try again."
+                "{app} {tag} is already being installed or repaired, and {app} runs one at a \
+                 time. Try again when it finishes."
             ),
             None => format!(
                 "Another {app} installation or removal is in progress. Try again when it \
@@ -6477,6 +6481,19 @@ mod tests {
                 "{error}"
             );
         }
+
+        // A cancelled attempt still unwinding is named as such.
+        manager.cancel_flag.store(true, Ordering::SeqCst);
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a start during cancellation is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("torch v2.9.0 is stopping after a cancel request")),
+            "{error}"
+        );
+        manager.cancel_flag.store(false, Ordering::SeqCst);
 
         *manager.installing_tag.lock().await = None;
         drop(running);

@@ -304,8 +304,22 @@ describe('useInstallationManager', () => {
     });
     expect(getInstallationProgressMock).toHaveBeenCalledTimes(1);
 
-    // A later answer that still lists it is the backend's word: follow it.
-    rerender({ activeInstall: listedInstall('torch', 'v1.2.3') });
+    // A list answer read before the end arrives late: same attempt, not followed.
+    rerender({ activeInstall: { ...listedInstall('torch', 'v1.2.3'), progress: activeProgress } });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getInstallationProgressMock).toHaveBeenCalledTimes(1);
+    expect(result.current.installingTag).toBeNull();
+
+    // A later attempt of the same tag starts at another time: followed.
+    getInstallationProgressMock.mockResolvedValue({ ...activeWireProgress, startedAt: '2026-04-12T01:00:00Z' });
+    rerender({
+      activeInstall: {
+        ...listedInstall('torch', 'v1.2.3'),
+        progress: { ...activeProgress, started_at: '2026-04-12T01:00:00Z' },
+      },
+    });
     await act(async () => {
       await Promise.resolve();
     });

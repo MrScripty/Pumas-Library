@@ -74,10 +74,12 @@ export interface ModelManagerProps {
   /** Active version tag for link health check */
   activeVersion?: string | null;
   onChooseExistingLibrary?: () => Promise<void> | void;
-  /** Runtime installations in progress, listed with the downloads. */
+  /** Runtime installations in progress or failed, listed with the downloads. */
   runtimeInstalls?: readonly RuntimeInstallView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Dismisses a failed runtime install. */
+  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => void;
 }
 
 interface ModelWorkspaceProps extends ModelManagerProps {
@@ -150,6 +152,7 @@ export function ModelManager({
   onChooseExistingLibrary,
   runtimeInstalls = [],
   onOpenRuntimeInstall,
+  onDismissRuntimeInstallFailure,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
@@ -243,6 +246,9 @@ export function ModelManager({
   const downloadCount =
     visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length +
     runtimeInstalls.length;
+  // Runtime installs do not depend on the library: the Downloads view lists
+  // them while the library loads or a search matches no model.
+  const listsRuntimeInstalls = filter === 'downloads' && runtimeInstalls.length > 0;
 
   const filteredRemoteResults = useMemo(
     () => sortAndFilterRemoteResults(remoteResults, selectedKind),
@@ -358,8 +364,8 @@ export function ModelManager({
           Library integrity warning: {integrityIssueCount} model{integrityIssueCount === 1 ? ' has' : 's have'} duplicate artifact records for the same repository. Reconciliation keeps one visible entry and marks the issue.
         </p>
       )}
-      {(libraryLoadStatus === 'ready' || localModelGroups.length > 0) && (
-        searchQuery.trim() && visibleModels.length === 0 && totalModels > 0 ? (
+      {(libraryLoadStatus === 'ready' || localModelGroups.length > 0 || listsRuntimeInstalls) && (
+        searchQuery.trim() && visibleModels.length === 0 && totalModels > 0 && !listsRuntimeInstalls ? (
           <p className="note">
             No models match “{searchQuery}”.{' '}
             <button type="button" className="btn quiet" onClick={() => { setRemoteQuery(searchQuery); onShowDiscover(); }}>
@@ -402,6 +408,7 @@ export function ModelManager({
             isChoosingExistingLibrary={isChoosingExistingLibrary}
             runtimeInstalls={runtimeInstalls}
             onOpenRuntimeInstall={onOpenRuntimeInstall}
+            onDismissRuntimeInstallFailure={onDismissRuntimeInstallFailure}
           />
         )
       )}

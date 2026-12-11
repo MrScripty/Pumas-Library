@@ -9,10 +9,12 @@ describe('isInstallationCancellation', () => {
   });
 
   it('keeps a refusal that only mentions cancelling as an error', () => {
-    const refusal = new Error(
-      'llama-cpp b1234+cpu is already being installed, and llama-cpp installs one version at a time. '
-      + 'Follow or cancel it in Downloads, then try again.'
-    );
-    expect(isInstallationCancellation(refusal, false)).toBe(false);
+    for (const refusal of [
+      'Version installation failed: llama-cpp b1234+cpu is stopping after a cancel request. '
+        + 'Try again when it has stopped.',
+      'Follow or cancel it in Downloads, then try again.',
+    ]) {
+      expect(isInstallationCancellation(new Error(refusal), false)).toBe(false);
+    }
   });
 });

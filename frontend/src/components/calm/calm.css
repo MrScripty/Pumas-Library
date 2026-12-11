@@ -178,9 +178,11 @@
 .calm .rows { border-top: 1px solid var(--rule-soft); list-style: none; margin: 0; padding: 0; }
 /* The list owns the one column template. Groups, lists and rows take it
    through subgrid, so an auto-sized track (the actions) is sized once for
-   every row rather than per row. */
+   every row rather than per row. A subgridded row's padding lands in its
+   edge tracks, so the list's first track is the row's first track plus the
+   row's 10px left padding (the auto last track grows by itself). */
 .calm .lib-list {
-  --cols: 30px 26px minmax(160px, 1fr) 84px 74px 64px 66px minmax(150px, 190px) auto;
+  --cols: 40px 26px minmax(160px, 1fr) 84px 74px 64px 66px minmax(150px, 190px) auto;
   display: grid; grid-template-columns: var(--cols); column-gap: 8px;
 }
 .calm .lib-list > .lib-group,
@@ -209,6 +211,7 @@
 .calm .name { min-width: 0; text-align: left; }
 .calm .name .n1 { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .name .n2 { display: block; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .name .n2.err { color: var(--error); }
 .calm button.name:hover .n1 { text-decoration: underline; text-underline-offset: 3px; }
 .calm .cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }
@@ -461,13 +464,15 @@
 
 /* Narrow windows: words fold away, symbols stay. */
 @media (max-width: 1180px) {
-  .calm .row, .calm .lib-list { --cols: 30px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) auto; }
+  .calm .row { --cols: 30px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) auto; }
+  .calm .lib-list { --cols: 40px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) auto; }
   .calm .row .mods { display: none; }
 }
 @media (max-width: 980px) {
   .calm .drawer:not(.embedded) { position: absolute; inset: 0 0 0 auto; width: min(400px, 100%); z-index: 20; box-shadow: var(--shadow); }
   .calm .gateway .label { display: none; }
-  .calm .row, .calm .lib-list { --cols: 30px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) auto; }
+  .calm .row { --cols: 30px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) auto; }
+  .calm .lib-list { --cols: 40px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) auto; }
   .calm .row .fmt, .calm .row .quant { display: none; }
 }
 @media (max-width: 720px) {
@@ -478,7 +483,8 @@
   .calm .title .search { display: none; }
   .calm .view { padding: 18px 16px 32px; }
   .calm .chip .w { display: none; }
-  .calm .row, .calm .lib-list { --cols: 28px minmax(0, 1fr) auto auto; column-gap: 6px; }
+  .calm .row { --cols: 28px minmax(0, 1fr) auto auto; column-gap: 6px; }
+  .calm .lib-list { --cols: 38px minmax(0, 1fr) auto auto; column-gap: 6px; }
   .calm .row .kind, .calm .row .size { display: none; }
   .calm .row .status .txt { display: none; }
   .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }

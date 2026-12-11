@@ -328,9 +328,10 @@ export type ContextEntry =
   /**
    * Not a request. `incomplete` marks an entry that is a grouped count cut
    * short, which typing passes through; it is refused like any other, but
-   * the panel need not interrupt the typing to say so.
+   * the panel need not interrupt the typing to say so. `summary` names the
+   * refusal in a few words; `reason` says what to enter instead.
    */
-  | { kind: 'invalid'; reason: string; incomplete: boolean };
+  | { kind: 'invalid'; summary: string; reason: string; incomplete: boolean };
 
 const NOT_A_COUNT = 'Enter a whole number of tokens, or leave it empty for the engine default.';
 
@@ -345,15 +346,26 @@ export function parseContextEntry(text: string): ContextEntry {
     return { kind: 'default' };
   }
   if (!TOKEN_COUNT_PATTERN.test(trimmed)) {
-    return { kind: 'invalid', reason: NOT_A_COUNT, incomplete: PARTIAL_TOKEN_COUNT_PATTERN.test(trimmed) };
+    return {
+      kind: 'invalid',
+      summary: 'Not a token count',
+      reason: NOT_A_COUNT,
+      incomplete: PARTIAL_TOKEN_COUNT_PATTERN.test(trimmed),
+    };
   }
   const tokens = Number(trimmed.replace(/\D/g, ''));
   if (tokens === 0) {
-    return { kind: 'invalid', reason: 'Enter more than zero tokens, or leave it empty for the engine default.', incomplete: false };
+    return {
+      kind: 'invalid',
+      summary: 'Zero tokens',
+      reason: 'Enter more than zero tokens, or leave it empty for the engine default.',
+      incomplete: false,
+    };
   }
   if (tokens > REQUEST_CONTEXT_MAX) {
     return {
       kind: 'invalid',
+      summary: 'Too large to request',
       reason: `Enter at most ${formatTokenCount(REQUEST_CONTEXT_MAX)} tokens; a run request cannot carry more.`,
       incomplete: false,
     };

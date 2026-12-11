@@ -274,6 +274,9 @@ describe('RunPanel', () => {
     expect(screen.getByText(reason).closest('[role="status"]')).toHaveAttribute('id', typed.getAttribute('aria-describedby')?.split(' ')[0]);
     expect(typed).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByRole('slider', { name: 'Context length' })).toHaveAttribute('aria-valuetext', 'Not a token count');
+    fireEvent.change(typed, { target: { value: '0' } });
+    expect(screen.getByRole('slider', { name: 'Context length' })).toHaveAttribute('aria-valuetext', 'Zero tokens');
+    expect(screen.getByText('Enter more than zero tokens, or leave it empty for the engine default.')).toBeInTheDocument();
     expect(run).toBeDisabled();
     fireEvent.change(typed, { target: { value: '32768' } });
     expect(screen.queryByText(reason)).not.toBeInTheDocument();
@@ -321,17 +324,14 @@ describe('RunPanel', () => {
     // Type inside the waitFor callback: it runs on the DOM mutation right
     // after the field first commits, before that commit's effects flush,
     // which is the window an effect-based draft reset used to clobber.
-    let typed: HTMLElement | null = null;
     await waitFor(() => {
-      typed = screen.getByRole('textbox', { name: 'Context length in tokens' });
-      fireEvent.change(typed, { target: { value: '12345' } });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Context length in tokens' }), { target: { value: '12345' } });
     });
     // Let every pending effect of the preset selection run.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeEnabled());
-    expect(typed).not.toBeNull();
     expect(screen.getByRole('textbox', { name: 'Context length in tokens' })).toHaveValue('12345');
   });
 
@@ -396,11 +396,19 @@ describe('RunPanel', () => {
     const slider = screen.getByRole('slider', { name: 'Context length' });
     fireEvent.change(typed, { target: { value: '100000' } });
     expect(slider).toHaveValue('7');
+    // A right-click, or a release without a press on the slider, keeps the typed count.
+    fireEvent.pointerDown(slider, { button: 2 });
+    fireEvent.pointerUp(slider, { button: 2 });
     fireEvent.pointerUp(slider);
+    expect(typed).toHaveValue('100000');
+    fireEvent.pointerDown(slider, { button: 0 });
+    fireEvent.pointerUp(slider, { button: 0 });
     expect(typed).toHaveValue('131072');
-    // Releasing on the stop already requested changes nothing.
-    fireEvent.pointerUp(slider);
-    expect(typed).toHaveValue('131072');
+    // Choosing the stop the request already is leaves the entry as typed.
+    fireEvent.change(typed, { target: { value: '131,072' } });
+    fireEvent.pointerDown(slider, { button: 0 });
+    fireEvent.pointerUp(slider, { button: 0 });
+    expect(typed).toHaveValue('131,072');
   });
 
   it('marks a scale label only when the request is exactly that stop', async () => {

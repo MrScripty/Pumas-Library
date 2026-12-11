@@ -179,6 +179,9 @@ export function RunPanel({
   // The last context entry that was a request (a count or the default): the
   // slider stays there while the field holds something that is not one.
   const [contextAnchor, setContextAnchor] = useState('');
+  // Only a primary-button press that began on the slider chooses a stop on
+  // release; a right-click or a drag that started elsewhere does not.
+  const sliderPressRef = useRef(false);
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
 
@@ -410,7 +413,7 @@ export function RunPanel({
     contextValue !== null
       ? describeTokens(contextValue)
       : contextError
-        ? 'Not a token count'
+        ? (contextRefusal?.summary ?? 'Not accepted')
         : contextRefusal
           ? 'Incomplete'
           : 'Engine default';
@@ -423,9 +426,9 @@ export function RunPanel({
   // when the thumb already rests on the stop (a typed count between stops,
   // or an entry that is not a count), so a pointer release commits it too.
   const chooseContextStop = (position: number) => {
-    const value = position === 0 ? '' : String(steps[position - 1] ?? '');
-    if (value !== draft.contextSize.trim()) {
-      setContext(value);
+    const target = position === 0 ? null : (steps[position - 1] ?? null);
+    if (contextEntry.kind === 'invalid' || contextValue !== target) {
+      setContext(target === null ? '' : String(target));
     }
   };
   const scalePositions = contextScalePositions(steps.length);
@@ -779,7 +782,18 @@ export function RunPanel({
                         aria-valuetext={contextSummary}
                         aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
                         onChange={(event) => chooseContextStop(Number(event.target.value))}
-                        onPointerUp={(event) => chooseContextStop(Number(event.currentTarget.value))}
+                        onPointerDown={(event) => {
+                          sliderPressRef.current = event.button === 0;
+                        }}
+                        onPointerCancel={() => {
+                          sliderPressRef.current = false;
+                        }}
+                        onPointerUp={(event) => {
+                          if (sliderPressRef.current) {
+                            chooseContextStop(Number(event.currentTarget.value));
+                          }
+                          sliderPressRef.current = false;
+                        }}
                       />
                       <div className="ctx-scale" aria-hidden="true">
                         {scalePositions.map((position) => (

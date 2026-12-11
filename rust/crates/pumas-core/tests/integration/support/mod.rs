@@ -121,9 +121,17 @@ where
 /// its own thread, so a runtime blocked inside the test cannot hide the hang.
 /// This bounds the test harness only; it is not a product limit. The
 /// deadline is 120 s per phase unless `PUMAS_TEST_PHASE_DEADLINE_SECS` says
-/// otherwise.
+/// otherwise. Clones share one deadline, so a fixture handed the test's
+/// watchdog reports the test's current phase; it stops watching when the
+/// last clone is dropped.
 #[cfg(feature = "s3")]
+#[derive(Clone)]
 pub struct PhaseWatchdog {
+    watch: std::sync::Arc<Watch>,
+}
+
+#[cfg(feature = "s3")]
+struct Watch {
     state: std::sync::Arc<(std::sync::Mutex<WatchedPhase>, std::sync::Condvar)>,
 }
 
@@ -159,7 +167,12 @@ impl PhaseWatchdog {
             while !phase.finished {
                 let elapsed = phase.started.elapsed();
                 if elapsed >= deadline {
-                    eprintln!(
+                    // Write to the process's stderr directly: this thread
+                    // inherits libtest's output capture, and the exit below
+                    // would discard a captured `eprintln!`.
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
                         "{test}: phase `{}` made no progress for {} s; ending the test process",
                         phase.name,
                         elapsed.as_secs()
@@ -172,12 +185,14 @@ impl PhaseWatchdog {
                     .0;
             }
         });
-        Self { state }
+        Self {
+            watch: std::sync::Arc::new(Watch { state }),
+        }
     }
 
     /// Enter the next phase; its deadline starts now.
     pub fn phase(&self, name: &str) {
-        let (lock, changed) = &*self.state;
+        let (lock, changed) = &*self.watch.state;
         let mut phase = lock.lock().unwrap_or_else(|poison| poison.into_inner());
         phase.name = name.to_owned();
         phase.started = std::time::Instant::now();
@@ -186,7 +201,7 @@ impl PhaseWatchdog {
 }
 
 #[cfg(feature = "s3")]
-impl Drop for PhaseWatchdog {
+impl Drop for Watch {
     fn drop(&mut self) {
         let (lock, changed) = &*self.state;
         lock.lock()

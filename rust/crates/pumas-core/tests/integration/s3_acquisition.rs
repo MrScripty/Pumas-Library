@@ -70,7 +70,8 @@ struct Fixture {
     endpoint: String,
     task: JoinHandle<Vec<String>>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Ends a test that hangs while it uses this source, naming the test.
+    /// Ends a test that hangs while it uses this source, naming the test and
+    /// its phase. A test with its own phases shares its watchdog.
     watchdog: crate::support::PhaseWatchdog,
 }
 impl Fixture {
@@ -120,6 +121,14 @@ impl Fixture {
     }
 
     async fn serve(responses: Vec<Vec<u8>>) -> Self {
+        Self::serve_watched(responses, Self::watchdog()).await
+    }
+
+    /// Serve under the caller's watchdog, so a hang reports the caller's phase.
+    async fn serve_watched(
+        responses: Vec<Vec<u8>>,
+        watchdog: crate::support::PhaseWatchdog,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
@@ -146,7 +155,7 @@ impl Fixture {
             endpoint,
             task,
             stop: Some(stop),
-            watchdog: Self::watchdog(),
+            watchdog,
         }
     }
     async fn finish(mut self) -> Vec<String> {
@@ -160,6 +169,36 @@ impl Fixture {
             .expect("the fixture source task failed")
     }
 }
+/// A stalled phase ends the process with its phase on stderr, even though
+/// the test's output is captured (no `--nocapture`).
+#[test]
+fn phase_watchdog_reports_the_stalled_phase_through_output_capture() {
+    const CHILD: &str = "PUMAS_TEST_PHASE_WATCHDOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let watchdog = crate::support::PhaseWatchdog::start("watchdog child");
+        watchdog.phase("wait past the deadline");
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let name = concat!(
+        module_path!(),
+        "::phase_watchdog_reports_the_stalled_phase_through_output_capture"
+    );
+    let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env("PUMAS_TEST_PHASE_DEADLINE_SECS", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(124), "stderr: {stderr}");
+    assert!(
+        stderr.contains("watchdog child: phase `wait past the deadline` made no progress"),
+        "stderr: {stderr}"
+    );
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.task.abort();

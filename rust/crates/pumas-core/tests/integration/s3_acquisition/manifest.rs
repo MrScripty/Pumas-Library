@@ -288,7 +288,7 @@ async fn bundle_publication_and_cold_proof_with_aux(
     }
     entries[1].expected_sha256 =
         Sha256Evidence::new("fixture.sha256", hex::encode(Sha256::digest(aux))).unwrap();
-    let fixture = Fixture::serve(responses_with_aux(&entries, aux)).await;
+    let fixture = Fixture::serve_watched(responses_with_aux(&entries, aux), watchdog.clone()).await;
     watchdog.phase("select the manifest");
     let selected = reader(&fixture.endpoint)
         .select_manifest(entries)

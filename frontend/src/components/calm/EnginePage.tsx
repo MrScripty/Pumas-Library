@@ -28,7 +28,7 @@ import { OllamaModelSection } from '../app-panels/sections/OllamaModelSection';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
 import { engineMemory, engineStateText, type Engine } from './engines';
-import { formatGb, formatTokensExact } from './format';
+import { formatGb, formatTokens } from './format';
 import { KindIcon } from './kinds';
 import { DEVICE_MODE_LABELS } from './runPanelModel';
 
@@ -344,7 +344,7 @@ export function EnginePage({
                       {placementIcon(row)}
                       {DEVICE_MODE_LABELS[row.device_mode]}
                     </span>
-                    {row.context_size ? <span>{formatTokensExact(row.context_size)} context</span> : null}
+                    {row.context_size ? <span>{formatTokens(row.context_size)} context</span> : null}
                     {row.memory_bytes ? <span>{formatGb(row.memory_bytes)}</span> : null}
                   </span>
                   {row.load_state === 'loaded' ? onStopServed(row) : <span />}

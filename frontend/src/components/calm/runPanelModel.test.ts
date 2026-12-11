@@ -197,6 +197,21 @@ describe('contextScalePositions', () => {
       expect(Math.min(...gaps)).toBeGreaterThanOrEqual(stride);
     }
   });
+
+  it('leaves more than a stride before a long end label', () => {
+    // A 200,000-token ceiling has 8 steps; 3,000,000 has 12.
+    expect(contextSteps(200000)).toHaveLength(8);
+    expect(contextScalePositions(8)).toEqual([0, 2, 4, 6, 8]);
+    expect(contextScalePositions(8, true)).toEqual([0, 2, 4, 8]);
+    expect(contextScalePositions(12, true)).toEqual([0, 3, 6, 12]);
+    // 1,010,000 already has room before its end.
+    expect(contextScalePositions(10, true)).toEqual([0, 3, 6, 10]);
+    for (let count = 5; count <= 24; count += 1) {
+      const positions = contextScalePositions(count, true);
+      const last = positions.at(-1) ?? 0;
+      expect(last - (positions.at(-2) ?? 0)).toBeGreaterThan(Math.ceil(count / 4));
+    }
+  });
 });
 
 function invalidReason(text: string): string | null {

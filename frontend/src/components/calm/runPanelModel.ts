@@ -285,8 +285,11 @@ export function nearestStepPosition(steps: readonly number[], tokens: number): n
  * a model trained on 1M tokens does not crowd eleven labels under the slider.
  * Five labels keep at least two stops between neighbours once thinned, which
  * stays legible on the narrowest drawer (a ~180px track at the 360px window).
+ * A long end label (a ceiling shown as a full count, such as "200,000")
+ * gets more than a stride of room before it so it does not run into the
+ * label before it.
  */
-export function contextScalePositions(stepCount: number, maxLabels = 5): number[] {
+export function contextScalePositions(stepCount: number, longEndLabel = false, maxLabels = 5): number[] {
   if (stepCount + 1 <= maxLabels) {
     return Array.from({ length: stepCount + 1 }, (_, position) => position);
   }
@@ -294,7 +297,8 @@ export function contextScalePositions(stepCount: number, maxLabels = 5): number[
   const positions: number[] = [];
   for (let position = 0; position < stepCount; position += stride) {
     // Keep at least a full stride before the final label rather than crowding it.
-    if (position === 0 || stepCount - position >= stride) {
+    const room = stepCount - position;
+    if (position === 0 || (longEndLabel ? room > stride : room >= stride)) {
       positions.push(position);
     }
   }

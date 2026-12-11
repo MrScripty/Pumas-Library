@@ -241,6 +241,15 @@ describe('RunPanel', () => {
     expect(screen.getByText(/trained on 1,000,000 tokens\./)).toBeInTheDocument();
   });
 
+  it('leaves room before a long ceiling label', async () => {
+    getRunOptions.mockResolvedValue({ success: true, options: options('fits', 200000) });
+    const { container } = mountWithContainer();
+    await screen.findByRole('slider', { name: 'Context length' });
+    const labels = [...container.querySelectorAll('.ctx-scale span')].map((label) => label.textContent);
+    // Without the room, 64K would sit a quarter of the track before "200,000".
+    expect(labels).toEqual(['Default', '4K', '16K', '200,000']);
+  });
+
   it('takes a typed context, moves the slider to the nearest stop and runs with the exact count', async () => {
     getRunOptions.mockResolvedValue({ success: true, options: options('fits', 1048576) });
     mount();

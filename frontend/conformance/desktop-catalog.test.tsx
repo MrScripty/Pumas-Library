@@ -310,7 +310,9 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests.filter(request => request.method === 'install_version')).toHaveLength(4);
     expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(1);
     expect(onRefreshVersions).not.toHaveBeenCalled();
-    expect(result.current.installingTag).toBeNull();
+    // Refused starts leave the install the producer reported running followed.
+    const running = fixture['installation_progress_populated'] as { tag: string };
+    expect(result.current.installingTag).toBe(running.tag);
   });
 
   it('validates default selection before applying actual hook state without retry', async () => {

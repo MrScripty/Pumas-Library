@@ -2759,12 +2759,10 @@ mod tests {
             // An idle manager is not listed; a manager with no tag is idle.
             let torch_root = temp.path().join("torch-root");
             std::fs::create_dir_all(&torch_root).unwrap();
-            let torch = pumas_app_manager::VersionManager::new(
-                &torch_root,
-                pumas_library::AppId::Torch,
-            )
-            .await
-            .unwrap();
+            let torch =
+                pumas_app_manager::VersionManager::new(&torch_root, pumas_library::AppId::Torch)
+                    .await
+                    .unwrap();
             state.version_managers = Arc::new(tokio::sync::RwLock::new(
                 [("torch".to_string(), torch)].into_iter().collect(),
             ));

@@ -69,7 +69,11 @@ pub(crate) fn runtime_install_fixtures() -> pumas_library::Result<serde_json::Va
     let starting = RuntimeInstall::new("torch".into(), "2.11.0".into(), None)?;
     let installs = RuntimeInstallsOutcome::new(vec![
         starting,
-        RuntimeInstall::new("llama-cpp".into(), "v1.1.1+cuda-13".into(), Some(downloading))?,
+        RuntimeInstall::new(
+            "llama-cpp".into(),
+            "v1.1.1+cuda-13".into(),
+            Some(downloading),
+        )?,
     ]);
     serde_json::to_value(serde_json::json!({
         "runtime_installs": installs,
@@ -109,8 +113,7 @@ mod tests {
         finished.tag = Some("b2".into());
         finished.completed_at = Some("done".into());
         finished.success = Some(false);
-        let install =
-            RuntimeInstall::new("llama-cpp".into(), "b2".into(), Some(finished)).unwrap();
+        let install = RuntimeInstall::new("llama-cpp".into(), "b2".into(), Some(finished)).unwrap();
         assert!(serde_json::to_value(&install).unwrap()["progress"].is_null());
     }
 }

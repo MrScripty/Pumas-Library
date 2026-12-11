@@ -42,6 +42,9 @@ describe('formatTokensExact', () => {
     expect(formatTokensExact(32000)).toBe('32,000');
     expect(formatTokensExact(512)).toBe('512');
     expect(formatTokensExact(1572864)).toBe('1.5M');
+    // Whole K, but not exact in M.
+    expect(formatTokensExact(1363968)).toBe('1,363,968');
+    expect(formatTokensExact(2098176)).toBe('2,098,176');
   });
 });
 

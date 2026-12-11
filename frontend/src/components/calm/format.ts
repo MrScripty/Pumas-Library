@@ -53,7 +53,10 @@ export function formatTokenCount(tokens: number): string {
  * approximation or an odd fraction ("31.25K").
  */
 export function formatTokensExact(tokens: number): string {
-  return tokens < 1024 || tokens % 1024 === 0 ? formatTokens(tokens) : formatTokenCount(tokens);
+  const short = formatTokens(tokens);
+  // A whole number of K can still be inexact in M (1332K is "~1.3M").
+  const exact = (tokens < 1024 || tokens % 1024 === 0) && !short.startsWith('~');
+  return exact ? short : formatTokenCount(tokens);
 }
 
 /**

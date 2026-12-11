@@ -684,8 +684,6 @@ async fn read_bounded_body(mut response: reqwest::Response, limit: usize) -> Res
     Ok(body)
 }
 
-/// Whether a release's `target_commitish` names one commit (a full SHA-1 or
-/// SHA-256 object id) rather than a branch, whose commit moves.
 /// This machine's platform, as llama.cpp names it in its archives' names.
 fn host_platform() -> (&'static str, &'static str) {
     let arch = match std::env::consts::ARCH {
@@ -696,6 +694,8 @@ fn host_platform() -> (&'static str, &'static str) {
     (std::env::consts::OS, arch)
 }
 
+/// Whether a release's `target_commitish` names one commit (a full SHA-1 or
+/// SHA-256 object id) rather than a branch, whose commit moves.
 fn is_commit_sha(target: &str) -> bool {
     matches!(target.len(), 40 | 64) && target.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

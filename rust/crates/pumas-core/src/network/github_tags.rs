@@ -308,7 +308,10 @@ fn stable_tag_version(name: &str) -> Option<semver::Version> {
 type Refusal = (String, Option<u64>);
 
 /// Who stops the lookups that would spend the requests kept for the other
-/// release listings, as a [`PumasError::RateLimited`] service.
+/// release listings, as the service of the [`PumasError::RateLimited`] a
+/// held-back lookup fails with inside a listing. A listing it leaves
+/// incomplete fails with [`TagLookups::held_back_reason`] instead: GitHub
+/// refused nothing.
 const HELD_BACK_BY: &str = "Pumas, keeping the GitHub API requests left before the limit \
                             resets for the other runtimes' version lists";
 
@@ -396,7 +399,7 @@ impl TagLookups<'_> {
     }
 
     /// Why the listing is incomplete, if it is: GitHub's refusal, else the
-    /// reserve that held lookups back.
+    /// reserve that held lookups back, which is not a refusal by GitHub.
     fn incomplete_error(&self) -> Option<PumasError> {
         if !self.incomplete.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
@@ -406,8 +409,26 @@ impl TagLookups<'_> {
                 .held_back
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            held_back.map(Self::held_back_error)
+            held_back
+                .map(|retry_after_secs| PumasError::Other(self.held_back_reason(retry_after_secs)))
         })
+    }
+
+    /// Why the reserve left the listing incomplete, and when it lifts.
+    fn held_back_reason(&self, retry_after_secs: Option<u64>) -> String {
+        let until = retry_after_secs.map_or_else(String::new, |secs| {
+            let minutes = secs.div_ceil(60).max(1);
+            let unit = if minutes == 1 { "minute" } else { "minutes" };
+            format!(", until GitHub's hourly limit resets in about {minutes} {unit}")
+        });
+        format!(
+            "Pumas held back the rest of the {} version lookups to keep the {} GitHub API \
+             requests left for the other runtimes' version lists{until}. Refresh the version \
+             list after that, or set {} to a GitHub token to raise the limit",
+            self.repo,
+            self.reserve,
+            super::GITHUB_API_TOKEN_ENV,
+        )
     }
 
     /// Make a GitHub request, unless GitHub has refused one for its rate

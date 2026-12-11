@@ -1136,17 +1136,18 @@ async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
 
     let error = client.get_releases(REPO, true).await.unwrap_err();
 
-    // The reason says Pumas held the lookups back, not GitHub.
+    // The reason says Pumas held the lookups back, and until when; GitHub
+    // refused nothing, so it is no rate-limit refusal.
     match &error {
-        PumasError::RateLimited {
-            service,
-            retry_after_secs: Some(retry_after),
-        } => {
-            assert!((590..=600).contains(retry_after), "{retry_after}");
-            assert!(service.starts_with("Pumas"), "{service}");
-        }
+        PumasError::Other(reason) => assert!(
+            reason.starts_with("Pumas held back")
+                && reason.contains("in about 10 minutes")
+                && reason.contains(GITHUB_API_TOKEN_ENV),
+            "{reason}"
+        ),
         other => panic!("{other}"),
     }
+    assert!(!RecordedRefreshFailure::from_error(&error).rate_limited);
     // The page and the tag list, the listing's own, and nothing after:
     // the requests left are the other listings'.
     let mut requests = github.take_requests();

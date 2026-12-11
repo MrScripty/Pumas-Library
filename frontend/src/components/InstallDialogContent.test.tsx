@@ -153,6 +153,35 @@ describe('InstallDialogContent', () => {
     });
   });
 
+  it('describes a listing a refused refresh left with no saved copy', () => {
+    renderInstallDialogContent({
+      isRateLimited: true,
+      rateLimitRetryAfter: 600,
+      listingRefreshFailure: { reason: 'Rate limited by GitHub', cachedAt: null },
+    });
+
+    expect(screen.getByText('GitHub Rate Limit Reached')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Showing the versions found before the refresh stopped\./)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cached version data/)).not.toBeInTheDocument();
+  });
+
+  it('shows the backend reason, not a GitHub rate limit, for a refresh Pumas held back', () => {
+    const reason =
+      "Pumas held back the rest of the ggml-org/llama.cpp version lookups to keep the 3 GitHub API requests left for the other runtimes' version lists";
+    renderInstallDialogContent({
+      isRateLimited: false,
+      listingRefreshFailure: { reason, cachedAt: null },
+    });
+
+    expect(screen.queryByText('GitHub Rate Limit Reached')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(reason);
+    expect(
+      screen.getByText('Showing the versions found before the refresh stopped')
+    ).toBeInTheDocument();
+  });
+
   it('renders the progress details branch and routes detail-view callbacks', () => {
     const { props } = renderInstallDialogContent({
       filteredVersions: [],

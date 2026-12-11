@@ -518,31 +518,24 @@ export function useInstallationManager({
       throw new APIError('API not available', 'install_version');
     }
 
-    // While another install of this app is followed, ask first: the backend
-    // decides, and a refusal must leave the running install's progress shown.
-    const followed = followedTagRef.current;
-    if (followed !== null && followed !== tag) {
-      const result = await api.install_version(tag, resolvedAppId, previewId);
-      if (!result.success) {
-        throw new APIError(result.error || 'Failed to install version', 'install_version');
-      }
-      runPollRef.current(beginInstallationLifecycle(tag));
-      void refreshRuntimeInstalls();
-      return true;
-    }
-
-    const lifecycle = beginInstallationLifecycle(tag);
+    // While an install of this app is followed, ask first: the backend
+    // decides, and a refusal (of this version or another) must leave the
+    // running install's progress shown. With nothing followed, show the
+    // start at once and take it back if the backend refuses.
+    const lifecycle = followedTagRef.current === null ? beginInstallationLifecycle(tag) : null;
 
     try {
       const result = await api.install_version(tag, resolvedAppId, previewId);
       if (!result.success) {
         throw new APIError(result.error || 'Failed to install version', 'install_version');
       }
-      runPollRef.current(lifecycle);
+      runPollRef.current(lifecycle ?? beginInstallationLifecycle(tag));
       void refreshRuntimeInstalls();
       return true;
     } catch (error) {
-      finishInstallationLifecycle(lifecycle);
+      if (lifecycle !== null) {
+        finishInstallationLifecycle(lifecycle);
+      }
       if (error instanceof APIError) {
         logger.error('API error installing version', { error: error.message, endpoint: error.endpoint, tag });
       } else if (error instanceof Error) {

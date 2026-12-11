@@ -210,26 +210,33 @@ describe('useInstallationManager', () => {
     expect(result.current.installingTag).toBeNull();
   });
 
-  it('shows a refused start and goes back to following the running install', async () => {
+  it('keeps the running install shown while a second start of the same version is refused', async () => {
     getInstallationProgressMock.mockResolvedValue(activeWireProgress);
     installVersionApiMock.mockResolvedValue({
       success: false,
       error: 'Version installation failed: torch v1.2.3 is already being installed',
     });
-    const { result } = renderHook(() => useInstallationManager({
-      appId: 'torch',
-      availableVersions,
-      activeInstall: listedInstall('torch', 'v1.2.3'),
-      onRefreshVersions: vi.fn(),
-    }));
+    const shown: (string | null)[] = [];
+    const { result } = renderHook(() => {
+      const manager = useInstallationManager({
+        appId: 'torch',
+        availableVersions,
+        activeInstall: listedInstall('torch', 'v1.2.3'),
+        onRefreshVersions: vi.fn(),
+      });
+      shown.push(manager.installationProgress?.tag ?? null);
+      return manager;
+    });
     await act(async () => {
       await Promise.resolve();
     });
     expect(result.current.installingTag).toBe('v1.2.3');
+    const pollsBefore = getInstallationProgressMock.mock.calls.length;
+    shown.length = 0;
 
     let refusal: unknown;
     await act(async () => {
-      refusal = await result.current.installVersion('v2.0.0').catch((error: unknown) => error);
+      refusal = await result.current.installVersion('v1.2.3').catch((error: unknown) => error);
     });
     await act(async () => {
       await Promise.resolve();
@@ -237,8 +244,10 @@ describe('useInstallationManager', () => {
 
     expect(refusal).toBeInstanceOf(APIError);
     expect((refusal as APIError).message).toContain('already being installed');
+    expect(shown.every((tag) => tag === 'v1.2.3')).toBe(true);
     expect(result.current.installingTag).toBe('v1.2.3');
     expect(result.current.installationProgress?.tag).toBe('v1.2.3');
+    expect(getInstallationProgressMock.mock.calls.length).toBe(pollsBefore);
   });
 
   it('keeps the running install shown while a start of another version is refused', async () => {

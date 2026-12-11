@@ -189,7 +189,8 @@ export function InstallDialog({
     logger.info('Starting installation', { tag });
     // An install the manager already follows stays the one shown until the
     // backend accepts this one.
-    setInstallingVersion(installingTag ?? tag);
+    const followedBefore = installingTag ?? null;
+    setInstallingVersion(followedBefore ?? tag);
     setErrorVersion(null);
     setErrorMessage(null);
     setShowCompletedItems(false);
@@ -212,9 +213,10 @@ export function InstallDialog({
       }
 
       // Show what the manager follows now; the install followed before the
-      // request may have ended meanwhile.
+      // request may have ended meanwhile. This tag counts only if it was
+      // followed before the request: a refused fresh start is not running.
       const followedNow = installingTagRef.current ?? null;
-      setInstallingVersion(followedNow !== tag ? followedNow : null);
+      setInstallingVersion(followedNow !== tag || followedBefore === tag ? followedNow : null);
     }
   };
 

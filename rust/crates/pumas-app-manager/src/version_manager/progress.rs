@@ -1366,6 +1366,19 @@ mod tests {
         first.clear();
     }
 
+    #[tokio::test]
+    async fn a_first_sweep_after_this_process_wrote_keeps_the_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("installation-state.json");
+        // A tracker built without a sweep writes before any manager sweeps.
+        let mut writer = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        writer.start_installation("b1", None, None, None);
+        writer.complete_installation(true);
+        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
+        assert!(path.exists());
+        writer.clear();
+    }
+
     #[test]
     fn test_overall_progress_calculation() {
         let temp_dir = TempDir::new().unwrap();

@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 3cc142e0acccf55ad67ad47318c4dd6a4d27d849e0ad79a1c55aaa358df8c83d. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 8a88f673f1ef3dccdcdd09595aad5826221ecf2fc84386fc2586b67005cdf3e6. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -355,6 +355,7 @@ export type ReidentificationOutcome = { "report": ReidentificationReport; "succe
 export type ReidentificationReport = { "dry_run": boolean; "items": ReadonlyArray<ReidentificationItem> };
 export type ReidentifyImportedModelsParams = { "claims"?: { readonly [key: string]: string } | null; "dry_run"?: boolean | null; "model_ids"?: ReadonlyArray<string> | null };
 export type RelatedModelsOutcome = { "models": ReadonlyArray<HuggingFaceModel>; "success": true };
+export type ReleaseOffer = ("offered") | ("prerelease") | ("superseded");
 export type ReleaseSize = { "archive_size": number; "dependencies_size": number | null; "is_estimated": boolean; "tag": string; "total_size": number };
 export type RelevanceScore = { "index": number; "relevance_score": number };
 export type RemoveOrphanedLinksOutcome = { "removed": number; "success": true };
@@ -557,7 +558,7 @@ export type ValidateModelServingConfigParams = { "request": ServeModelRequest };
 export type VersionFilter = { "excludePatterns": ReadonlyArray<string>; "includePrereleases": boolean; "platformAssets": { readonly [key: string]: string } };
 export type VersionInfoOutcome = { "info": RuntimeVersionInfo; "success": true };
 export type VersionReleaseAsset = { "downloadUrl": string; "name": string; "size": number };
-export type VersionReleaseInfo = { "archiveSize": number | null; "assets": ReadonlyArray<VersionReleaseAsset>; "body": string | null; "dependenciesSize": number | null; "htmlUrl": string; "installAvailability": (InstallAvailability) | (null); "installing": boolean | null; "name": string; "prerelease": boolean; "publishedAt": string; "tagName": string; "totalSize": number | null; "unavailableReason": string | null };
+export type VersionReleaseInfo = { "archiveSize": number | null; "assets": ReadonlyArray<VersionReleaseAsset>; "body": string | null; "dependenciesSize": number | null; "htmlUrl": string; "installAvailability": (InstallAvailability) | (null); "installing": boolean | null; "latestStable": boolean; "name": string; "newerThanInstalled": boolean; "offer": (ReleaseOffer); "prerelease": boolean; "publishedAt": string; "tagName": string; "totalSize": number | null; "unavailableReason": string | null };
 export type VersionRepairOutcome = { "repair": (VersionRepairPlan) | (null); "success": true };
 export type VersionRepairPackage = { "file": string; "project": string; "size": number | null; "version": string };
 export type VersionRepairPlan = { "download_bytes": number; "packages": ReadonlyArray<VersionRepairPackage>; "reason": string; "tag": string };

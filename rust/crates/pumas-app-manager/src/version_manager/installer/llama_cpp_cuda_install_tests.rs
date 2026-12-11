@@ -89,7 +89,8 @@ fn publish_release(server: &FixtureServer, root: &Path, archive: Vec<u8>) {
         unavailable_reason: None,
         install_availability: None,
         target_commitish: Some(COMMIT.into()),
-        asset_release_tag: None,
+        // As a listing records it once the pointer was followed.
+        asset_release_tag: Some(RELEASE_TAG.into()),
     };
     ReleasesCache::new(root.join("launcher-data/cache"), Duration::from_secs(3600))
         .set_disk(
@@ -488,6 +489,16 @@ fn publish_listing_without_the_build(server: &FixtureServer, pointed: &str) {
         "/archives/nightly-tag.txt",
         format!("{pointed}\n").into_bytes(),
         "text/plain",
+    );
+    // The versioned release's tag, a lightweight tag of the commit.
+    server.route(
+        "/repos/ggml-org/llama.cpp/git/matching-refs/tags/v",
+        serde_json::to_vec(&serde_json::json!([{
+            "ref": format!("refs/tags/{VERSIONED_TAG}"),
+            "object": { "sha": COMMIT, "type": "commit" },
+        }]))
+        .unwrap(),
+        "application/json",
     );
 }
 

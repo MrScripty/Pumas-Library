@@ -325,7 +325,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   listings now record a schema version per repository, so a llama.cpp
   listing written before this change is refreshed at once and installs as
   before while it is served. The lookups stop short of the GitHub API
-  requests the other runtimes' listings need before the limit resets, and a
+  requests the other runtimes' listings need before the limit resets (a
+  recheck they cannot make lists what was found before), and a
   build pointer that cannot be paired is remembered with its reason until
   its recheck. After an install or removal the version manager reads its
   listing again from the cache, so the new-version indicator follows the

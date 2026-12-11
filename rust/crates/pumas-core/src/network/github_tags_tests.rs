@@ -568,33 +568,44 @@ async fn a_rate_limit_refusal_stops_the_requests_and_fails_the_listing() {
 }
 
 #[tokio::test]
-async fn a_refused_refresh_keeps_what_earlier_listings_found() {
+async fn a_refused_recheck_lists_what_earlier_listings_found() {
     let github = FakeGitHub::start().await;
     github.serve_llama_cpp();
     let root = TempDir::new().unwrap();
     let client = github.client(&root);
     client.get_releases(REPO, true).await.unwrap();
-    age_tag_memo(&client, false);
-    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v0.1.0"));
-    client.get_releases(REPO, true).await.unwrap_err();
-    github.route(
-        &format!("/api/repos/{REPO}/releases/tags/v0.1.0"),
-        404,
-        "{}",
-    );
-    github.take_requests();
+    age_tag_memo(&client, true);
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/v1.1.0"));
 
+    // Every recheck GitHub refuses, or that is not made after the refusal,
+    // lists what was found before.
     let releases = client.get_releases(REPO, true).await.unwrap();
-
     assert_eq!(
         find(&releases, "v1.1.0").asset_release_tag.as_deref(),
         Some("b12774")
     );
-    // The commits and builds found by the first listing are not looked up
-    // again.
+    assert_eq!(
+        find(&releases, "v1.0.0").asset_release_tag.as_deref(),
+        Some("b12359")
+    );
+
+    // The rechecks stay due: the next refresh makes them.
+    github.serve_llama_cpp();
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
     let requests = github.take_requests();
     assert!(
-        none_contain(&requests, &["/git/tags/", "/download/", "/releases/tags/b"]),
+        requests.contains(&format!("/api/repos/{REPO}/releases/tags/v1.1.0")),
+        "{requests:?}"
+    );
+    assert_eq!(
+        find(&releases, "v1.1.0").asset_release_tag.as_deref(),
+        Some("b12774")
+    );
+    // The commits and pointers found by the first listing are not looked
+    // up again.
+    assert!(
+        none_contain(&requests, &["/git/tags/", "/download/"]),
         "{requests:?}"
     );
 }
@@ -867,6 +878,9 @@ async fn with_nothing_cached_a_refused_listing_lists_what_it_found_with_the_reas
     assert!(reason.contains("Refresh the version list"), "{reason}");
     // Not cached as a complete listing: the next refresh tries again.
     assert!(!client.get_cache_status(REPO).await.is_valid);
+    // Kept for every other caller that shared the refresh, until the next
+    // refresh starts.
+    assert!(client.partial_listing(REPO).is_some());
 }
 
 #[tokio::test]
@@ -1051,11 +1065,15 @@ async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
 
     let error = client.get_releases(REPO, true).await.unwrap_err();
 
-    match error {
+    // The reason says Pumas held the lookups back, not GitHub.
+    match &error {
         PumasError::RateLimited {
+            service,
             retry_after_secs: Some(retry_after),
-            ..
-        } => assert!((590..=600).contains(&retry_after), "{retry_after}"),
+        } => {
+            assert!((590..=600).contains(retry_after), "{retry_after}");
+            assert!(service.starts_with("Pumas"), "{service}");
+        }
         other => panic!("{other}"),
     }
     // The page and the tag list, the listing's own, and nothing after:
@@ -1074,6 +1092,60 @@ async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
     report(59);
     let releases = client.get_releases(REPO, true).await.unwrap();
     assert!(tags(&releases).contains(&"v1.0.0"));
+
+    // Rechecks the reserve holds back list what was found before: the
+    // refresh succeeds with no lookups.
+    age_tag_memo(&client, true);
+    report(1);
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").asset_release_tag.as_deref(),
+        Some("b12774")
+    );
+    assert_eq!(github.take_requests().len(), 2);
+}
+
+#[tokio::test]
+async fn requests_in_flight_count_against_the_reserve() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+    let reserve = client.rate_limit_reserve(REPO).await;
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    let report = |path: String, remaining: u64| {
+        github.route_header(
+            &path,
+            format!("x-ratelimit-remaining: {remaining}\r\nx-ratelimit-reset: {reset}"),
+        );
+    };
+    // One request to spare; each answer reports the one it spent.
+    report(
+        format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        reserve + 2,
+    );
+    report(
+        format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+        reserve + 1,
+    );
+    for tag in ["v0.1.0", "v1.0.0", "v1.1.0"] {
+        report(format!("/api/repos/{REPO}/releases/tags/{tag}"), reserve);
+    }
+
+    client.get_releases(REPO, true).await.unwrap_err();
+
+    // The three release lookups start together; only one is made.
+    let requests = github.take_requests();
+    let lookups = requests
+        .iter()
+        .filter(|request| request.contains("/releases/tags/"))
+        .count();
+    assert_eq!(lookups, 1, "{requests:?}");
 }
 
 #[tokio::test]

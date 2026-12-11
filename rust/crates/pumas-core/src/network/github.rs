@@ -1114,7 +1114,7 @@ impl GitHubClient {
                 }
                 // Nothing cached: what the failed refresh could list, with
                 // the reason, rather than nothing.
-                _ => match self.take_partial_listing(repo) {
+                _ => match self.partial_listing(repo) {
                     Some(releases) => {
                         warn!(
                             "Refreshing releases for {} failed, listing what it found: {}",
@@ -1167,6 +1167,16 @@ impl GitHubClient {
             .reset_at
             .is_none_or(|reset| reset > now)
             .then_some(budget)
+    }
+
+    /// What the last refresh of `repo` found before it failed, for every
+    /// caller that shared it; the next refresh clears it.
+    fn partial_listing(&self, repo: &str) -> Option<Vec<GitHubRelease>> {
+        self.partial_listings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(repo)
+            .cloned()
     }
 
     fn take_partial_listing(&self, repo: &str) -> Option<Vec<GitHubRelease>> {

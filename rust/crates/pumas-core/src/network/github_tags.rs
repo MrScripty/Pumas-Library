@@ -307,6 +307,20 @@ fn stable_tag_version(name: &str) -> Option<semver::Version> {
 /// GitHub's rate-limit refusal: its service and when to retry.
 type Refusal = (String, Option<u64>);
 
+/// Who stops the lookups that would spend the requests kept for the other
+/// release listings, as a [`PumasError::RateLimited`] service.
+const HELD_BACK_BY: &str = "Pumas, keeping the GitHub API requests left before the limit \
+                            resets for the other runtimes' version lists";
+
+/// Counts a request as in flight until it is dropped.
+struct InFlight<'a>(&'a std::sync::atomic::AtomicU64);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// One listing's tag lookups, reusing what earlier listings found.
 struct TagLookups<'a> {
     client: &'a GitHubClient,
@@ -318,9 +332,18 @@ struct TagLookups<'a> {
     /// it: GitHub asks clients to stop until the limit lifts.
     refusal: std::sync::Mutex<Option<Refusal>>,
     /// GitHub API requests this listing leaves for the other repositories'
-    /// listings: when GitHub reports no more than these left, the lookups
-    /// stop as if refused.
+    /// listings: when GitHub reports no more than these left, counting the
+    /// requests still in flight, the lookups are held back.
     reserve: u64,
+    /// When the reserve first held a lookup back: when to retry.
+    held_back: std::sync::Mutex<Option<Option<u64>>>,
+    /// Requests made and not yet answered; GitHub's count of the requests
+    /// left does not include them.
+    in_flight: std::sync::atomic::AtomicU64,
+    /// Whether a lookup with nothing found before could not be made, so the
+    /// listing is incomplete. A recheck that could not be made reuses what
+    /// was found before instead.
+    incomplete: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> TagLookups<'a> {
@@ -335,6 +358,9 @@ impl<'a> TagLookups<'a> {
             now,
             refusal: std::sync::Mutex::new(None),
             reserve,
+            held_back: std::sync::Mutex::new(None),
+            in_flight: std::sync::atomic::AtomicU64::new(0),
+            incomplete: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -352,6 +378,35 @@ impl TagLookups<'_> {
         refusal.map(|(service, retry_after_secs)| PumasError::RateLimited {
             service,
             retry_after_secs,
+        })
+    }
+
+    /// The error of a lookup the reserve held back.
+    fn held_back_error(retry_after_secs: Option<u64>) -> PumasError {
+        PumasError::RateLimited {
+            service: HELD_BACK_BY.to_string(),
+            retry_after_secs,
+        }
+    }
+
+    /// Note that a lookup with nothing found before could not be made.
+    fn mark_incomplete(&self) {
+        self.incomplete
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Why the listing is incomplete, if it is: GitHub's refusal, else the
+    /// reserve that held lookups back.
+    fn incomplete_error(&self) -> Option<PumasError> {
+        if !self.incomplete.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        self.refusal().or_else(|| {
+            let held_back = *self
+                .held_back
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            held_back.map(Self::held_back_error)
         })
     }
 
@@ -379,25 +434,33 @@ impl TagLookups<'_> {
         if let Some(refusal) = self.refusal() {
             return Err(refusal);
         }
+        // No await between the check and the count: the lookups run
+        // concurrently on one task, so each sees the others' requests.
+        let in_flight = self.in_flight.load(std::sync::atomic::Ordering::SeqCst);
         if let Some(budget) = self.client.api_budget().filter(|_| reserve > 0) {
-            if budget.remaining <= reserve {
+            if budget.remaining.saturating_sub(in_flight) <= reserve {
                 let retry_after_secs = budget.reset_at.map(|reset| reset.saturating_sub(self.now));
-                let mut refused = self.refused();
-                if refused.is_none() {
+                let mut held_back = self
+                    .held_back
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if held_back.is_none() {
                     warn!(
-                        "Stopping the {} tag lookups with {} GitHub API requests left before \
-                         the rate limit resets, kept for the other release listings ({} needed)",
-                        self.repo, budget.remaining, reserve
+                        "Holding back the {} tag lookups with {} GitHub API requests left \
+                         before the rate limit resets ({in_flight} in flight), kept for the \
+                         other release listings ({reserve} needed)",
+                        self.repo, budget.remaining
                     );
-                    *refused = Some(("GitHub".to_string(), retry_after_secs));
+                    *held_back = Some(retry_after_secs);
                 }
-                return Err(PumasError::RateLimited {
-                    service: "GitHub".to_string(),
-                    retry_after_secs,
-                });
+                return Err(Self::held_back_error(retry_after_secs));
             }
         }
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let counted = InFlight(&self.in_flight);
         let result = request.await;
+        drop(counted);
         if let Err(PumasError::RateLimited {
             service,
             retry_after_secs,
@@ -410,7 +473,8 @@ impl TagLookups<'_> {
     }
 
     /// The release published for `tag`, as looked up recently ([`is_recent`]),
-    /// else from GitHub.
+    /// else from GitHub; as looked up last when a rate limit stops the
+    /// recheck, so it stays due.
     async fn release(&self, tag: &TagRef) -> Result<ReleaseLookup> {
         if let Some(entry) = self.prior.current(tag) {
             if let Some(checked_at) = entry
@@ -423,9 +487,23 @@ impl TagLookups<'_> {
                 });
             }
         }
-        let release = self
+        let release = match self
             .request(self.client.fetch_release_by_tag(self.repo, &tag.name))
-            .await?;
+            .await
+        {
+            Ok(release) => release,
+            Err(error @ PumasError::RateLimited { .. }) => {
+                let last = self.prior.current(tag).and_then(|entry| {
+                    let checked_at = entry.release_checked_at?;
+                    Some(ReleaseLookup {
+                        release: entry.release.clone(),
+                        checked_at,
+                    })
+                });
+                return last.ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         if release.is_none() {
             debug!("{} tag {} has no release", self.repo, tag.name);
         }
@@ -564,8 +642,9 @@ impl TagLookups<'_> {
                 }
                 // Gone, or no longer a build: the pointer decides again.
                 Ok(_) => {}
+                // Listed as found before, and still due.
                 Err(PumasError::RateLimited { .. }) => {
-                    return (Pairing::Refused, Some((tag, found)));
+                    return (pairing(&build), Some((tag, found)));
                 }
                 Err(error) => {
                     warn!(
@@ -852,10 +931,9 @@ impl GitHubClient {
                         },
                     );
                 }
-                // Fails the listing below; it still holds the last copy.
-                Err(PumasError::RateLimited { .. }) => {
-                    stable.extend(lookups.last_release_lookup(tag).flatten());
-                }
+                // Never looked up before (a recheck reuses the last lookup):
+                // fails the listing below.
+                Err(PumasError::RateLimited { .. }) => lookups.mark_incomplete(),
                 // One release GitHub cannot serve does not hold back the
                 // others: it is listed as last fetched, else with the reason.
                 Err(error) => {
@@ -872,7 +950,7 @@ impl GitHubClient {
         }
         // Newest first, after the page, as GitHub lists releases. After a
         // refusal the listing goes on without requests, so it holds what is
-        // known for when nothing else can be listed.
+        // known, for when nothing else can be listed.
         stable.sort_by(|a, b| b.published_at.cmp(&a.published_at));
         releases.extend(stable);
 
@@ -911,12 +989,12 @@ impl GitHubClient {
                     releases[index].unavailable_reason = Some(reason);
                 }
                 // Fails the listing below.
-                Pairing::Refused => {}
+                Pairing::Refused => lookups.mark_incomplete(),
             }
         }
         releases.extend(added);
-        match lookups.refusal() {
-            Some(refusal) => Err(refusal),
+        match lookups.incomplete_error() {
+            Some(error) => Err(error),
             None => Ok(()),
         }
     }

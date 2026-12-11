@@ -1775,7 +1775,10 @@ fn refine_named(name: &str, schema: &mut Value) {
                 "dependenciesSize",
                 "installing",
                 "unavailableReason",
-                "installAvailability"
+                "installAvailability",
+                "offer",
+                "latestStable",
+                "newerThanInstalled"
             ]),
         );
     }

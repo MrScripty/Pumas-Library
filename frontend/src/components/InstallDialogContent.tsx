@@ -15,6 +15,10 @@ interface InstallDialogContentProps {
   errorMessage: string | null;
   errorVersion: string | null;
   filteredVersions: VersionRelease[];
+  /** The listing has pre-releases, which are listed when asked for. */
+  hasPrereleases?: boolean;
+  showPrereleases?: boolean;
+  onShowPrereleasesChange?: (show: boolean) => void;
   hoveredTag: string | null;
   installNetworkStatus: 'idle' | 'downloading' | 'stalled' | 'failed';
   installedVersions: string[];
@@ -51,6 +55,9 @@ export function InstallDialogContent({
   errorMessage,
   errorVersion,
   filteredVersions,
+  hasPrereleases = false,
+  showPrereleases = false,
+  onShowPrereleasesChange,
   hoveredTag,
   installNetworkStatus,
   installedVersions,
@@ -131,7 +138,9 @@ export function InstallDialogContent({
                 <span>GitHub Rate Limit Reached</span>
               </div>
               <p className="text-xs opacity-80 ml-5">
-                Showing cached version data.
+                {listingRefreshFailure
+                  ? `${describeCachedListing(listingRefreshFailure.cachedAt)}.`
+                  : 'Showing cached version data.'}
                 {rateLimitRetryAfter != null && rateLimitRetryAfter > 0 && (
                   <> Rate limit resets in {Math.ceil(rateLimitRetryAfter / 60)} minute{Math.ceil(rateLimitRetryAfter / 60) !== 1 ? 's' : ''}.</>
                 )}
@@ -154,6 +163,18 @@ export function InstallDialogContent({
             Refreshing it from GitHub failed: {listingRefreshFailure.reason}
           </p>
         </div>
+      )}
+
+      {hasPrereleases && onShowPrereleasesChange && !(showProgressDetails && progress) && (
+        <label className="mx-4 mb-3 flex w-fit cursor-pointer items-center gap-2 text-sm text-[hsl(var(--text-secondary))]">
+          <input
+            type="checkbox"
+            checked={showPrereleases}
+            onChange={(event) => onShowPrereleasesChange(event.target.checked)}
+            className="h-4 w-4 accent-[hsl(var(--accent-success))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[hsl(var(--accent-success))]"
+          />
+          Show pre-releases
+        </label>
       )}
 
       {showProgressDetails && progress ? (
@@ -232,8 +253,13 @@ export function InstallDialogContent({
 
 /** The heading of a version list that is the cached one. */
 function describeCachedListing(cachedAt: string | null): string {
-  const fetched = cachedAt === null ? null : new Date(cachedAt);
-  if (fetched === null || Number.isNaN(fetched.getTime())) {
+  // The backend saves no time for a listing it never saved: what a failed
+  // refresh found before it stopped.
+  if (cachedAt === null) {
+    return 'Showing the versions found before the refresh stopped';
+  }
+  const fetched = new Date(cachedAt);
+  if (Number.isNaN(fetched.getTime())) {
     return 'Showing the saved version list';
   }
   return `Showing the version list saved ${fetched.toLocaleString()}`;

@@ -1,83 +1,38 @@
 import type { VersionRelease } from '../types/versions';
 
 /**
- * Which upstream releases the version manager offers, shared by the install
- * list and the "new version" indicator.
+ * The install list and the "new version" indicator, projected from the
+ * backend's listing. The backend decides which releases are offered
+ * (`VersionRelease.offer`) and which is the latest stable release
+ * (`VersionRelease.latestStable`); this module adds what the user has:
  *
- * - An installed version is always listed, even when newer releases or a
- *   pre-release flag would otherwise hide it.
- * - Pre-releases are not offered. The backend marks a release as a
- *   pre-release when its publisher does or when its tag carries a semantic
- *   version pre-release part (`v0.21.3-rc0`).
- * - For semantic version tags, only the newest patch of each major.minor is
- *   offered (`v1.1.3` hides `v1.1.2`; `v1.2.0` is still offered), separately
- *   for each build a `+…` part names (`v1.1.1+cuda-12`, `v1.1.1+cpu`): the
- *   build part never orders versions. Tags that are not semantic versions are
- *   offered as published.
- * - A release the backend reports cannot install here is still listed, with
- *   its reason, but never hides an older one that can, and is never the
- *   "new version".
+ * - An installed version is always listed, even when the backend does not
+ *   offer it or the listing no longer carries it.
+ * - Pre-releases are listed when the user asks for them.
+ * - The new-version indicator follows a version installed since the listing.
  */
 
-interface ParsedVersion {
-  major: number;
-  minor: number;
-  patch: number;
-  /** The `+…` build part, or empty. */
-  build: string;
+/** Whether the listing has pre-releases a user can ask to see. */
+export function hasPrereleaseOffers(availableVersions: VersionRelease[]): boolean {
+  return availableVersions.some((release) => release.offer === 'prerelease');
 }
 
-// A pre-release part is excluded here: such tags are never stable releases.
-function parseStableVersion(tag: string): ParsedVersion | null {
-  const match = tag.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(\+[0-9A-Za-z.-]+)?$/);
-  if (!match) return null;
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), build: match[4] ?? '' };
-}
-
-function installsHere(release: VersionRelease): boolean {
-  return release.installAvailability !== 'unavailable';
-}
-
-function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
-}
-
-function newestPatchPerMinor(stable: VersionRelease[]): Set<string> {
-  type Newest = Map<string, { release: VersionRelease; version: ParsedVersion }>;
-  // The newest release of each line and build, and the newest that installs.
-  const newest: Newest = new Map();
-  const newestInstallable: Newest = new Map();
-  const offered = new Set<string>();
-  const keep = (map: Newest, line: string, release: VersionRelease, version: ParsedVersion) => {
-    const current = map.get(line);
-    if (!current || compareVersions(version, current.version) > 0) {
-      map.set(line, { release, version });
-    }
-  };
-  for (const release of stable) {
-    const version = parseStableVersion(release.tagName);
-    if (!version) {
-      offered.add(release.tagName);
-      continue;
-    }
-    const line = `${version.major}.${version.minor}${version.build}`;
-    keep(newest, line, release, version);
-    if (installsHere(release)) keep(newestInstallable, line, release, version);
-  }
-  for (const { release } of newest.values()) offered.add(release.tagName);
-  for (const { release } of newestInstallable.values()) offered.add(release.tagName);
-  return offered;
-}
-
-/** Releases to list for installation, in upstream order, with installed versions kept. */
+/**
+ * Releases to list for installation, in upstream order: the ones the backend
+ * offers, its pre-releases when `showPrereleases`, and every installed
+ * version.
+ */
 export function installableReleaseListing(
   availableVersions: VersionRelease[],
   installedVersions: string[],
+  showPrereleases = false,
 ): VersionRelease[] {
   const installed = new Set(installedVersions);
-  const offered = newestPatchPerMinor(availableVersions.filter((release) => !release.prerelease));
   const rows = availableVersions.filter(
-    (release) => installed.has(release.tagName) || offered.has(release.tagName),
+    (release) =>
+      installed.has(release.tagName) ||
+      release.offer === 'offered' ||
+      (showPrereleases && release.offer === 'prerelease'),
   );
   const listed = new Set(rows.map((release) => release.tagName));
   for (const tag of installedVersions) {
@@ -91,36 +46,17 @@ export function installableReleaseListing(
   return rows;
 }
 
-/**
- * The newest stable release that installs here: the highest semantic version
- * when tags are semantic versions, otherwise the first such release upstream
- * lists.
- */
+/** The newest stable release that installs here, as the backend marks it. */
 export function latestStableRelease(availableVersions: VersionRelease[]): VersionRelease | null {
-  const stable = availableVersions.filter((release) => !release.prerelease && installsHere(release));
-  let latest: { release: VersionRelease; version: ParsedVersion } | null = null;
-  for (const release of stable) {
-    const version = parseStableVersion(release.tagName);
-    if (version && (!latest || compareVersions(version, latest.version) > 0)) {
-      latest = { release, version };
-    }
-  }
-  return latest?.release ?? stable[0] ?? null;
+  return availableVersions.find((release) => release.latestStable === true) ?? null;
 }
 
 /**
- * Whether the latest stable release is newer than every installed version.
- * Versions compare without their build part, so `v1.1.1+cpu` installed means
- * `v1.1.1+cuda-12` is not a new version.
+ * Whether the latest stable release is newer than every installed version, as
+ * the backend compared them when it listed the releases. A version installed
+ * since counts at once when it is that release.
  */
 export function hasNewerStableRelease(availableVersions: VersionRelease[], installedVersions: string[]): boolean {
   const latest = latestStableRelease(availableVersions);
-  if (!latest) return false;
-  if (installedVersions.includes(latest.tagName)) return false;
-  const latestVersion = parseStableVersion(latest.tagName);
-  if (!latestVersion) return true;
-  return !installedVersions.some((tag) => {
-    const version = parseStableVersion(tag);
-    return version !== null && compareVersions(version, latestVersion) >= 0;
-  });
+  return latest?.newerThanInstalled === true && !installedVersions.includes(latest.tagName);
 }

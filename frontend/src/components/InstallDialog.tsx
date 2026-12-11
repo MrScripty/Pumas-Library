@@ -32,7 +32,7 @@ import {
   reportInstallationError,
 } from './InstallDialogHelpers';
 import { getLogger } from '../utils/logger';
-import { installableReleaseListing } from '../utils/releaseListing';
+import { hasPrereleaseOffers, installableReleaseListing } from '../utils/releaseListing';
 import { APIError } from '../errors';
 
 const logger = getLogger('InstallDialog');
@@ -91,6 +91,7 @@ export function InstallDialog({
   const [errorVersion, setErrorVersion] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showCancelConfirmation, setShowCancelConfirmation] = useState(false);
+  const [showPrereleases, setShowPrereleases] = useState(false);
   const [torchPreviewTag, setTorchPreviewTag] = useState<string | null>(null);
   const [torchProbeTag, setTorchProbeTag] = useState<string | null>(null);
   const [torchInstalledConfigs, setTorchInstalledConfigs] = useState<readonly TorchInstalledConfig[]>([]);
@@ -179,7 +180,7 @@ export function InstallDialog({
     return () => clearTimeout(timer);
   }, [progress, setShowCompletedItems, setViewMode]);
 
-  const filteredVersions = installableReleaseListing(availableVersions, installedVersions);
+  const filteredVersions = installableReleaseListing(availableVersions, installedVersions, showPrereleases);
   const stickyFailure = getStickyFailure(progress, failedInstall);
 
   const handleInstall = async (tag: string, previewId?: string) => {
@@ -287,6 +288,9 @@ export function InstallDialog({
         errorMessage={errorMessage}
         errorVersion={errorVersion}
         filteredVersions={filteredVersions}
+        hasPrereleases={hasPrereleaseOffers(availableVersions)}
+        showPrereleases={showPrereleases}
+        onShowPrereleasesChange={setShowPrereleases}
         hoveredTag={hoveredTag}
         installNetworkStatus={installNetworkStatus}
         installedVersions={installedVersions}

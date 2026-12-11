@@ -126,6 +126,18 @@ describe('selectHeaderInstall', () => {
     expect(status.text).toMatch(/^Downloading 1 runtime/);
   });
 
+  it('counts every listed runtime install in the text', () => {
+    const selected = selectHeaderInstall({ appId: 'torch', installingTag: null, installationProgress: null }, [install]);
+    const status = getHeaderStatusInfo({
+      ...selected,
+      activeModelDownloadCount: 0,
+      networkAvailable: true,
+      modelLibraryLoaded: true,
+      runtimeInstallCount: 2,
+    });
+    expect(status.text).toMatch(/^Downloading 2 runtimes/);
+  });
+
   it('keeps the open engine install while it runs', () => {
     const own = { appId: 'torch', installingTag: '2.11.0', installationProgress: null };
     expect(selectHeaderInstall(own, [install])).toBe(own);

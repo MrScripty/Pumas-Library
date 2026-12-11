@@ -234,7 +234,9 @@ export function useInstallationManager({
 
   const finishInstallationLifecycle = useCallback((
     lifecycle: InstallationLifecycle,
-    terminalProgress?: InstallationProgress
+    terminalProgress?: InstallationProgress,
+    /** False when the end shown is this renderer's (lost contact), not the backend's. */
+    endedInBackend = Boolean(terminalProgress)
   ) => {
     if (!isCurrentLifecycle(lifecycle)) {
       return;
@@ -242,10 +244,10 @@ export function useInstallationManager({
 
     stopInstallPolling();
     generationRef.current += 1;
-    // Only an attempt seen to its end is settled. One this renderer lost
-    // contact with may still run, and the list may follow it again.
+    // Only an attempt the backend reported ended is settled. One this
+    // renderer lost contact with may still run, and the list follows it again.
     const listed = activeInstallRef.current;
-    if (terminalProgress) {
+    if (terminalProgress && endedInBackend) {
       settledInstallRef.current = {
         appId: lifecycle.appId,
         tag: terminalProgress.tag || lifecycle.tag,
@@ -407,7 +409,7 @@ export function useInstallationManager({
             lastProgressRef.current,
             describeProgressFailure(error),
             failures
-          ));
+          ), false);
           return false;
         }
         setInstallNetworkStatus('failed');

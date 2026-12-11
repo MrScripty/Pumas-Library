@@ -81,16 +81,18 @@ function getCombinedDownloadStatus({
   activeModelDownloadCount,
   installationProgress,
   runtimePending = false,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
   installationProgress?: InstallationProgress | null;
   runtimePending?: boolean;
+  runtimeInstallCount?: number;
 }): HeaderStatusInfo | null {
   const runtimeActive = runtimePending || Boolean(installationProgress && !installationProgress.completed_at);
   const modelCount = activeModelDownload ? Math.max(activeModelDownloadCount, 1) : 0;
-  const runtimeCount = runtimeActive ? 1 : 0;
+  const runtimeCount = runtimeActive ? Math.max(runtimeInstallCount, 1) : 0;
 
   if (!runtimeActive) {
     return null;
@@ -219,10 +221,13 @@ export function getHeaderStatusInfo({
   installingTag,
   modelLibraryLoaded,
   networkAvailable,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
+  /** How many runtime installs the backend lists; the text counts them all. */
+  runtimeInstallCount?: number;
   /** Why the download list could not be read; null when it was read. */
   activeModelDownloadError?: string | null;
   installationProgress?: InstallationProgress | null;
@@ -237,6 +242,7 @@ export function getHeaderStatusInfo({
     activeModelDownloadCount,
     installationProgress,
     runtimePending: activity.active,
+    runtimeInstallCount,
   });
   if (activity.active && activeModelDownload && activeModelDownload.status !== 'downloading') {
     const modelStatus = getActiveDownloadStatus(activeModelDownload, activeModelDownloadCount);

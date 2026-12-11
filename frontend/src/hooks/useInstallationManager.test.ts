@@ -636,6 +636,41 @@ describe('useInstallationManager', () => {
     expect(getInstallationProgressMock).toHaveBeenCalledTimes(4);
   });
 
+  it('follows a listed install again after losing contact with it', async () => {
+    getInstallationProgressMock.mockRejectedValue(new APIError('bridge closed', 'get_installation_progress'));
+    const listed = { ...listedInstall('torch', 'v1.2.3'), progress: activeProgress };
+    const { result, rerender } = renderHook(
+      ({ activeInstall }) => useInstallationManager({
+        appId: 'torch',
+        availableVersions,
+        activeInstall,
+        onRefreshVersions: vi.fn(),
+      }),
+      { initialProps: { activeInstall: listed } }
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    for (let failures = 1; failures < MAX_CONSECUTIVE_PROGRESS_FAILURES; failures += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(getInstallationPollDelay(failures));
+        await Promise.resolve();
+      });
+    }
+    // The lifecycle gave up, but the backend still lists the same attempt:
+    // it is followed again, and picks up once progress can be read.
+    expect(getInstallationProgressMock.mock.calls.length).toBeGreaterThan(MAX_CONSECUTIVE_PROGRESS_FAILURES);
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    rerender({ activeInstall: { ...listed } });
+    await act(async () => {
+      vi.advanceTimersByTime(getInstallationPollDelay(MAX_CONSECUTIVE_PROGRESS_FAILURES));
+      await Promise.resolve();
+    });
+    expect(result.current.installingTag).toBe('v1.2.3');
+    expect(result.current.installationProgress?.tag).toBe('v1.2.3');
+    expect(result.current.installNetworkStatus).toBe('downloading');
+  });
+
   it('ends the lifecycle with a visible error after repeated transport failures', async () => {
     getInstallationProgressMock
       .mockResolvedValueOnce(activeProgress)

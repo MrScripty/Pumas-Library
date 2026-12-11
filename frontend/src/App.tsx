@@ -252,6 +252,7 @@ export default function InferencePluginsApp() {
     installingTag: headerInstall.installingTag,
     modelLibraryLoaded,
     networkAvailable,
+    runtimeInstallCount: runtimeInstalls.length,
   });
   const gateway = servingStatus.endpoint?.endpoint_mode === 'pumas_gateway' ? servingStatus.endpoint.endpoint_url ?? null : null;
   const engine = selectedProvider ? engineByProvider.get(selectedProvider) : undefined;

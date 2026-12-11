@@ -224,7 +224,7 @@ describe('RunPanel', () => {
     const slider = await screen.findByRole('slider', { name: 'Context length' });
     expect(slider).toHaveAttribute('max', '10');
     const labels = [...container.querySelectorAll('.ctx-scale span')].map((label) => label.textContent);
-    expect(labels).toEqual(['Default', '4K', '16K', '64K', '256K', '1M']);
+    expect(labels).toEqual(['Default', '8K', '64K', '1M']);
     expect(screen.getByText(new RegExp(`trained on 1M tokens \\(${formatTokenCount(1048576)}\\)`))).toBeInTheDocument();
     fireEvent.change(slider, { target: { value: '10' } });
     expect(slider).toHaveAttribute('aria-valuetext', `1M tokens (${formatTokenCount(1048576)})`);
@@ -377,13 +377,39 @@ describe('RunPanel', () => {
     expect(typed).toHaveValue('8192');
   });
 
+  it('keeps the slider on the last request while the field holds something else', async () => {
+    mount();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    const slider = screen.getByRole('slider', { name: 'Context length' });
+    fireEvent.change(typed, { target: { value: '8192' } });
+    expect(slider).toHaveValue('3');
+    fireEvent.change(typed, { target: { value: '8192x' } });
+    expect(slider).toHaveValue('3');
+    fireEvent.change(typed, { target: { value: '' } });
+    expect(slider).toHaveValue('0');
+  });
+
+  it('requests the stop under the thumb when it is chosen without moving', async () => {
+    getRunOptions.mockResolvedValue({ success: true, options: options('fits', 1048576) });
+    mount();
+    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
+    const slider = screen.getByRole('slider', { name: 'Context length' });
+    fireEvent.change(typed, { target: { value: '100000' } });
+    expect(slider).toHaveValue('7');
+    fireEvent.pointerUp(slider);
+    expect(typed).toHaveValue('131072');
+    // Releasing on the stop already requested changes nothing.
+    fireEvent.pointerUp(slider);
+    expect(typed).toHaveValue('131072');
+  });
+
   it('marks a scale label only when the request is exactly that stop', async () => {
     const { container } = mountWithContainer();
     const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
     const current = () => [...container.querySelectorAll('.ctx-scale span[data-current="true"]')].map((label) => label.textContent);
     expect(current()).toEqual(['Default']);
-    fireEvent.change(typed, { target: { value: '8192' } });
-    expect(current()).toEqual(['8K']);
+    fireEvent.change(typed, { target: { value: '4096' } });
+    expect(current()).toEqual(['4K']);
     // Past the trained 32K the slider sits on 32K, but the request is not 32K.
     fireEvent.change(typed, { target: { value: '65536' } });
     expect(current()).toEqual([]);

@@ -78,6 +78,17 @@ describe('request controls', () => {
     expect(buildServingConfig(router, { ...draft, contextSize: ' 100000 ' }, controls)?.context_size).toBe(100000);
     expect(buildServingConfig(router, { ...draft, contextSize: '' }, controls)?.context_size).toBeNull();
   });
+
+  it('build no request from a refused context rather than the engine default', () => {
+    const router = profile({});
+    const controls = runControls(requestControlsFor(testRuntimeProvider('llama_cpp'), router), draft.deviceMode);
+    expect(buildServingConfig(router, { ...draft, contextSize: 'abc' }, controls)).toBeNull();
+    expect(buildServingConfig(router, { ...draft, contextSize: '1,048,' }, controls)).toBeNull();
+    // An engine that takes no context per load ignores the field.
+    const ollama = profile({ provider: 'ollama', provider_mode: 'ollama_serve' });
+    const none = runControls(requestControlsFor(testRuntimeProvider('ollama'), ollama), 'gpu');
+    expect(buildServingConfig(ollama, { ...draft, contextSize: 'abc' }, none)?.context_size).toBeNull();
+  });
 });
 
 describe('placement choices', () => {
@@ -169,17 +180,17 @@ describe('contextScalePositions', () => {
 
   it('labels a readable subset with both ends for a 1M context', () => {
     const positions = contextScalePositions(contextSteps(1048576).length);
-    expect(positions).toEqual([0, 2, 4, 6, 8, 10]);
+    expect(positions).toEqual([0, 3, 6, 10]);
   });
 
   it('keeps a full stride before the last label when it thins them', () => {
     // 128K (also the fallback ceiling) and 512K have odd step counts.
     expect(contextScalePositions(7)).toEqual([0, 2, 4, 7]);
-    expect(contextScalePositions(9)).toEqual([0, 2, 4, 6, 9]);
-    for (let count = 6; count <= 24; count += 1) {
+    expect(contextScalePositions(9)).toEqual([0, 3, 6, 9]);
+    for (let count = 5; count <= 24; count += 1) {
       const positions = contextScalePositions(count);
-      const stride = Math.ceil(count / 5);
-      expect(positions.length).toBeLessThanOrEqual(6);
+      const stride = Math.ceil(count / 4);
+      expect(positions.length).toBeLessThanOrEqual(5);
       expect(positions[0]).toBe(0);
       expect(positions.at(-1)).toBe(count);
       const gaps = positions.slice(1).map((position, index) => position - (positions[index] ?? 0));

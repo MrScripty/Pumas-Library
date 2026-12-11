@@ -156,6 +156,11 @@ export function buildServingConfig(
   if (!profile) {
     return null;
   }
+  const context = controls.contextSize ? parseContextEntry(draft.contextSize) : ({ kind: 'default' } as const);
+  // A refused context is no request at all, never the engine default.
+  if (context.kind === 'invalid') {
+    return null;
+  }
   return {
     provider: profile.provider,
     profile_id: profile.profile_id,
@@ -166,7 +171,7 @@ export function buildServingConfig(
       controls.tensorSplit && draft.tensorSplit.trim()
         ? draft.tensorSplit.split(',').map((value) => Number(value.trim()))
         : null,
-    context_size: controls.contextSize ? requestedContextTokens(parseContextEntry(draft.contextSize)) : null,
+    context_size: requestedContextTokens(context),
     keep_loaded: draft.keepLoaded,
     model_alias: draft.modelAlias.trim() ? draft.modelAlias.trim() : null,
   };
@@ -278,8 +283,10 @@ export function nearestStepPosition(steps: readonly number[], tokens: number): n
  * Which slider positions (0 is the engine default, 1..stepCount the context
  * steps) carry a scale label: both ends and an even subset between them, so
  * a model trained on 1M tokens does not crowd eleven labels under the slider.
+ * Five labels keep at least two stops between neighbours once thinned, which
+ * stays legible on the narrowest drawer (a ~180px track at the 360px window).
  */
-export function contextScalePositions(stepCount: number, maxLabels = 6): number[] {
+export function contextScalePositions(stepCount: number, maxLabels = 5): number[] {
   if (stepCount + 1 <= maxLabels) {
     return Array.from({ length: stepCount + 1 }, (_, position) => position);
   }

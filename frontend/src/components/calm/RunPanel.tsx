@@ -171,6 +171,14 @@ export function RunPanel({
   // Whether the context field has focus: a grouped count cut short is not
   // called out while it is still being typed.
   const [contextFocused, setContextFocused] = useState(false);
+  // A field removed while focused never blurs; clear the flag with it.
+  const contextFieldRef = useCallback((node: HTMLInputElement | null) => {
+    if (!node) return undefined;
+    return () => setContextFocused(false);
+  }, []);
+  // The last context entry that was a request (a count or the default): the
+  // slider stays there while the field holds something that is not one.
+  const [contextAnchor, setContextAnchor] = useState('');
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
 
@@ -237,6 +245,7 @@ export function RunPanel({
   // effect ran be overwritten.)
   if (selectedProfile && draftTarget !== draftFor) {
     setDraftFor(draftTarget);
+    setContextAnchor('');
     setDraft({
       deviceMode: selectedProfile.device.mode,
       deviceId: selectedProfile.device.device_id ?? '',
@@ -292,6 +301,7 @@ export function RunPanel({
     if (!target.contextEdited && !target.contextHydrated && typeof requested === 'number') {
       target.contextHydrated = true;
       setDraft((current) => ({ ...current, contextSize: requested.toString() }));
+      setContextAnchor(requested.toString());
     }
   }, [draftTarget, model.id, observation, selectedProfile]);
 
@@ -306,6 +316,9 @@ export function RunPanel({
       };
     }
     update({ contextSize: value });
+    if (parseContextEntry(value).kind !== 'invalid') {
+      setContextAnchor(value);
+    }
   };
 
   const runOption = provider ? runOptionFor(provider) : undefined;
@@ -403,7 +416,18 @@ export function RunPanel({
           : 'Engine default';
   const contextOverTrained = exceedsTrainedContext(contextValue, trainedContext);
   const contextIssue = contextError ?? (contextOverTrained && trainedContext ? 'over-trained' : null);
-  const sliderIndex = contextValue === null ? 0 : nearestStepPosition(steps, contextValue);
+  const sliderTokens =
+    contextEntry.kind === 'invalid' ? requestedContextTokens(parseContextEntry(contextAnchor)) : contextValue;
+  const sliderIndex = sliderTokens === null ? 0 : nearestStepPosition(steps, sliderTokens);
+  // Choosing a stop requests exactly it. A controlled range reports no change
+  // when the thumb already rests on the stop (a typed count between stops,
+  // or an entry that is not a count), so a pointer release commits it too.
+  const chooseContextStop = (position: number) => {
+    const value = position === 0 ? '' : String(steps[position - 1] ?? '');
+    if (value !== draft.contextSize.trim()) {
+      setContext(value);
+    }
+  };
   const scalePositions = contextScalePositions(steps.length);
   const contextNoteId = `ctx-note-${model.id}`;
   const contextIssueId = `ctx-issue-${model.id}`;
@@ -754,10 +778,8 @@ export function RunPanel({
                         aria-label="Context length"
                         aria-valuetext={contextSummary}
                         aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
-                        onChange={(event) => {
-                          const index = Number(event.target.value);
-                          setContext(index === 0 ? '' : String(steps[index - 1]));
-                        }}
+                        onChange={(event) => chooseContextStop(Number(event.target.value))}
+                        onPointerUp={(event) => chooseContextStop(Number(event.currentTarget.value))}
                       />
                       <div className="ctx-scale" aria-hidden="true">
                         {scalePositions.map((position) => (
@@ -786,6 +808,7 @@ export function RunPanel({
                       aria-label="Context length in tokens"
                       aria-invalid={Boolean(contextError)}
                       aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
+                      ref={contextFieldRef}
                       value={draft.contextSize}
                       onChange={(event) => setContext(event.target.value)}
                       onFocus={() => setContextFocused(true)}

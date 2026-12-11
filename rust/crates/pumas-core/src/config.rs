@@ -81,9 +81,23 @@ impl NetworkConfig {
     /// Large runtime repos such as llama.cpp publish enough releases that
     /// walking every page can leave the install page spinner-bound. The first
     /// page provides the current install choices while keeping UI fetches
-    /// bounded.
+    /// bounded. llama.cpp's page spans about a week of daily pre-release
+    /// builds, so its older stable releases are found by tag instead (see
+    /// `network::github` tags); Torch walks its whole listing.
     pub const GITHUB_RELEASES_MAX_PAGES: u32 = 1;
     pub const GITHUB_RELEASES_TTL: Duration = Duration::from_secs(3600);
+    /// GitHub API requests one listing keeps in flight when it looks up
+    /// releases one by one (llama.cpp's stable releases by tag). Small, far
+    /// below GitHub's limit of 100 concurrent requests, to overlap
+    /// round-trips without tripping its secondary rate limits.
+    pub const GITHUB_API_REQUEST_CONCURRENCY: usize = 4;
+    /// How long a llama.cpp stable release looked up by its tag, the finding
+    /// that a tag has no release, or the build release a tag leads to, is
+    /// reused before it is looked up again: GitHub can publish a release for
+    /// a tag later, or change or delete one. Each tag comes due between this
+    /// and twice this, so the rechecks spread over refreshes. The commit a
+    /// tag points at is reused for as long as the tag points at it.
+    pub const GITHUB_TAG_RELEASE_RECHECK: Duration = Duration::from_secs(24 * 3600);
     /// Maximum retry attempts for HuggingFace model downloads.
     ///
     /// `0` means unlimited attempts (bounded by `HF_DOWNLOAD_MAX_RETRY_ELAPSED`).
@@ -212,6 +226,16 @@ pub enum AppId {
 }
 
 impl AppId {
+    /// Every app.
+    pub const ALL: [AppId; 6] = [
+        AppId::Ollama,
+        AppId::LlamaCpp,
+        AppId::Torch,
+        AppId::OnnxRuntime,
+        AppId::Basalt,
+        AppId::TrellisCpp,
+    ];
+
     /// Return the lowercase string identifier for this runtime.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -312,6 +336,23 @@ impl std::fmt::Display for AppId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_lists_every_app() {
+        // A new app stops this match from compiling: give it the next
+        // position, and list it in `ALL` there.
+        let position = |app: AppId| match app {
+            AppId::Ollama => 0,
+            AppId::LlamaCpp => 1,
+            AppId::Torch => 2,
+            AppId::OnnxRuntime => 3,
+            AppId::Basalt => 4,
+            AppId::TrellisCpp => 5,
+        };
+        for (index, app) in AppId::ALL.into_iter().enumerate() {
+            assert_eq!(position(app), index, "{app:?}");
+        }
+    }
 
     #[test]
     fn test_app_id_roundtrip() {

@@ -208,6 +208,7 @@ describe('useVersions', () => {
     const fetchInstalledVersions = vi.fn().mockResolvedValue(undefined);
     const fetchActiveVersion = vi.fn().mockResolvedValue(undefined);
     const fetchVersionStatus = vi.fn().mockResolvedValue(undefined);
+    const fetchAvailableVersions = vi.fn().mockResolvedValue(undefined);
     let capturedOnRefreshVersions: (() => Promise<void>) | undefined;
 
     useVersionFetchingMock.mockReturnValue({
@@ -225,7 +226,7 @@ describe('useVersions', () => {
       fetchActiveVersion,
       fetchVersionStatus,
       refreshAll: vi.fn().mockResolvedValue(undefined),
-      fetchAvailableVersions: vi.fn().mockResolvedValue(undefined),
+      fetchAvailableVersions,
       setDefaultVersion: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -254,5 +255,16 @@ describe('useVersions', () => {
     expect(fetchInstalledVersions).toHaveBeenCalledTimes(1);
     expect(fetchActiveVersion).toHaveBeenCalledTimes(1);
     expect(fetchVersionStatus).toHaveBeenCalledTimes(1);
+    // The listing is read again, from its cache, so the backend's
+    // new-version comparison follows the installed versions.
+    expect(fetchAvailableVersions).toHaveBeenCalledWith(false);
+
+    // A view that does not track the listing does not read it.
+    fetchAvailableVersions.mockClear();
+    renderHook(() => useVersions({ appId: 'torch', trackAvailableVersions: false }));
+    await act(async () => {
+      await capturedOnRefreshVersions?.();
+    });
+    expect(fetchAvailableVersions).not.toHaveBeenCalled();
   });
 });

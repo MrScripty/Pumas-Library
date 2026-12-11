@@ -124,6 +124,16 @@ export function useVersions({
         fetchInstalledVersions(),
         fetchActiveVersion(),
         fetchVersionStatus(),
+        // The backend compares the listing with the installed versions
+        // (`newerThanInstalled`), so the listing is read again, from its
+        // cache, after they change.
+        ...(trackAvailableVersions
+          ? [
+              fetchAvailableVersions(false).catch(() => {
+                // fetchAvailableVersions records its own failures.
+              }),
+            ]
+          : []),
       ]);
     },
   });

@@ -154,10 +154,15 @@ pub(super) async fn serve_llama_cpp_model(
         if owned.endpoint_url != endpoint {
             return Err("llama.cpp owned process endpoint changed during launch".to_string());
         }
+        // The server names its model by the `--model` argument, which is the
+        // plain form of the path (never a verbatim `\\?\` path on Windows).
         let model_path = owned
             .model_path
-            .as_ref()
-            .and_then(|path| path.to_str())
+            .as_deref()
+            .map(pumas_library::platform::child_process_path)
+            .ok_or("llama.cpp owned launch has no valid model path".to_string())?;
+        let model_path = model_path
+            .to_str()
             .ok_or("llama.cpp owned launch has no valid model path".to_string())?;
         wait_for_dedicated_readiness(
             &state.llama_cpp_router_client,

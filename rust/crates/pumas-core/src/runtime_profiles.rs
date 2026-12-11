@@ -12,7 +12,6 @@ pub(crate) mod mmproj;
 mod process_owner;
 #[path = "runtime_profiles/router_model_operation.rs"]
 mod router_model_operation;
-#[cfg(target_os = "linux")]
 #[path = "runtime_profiles/router_observer.rs"]
 pub(crate) mod router_observer;
 pub use router_model_operation::OwnedRouterModelOperation;
@@ -339,17 +338,22 @@ impl LlamaCppServingMode {
 }
 
 fn build_llama_cpp_router_preset_ini(entries: &[LlamaCppRouterCatalogEntry]) -> Result<String> {
+    // The router gets the plain form of each path: a canonical Windows path is
+    // verbatim (`\\?\`), which llama-server need not accept.
+    let plain = |path: &Path| {
+        crate::platform::child_process_path(path)
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut output = String::from("version = 1\n\n[*]\nload-on-startup = false\n\n");
     for entry in entries {
         output.push('[');
         output.push_str(&sanitize_llama_cpp_preset_section(&entry.model_id));
         output.push_str("]\nmodel = ");
-        output.push_str(&sanitize_llama_cpp_preset_value(
-            entry.model_path.to_string_lossy().as_ref(),
-        ));
+        output.push_str(&sanitize_llama_cpp_preset_value(&plain(&entry.model_path)));
         if let Some(projector) = mmproj::resolve_sibling_mmproj(&entry.model_path)? {
             output.push_str("\nmmproj = ");
-            output.push_str(&projector.to_string_lossy());
+            output.push_str(&sanitize_llama_cpp_preset_value(&plain(&projector)));
         }
         output.push_str("\nalias = ");
         output.push_str(&sanitize_llama_cpp_preset_value(&entry.alias));

@@ -35,6 +35,7 @@ export function buildDownloadingModels(
         downloadTotalBytes: status.totalBytes,
         downloadedBytes: status.downloadedBytes,
         downloadSpeed: status.speed,
+        downloadNotices: status.notices,
       };
     });
 }
@@ -82,6 +83,7 @@ export function mergeLocalModelGroups(
         downloadTotalBytes: activity.downloadTotalBytes,
         downloadedBytes: activity.downloadedBytes,
         downloadSpeed: activity.downloadSpeed,
+        downloadNotices: activity.downloadNotices,
       };
     })])
   );

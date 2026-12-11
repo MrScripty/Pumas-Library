@@ -129,6 +129,20 @@ function partialPercent(model: ModelInfo): string {
   return bounded > 0 && bounded < 0.01 ? ', <1%' : `, ${Math.round(bounded * 100)}%`;
 }
 
+/** A mark beside the progress whose tooltip lists a download's notices. */
+function DownloadNoticeMark({ notices }: { notices?: string[] }) {
+  if (!notices || notices.length === 0) {
+    return null;
+  }
+  return (
+    <Tooltip content={notices.join(' ')}>
+      <span className="note" aria-label={`${notices.length} download notice(s)`}>
+        <Info className="i xs" aria-hidden="true" />
+      </span>
+    </Tooltip>
+  );
+}
+
 function downloadPercent(rowState: LocalModelRowState): number {
   return Math.round(rowState.ringDegrees / 3.6);
 }
@@ -176,6 +190,7 @@ function RowStatus({
           aria-valuetext={label}
         />
         <span>{bytes}</span>
+        <DownloadNoticeMark notices={model.downloadNotices} />
       </div>
     );
   }
@@ -202,6 +217,7 @@ function RowStatus({
           <div className="fill" style={{ width: `${percent}%` }} />
         </div>
         <span>{rowState.isQueued ? 'Queued' : `${percent}%`}</span>
+        <DownloadNoticeMark notices={model.downloadNotices} />
       </div>
     );
   }
@@ -503,6 +519,12 @@ export function LocalModelRow({
       )}
       {!isReadOnly && rowState.partialError && !rowState.isDownloading && (
         <div className="row-extra note">{rowState.partialError}</div>
+      )}
+      {!isReadOnly && rowState.isDownloading && (model.downloadNotices?.length ?? 0) > 0 && (
+        // Non-fatal events of the download, such as a file fetched whole.
+        <ul className="row-extra note" aria-label={`${model.name} download notices`}>
+          {model.downloadNotices?.map((notice) => <li key={notice}>{notice}</li>)}
+        </ul>
       )}
       {!isReadOnly && deletionState?.status === 'error' && (
         <div role="alert" className="row-extra error">

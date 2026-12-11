@@ -21,5 +21,12 @@ export function projectDownloadProgress(progress: DownloadProgressOutcome): Mode
     retrying: progress.retrying ?? undefined,
     nextRetryDelaySeconds: progress.nextRetryDelaySeconds ?? undefined,
     error: progress.error ?? undefined,
+    notices: noticesOf(progress),
   };
+}
+
+/** A download's notices; an older backend sends none. */
+function noticesOf(progress: DownloadProgressOutcome): string[] | undefined {
+  const notices = (progress as { notices?: readonly string[] }).notices;
+  return notices && notices.length > 0 ? [...notices] : undefined;
 }

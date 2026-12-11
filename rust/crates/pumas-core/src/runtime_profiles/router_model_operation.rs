@@ -7,15 +7,12 @@
 //! Stop joins, so writes cannot escape into a replacement generation.
 
 use super::process_owner::{OwnedRuntimeProfileObservation, RuntimeProfileProcessOwner};
-#[cfg(target_os = "linux")]
 use super::{
     RuntimeProfileBinaryLaunchKind, RuntimeProfileLaunchSpec, RuntimeProfileLaunchStrategy,
 };
 use crate::models::RuntimeProfileId;
 use crate::{PumasError, Result};
-#[cfg(target_os = "linux")]
 use std::io::Write;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -32,18 +29,15 @@ enum ModelOperationState {
 
 #[derive(Debug)]
 pub(super) struct RouterModelState {
-    #[cfg(target_os = "linux")]
     path: PathBuf,
     expected: Option<Vec<u8>>,
-    #[cfg(target_os = "linux")]
     pending: Option<ModelContextCommand>,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     command_gate: Option<std::sync::mpsc::Receiver<()>>,
     operation: ModelOperationState,
 }
 
 impl RouterModelState {
-    #[cfg(target_os = "linux")]
     pub(super) fn observation(models: &Mutex<Self>) -> Result<(Vec<u8>, bool, bool)> {
         let state = models
             .lock()
@@ -57,7 +51,6 @@ impl RouterModelState {
             state.operation == ModelOperationState::Uncertain,
         ))
     }
-    #[cfg(target_os = "linux")]
     pub(super) fn for_spec(spec: &RuntimeProfileLaunchSpec) -> Option<Arc<Mutex<Self>>> {
         if spec.launch_strategy
             != RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -76,7 +69,6 @@ impl RouterModelState {
         })))
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn capture(models: &Mutex<Self>) -> Result<()> {
         let path = models
             .lock()
@@ -91,12 +83,18 @@ impl RouterModelState {
         Ok(())
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(super) fn set_command_gate(models: &Mutex<Self>, gate: std::sync::mpsc::Receiver<()>) {
         models.lock().unwrap().command_gate = Some(gate);
     }
 
-    #[cfg(target_os = "linux")]
+    /// Whether the worker has taken the gate, so it holds a command and
+    /// executes it only once the gate is released.
+    #[cfg(test)]
+    pub(super) fn command_gate_taken(models: &Mutex<Self>) -> bool {
+        models.lock().unwrap().command_gate.is_none()
+    }
+
     pub(super) fn reject_pending(models: &Mutex<Self>) {
         let pending = models
             .lock()
@@ -109,7 +107,6 @@ impl RouterModelState {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn process_pending(
         models: &Mutex<Self>,
         current: impl Fn(&OwnedRuntimeProfileObservation) -> Result<()>,
@@ -139,7 +136,6 @@ impl RouterModelState {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct ModelContextCommand {
     receipt: OwnedRuntimeProfileObservation,
@@ -148,9 +144,7 @@ struct ModelContextCommand {
     reply: tokio::sync::oneshot::Sender<Result<bool>>,
 }
 
-#[cfg(target_os = "linux")]
 impl ModelContextCommand {
-    #[cfg(target_os = "linux")]
     fn execute(
         &self,
         models: &Mutex<RouterModelState>,
@@ -172,8 +166,7 @@ impl ModelContextCommand {
             Ok(state.path.clone())
         };
         let path = check()?;
-        let metadata =
-            std::fs::symlink_metadata(&path).map_err(|e| PumasError::io_with_path(e, &path))?;
+        let version = PresetVersion::open(&path)?;
         if read_regular_preset(&path)? != self.expected {
             return Err(failure("Owned router preset was externally edited"));
         }
@@ -192,11 +185,15 @@ impl ModelContextCommand {
             .flush()
             .map_err(|e| PumasError::io_with_path(e, &path))?;
         check()?;
-        let latest =
-            std::fs::symlink_metadata(&path).map_err(|e| PumasError::io_with_path(e, &path))?;
-        if !same_file_version(&metadata, &latest) {
+        let latest = PresetVersion::open(&path)?;
+        if !version
+            .same_as(&latest)
+            .map_err(|e| PumasError::io_with_path(e, &path))?
+        {
             return Err(failure("Owned router preset changed during preparation"));
         }
+        // No handle on the preset may stay open across the replacement.
+        drop((version, latest));
         // This worker retains generation custody through IO and cleanup. Stop
         // cannot join it or admit a successor while this commit is in progress.
         temporary
@@ -210,17 +207,54 @@ impl ModelContextCommand {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn same_file_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+/// One version of the preset file: an open handle on it, which identifies the
+/// file itself, and its metadata when it was opened. The file at the path is
+/// still this version if it is the same file (a replacement by rename is a
+/// different one: another inode on Unix, another file index on Windows, which
+/// NTFS creation-time tunnelling does not affect) with the same size and
+/// modification time.
+struct PresetVersion {
+    file: std::fs::File,
+    metadata: std::fs::Metadata,
+}
+
+impl PresetVersion {
+    fn open(path: &std::path::Path) -> Result<Self> {
+        let link =
+            std::fs::symlink_metadata(path).map_err(|e| PumasError::io_with_path(e, path))?;
+        if !link.file_type().is_file() {
+            return Err(failure("Owned router preset must be a regular file"));
+        }
+        let file = std::fs::File::open(path).map_err(|e| PumasError::io_with_path(e, path))?;
+        let metadata = file
+            .metadata()
+            .map_err(|e| PumasError::io_with_path(e, path))?;
+        Ok(Self { file, metadata })
+    }
+
+    fn same_as(&self, latest: &Self) -> std::io::Result<bool> {
+        Ok(
+            crate::platform::process::same_file_identity(&self.file, &latest.file)?
+                && same_contents_version(&self.metadata, &latest.metadata),
+        )
+    }
+}
+
+#[cfg(unix)]
+fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    after.file_type().is_file()
-        && before.dev() == after.dev()
-        && before.ino() == after.ino()
-        && before.len() == after.len()
+    before.len() == after.len()
         && before.mtime() == after.mtime()
         && before.mtime_nsec() == after.mtime_nsec()
         && before.ctime() == after.ctime()
         && before.ctime_nsec() == after.ctime_nsec()
+}
+
+/// The last-write time has 100 ns resolution.
+#[cfg(windows)]
+fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    before.file_size() == after.file_size() && before.last_write_time() == after.last_write_time()
 }
 
 /// Exclusive model-operation custody for one owned router generation.
@@ -299,7 +333,6 @@ impl OwnedRouterModelOperation {
         self.replace_preset(expected, replacement).await
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn preset(&self) -> Result<Vec<u8>> {
         self.models
             .lock()
@@ -314,44 +347,34 @@ impl OwnedRouterModelOperation {
         expected: Vec<u8>,
         replacement: Vec<u8>,
     ) -> Result<bool> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (expected, replacement);
-            Err(failure(
-                "Owned router preset edits are supported only on Linux",
-            ))
+        if self.command_pending {
+            return Err(failure("Router preset command completion is unobserved"));
         }
-        #[cfg(target_os = "linux")]
-        {
-            if self.command_pending {
-                return Err(failure("Router preset command completion is unobserved"));
-            }
-            self.mark_mutating()?;
-            let (reply, receiver) = tokio::sync::oneshot::channel();
-            self.command_pending = true;
-            self.owner
-                .with_running_session(&self.profile_id, &self.receipt, || {
-                    let mut state = self
-                        .models
-                        .lock()
-                        .map_err(|_| failure("Router model state poisoned"))?;
-                    if state.pending.is_some() {
-                        return Err(failure("Router preset command is already pending"));
-                    }
-                    state.pending = Some(ModelContextCommand {
-                        receipt: self.receipt.clone(),
-                        expected,
-                        replacement,
-                        reply,
-                    });
-                    Ok(())
-                })??;
-            let result = receiver
-                .await
-                .map_err(|_| failure("Owned router preset worker stopped before completion"))?;
-            self.command_pending = false;
-            result
-        }
+        self.mark_mutating()?;
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        self.command_pending = true;
+        self.owner
+            .with_running_session(&self.profile_id, &self.receipt, || {
+                let mut state = self
+                    .models
+                    .lock()
+                    .map_err(|_| failure("Router model state poisoned"))?;
+                if state.pending.is_some() {
+                    return Err(failure("Router preset command is already pending"));
+                }
+                state.pending = Some(ModelContextCommand {
+                    receipt: self.receipt.clone(),
+                    expected,
+                    replacement,
+                    reply,
+                });
+                Ok(())
+            })??;
+        let result = receiver
+            .await
+            .map_err(|_| failure("Owned router preset worker stopped before completion"))?;
+        self.command_pending = false;
+        result
     }
 
     /// Release custody only after confirmed completion and a current owner check.
@@ -386,7 +409,6 @@ impl Drop for OwnedRouterModelOperation {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn read_regular_preset(path: &std::path::Path) -> Result<Vec<u8>> {
     let metadata =
         std::fs::symlink_metadata(path).map_err(|e| PumasError::io_with_path(e, path))?;
@@ -524,22 +546,47 @@ mod tests {
         assert!(edit_model_context(b"[a]\nctx-size = unknown\n", "a", 18000).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
-    fn preset_read_rejects_symlink_and_fingerprint_detects_replacement() {
+    fn preset_read_rejects_symlink() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("models-preset.ini");
         std::fs::write(&path, b"[a]\n").unwrap();
-        let before = std::fs::symlink_metadata(&path).unwrap();
         let link = root.path().join("linked.ini");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(read_regular_preset(&link).is_err());
+        assert!(PresetVersion::open(&link).is_err());
+    }
+
+    /// A replacement by rename is detected even with the same contents, size
+    /// and (on NTFS, by creation-time tunnelling) creation time; so is an edit
+    /// in place.
+    #[test]
+    fn preset_version_detects_replacement_and_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("models-preset.ini");
+        std::fs::write(&path, b"[a]\n").unwrap();
+        let before = PresetVersion::open(&path).unwrap();
+        assert!(before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
         let replacement = root.path().join("replacement.ini");
         std::fs::write(&replacement, b"[a]\n").unwrap();
         std::fs::rename(replacement, &path).unwrap();
-        assert!(!same_file_version(
-            &before,
-            &std::fs::symlink_metadata(&path).unwrap()
-        ));
+        assert!(!before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
+
+        let before = PresetVersion::open(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"[b]\n")
+            .unwrap();
+        assert!(!before
+            .same_as(&PresetVersion::open(&path).unwrap())
+            .unwrap());
     }
 }

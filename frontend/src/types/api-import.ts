@@ -351,6 +351,10 @@ export interface PlannedPackageFile {
   local_path?: string | null;
   /** How a local copy was verified: LFS SHA-256 or size and Git blob id. */
   verification?: 'lfs_sha256' | 'git_blob_oid' | null;
+  /** Bytes on disk the import reuses (a truncated file's prefix). */
+  reused_bytes?: number | null;
+  /** Bytes the import fetches for this file (a truncated file's rest). */
+  fetch_bytes?: number | null;
 }
 
 export interface ImportPackagePlan {

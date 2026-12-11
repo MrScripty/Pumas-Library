@@ -1431,7 +1431,7 @@ test('main composes one selection owner and requests relaunch before delayed qui
 test('main delegates first visibility to one current-document presentation owner', () => {
   assert.match(
     MAIN_SOURCE,
-    /const WINDOW_PRESENTATION_DEADLINE_MS = 30_000;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
+    /const WINDOW_PRESENTATION_DEADLINE_MS =\s*BACKEND_READINESS_TIMEOUT_MS \+ PRESENTATION_COMMIT_GRACE_MS;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
   );
   assert.match(
     MAIN_SOURCE,

@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 d02cddecff44787bb46864ca649e6e29a0c5de8f192249042077a2d5d3f61ce1. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 5d6a800db4583c83a77ca10c309a9fa987fa5a436fd8bb1aeed0d611b2cb523f. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -9038,7 +9038,7 @@ function validate73(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateDownloadListOutcome = validate74;
-var schema84 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error"], "type": "object" };
+var schema84 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "notices": { "description": "Non-fatal events, oldest first; never a failure (`error` is).", "items": { "type": "string" }, "type": "array" }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error", "notices"], "type": "object" };
 var schema85 = { "description": "Model download status.", "enum": ["queued", "downloading", "pausing", "paused", "cancelling", "completed", "cancelled", "error"], "type": "string" };
 function validate75(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -9046,7 +9046,7 @@ function validate75(data, { instancePath = "", parentData, parentDataProperty, r
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error")) {
+      if (data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error") || data.notices === void 0 && (missing0 = "notices")) {
         validate75.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
@@ -9209,24 +9209,27 @@ function validate75(data, { instancePath = "", parentData, parentDataProperty, r
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.progress !== void 0) {
-                            let data8 = data.progress;
+                          if (data.notices !== void 0) {
+                            let data8 = data.notices;
                             const _errs18 = errors;
-                            if (!(typeof data8 == "number" && isFinite(data8)) && data8 !== null) {
-                              validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema84.properties.progress.type }, message: "must be number,null" }];
-                              return false;
-                            }
                             if (errors === _errs18) {
-                              if (typeof data8 == "number" && isFinite(data8)) {
-                                if (data8 > 1 || isNaN(data8)) {
-                                  validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
-                                  return false;
-                                } else {
-                                  if (data8 < 0 || isNaN(data8)) {
-                                    validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                              if (Array.isArray(data8)) {
+                                var valid1 = true;
+                                const len0 = data8.length;
+                                for (let i0 = 0; i0 < len0; i0++) {
+                                  const _errs20 = errors;
+                                  if (typeof data8[i0] !== "string") {
+                                    validate75.errors = [{ instancePath: instancePath + "/notices/" + i0, schemaPath: "#/properties/notices/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
+                                  var valid1 = _errs20 === errors;
+                                  if (!valid1) {
+                                    break;
+                                  }
                                 }
+                              } else {
+                                validate75.errors = [{ instancePath: instancePath + "/notices", schemaPath: "#/properties/notices/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                                return false;
                               }
                             }
                             var valid0 = _errs18 === errors;
@@ -9234,156 +9237,182 @@ function validate75(data, { instancePath = "", parentData, parentDataProperty, r
                             var valid0 = true;
                           }
                           if (valid0) {
-                            if (data.repoId !== void 0) {
-                              let data9 = data.repoId;
-                              const _errs20 = errors;
-                              if (typeof data9 !== "string" && data9 !== null) {
-                                validate75.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema84.properties.repoId.type }, message: "must be string,null" }];
+                            if (data.progress !== void 0) {
+                              let data10 = data.progress;
+                              const _errs22 = errors;
+                              if (!(typeof data10 == "number" && isFinite(data10)) && data10 !== null) {
+                                validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema84.properties.progress.type }, message: "must be number,null" }];
                                 return false;
                               }
-                              var valid0 = _errs20 === errors;
+                              if (errors === _errs22) {
+                                if (typeof data10 == "number" && isFinite(data10)) {
+                                  if (data10 > 1 || isNaN(data10)) {
+                                    validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
+                                    return false;
+                                  } else {
+                                    if (data10 < 0 || isNaN(data10)) {
+                                      validate75.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid0 = _errs22 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
-                              if (data.retryAttempt !== void 0) {
-                                let data10 = data.retryAttempt;
-                                const _errs22 = errors;
-                                if (!(typeof data10 == "number" && (!(data10 % 1) && !isNaN(data10)) && isFinite(data10)) && data10 !== null) {
-                                  validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema84.properties.retryAttempt.type }, message: "must be integer,null" }];
+                              if (data.repoId !== void 0) {
+                                let data11 = data.repoId;
+                                const _errs24 = errors;
+                                if (typeof data11 !== "string" && data11 !== null) {
+                                  validate75.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema84.properties.repoId.type }, message: "must be string,null" }];
                                   return false;
                                 }
-                                if (errors === _errs22) {
-                                  if (typeof data10 == "number" && isFinite(data10)) {
-                                    if (data10 > 4294967295 || isNaN(data10)) {
-                                      validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
-                                      return false;
-                                    } else {
-                                      if (data10 < 0 || isNaN(data10)) {
-                                        validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid0 = _errs22 === errors;
+                                var valid0 = _errs24 === errors;
                               } else {
                                 var valid0 = true;
                               }
                               if (valid0) {
-                                if (data.retryLimit !== void 0) {
-                                  let data11 = data.retryLimit;
-                                  const _errs24 = errors;
-                                  if (!(typeof data11 == "number" && (!(data11 % 1) && !isNaN(data11)) && isFinite(data11)) && data11 !== null) {
-                                    validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema84.properties.retryLimit.type }, message: "must be integer,null" }];
+                                if (data.retryAttempt !== void 0) {
+                                  let data12 = data.retryAttempt;
+                                  const _errs26 = errors;
+                                  if (!(typeof data12 == "number" && (!(data12 % 1) && !isNaN(data12)) && isFinite(data12)) && data12 !== null) {
+                                    validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema84.properties.retryAttempt.type }, message: "must be integer,null" }];
                                     return false;
                                   }
-                                  if (errors === _errs24) {
-                                    if (typeof data11 == "number" && isFinite(data11)) {
-                                      if (data11 > 4294967295 || isNaN(data11)) {
-                                        validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                  if (errors === _errs26) {
+                                    if (typeof data12 == "number" && isFinite(data12)) {
+                                      if (data12 > 4294967295 || isNaN(data12)) {
+                                        validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
                                         return false;
                                       } else {
-                                        if (data11 < 0 || isNaN(data11)) {
-                                          validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                        if (data12 < 0 || isNaN(data12)) {
+                                          validate75.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                                           return false;
                                         }
                                       }
                                     }
                                   }
-                                  var valid0 = _errs24 === errors;
+                                  var valid0 = _errs26 === errors;
                                 } else {
                                   var valid0 = true;
                                 }
                                 if (valid0) {
-                                  if (data.retrying !== void 0) {
-                                    let data12 = data.retrying;
-                                    const _errs26 = errors;
-                                    if (typeof data12 !== "boolean" && data12 !== null) {
-                                      validate75.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema84.properties.retrying.type }, message: "must be boolean,null" }];
+                                  if (data.retryLimit !== void 0) {
+                                    let data13 = data.retryLimit;
+                                    const _errs28 = errors;
+                                    if (!(typeof data13 == "number" && (!(data13 % 1) && !isNaN(data13)) && isFinite(data13)) && data13 !== null) {
+                                      validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema84.properties.retryLimit.type }, message: "must be integer,null" }];
                                       return false;
                                     }
-                                    var valid0 = _errs26 === errors;
+                                    if (errors === _errs28) {
+                                      if (typeof data13 == "number" && isFinite(data13)) {
+                                        if (data13 > 4294967295 || isNaN(data13)) {
+                                          validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                          return false;
+                                        } else {
+                                          if (data13 < 0 || isNaN(data13)) {
+                                            validate75.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                            return false;
+                                          }
+                                        }
+                                      }
+                                    }
+                                    var valid0 = _errs28 === errors;
                                   } else {
                                     var valid0 = true;
                                   }
                                   if (valid0) {
-                                    if (data.selectedArtifactId !== void 0) {
-                                      let data13 = data.selectedArtifactId;
-                                      const _errs28 = errors;
-                                      if (typeof data13 !== "string" && data13 !== null) {
-                                        validate75.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema84.properties.selectedArtifactId.type }, message: "must be string,null" }];
+                                    if (data.retrying !== void 0) {
+                                      let data14 = data.retrying;
+                                      const _errs30 = errors;
+                                      if (typeof data14 !== "boolean" && data14 !== null) {
+                                        validate75.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema84.properties.retrying.type }, message: "must be boolean,null" }];
                                         return false;
                                       }
-                                      var valid0 = _errs28 === errors;
+                                      var valid0 = _errs30 === errors;
                                     } else {
                                       var valid0 = true;
                                     }
                                     if (valid0) {
-                                      if (data.speed !== void 0) {
-                                        let data14 = data.speed;
-                                        const _errs30 = errors;
-                                        if (!(typeof data14 == "number" && isFinite(data14)) && data14 !== null) {
-                                          validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema84.properties.speed.type }, message: "must be number,null" }];
+                                      if (data.selectedArtifactId !== void 0) {
+                                        let data15 = data.selectedArtifactId;
+                                        const _errs32 = errors;
+                                        if (typeof data15 !== "string" && data15 !== null) {
+                                          validate75.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema84.properties.selectedArtifactId.type }, message: "must be string,null" }];
                                           return false;
                                         }
-                                        if (errors === _errs30) {
-                                          if (typeof data14 == "number" && isFinite(data14)) {
-                                            if (data14 > 17976931348623157e292 || isNaN(data14)) {
-                                              validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
-                                              return false;
-                                            } else {
-                                              if (data14 < 0 || isNaN(data14)) {
-                                                validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                                return false;
-                                              }
-                                            }
-                                          }
-                                        }
-                                        var valid0 = _errs30 === errors;
+                                        var valid0 = _errs32 === errors;
                                       } else {
                                         var valid0 = true;
                                       }
                                       if (valid0) {
-                                        if (data.status !== void 0) {
-                                          let data15 = data.status;
-                                          const _errs32 = errors;
-                                          if (typeof data15 !== "string") {
-                                            validate75.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                        if (data.speed !== void 0) {
+                                          let data16 = data.speed;
+                                          const _errs34 = errors;
+                                          if (!(typeof data16 == "number" && isFinite(data16)) && data16 !== null) {
+                                            validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema84.properties.speed.type }, message: "must be number,null" }];
                                             return false;
                                           }
-                                          if (!(data15 === "queued" || data15 === "downloading" || data15 === "pausing" || data15 === "paused" || data15 === "cancelling" || data15 === "completed" || data15 === "cancelled" || data15 === "error")) {
-                                            validate75.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema85.enum }, message: "must be equal to one of the allowed values" }];
-                                            return false;
+                                          if (errors === _errs34) {
+                                            if (typeof data16 == "number" && isFinite(data16)) {
+                                              if (data16 > 17976931348623157e292 || isNaN(data16)) {
+                                                validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
+                                                return false;
+                                              } else {
+                                                if (data16 < 0 || isNaN(data16)) {
+                                                  validate75.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                  return false;
+                                                }
+                                              }
+                                            }
                                           }
-                                          var valid0 = _errs32 === errors;
+                                          var valid0 = _errs34 === errors;
                                         } else {
                                           var valid0 = true;
                                         }
                                         if (valid0) {
-                                          if (data.totalBytes !== void 0) {
-                                            let data16 = data.totalBytes;
-                                            const _errs35 = errors;
-                                            if (!(typeof data16 == "number" && (!(data16 % 1) && !isNaN(data16)) && isFinite(data16)) && data16 !== null) {
-                                              validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema84.properties.totalBytes.type }, message: "must be integer,null" }];
+                                          if (data.status !== void 0) {
+                                            let data17 = data.status;
+                                            const _errs36 = errors;
+                                            if (typeof data17 !== "string") {
+                                              validate75.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                               return false;
                                             }
-                                            if (errors === _errs35) {
-                                              if (typeof data16 == "number" && isFinite(data16)) {
-                                                if (data16 > 9007199254740991 || isNaN(data16)) {
-                                                  validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                                                  return false;
-                                                } else {
-                                                  if (data16 < 0 || isNaN(data16)) {
-                                                    validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                            if (!(data17 === "queued" || data17 === "downloading" || data17 === "pausing" || data17 === "paused" || data17 === "cancelling" || data17 === "completed" || data17 === "cancelled" || data17 === "error")) {
+                                              validate75.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema85.enum }, message: "must be equal to one of the allowed values" }];
+                                              return false;
+                                            }
+                                            var valid0 = _errs36 === errors;
+                                          } else {
+                                            var valid0 = true;
+                                          }
+                                          if (valid0) {
+                                            if (data.totalBytes !== void 0) {
+                                              let data18 = data.totalBytes;
+                                              const _errs39 = errors;
+                                              if (!(typeof data18 == "number" && (!(data18 % 1) && !isNaN(data18)) && isFinite(data18)) && data18 !== null) {
+                                                validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema84.properties.totalBytes.type }, message: "must be integer,null" }];
+                                                return false;
+                                              }
+                                              if (errors === _errs39) {
+                                                if (typeof data18 == "number" && isFinite(data18)) {
+                                                  if (data18 > 9007199254740991 || isNaN(data18)) {
+                                                    validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                                                     return false;
+                                                  } else {
+                                                    if (data18 < 0 || isNaN(data18)) {
+                                                      validate75.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                      return false;
+                                                    }
                                                   }
                                                 }
                                               }
+                                              var valid0 = _errs39 === errors;
+                                            } else {
+                                              var valid0 = true;
                                             }
-                                            var valid0 = _errs35 === errors;
-                                          } else {
-                                            var valid0 = true;
                                           }
                                         }
                                       }
@@ -10546,7 +10575,7 @@ function validate83(data, { instancePath = "", parentData, parentDataProperty, r
   return errors === 0;
 }
 var validateDownloadStatusOutcome = validate84;
-var schema99 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "success": { "const": true, "type": "boolean" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["success", "downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error"], "type": "object" };
+var schema99 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "notices": { "description": "Non-fatal events, oldest first; never a failure (`error` is).", "items": { "type": "string" }, "type": "array" }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "success": { "const": true, "type": "boolean" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["success", "downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error", "notices"], "type": "object" };
 var schema100 = { "description": "Model download status.", "enum": ["queued", "downloading", "pausing", "paused", "cancelling", "completed", "cancelled", "error"], "type": "string" };
 function validate85(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -10554,7 +10583,7 @@ function validate85(data, { instancePath = "", parentData, parentDataProperty, r
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.success === void 0 && (missing0 = "success") || data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error")) {
+      if (data.success === void 0 && (missing0 = "success") || data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error") || data.notices === void 0 && (missing0 = "notices")) {
         validate85.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
@@ -10717,24 +10746,27 @@ function validate85(data, { instancePath = "", parentData, parentDataProperty, r
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.progress !== void 0) {
-                            let data8 = data.progress;
+                          if (data.notices !== void 0) {
+                            let data8 = data.notices;
                             const _errs18 = errors;
-                            if (!(typeof data8 == "number" && isFinite(data8)) && data8 !== null) {
-                              validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema99.properties.progress.type }, message: "must be number,null" }];
-                              return false;
-                            }
                             if (errors === _errs18) {
-                              if (typeof data8 == "number" && isFinite(data8)) {
-                                if (data8 > 1 || isNaN(data8)) {
-                                  validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
-                                  return false;
-                                } else {
-                                  if (data8 < 0 || isNaN(data8)) {
-                                    validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                              if (Array.isArray(data8)) {
+                                var valid1 = true;
+                                const len0 = data8.length;
+                                for (let i0 = 0; i0 < len0; i0++) {
+                                  const _errs20 = errors;
+                                  if (typeof data8[i0] !== "string") {
+                                    validate85.errors = [{ instancePath: instancePath + "/notices/" + i0, schemaPath: "#/properties/notices/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
+                                  var valid1 = _errs20 === errors;
+                                  if (!valid1) {
+                                    break;
+                                  }
                                 }
+                              } else {
+                                validate85.errors = [{ instancePath: instancePath + "/notices", schemaPath: "#/properties/notices/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                                return false;
                               }
                             }
                             var valid0 = _errs18 === errors;
@@ -10742,172 +10774,198 @@ function validate85(data, { instancePath = "", parentData, parentDataProperty, r
                             var valid0 = true;
                           }
                           if (valid0) {
-                            if (data.repoId !== void 0) {
-                              let data9 = data.repoId;
-                              const _errs20 = errors;
-                              if (typeof data9 !== "string" && data9 !== null) {
-                                validate85.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema99.properties.repoId.type }, message: "must be string,null" }];
+                            if (data.progress !== void 0) {
+                              let data10 = data.progress;
+                              const _errs22 = errors;
+                              if (!(typeof data10 == "number" && isFinite(data10)) && data10 !== null) {
+                                validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema99.properties.progress.type }, message: "must be number,null" }];
                                 return false;
                               }
-                              var valid0 = _errs20 === errors;
+                              if (errors === _errs22) {
+                                if (typeof data10 == "number" && isFinite(data10)) {
+                                  if (data10 > 1 || isNaN(data10)) {
+                                    validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
+                                    return false;
+                                  } else {
+                                    if (data10 < 0 || isNaN(data10)) {
+                                      validate85.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid0 = _errs22 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
-                              if (data.retryAttempt !== void 0) {
-                                let data10 = data.retryAttempt;
-                                const _errs22 = errors;
-                                if (!(typeof data10 == "number" && (!(data10 % 1) && !isNaN(data10)) && isFinite(data10)) && data10 !== null) {
-                                  validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema99.properties.retryAttempt.type }, message: "must be integer,null" }];
+                              if (data.repoId !== void 0) {
+                                let data11 = data.repoId;
+                                const _errs24 = errors;
+                                if (typeof data11 !== "string" && data11 !== null) {
+                                  validate85.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema99.properties.repoId.type }, message: "must be string,null" }];
                                   return false;
                                 }
-                                if (errors === _errs22) {
-                                  if (typeof data10 == "number" && isFinite(data10)) {
-                                    if (data10 > 4294967295 || isNaN(data10)) {
-                                      validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
-                                      return false;
-                                    } else {
-                                      if (data10 < 0 || isNaN(data10)) {
-                                        validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid0 = _errs22 === errors;
+                                var valid0 = _errs24 === errors;
                               } else {
                                 var valid0 = true;
                               }
                               if (valid0) {
-                                if (data.retryLimit !== void 0) {
-                                  let data11 = data.retryLimit;
-                                  const _errs24 = errors;
-                                  if (!(typeof data11 == "number" && (!(data11 % 1) && !isNaN(data11)) && isFinite(data11)) && data11 !== null) {
-                                    validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema99.properties.retryLimit.type }, message: "must be integer,null" }];
+                                if (data.retryAttempt !== void 0) {
+                                  let data12 = data.retryAttempt;
+                                  const _errs26 = errors;
+                                  if (!(typeof data12 == "number" && (!(data12 % 1) && !isNaN(data12)) && isFinite(data12)) && data12 !== null) {
+                                    validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema99.properties.retryAttempt.type }, message: "must be integer,null" }];
                                     return false;
                                   }
-                                  if (errors === _errs24) {
-                                    if (typeof data11 == "number" && isFinite(data11)) {
-                                      if (data11 > 4294967295 || isNaN(data11)) {
-                                        validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                  if (errors === _errs26) {
+                                    if (typeof data12 == "number" && isFinite(data12)) {
+                                      if (data12 > 4294967295 || isNaN(data12)) {
+                                        validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
                                         return false;
                                       } else {
-                                        if (data11 < 0 || isNaN(data11)) {
-                                          validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                        if (data12 < 0 || isNaN(data12)) {
+                                          validate85.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                                           return false;
                                         }
                                       }
                                     }
                                   }
-                                  var valid0 = _errs24 === errors;
+                                  var valid0 = _errs26 === errors;
                                 } else {
                                   var valid0 = true;
                                 }
                                 if (valid0) {
-                                  if (data.retrying !== void 0) {
-                                    let data12 = data.retrying;
-                                    const _errs26 = errors;
-                                    if (typeof data12 !== "boolean" && data12 !== null) {
-                                      validate85.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema99.properties.retrying.type }, message: "must be boolean,null" }];
+                                  if (data.retryLimit !== void 0) {
+                                    let data13 = data.retryLimit;
+                                    const _errs28 = errors;
+                                    if (!(typeof data13 == "number" && (!(data13 % 1) && !isNaN(data13)) && isFinite(data13)) && data13 !== null) {
+                                      validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema99.properties.retryLimit.type }, message: "must be integer,null" }];
                                       return false;
                                     }
-                                    var valid0 = _errs26 === errors;
+                                    if (errors === _errs28) {
+                                      if (typeof data13 == "number" && isFinite(data13)) {
+                                        if (data13 > 4294967295 || isNaN(data13)) {
+                                          validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                          return false;
+                                        } else {
+                                          if (data13 < 0 || isNaN(data13)) {
+                                            validate85.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                            return false;
+                                          }
+                                        }
+                                      }
+                                    }
+                                    var valid0 = _errs28 === errors;
                                   } else {
                                     var valid0 = true;
                                   }
                                   if (valid0) {
-                                    if (data.selectedArtifactId !== void 0) {
-                                      let data13 = data.selectedArtifactId;
-                                      const _errs28 = errors;
-                                      if (typeof data13 !== "string" && data13 !== null) {
-                                        validate85.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema99.properties.selectedArtifactId.type }, message: "must be string,null" }];
+                                    if (data.retrying !== void 0) {
+                                      let data14 = data.retrying;
+                                      const _errs30 = errors;
+                                      if (typeof data14 !== "boolean" && data14 !== null) {
+                                        validate85.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema99.properties.retrying.type }, message: "must be boolean,null" }];
                                         return false;
                                       }
-                                      var valid0 = _errs28 === errors;
+                                      var valid0 = _errs30 === errors;
                                     } else {
                                       var valid0 = true;
                                     }
                                     if (valid0) {
-                                      if (data.speed !== void 0) {
-                                        let data14 = data.speed;
-                                        const _errs30 = errors;
-                                        if (!(typeof data14 == "number" && isFinite(data14)) && data14 !== null) {
-                                          validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema99.properties.speed.type }, message: "must be number,null" }];
+                                      if (data.selectedArtifactId !== void 0) {
+                                        let data15 = data.selectedArtifactId;
+                                        const _errs32 = errors;
+                                        if (typeof data15 !== "string" && data15 !== null) {
+                                          validate85.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema99.properties.selectedArtifactId.type }, message: "must be string,null" }];
                                           return false;
                                         }
-                                        if (errors === _errs30) {
-                                          if (typeof data14 == "number" && isFinite(data14)) {
-                                            if (data14 > 17976931348623157e292 || isNaN(data14)) {
-                                              validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
-                                              return false;
-                                            } else {
-                                              if (data14 < 0 || isNaN(data14)) {
-                                                validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                                return false;
-                                              }
-                                            }
-                                          }
-                                        }
-                                        var valid0 = _errs30 === errors;
+                                        var valid0 = _errs32 === errors;
                                       } else {
                                         var valid0 = true;
                                       }
                                       if (valid0) {
-                                        if (data.status !== void 0) {
-                                          let data15 = data.status;
-                                          const _errs32 = errors;
-                                          if (typeof data15 !== "string") {
-                                            validate85.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                        if (data.speed !== void 0) {
+                                          let data16 = data.speed;
+                                          const _errs34 = errors;
+                                          if (!(typeof data16 == "number" && isFinite(data16)) && data16 !== null) {
+                                            validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema99.properties.speed.type }, message: "must be number,null" }];
                                             return false;
                                           }
-                                          if (!(data15 === "queued" || data15 === "downloading" || data15 === "pausing" || data15 === "paused" || data15 === "cancelling" || data15 === "completed" || data15 === "cancelled" || data15 === "error")) {
-                                            validate85.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema100.enum }, message: "must be equal to one of the allowed values" }];
-                                            return false;
+                                          if (errors === _errs34) {
+                                            if (typeof data16 == "number" && isFinite(data16)) {
+                                              if (data16 > 17976931348623157e292 || isNaN(data16)) {
+                                                validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
+                                                return false;
+                                              } else {
+                                                if (data16 < 0 || isNaN(data16)) {
+                                                  validate85.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                  return false;
+                                                }
+                                              }
+                                            }
                                           }
-                                          var valid0 = _errs32 === errors;
+                                          var valid0 = _errs34 === errors;
                                         } else {
                                           var valid0 = true;
                                         }
                                         if (valid0) {
-                                          if (data.success !== void 0) {
-                                            let data16 = data.success;
-                                            const _errs35 = errors;
-                                            if (typeof data16 !== "boolean") {
-                                              validate85.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                                          if (data.status !== void 0) {
+                                            let data17 = data.status;
+                                            const _errs36 = errors;
+                                            if (typeof data17 !== "string") {
+                                              validate85.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                               return false;
                                             }
-                                            if (true !== data16) {
-                                              validate85.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                                            if (!(data17 === "queued" || data17 === "downloading" || data17 === "pausing" || data17 === "paused" || data17 === "cancelling" || data17 === "completed" || data17 === "cancelled" || data17 === "error")) {
+                                              validate85.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema100.enum }, message: "must be equal to one of the allowed values" }];
                                               return false;
                                             }
-                                            var valid0 = _errs35 === errors;
+                                            var valid0 = _errs36 === errors;
                                           } else {
                                             var valid0 = true;
                                           }
                                           if (valid0) {
-                                            if (data.totalBytes !== void 0) {
-                                              let data17 = data.totalBytes;
-                                              const _errs37 = errors;
-                                              if (!(typeof data17 == "number" && (!(data17 % 1) && !isNaN(data17)) && isFinite(data17)) && data17 !== null) {
-                                                validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema99.properties.totalBytes.type }, message: "must be integer,null" }];
+                                            if (data.success !== void 0) {
+                                              let data18 = data.success;
+                                              const _errs39 = errors;
+                                              if (typeof data18 !== "boolean") {
+                                                validate85.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                                 return false;
                                               }
-                                              if (errors === _errs37) {
-                                                if (typeof data17 == "number" && isFinite(data17)) {
-                                                  if (data17 > 9007199254740991 || isNaN(data17)) {
-                                                    validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                                                    return false;
-                                                  } else {
-                                                    if (data17 < 0 || isNaN(data17)) {
-                                                      validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                              if (true !== data18) {
+                                                validate85.errors = [{ instancePath: instancePath + "/success", schemaPath: "#/properties/success/const", keyword: "const", params: { allowedValue: true }, message: "must be equal to constant" }];
+                                                return false;
+                                              }
+                                              var valid0 = _errs39 === errors;
+                                            } else {
+                                              var valid0 = true;
+                                            }
+                                            if (valid0) {
+                                              if (data.totalBytes !== void 0) {
+                                                let data19 = data.totalBytes;
+                                                const _errs41 = errors;
+                                                if (!(typeof data19 == "number" && (!(data19 % 1) && !isNaN(data19)) && isFinite(data19)) && data19 !== null) {
+                                                  validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema99.properties.totalBytes.type }, message: "must be integer,null" }];
+                                                  return false;
+                                                }
+                                                if (errors === _errs41) {
+                                                  if (typeof data19 == "number" && isFinite(data19)) {
+                                                    if (data19 > 9007199254740991 || isNaN(data19)) {
+                                                      validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                                                       return false;
+                                                    } else {
+                                                      if (data19 < 0 || isNaN(data19)) {
+                                                        validate85.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                        return false;
+                                                      }
                                                     }
                                                   }
                                                 }
+                                                var valid0 = _errs41 === errors;
+                                              } else {
+                                                var valid0 = true;
                                               }
-                                              var valid0 = _errs37 === errors;
-                                            } else {
-                                              var valid0 = true;
                                             }
                                           }
                                         }
@@ -28698,7 +28756,7 @@ function validate226(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateModelDownloadUpdateOutcome = validate227;
-var schema262 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error"], "type": "object" };
+var schema262 = { "additionalProperties": false, "properties": { "downloadId": { "type": "string" }, "downloadedBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "error": { "type": ["string", "null"] }, "etaSeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "libraryModelId": { "pumasPortablePath": true, "pumasUtf8Max": 4096, "type": ["string", "null"] }, "modelName": { "type": ["string", "null"] }, "modelType": { "type": ["string", "null"] }, "nextRetryDelaySeconds": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "notices": { "description": "Non-fatal events, oldest first; never a failure (`error` is).", "items": { "type": "string" }, "type": "array" }, "progress": { "maximum": 1, "minimum": 0, "type": ["number", "null"] }, "repoId": { "type": ["string", "null"] }, "retryAttempt": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retryLimit": { "maximum": 4294967295, "minimum": 0, "type": ["integer", "null"] }, "retrying": { "type": ["boolean", "null"] }, "selectedArtifactId": { "type": ["string", "null"] }, "speed": { "maximum": 17976931348623157e292, "minimum": 0, "type": ["number", "null"] }, "status": { "$ref": "#/definitions/DownloadStatus" }, "totalBytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] } }, "required": ["downloadId", "libraryModelId", "repoId", "selectedArtifactId", "modelName", "modelType", "status", "progress", "downloadedBytes", "totalBytes", "speed", "etaSeconds", "retryAttempt", "retryLimit", "retrying", "nextRetryDelaySeconds", "error", "notices"], "type": "object" };
 var schema263 = { "description": "Model download status.", "enum": ["queued", "downloading", "pausing", "paused", "cancelling", "completed", "cancelled", "error"], "type": "string" };
 function validate229(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
@@ -28706,7 +28764,7 @@ function validate229(data, { instancePath = "", parentData, parentDataProperty, 
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error")) {
+      if (data.downloadId === void 0 && (missing0 = "downloadId") || data.libraryModelId === void 0 && (missing0 = "libraryModelId") || data.repoId === void 0 && (missing0 = "repoId") || data.selectedArtifactId === void 0 && (missing0 = "selectedArtifactId") || data.modelName === void 0 && (missing0 = "modelName") || data.modelType === void 0 && (missing0 = "modelType") || data.status === void 0 && (missing0 = "status") || data.progress === void 0 && (missing0 = "progress") || data.downloadedBytes === void 0 && (missing0 = "downloadedBytes") || data.totalBytes === void 0 && (missing0 = "totalBytes") || data.speed === void 0 && (missing0 = "speed") || data.etaSeconds === void 0 && (missing0 = "etaSeconds") || data.retryAttempt === void 0 && (missing0 = "retryAttempt") || data.retryLimit === void 0 && (missing0 = "retryLimit") || data.retrying === void 0 && (missing0 = "retrying") || data.nextRetryDelaySeconds === void 0 && (missing0 = "nextRetryDelaySeconds") || data.error === void 0 && (missing0 = "error") || data.notices === void 0 && (missing0 = "notices")) {
         validate229.errors = [{ instancePath, schemaPath: "#/required", keyword: "required", params: { missingProperty: missing0 }, message: "must have required property '" + missing0 + "'" }];
         return false;
       } else {
@@ -28869,24 +28927,27 @@ function validate229(data, { instancePath = "", parentData, parentDataProperty, 
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.progress !== void 0) {
-                            let data8 = data.progress;
+                          if (data.notices !== void 0) {
+                            let data8 = data.notices;
                             const _errs18 = errors;
-                            if (!(typeof data8 == "number" && isFinite(data8)) && data8 !== null) {
-                              validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema262.properties.progress.type }, message: "must be number,null" }];
-                              return false;
-                            }
                             if (errors === _errs18) {
-                              if (typeof data8 == "number" && isFinite(data8)) {
-                                if (data8 > 1 || isNaN(data8)) {
-                                  validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
-                                  return false;
-                                } else {
-                                  if (data8 < 0 || isNaN(data8)) {
-                                    validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                              if (Array.isArray(data8)) {
+                                var valid1 = true;
+                                const len0 = data8.length;
+                                for (let i0 = 0; i0 < len0; i0++) {
+                                  const _errs20 = errors;
+                                  if (typeof data8[i0] !== "string") {
+                                    validate229.errors = [{ instancePath: instancePath + "/notices/" + i0, schemaPath: "#/properties/notices/items/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                     return false;
                                   }
+                                  var valid1 = _errs20 === errors;
+                                  if (!valid1) {
+                                    break;
+                                  }
                                 }
+                              } else {
+                                validate229.errors = [{ instancePath: instancePath + "/notices", schemaPath: "#/properties/notices/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                                return false;
                               }
                             }
                             var valid0 = _errs18 === errors;
@@ -28894,156 +28955,182 @@ function validate229(data, { instancePath = "", parentData, parentDataProperty, 
                             var valid0 = true;
                           }
                           if (valid0) {
-                            if (data.repoId !== void 0) {
-                              let data9 = data.repoId;
-                              const _errs20 = errors;
-                              if (typeof data9 !== "string" && data9 !== null) {
-                                validate229.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema262.properties.repoId.type }, message: "must be string,null" }];
+                            if (data.progress !== void 0) {
+                              let data10 = data.progress;
+                              const _errs22 = errors;
+                              if (!(typeof data10 == "number" && isFinite(data10)) && data10 !== null) {
+                                validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/type", keyword: "type", params: { type: schema262.properties.progress.type }, message: "must be number,null" }];
                                 return false;
                               }
-                              var valid0 = _errs20 === errors;
+                              if (errors === _errs22) {
+                                if (typeof data10 == "number" && isFinite(data10)) {
+                                  if (data10 > 1 || isNaN(data10)) {
+                                    validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/maximum", keyword: "maximum", params: { comparison: "<=", limit: 1 }, message: "must be <= 1" }];
+                                    return false;
+                                  } else {
+                                    if (data10 < 0 || isNaN(data10)) {
+                                      validate229.errors = [{ instancePath: instancePath + "/progress", schemaPath: "#/properties/progress/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                      return false;
+                                    }
+                                  }
+                                }
+                              }
+                              var valid0 = _errs22 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
-                              if (data.retryAttempt !== void 0) {
-                                let data10 = data.retryAttempt;
-                                const _errs22 = errors;
-                                if (!(typeof data10 == "number" && (!(data10 % 1) && !isNaN(data10)) && isFinite(data10)) && data10 !== null) {
-                                  validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema262.properties.retryAttempt.type }, message: "must be integer,null" }];
+                              if (data.repoId !== void 0) {
+                                let data11 = data.repoId;
+                                const _errs24 = errors;
+                                if (typeof data11 !== "string" && data11 !== null) {
+                                  validate229.errors = [{ instancePath: instancePath + "/repoId", schemaPath: "#/properties/repoId/type", keyword: "type", params: { type: schema262.properties.repoId.type }, message: "must be string,null" }];
                                   return false;
                                 }
-                                if (errors === _errs22) {
-                                  if (typeof data10 == "number" && isFinite(data10)) {
-                                    if (data10 > 4294967295 || isNaN(data10)) {
-                                      validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
-                                      return false;
-                                    } else {
-                                      if (data10 < 0 || isNaN(data10)) {
-                                        validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid0 = _errs22 === errors;
+                                var valid0 = _errs24 === errors;
                               } else {
                                 var valid0 = true;
                               }
                               if (valid0) {
-                                if (data.retryLimit !== void 0) {
-                                  let data11 = data.retryLimit;
-                                  const _errs24 = errors;
-                                  if (!(typeof data11 == "number" && (!(data11 % 1) && !isNaN(data11)) && isFinite(data11)) && data11 !== null) {
-                                    validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema262.properties.retryLimit.type }, message: "must be integer,null" }];
+                                if (data.retryAttempt !== void 0) {
+                                  let data12 = data.retryAttempt;
+                                  const _errs26 = errors;
+                                  if (!(typeof data12 == "number" && (!(data12 % 1) && !isNaN(data12)) && isFinite(data12)) && data12 !== null) {
+                                    validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/type", keyword: "type", params: { type: schema262.properties.retryAttempt.type }, message: "must be integer,null" }];
                                     return false;
                                   }
-                                  if (errors === _errs24) {
-                                    if (typeof data11 == "number" && isFinite(data11)) {
-                                      if (data11 > 4294967295 || isNaN(data11)) {
-                                        validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                  if (errors === _errs26) {
+                                    if (typeof data12 == "number" && isFinite(data12)) {
+                                      if (data12 > 4294967295 || isNaN(data12)) {
+                                        validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
                                         return false;
                                       } else {
-                                        if (data11 < 0 || isNaN(data11)) {
-                                          validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                        if (data12 < 0 || isNaN(data12)) {
+                                          validate229.errors = [{ instancePath: instancePath + "/retryAttempt", schemaPath: "#/properties/retryAttempt/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                                           return false;
                                         }
                                       }
                                     }
                                   }
-                                  var valid0 = _errs24 === errors;
+                                  var valid0 = _errs26 === errors;
                                 } else {
                                   var valid0 = true;
                                 }
                                 if (valid0) {
-                                  if (data.retrying !== void 0) {
-                                    let data12 = data.retrying;
-                                    const _errs26 = errors;
-                                    if (typeof data12 !== "boolean" && data12 !== null) {
-                                      validate229.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema262.properties.retrying.type }, message: "must be boolean,null" }];
+                                  if (data.retryLimit !== void 0) {
+                                    let data13 = data.retryLimit;
+                                    const _errs28 = errors;
+                                    if (!(typeof data13 == "number" && (!(data13 % 1) && !isNaN(data13)) && isFinite(data13)) && data13 !== null) {
+                                      validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/type", keyword: "type", params: { type: schema262.properties.retryLimit.type }, message: "must be integer,null" }];
                                       return false;
                                     }
-                                    var valid0 = _errs26 === errors;
+                                    if (errors === _errs28) {
+                                      if (typeof data13 == "number" && isFinite(data13)) {
+                                        if (data13 > 4294967295 || isNaN(data13)) {
+                                          validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/maximum", keyword: "maximum", params: { comparison: "<=", limit: 4294967295 }, message: "must be <= 4294967295" }];
+                                          return false;
+                                        } else {
+                                          if (data13 < 0 || isNaN(data13)) {
+                                            validate229.errors = [{ instancePath: instancePath + "/retryLimit", schemaPath: "#/properties/retryLimit/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                            return false;
+                                          }
+                                        }
+                                      }
+                                    }
+                                    var valid0 = _errs28 === errors;
                                   } else {
                                     var valid0 = true;
                                   }
                                   if (valid0) {
-                                    if (data.selectedArtifactId !== void 0) {
-                                      let data13 = data.selectedArtifactId;
-                                      const _errs28 = errors;
-                                      if (typeof data13 !== "string" && data13 !== null) {
-                                        validate229.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema262.properties.selectedArtifactId.type }, message: "must be string,null" }];
+                                    if (data.retrying !== void 0) {
+                                      let data14 = data.retrying;
+                                      const _errs30 = errors;
+                                      if (typeof data14 !== "boolean" && data14 !== null) {
+                                        validate229.errors = [{ instancePath: instancePath + "/retrying", schemaPath: "#/properties/retrying/type", keyword: "type", params: { type: schema262.properties.retrying.type }, message: "must be boolean,null" }];
                                         return false;
                                       }
-                                      var valid0 = _errs28 === errors;
+                                      var valid0 = _errs30 === errors;
                                     } else {
                                       var valid0 = true;
                                     }
                                     if (valid0) {
-                                      if (data.speed !== void 0) {
-                                        let data14 = data.speed;
-                                        const _errs30 = errors;
-                                        if (!(typeof data14 == "number" && isFinite(data14)) && data14 !== null) {
-                                          validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema262.properties.speed.type }, message: "must be number,null" }];
+                                      if (data.selectedArtifactId !== void 0) {
+                                        let data15 = data.selectedArtifactId;
+                                        const _errs32 = errors;
+                                        if (typeof data15 !== "string" && data15 !== null) {
+                                          validate229.errors = [{ instancePath: instancePath + "/selectedArtifactId", schemaPath: "#/properties/selectedArtifactId/type", keyword: "type", params: { type: schema262.properties.selectedArtifactId.type }, message: "must be string,null" }];
                                           return false;
                                         }
-                                        if (errors === _errs30) {
-                                          if (typeof data14 == "number" && isFinite(data14)) {
-                                            if (data14 > 17976931348623157e292 || isNaN(data14)) {
-                                              validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
-                                              return false;
-                                            } else {
-                                              if (data14 < 0 || isNaN(data14)) {
-                                                validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
-                                                return false;
-                                              }
-                                            }
-                                          }
-                                        }
-                                        var valid0 = _errs30 === errors;
+                                        var valid0 = _errs32 === errors;
                                       } else {
                                         var valid0 = true;
                                       }
                                       if (valid0) {
-                                        if (data.status !== void 0) {
-                                          let data15 = data.status;
-                                          const _errs32 = errors;
-                                          if (typeof data15 !== "string") {
-                                            validate229.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                        if (data.speed !== void 0) {
+                                          let data16 = data.speed;
+                                          const _errs34 = errors;
+                                          if (!(typeof data16 == "number" && isFinite(data16)) && data16 !== null) {
+                                            validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/type", keyword: "type", params: { type: schema262.properties.speed.type }, message: "must be number,null" }];
                                             return false;
                                           }
-                                          if (!(data15 === "queued" || data15 === "downloading" || data15 === "pausing" || data15 === "paused" || data15 === "cancelling" || data15 === "completed" || data15 === "cancelled" || data15 === "error")) {
-                                            validate229.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema263.enum }, message: "must be equal to one of the allowed values" }];
-                                            return false;
+                                          if (errors === _errs34) {
+                                            if (typeof data16 == "number" && isFinite(data16)) {
+                                              if (data16 > 17976931348623157e292 || isNaN(data16)) {
+                                                validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/maximum", keyword: "maximum", params: { comparison: "<=", limit: 17976931348623157e292 }, message: "must be <= 1.7976931348623157e+308" }];
+                                                return false;
+                                              } else {
+                                                if (data16 < 0 || isNaN(data16)) {
+                                                  validate229.errors = [{ instancePath: instancePath + "/speed", schemaPath: "#/properties/speed/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                  return false;
+                                                }
+                                              }
+                                            }
                                           }
-                                          var valid0 = _errs32 === errors;
+                                          var valid0 = _errs34 === errors;
                                         } else {
                                           var valid0 = true;
                                         }
                                         if (valid0) {
-                                          if (data.totalBytes !== void 0) {
-                                            let data16 = data.totalBytes;
-                                            const _errs35 = errors;
-                                            if (!(typeof data16 == "number" && (!(data16 % 1) && !isNaN(data16)) && isFinite(data16)) && data16 !== null) {
-                                              validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema262.properties.totalBytes.type }, message: "must be integer,null" }];
+                                          if (data.status !== void 0) {
+                                            let data17 = data.status;
+                                            const _errs36 = errors;
+                                            if (typeof data17 !== "string") {
+                                              validate229.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                               return false;
                                             }
-                                            if (errors === _errs35) {
-                                              if (typeof data16 == "number" && isFinite(data16)) {
-                                                if (data16 > 9007199254740991 || isNaN(data16)) {
-                                                  validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
-                                                  return false;
-                                                } else {
-                                                  if (data16 < 0 || isNaN(data16)) {
-                                                    validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                            if (!(data17 === "queued" || data17 === "downloading" || data17 === "pausing" || data17 === "paused" || data17 === "cancelling" || data17 === "completed" || data17 === "cancelled" || data17 === "error")) {
+                                              validate229.errors = [{ instancePath: instancePath + "/status", schemaPath: "#/definitions/DownloadStatus/enum", keyword: "enum", params: { allowedValues: schema263.enum }, message: "must be equal to one of the allowed values" }];
+                                              return false;
+                                            }
+                                            var valid0 = _errs36 === errors;
+                                          } else {
+                                            var valid0 = true;
+                                          }
+                                          if (valid0) {
+                                            if (data.totalBytes !== void 0) {
+                                              let data18 = data.totalBytes;
+                                              const _errs39 = errors;
+                                              if (!(typeof data18 == "number" && (!(data18 % 1) && !isNaN(data18)) && isFinite(data18)) && data18 !== null) {
+                                                validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/type", keyword: "type", params: { type: schema262.properties.totalBytes.type }, message: "must be integer,null" }];
+                                                return false;
+                                              }
+                                              if (errors === _errs39) {
+                                                if (typeof data18 == "number" && isFinite(data18)) {
+                                                  if (data18 > 9007199254740991 || isNaN(data18)) {
+                                                    validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                                                     return false;
+                                                  } else {
+                                                    if (data18 < 0 || isNaN(data18)) {
+                                                      validate229.errors = [{ instancePath: instancePath + "/totalBytes", schemaPath: "#/properties/totalBytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                                      return false;
+                                                    }
                                                   }
                                                 }
                                               }
+                                              var valid0 = _errs39 === errors;
+                                            } else {
+                                              var valid0 = true;
                                             }
-                                            var valid0 = _errs35 === errors;
-                                          } else {
-                                            var valid0 = true;
                                           }
                                         }
                                       }
@@ -30518,7 +30605,7 @@ function validate236(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var schema277 = { "additionalProperties": false, "description": "The download a user would have made to obtain the local files.", "properties": { "destination": { "type": "string" }, "existing_model_id": { "default": null, "description": "The model this plan produces already exists in the library.", "type": ["string", "null"] }, "files": { "items": { "$ref": "#/definitions/PlannedPackageFile" }, "type": "array" }, "missing_bytes": { "default": null, "description": "Bytes to fetch, when every missing file's size is published.", "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "missing_files": { "description": "Files that must be fetched (missing companions, truncated files).", "items": { "type": "string" }, "type": "array" }, "model_id": { "type": "string" }, "model_type": { "type": "string" }, "pipeline_tag": { "default": null, "type": ["string", "null"] }, "repo_id": { "type": "string" }, "requested_files": { "description": "Exact files the download request names.", "items": { "type": "string" }, "type": "array" }, "revision": { "type": "string" }, "selected_artifact_id": { "type": "string" } }, "required": ["repo_id", "revision", "requested_files", "model_id", "selected_artifact_id", "model_type", "pipeline_tag", "destination", "files", "missing_files", "missing_bytes", "existing_model_id"], "type": "object" };
-var schema278 = { "additionalProperties": false, "description": "One file of the package a download of the confirmed source selects.", "properties": { "local_path": { "default": null, "type": ["string", "null"] }, "repo_path": { "type": "string" }, "sha256": { "default": null, "description": "Published SHA-256 for LFS files; for a verified local copy of a file\npublished outside LFS, the SHA-256 of those (identical) bytes.", "type": ["string", "null"] }, "size": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "state": { "$ref": "#/definitions/PlannedPackageFileState" }, "verification": { "anyOf": [{ "$ref": "#/definitions/PlannedFileVerification" }, { "type": "null" }], "description": "How the local copy was verified, when `state` is `local`." } }, "required": ["repo_path", "size", "sha256", "state", "local_path"], "type": "object" };
+var schema278 = { "additionalProperties": false, "description": "One file of the package a download of the confirmed source selects.", "properties": { "fetch_bytes": { "description": "Bytes the import fetches for this file: the rest of a `truncated`\nfile, the whole of a `missing` one.", "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "local_path": { "default": null, "type": ["string", "null"] }, "repo_path": { "type": "string" }, "reused_bytes": { "description": "Bytes of this file on disk the import reuses: the whole file when\n`local`, the prefix it resumes from when `truncated`.", "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "sha256": { "default": null, "description": "Published SHA-256 for LFS files; for a verified local copy of a file\npublished outside LFS, the SHA-256 of those (identical) bytes.", "type": ["string", "null"] }, "size": { "default": null, "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "state": { "$ref": "#/definitions/PlannedPackageFileState" }, "verification": { "anyOf": [{ "$ref": "#/definitions/PlannedFileVerification" }, { "type": "null" }], "description": "How the local copy was verified, when `state` is `local`." } }, "required": ["repo_path", "size", "sha256", "state", "local_path"], "type": "object" };
 function validate242(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -30531,29 +30618,43 @@ function validate242(data, { instancePath = "", parentData, parentDataProperty, 
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "local_path" || key0 === "repo_path" || key0 === "sha256" || key0 === "size" || key0 === "state" || key0 === "verification")) {
+          if (!(key0 === "fetch_bytes" || key0 === "local_path" || key0 === "repo_path" || key0 === "reused_bytes" || key0 === "sha256" || key0 === "size" || key0 === "state" || key0 === "verification")) {
             validate242.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
           }
         }
         if (_errs1 === errors) {
-          if (data.local_path !== void 0) {
-            let data0 = data.local_path;
+          if (data.fetch_bytes !== void 0) {
+            let data0 = data.fetch_bytes;
             const _errs2 = errors;
-            if (typeof data0 !== "string" && data0 !== null) {
-              validate242.errors = [{ instancePath: instancePath + "/local_path", schemaPath: "#/properties/local_path/type", keyword: "type", params: { type: schema278.properties.local_path.type }, message: "must be string,null" }];
+            if (!(typeof data0 == "number" && (!(data0 % 1) && !isNaN(data0)) && isFinite(data0)) && data0 !== null) {
+              validate242.errors = [{ instancePath: instancePath + "/fetch_bytes", schemaPath: "#/properties/fetch_bytes/type", keyword: "type", params: { type: schema278.properties.fetch_bytes.type }, message: "must be integer,null" }];
               return false;
+            }
+            if (errors === _errs2) {
+              if (typeof data0 == "number" && isFinite(data0)) {
+                if (data0 > 9007199254740991 || isNaN(data0)) {
+                  validate242.errors = [{ instancePath: instancePath + "/fetch_bytes", schemaPath: "#/properties/fetch_bytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                  return false;
+                } else {
+                  if (data0 < 0 || isNaN(data0)) {
+                    validate242.errors = [{ instancePath: instancePath + "/fetch_bytes", schemaPath: "#/properties/fetch_bytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                    return false;
+                  }
+                }
+              }
             }
             var valid0 = _errs2 === errors;
           } else {
             var valid0 = true;
           }
           if (valid0) {
-            if (data.repo_path !== void 0) {
+            if (data.local_path !== void 0) {
+              let data1 = data.local_path;
               const _errs4 = errors;
-              if (typeof data.repo_path !== "string") {
-                validate242.errors = [{ instancePath: instancePath + "/repo_path", schemaPath: "#/properties/repo_path/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+              if (typeof data1 !== "string" && data1 !== null) {
+                validate242.errors = [{ instancePath: instancePath + "/local_path", schemaPath: "#/properties/local_path/type", keyword: "type", params: { type: schema278.properties.local_path.type }, message: "must be string,null" }];
                 return false;
               }
               var valid0 = _errs4 === errors;
@@ -30561,11 +30662,10 @@ function validate242(data, { instancePath = "", parentData, parentDataProperty, 
               var valid0 = true;
             }
             if (valid0) {
-              if (data.sha256 !== void 0) {
-                let data2 = data.sha256;
+              if (data.repo_path !== void 0) {
                 const _errs6 = errors;
-                if (typeof data2 !== "string" && data2 !== null) {
-                  validate242.errors = [{ instancePath: instancePath + "/sha256", schemaPath: "#/properties/sha256/type", keyword: "type", params: { type: schema278.properties.sha256.type }, message: "must be string,null" }];
+                if (typeof data.repo_path !== "string") {
+                  validate242.errors = [{ instancePath: instancePath + "/repo_path", schemaPath: "#/properties/repo_path/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                   return false;
                 }
                 var valid0 = _errs6 === errors;
@@ -30573,21 +30673,21 @@ function validate242(data, { instancePath = "", parentData, parentDataProperty, 
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.size !== void 0) {
-                  let data3 = data.size;
+                if (data.reused_bytes !== void 0) {
+                  let data3 = data.reused_bytes;
                   const _errs8 = errors;
                   if (!(typeof data3 == "number" && (!(data3 % 1) && !isNaN(data3)) && isFinite(data3)) && data3 !== null) {
-                    validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/type", keyword: "type", params: { type: schema278.properties.size.type }, message: "must be integer,null" }];
+                    validate242.errors = [{ instancePath: instancePath + "/reused_bytes", schemaPath: "#/properties/reused_bytes/type", keyword: "type", params: { type: schema278.properties.reused_bytes.type }, message: "must be integer,null" }];
                     return false;
                   }
                   if (errors === _errs8) {
                     if (typeof data3 == "number" && isFinite(data3)) {
                       if (data3 > 9007199254740991 || isNaN(data3)) {
-                        validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                        validate242.errors = [{ instancePath: instancePath + "/reused_bytes", schemaPath: "#/properties/reused_bytes/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
                         return false;
                       } else {
                         if (data3 < 0 || isNaN(data3)) {
-                          validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                          validate242.errors = [{ instancePath: instancePath + "/reused_bytes", schemaPath: "#/properties/reused_bytes/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
                           return false;
                         }
                       }
@@ -30598,238 +30698,277 @@ function validate242(data, { instancePath = "", parentData, parentDataProperty, 
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.state !== void 0) {
-                    let data4 = data.state;
+                  if (data.sha256 !== void 0) {
+                    let data4 = data.sha256;
                     const _errs10 = errors;
-                    const _errs12 = errors;
-                    let valid2 = false;
-                    let passing0 = null;
-                    const _errs13 = errors;
-                    if (typeof data4 !== "string") {
-                      const err0 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                      if (vErrors === null) {
-                        vErrors = [err0];
-                      } else {
-                        vErrors.push(err0);
-                      }
-                      errors++;
-                    }
-                    if ("local" !== data4) {
-                      const err1 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/0/const", keyword: "const", params: { allowedValue: "local" }, message: "must be equal to constant" };
-                      if (vErrors === null) {
-                        vErrors = [err1];
-                      } else {
-                        vErrors.push(err1);
-                      }
-                      errors++;
-                    }
-                    var _valid0 = _errs13 === errors;
-                    if (_valid0) {
-                      valid2 = true;
-                      passing0 = 0;
-                    }
-                    const _errs15 = errors;
-                    if (typeof data4 !== "string") {
-                      const err2 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                      if (vErrors === null) {
-                        vErrors = [err2];
-                      } else {
-                        vErrors.push(err2);
-                      }
-                      errors++;
-                    }
-                    if ("truncated" !== data4) {
-                      const err3 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/1/const", keyword: "const", params: { allowedValue: "truncated" }, message: "must be equal to constant" };
-                      if (vErrors === null) {
-                        vErrors = [err3];
-                      } else {
-                        vErrors.push(err3);
-                      }
-                      errors++;
-                    }
-                    var _valid0 = _errs15 === errors;
-                    if (_valid0 && valid2) {
-                      valid2 = false;
-                      passing0 = [passing0, 1];
-                    } else {
-                      if (_valid0) {
-                        valid2 = true;
-                        passing0 = 1;
-                      }
-                      const _errs17 = errors;
-                      if (typeof data4 !== "string") {
-                        const err4 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                        if (vErrors === null) {
-                          vErrors = [err4];
-                        } else {
-                          vErrors.push(err4);
-                        }
-                        errors++;
-                      }
-                      if ("missing" !== data4) {
-                        const err5 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/2/const", keyword: "const", params: { allowedValue: "missing" }, message: "must be equal to constant" };
-                        if (vErrors === null) {
-                          vErrors = [err5];
-                        } else {
-                          vErrors.push(err5);
-                        }
-                        errors++;
-                      }
-                      var _valid0 = _errs17 === errors;
-                      if (_valid0 && valid2) {
-                        valid2 = false;
-                        passing0 = [passing0, 2];
-                      } else {
-                        if (_valid0) {
-                          valid2 = true;
-                          passing0 = 2;
-                        }
-                      }
-                    }
-                    if (!valid2) {
-                      const err6 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
-                      if (vErrors === null) {
-                        vErrors = [err6];
-                      } else {
-                        vErrors.push(err6);
-                      }
-                      errors++;
-                      validate242.errors = vErrors;
+                    if (typeof data4 !== "string" && data4 !== null) {
+                      validate242.errors = [{ instancePath: instancePath + "/sha256", schemaPath: "#/properties/sha256/type", keyword: "type", params: { type: schema278.properties.sha256.type }, message: "must be string,null" }];
                       return false;
-                    } else {
-                      errors = _errs12;
-                      if (vErrors !== null) {
-                        if (_errs12) {
-                          vErrors.length = _errs12;
-                        } else {
-                          vErrors = null;
-                        }
-                      }
                     }
                     var valid0 = _errs10 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
-                    if (data.verification !== void 0) {
-                      let data5 = data.verification;
-                      const _errs19 = errors;
-                      const _errs20 = errors;
-                      let valid3 = false;
-                      const _errs21 = errors;
-                      const _errs23 = errors;
-                      let valid5 = false;
-                      let passing1 = null;
-                      const _errs24 = errors;
-                      if (typeof data5 !== "string") {
-                        const err7 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                        if (vErrors === null) {
-                          vErrors = [err7];
-                        } else {
-                          vErrors.push(err7);
-                        }
-                        errors++;
+                    if (data.size !== void 0) {
+                      let data5 = data.size;
+                      const _errs12 = errors;
+                      if (!(typeof data5 == "number" && (!(data5 % 1) && !isNaN(data5)) && isFinite(data5)) && data5 !== null) {
+                        validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/type", keyword: "type", params: { type: schema278.properties.size.type }, message: "must be integer,null" }];
+                        return false;
                       }
-                      if ("lfs_sha256" !== data5) {
-                        const err8 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/0/const", keyword: "const", params: { allowedValue: "lfs_sha256" }, message: "must be equal to constant" };
-                        if (vErrors === null) {
-                          vErrors = [err8];
-                        } else {
-                          vErrors.push(err8);
-                        }
-                        errors++;
-                      }
-                      var _valid2 = _errs24 === errors;
-                      if (_valid2) {
-                        valid5 = true;
-                        passing1 = 0;
-                      }
-                      const _errs26 = errors;
-                      if (typeof data5 !== "string") {
-                        const err9 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
-                        if (vErrors === null) {
-                          vErrors = [err9];
-                        } else {
-                          vErrors.push(err9);
-                        }
-                        errors++;
-                      }
-                      if ("git_blob_oid" !== data5) {
-                        const err10 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/1/const", keyword: "const", params: { allowedValue: "git_blob_oid" }, message: "must be equal to constant" };
-                        if (vErrors === null) {
-                          vErrors = [err10];
-                        } else {
-                          vErrors.push(err10);
-                        }
-                        errors++;
-                      }
-                      var _valid2 = _errs26 === errors;
-                      if (_valid2 && valid5) {
-                        valid5 = false;
-                        passing1 = [passing1, 1];
-                      } else {
-                        if (_valid2) {
-                          valid5 = true;
-                          passing1 = 1;
-                        }
-                      }
-                      if (!valid5) {
-                        const err11 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
-                        if (vErrors === null) {
-                          vErrors = [err11];
-                        } else {
-                          vErrors.push(err11);
-                        }
-                        errors++;
-                      } else {
-                        errors = _errs23;
-                        if (vErrors !== null) {
-                          if (_errs23) {
-                            vErrors.length = _errs23;
+                      if (errors === _errs12) {
+                        if (typeof data5 == "number" && isFinite(data5)) {
+                          if (data5 > 9007199254740991 || isNaN(data5)) {
+                            validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/maximum", keyword: "maximum", params: { comparison: "<=", limit: 9007199254740991 }, message: "must be <= 9007199254740991" }];
+                            return false;
                           } else {
-                            vErrors = null;
+                            if (data5 < 0 || isNaN(data5)) {
+                              validate242.errors = [{ instancePath: instancePath + "/size", schemaPath: "#/properties/size/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                              return false;
+                            }
                           }
                         }
                       }
-                      var _valid1 = _errs21 === errors;
-                      valid3 = valid3 || _valid1;
-                      if (!valid3) {
-                        const _errs28 = errors;
-                        if (data5 !== null) {
-                          const err12 = { instancePath: instancePath + "/verification", schemaPath: "#/properties/verification/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                      var valid0 = _errs12 === errors;
+                    } else {
+                      var valid0 = true;
+                    }
+                    if (valid0) {
+                      if (data.state !== void 0) {
+                        let data6 = data.state;
+                        const _errs14 = errors;
+                        const _errs16 = errors;
+                        let valid2 = false;
+                        let passing0 = null;
+                        const _errs17 = errors;
+                        if (typeof data6 !== "string") {
+                          const err0 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                           if (vErrors === null) {
-                            vErrors = [err12];
+                            vErrors = [err0];
                           } else {
-                            vErrors.push(err12);
+                            vErrors.push(err0);
                           }
                           errors++;
                         }
-                        var _valid1 = _errs28 === errors;
-                        valid3 = valid3 || _valid1;
-                      }
-                      if (!valid3) {
-                        const err13 = { instancePath: instancePath + "/verification", schemaPath: "#/properties/verification/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
-                        if (vErrors === null) {
-                          vErrors = [err13];
-                        } else {
-                          vErrors.push(err13);
-                        }
-                        errors++;
-                        validate242.errors = vErrors;
-                        return false;
-                      } else {
-                        errors = _errs20;
-                        if (vErrors !== null) {
-                          if (_errs20) {
-                            vErrors.length = _errs20;
+                        if ("local" !== data6) {
+                          const err1 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/0/const", keyword: "const", params: { allowedValue: "local" }, message: "must be equal to constant" };
+                          if (vErrors === null) {
+                            vErrors = [err1];
                           } else {
-                            vErrors = null;
+                            vErrors.push(err1);
+                          }
+                          errors++;
+                        }
+                        var _valid0 = _errs17 === errors;
+                        if (_valid0) {
+                          valid2 = true;
+                          passing0 = 0;
+                        }
+                        const _errs19 = errors;
+                        if (typeof data6 !== "string") {
+                          const err2 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                          if (vErrors === null) {
+                            vErrors = [err2];
+                          } else {
+                            vErrors.push(err2);
+                          }
+                          errors++;
+                        }
+                        if ("truncated" !== data6) {
+                          const err3 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/1/const", keyword: "const", params: { allowedValue: "truncated" }, message: "must be equal to constant" };
+                          if (vErrors === null) {
+                            vErrors = [err3];
+                          } else {
+                            vErrors.push(err3);
+                          }
+                          errors++;
+                        }
+                        var _valid0 = _errs19 === errors;
+                        if (_valid0 && valid2) {
+                          valid2 = false;
+                          passing0 = [passing0, 1];
+                        } else {
+                          if (_valid0) {
+                            valid2 = true;
+                            passing0 = 1;
+                          }
+                          const _errs21 = errors;
+                          if (typeof data6 !== "string") {
+                            const err4 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                            if (vErrors === null) {
+                              vErrors = [err4];
+                            } else {
+                              vErrors.push(err4);
+                            }
+                            errors++;
+                          }
+                          if ("missing" !== data6) {
+                            const err5 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf/2/const", keyword: "const", params: { allowedValue: "missing" }, message: "must be equal to constant" };
+                            if (vErrors === null) {
+                              vErrors = [err5];
+                            } else {
+                              vErrors.push(err5);
+                            }
+                            errors++;
+                          }
+                          var _valid0 = _errs21 === errors;
+                          if (_valid0 && valid2) {
+                            valid2 = false;
+                            passing0 = [passing0, 2];
+                          } else {
+                            if (_valid0) {
+                              valid2 = true;
+                              passing0 = 2;
+                            }
                           }
                         }
+                        if (!valid2) {
+                          const err6 = { instancePath: instancePath + "/state", schemaPath: "#/definitions/PlannedPackageFileState/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+                          if (vErrors === null) {
+                            vErrors = [err6];
+                          } else {
+                            vErrors.push(err6);
+                          }
+                          errors++;
+                          validate242.errors = vErrors;
+                          return false;
+                        } else {
+                          errors = _errs16;
+                          if (vErrors !== null) {
+                            if (_errs16) {
+                              vErrors.length = _errs16;
+                            } else {
+                              vErrors = null;
+                            }
+                          }
+                        }
+                        var valid0 = _errs14 === errors;
+                      } else {
+                        var valid0 = true;
                       }
-                      var valid0 = _errs19 === errors;
-                    } else {
-                      var valid0 = true;
+                      if (valid0) {
+                        if (data.verification !== void 0) {
+                          let data7 = data.verification;
+                          const _errs23 = errors;
+                          const _errs24 = errors;
+                          let valid3 = false;
+                          const _errs25 = errors;
+                          const _errs27 = errors;
+                          let valid5 = false;
+                          let passing1 = null;
+                          const _errs28 = errors;
+                          if (typeof data7 !== "string") {
+                            const err7 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/0/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                            if (vErrors === null) {
+                              vErrors = [err7];
+                            } else {
+                              vErrors.push(err7);
+                            }
+                            errors++;
+                          }
+                          if ("lfs_sha256" !== data7) {
+                            const err8 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/0/const", keyword: "const", params: { allowedValue: "lfs_sha256" }, message: "must be equal to constant" };
+                            if (vErrors === null) {
+                              vErrors = [err8];
+                            } else {
+                              vErrors.push(err8);
+                            }
+                            errors++;
+                          }
+                          var _valid2 = _errs28 === errors;
+                          if (_valid2) {
+                            valid5 = true;
+                            passing1 = 0;
+                          }
+                          const _errs30 = errors;
+                          if (typeof data7 !== "string") {
+                            const err9 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/1/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                            if (vErrors === null) {
+                              vErrors = [err9];
+                            } else {
+                              vErrors.push(err9);
+                            }
+                            errors++;
+                          }
+                          if ("git_blob_oid" !== data7) {
+                            const err10 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf/1/const", keyword: "const", params: { allowedValue: "git_blob_oid" }, message: "must be equal to constant" };
+                            if (vErrors === null) {
+                              vErrors = [err10];
+                            } else {
+                              vErrors.push(err10);
+                            }
+                            errors++;
+                          }
+                          var _valid2 = _errs30 === errors;
+                          if (_valid2 && valid5) {
+                            valid5 = false;
+                            passing1 = [passing1, 1];
+                          } else {
+                            if (_valid2) {
+                              valid5 = true;
+                              passing1 = 1;
+                            }
+                          }
+                          if (!valid5) {
+                            const err11 = { instancePath: instancePath + "/verification", schemaPath: "#/definitions/PlannedFileVerification/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
+                            if (vErrors === null) {
+                              vErrors = [err11];
+                            } else {
+                              vErrors.push(err11);
+                            }
+                            errors++;
+                          } else {
+                            errors = _errs27;
+                            if (vErrors !== null) {
+                              if (_errs27) {
+                                vErrors.length = _errs27;
+                              } else {
+                                vErrors = null;
+                              }
+                            }
+                          }
+                          var _valid1 = _errs25 === errors;
+                          valid3 = valid3 || _valid1;
+                          if (!valid3) {
+                            const _errs32 = errors;
+                            if (data7 !== null) {
+                              const err12 = { instancePath: instancePath + "/verification", schemaPath: "#/properties/verification/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                              if (vErrors === null) {
+                                vErrors = [err12];
+                              } else {
+                                vErrors.push(err12);
+                              }
+                              errors++;
+                            }
+                            var _valid1 = _errs32 === errors;
+                            valid3 = valid3 || _valid1;
+                          }
+                          if (!valid3) {
+                            const err13 = { instancePath: instancePath + "/verification", schemaPath: "#/properties/verification/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                            if (vErrors === null) {
+                              vErrors = [err13];
+                            } else {
+                              vErrors.push(err13);
+                            }
+                            errors++;
+                            validate242.errors = vErrors;
+                            return false;
+                          } else {
+                            errors = _errs24;
+                            if (vErrors !== null) {
+                              if (_errs24) {
+                                vErrors.length = _errs24;
+                              } else {
+                                vErrors = null;
+                              }
+                            }
+                          }
+                          var valid0 = _errs23 === errors;
+                        } else {
+                          var valid0 = true;
+                        }
+                      }
                     }
                   }
                 }

@@ -37,7 +37,7 @@ Status values: `pending` (work not merged), `in review` (open PR),
 
 | ID | 0.9.0 requires | Owning plan and claim | Gating | Status and evidence |
 | --- | --- | --- | --- | --- |
-| R-IMPORT | Import via download is accepted | [Import via download](../import-via-download/plan.md) | Yes | `verifying`. S1–S6 merged in #190, and S7 (multi-file packages) and S8 (background lookup) in #209. #212 and #221 fixed import naming and Windows handle release. A1–A5 are satisfied in the plan, but its header still describes the pre-merge branches. Open: A2b/S4b (resume a truncated file instead of refetching it). **Proposed, pending owner confirmation:** A2b is not gating and ships as a known limitation (below). #238 (copied imports classified as downloads) has merged. |
+| R-IMPORT | Import via download is accepted, including A2b: a truncated local file is completed by resuming, not refetching | [Import via download](../import-via-download/plan.md) | Yes (A2b gating, owner decision 2026-12-09: "the point of importing is that you dont need to download what is already on disk") | `verifying`. S1–S6 merged in #190, and S7 (multi-file packages) and S8 (background lookup) in #209. #212 and #221 fixed import naming and Windows handle release. A1–A5 are satisfied in the plan, but its header still describes the pre-merge branches. A2b/S4b (resume a truncated file instead of refetching it) is in review in #273: simulated and tiny-file live evidence satisfied; a larger live file waits for the bandwidth pause to end. #238 (copied imports classified as downloads) has merged. |
 | R-RERANK | Rerankers and embedders are accepted | Rerank and embed runtimes plan, accepted (A1–A8) and retired in #184. Decision: [ADR 0006](../../adr/0006-derived-ranking-heads.md). Ledger in Git history (`git log -- docs/plans/rerank-embed-runtimes`) | Yes | `satisfied` (#184, merged 2026-12-02). Recheck on the release candidate's source. |
 | R-MODALITY | Modality primitives are closed | Modality primitives plan, closed and deleted in `d6654a0e` (merged with #191). Its open JSON-result decision moved to [ADR 0005](../../adr/0005-modality-primitives.md) | Yes | `satisfied` (#191) |
 | R-AUDIO | End-to-end audio: speech to text and text to speech | [Audio end to end](../audio-end-to-end/plan.md) | Yes | `verifying`. #191 (STT and TTS end to end) and #207 (any FFmpeg format, multipart, declared voices) are merged. The plan records A1–A4 as satisfied live and locally. A5 (v1 unchanged, contract tests pass) needed green CI on the merged stack. Main Build 47210615468 is green, so the plan can record A5 and close. |
@@ -73,9 +73,6 @@ Looped Qwen3.8-Flash-Next.
 - **Ollama and Basalt on Windows and macOS:** not managed there; Pumas
   refuses their profiles. Basalt publishes Windows builds, but Pumas has not
   qualified them.
-- **Truncated local imports (R-IMPORT A2b), proposed, pending owner
-  confirmation:** a truncated local file is refetched whole, with consent,
-  instead of being resumed.
 - Carried from 0.8.x: installers are not code-signed or notarized (SF-15).
   Torch text `usage` is placeholder data and `finish_reason` is always
   `"stop"` (SF-07, not gating).
@@ -102,12 +99,14 @@ Diffusers image adapter), #242 (#237 test races; store-lease release), #243
 - Live proofs for sd.cpp (FLUX.3, LTX-2.5, MiniMax-H3-Image) and Qwen4 wait
   until the owner's bandwidth pause ends; Qwen4 also needs the owner's
   Hugging Face login.
-- The owner has to confirm that R-IMPORT A2b is not gating.
+- R-IMPORT A2b gates the release (owner decision 2026-12-09); it is in
+  review in #273, and its larger live proof waits for the bandwidth pause
+  to end.
 - #235 and #236 are open. Both add runtimes through the shared install
   dispatch and inherit the SF-04 tag check (#243, merged).
 
 ## Re-plan triggers
 
-- The owner adds or removes a scope item, or answers the A2b proposal.
+- The owner adds or removes a scope item.
 - An owning plan is superseded or split.
 - A gating row is found to need work outside its owning plan.

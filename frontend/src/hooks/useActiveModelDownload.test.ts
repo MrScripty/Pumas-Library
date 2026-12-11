@@ -40,7 +40,7 @@ function progressOutcome(overrides: Partial<DownloadProgressOutcome>): DownloadP
     downloadId: 'dl-1', status: 'queued', repoId: null, selectedArtifactId: null,
     libraryModelId: null, progress: null, downloadedBytes: null, totalBytes: null, speed: null,
     etaSeconds: null, modelName: null, modelType: null, retryAttempt: null, retryLimit: null,
-    retrying: null, nextRetryDelaySeconds: null, error: null, ...overrides,
+    retrying: null, nextRetryDelaySeconds: null, error: null, notices: [], ...overrides,
   };
 }
 

@@ -787,8 +787,7 @@ export function RunPanel({
                   ) : contextOverTrained && trainedContext ? (
                     <p className="ctx-issue warn" id={contextIssueId} role="status">
                       <TriangleAlert className="i sm" aria-hidden="true" />
-                      Longer than the {describeTokens(trainedContext)} this model was trained on. The engine may refuse
-                      it, or answers past that length may degrade.
+                      Longer than the {describeTokens(trainedContext)} this model was trained on.
                     </p>
                   ) : null}
                   <p className="note" id={contextNoteId} style={{ margin: '8px 0 0' }}>

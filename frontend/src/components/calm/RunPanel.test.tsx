@@ -295,14 +295,21 @@ describe('RunPanel', () => {
 
   it('keeps a context typed as soon as the field appears', async () => {
     mount();
-    const typed = await screen.findByRole('textbox', { name: 'Context length in tokens' });
-    fireEvent.change(typed, { target: { value: '12345' } });
+    // Type inside the waitFor callback: it runs on the DOM mutation right
+    // after the field first commits, before that commit's effects flush,
+    // which is the window an effect-based draft reset used to clobber.
+    let typed: HTMLElement | null = null;
+    await waitFor(() => {
+      typed = screen.getByRole('textbox', { name: 'Context length in tokens' });
+      fireEvent.change(typed, { target: { value: '12345' } });
+    });
     // Let every pending effect of the preset selection run.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeEnabled());
-    expect(typed).toHaveValue('12345');
+    expect(typed).not.toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Context length in tokens' })).toHaveValue('12345');
   });
 
   it('starts a fresh draft when the placement switches to another preset', async () => {

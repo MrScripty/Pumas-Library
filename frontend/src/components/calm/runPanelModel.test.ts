@@ -200,10 +200,11 @@ describe('parseContextEntry', () => {
     expect(parseContextEntry('8192')).toEqual({ kind: 'tokens', tokens: 8192 });
     expect(parseContextEntry('1,048,576')).toEqual({ kind: 'tokens', tokens: 1048576 });
     expect(parseContextEntry('1_048_576')).toEqual({ kind: 'tokens', tokens: 1048576 });
+    expect(parseContextEntry(' 1 048 576 ')).toEqual({ kind: 'tokens', tokens: 1048576 });
   });
 
   it('refuses what is not a positive whole count, with the reason', () => {
-    for (const text of ['abc', '1.5', '-4096', '32k', '1e6']) {
+    for (const text of ['abc', '1.5', '-4096', '32k', '1e6', '1,5', '8,19,2', '1 0', '1,048576', '1,048_576']) {
       expect(parseContextEntry(text).kind).toBe('invalid');
       expect(invalidReason(text)).toMatch(/whole number of tokens/);
     }

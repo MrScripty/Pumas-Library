@@ -296,10 +296,21 @@ export function contextScalePositions(stepCount: number, maxLabels = 6): number[
 }
 
 /**
- * The largest context a serving request can carry: the request's
- * `context_size` is an unsigned 32-bit count in the backend contract.
+ * The largest context a serving request can carry. This is the wire
+ * representation, not a policy: `context_size` is a u32 in the backend
+ * contract, and the generated desktop-contract schema declares
+ * `maximum: 4294967295` for it (the serving-status decoder applies the same
+ * bound). Checking it here turns an unrepresentable entry into a reason
+ * instead of a failed request.
  */
 const REQUEST_CONTEXT_MAX = 0xffff_ffff;
+
+/**
+ * Plain digits, or thousands groups with one consistent separator
+ * ("1,048,576", "1_048_576", "1 048 576"). A misplaced separator, such as a
+ * decimal comma in "1,5", does not match and is refused.
+ */
+const TOKEN_COUNT_PATTERN = /^(?:\d+|\d{1,3}([,_ \u00a0\u202f])\d{3}(?:\1\d{3})*)$/;
 
 export type ContextEntry =
   | { kind: 'default' }
@@ -312,14 +323,14 @@ export type ContextEntry =
  * the reason, never coerced into a different request.
  */
 export function parseContextEntry(text: string): ContextEntry {
-  const compact = text.replace(/[\s,_]/g, '');
-  if (!compact) {
+  const trimmed = text.trim();
+  if (!trimmed) {
     return { kind: 'default' };
   }
-  if (!/^\d+$/.test(compact)) {
+  if (!TOKEN_COUNT_PATTERN.test(trimmed)) {
     return { kind: 'invalid', reason: 'Enter a whole number of tokens, or leave it empty for the engine default.' };
   }
-  const tokens = Number(compact);
+  const tokens = Number(trimmed.replace(/\D/g, ''));
   if (tokens === 0) {
     return { kind: 'invalid', reason: 'Enter more than zero tokens, or leave it empty for the engine default.' };
   }
@@ -337,9 +348,10 @@ export function requestedContextTokens(entry: ContextEntry): number | null {
 }
 
 /**
- * Whether a requested context passes the model's trained context. Engines
- * may still accept it (llama.cpp warns and continues), so the panel warns
- * with this reason; it neither refuses nor clamps.
+ * Whether a requested context passes the trained context the backend read
+ * from the model header. The panel states that fact beside the request; it
+ * neither refuses nor clamps, since accepting the request is the engine's
+ * and the serving validation's decision.
  */
 export function exceedsTrainedContext(tokens: number | null, trained: number | null | undefined): boolean {
   return tokens !== null && Boolean(trained && trained > 0 && tokens > trained);

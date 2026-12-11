@@ -435,11 +435,15 @@ impl NativeCleanupReport {
     pub(crate) fn into_result(self) -> Result<()> {
         match self {
             Self::Removed | Self::Absent => Ok(()),
-            Self::Retained { reason }
-            | Self::DiagnosticPending { reason }
-            | Self::AbsentUnbound { reason } => {
+            Self::Retained { reason } | Self::DiagnosticPending { reason } => {
                 Err(PumasError::InstallationFailed { message: reason })
             }
+            Self::AbsentUnbound { reason } => Err(PumasError::InstallationFailed {
+                message: format!(
+                    "Refusing to reuse or remove a native install whose recorded root \
+                     cannot be proven to be this one: {reason}"
+                ),
+            }),
         }
     }
 
@@ -5962,6 +5966,22 @@ mod tests {
                 retired
             };
             assert_eq!(std::fs::read(original.join("owned")).unwrap(), b"owned");
+            if replace_root {
+                // Nothing staged under the replacement root: the outcome
+                // settles without touching the record, and still refuses
+                // every caller that would reuse or remove the custody.
+                std::fs::remove_dir_all(&path).unwrap();
+                let attempt_file = native_attempt_path(&versions, "fixture");
+                let record_before = std::fs::read(&attempt_file).unwrap();
+                let lock = NativeVersionsLock::try_acquire(&versions).unwrap();
+                let report = cleanup_native_workspace_if_present(&versions, &record, lock);
+                assert!(matches!(report, NativeCleanupReport::AbsentUnbound { .. }));
+                assert!(report.pending_message().is_none());
+                assert_eq!(std::fs::read(&attempt_file).unwrap(), record_before);
+                let error = report.into_result().unwrap_err().to_string();
+                assert!(error.contains("Refusing"), "{error}");
+                assert!(!path.exists());
+            }
         }
         let root = tempfile::tempdir().unwrap();
         let first = NativeInstallWorkspace::create(root.path(), "missing").unwrap();
@@ -6123,6 +6143,7 @@ mod tests {
         let report = native_root_changed_report(&root.path().join("absent"), "root changed");
         assert!(report.pending_message().is_none());
         let error = report.into_result().unwrap_err().to_string();
+        assert!(error.contains("Refusing"), "{error}");
         assert!(error.contains("root changed"), "{error}");
 
         let staged = root.path().join("staged");

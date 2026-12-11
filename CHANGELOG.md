@@ -320,7 +320,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   under the current root, recovery now settles: the version reads as
   installed, and the reason is logged once per startup instead of being
   published as installation progress. Staging that is present is still kept
-  for reconciliation and reported.
+  for reconciliation and reported. Removing or reinstalling such a version is
+  still refused, now with a reason that says so, because its recorded root
+  cannot be proven to be the current one.
 - The installation progress file (`launcher-data/cache/installation-state.json`)
   is replaced whole through a temporary file and a rename, and every
   tracker that shares it writes in the order its snapshots were taken, so an

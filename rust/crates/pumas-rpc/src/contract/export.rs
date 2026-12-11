@@ -231,6 +231,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         retrying: None,
         next_retry_delay_seconds: None,
         error: None,
+        notices: Vec::new(),
     };
     let download_push =
         project_download_notification(&pumas_library::models::ModelDownloadUpdateNotification {

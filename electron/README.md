@@ -214,13 +214,25 @@ The renderer shows no backend-consuming content until it has decoded the
 committed launcher-root state. Main reveals the window only after the frame
 for that state has been painted (`src/window-presentation.ts`). Main inserts a
 marker stylesheet, removes it once the renderer commits, and calls `show()`
-only after it captures a frame without the marker. This costs about one second
-before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+only after it captures a frame without the marker. A hidden window's repaint
+request can produce no subscription frame, so while it waits main repeats the
+request every 100 ms together with a copy of the page's current surface
+(`capturePage` with `stayHidden`); a copy counts only for the step it was
+requested in, so one taken before the marker was seen never stands in for the
+proof. Only one copy is pending at a time: on a slow renderer the repaint
+request keeps repeating while the copy finishes. A copy still pending after
+three retries is abandoned for a new one (the wait doubles each time), so a
+copy that never settles cannot stall the reveal; a late copy still counts
+for its own step. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
 revealing a frame that might be stale or blank. If the renderer has not
 committed by the presentation deadline, main tells it the visibility timed out.
 If it still has not committed after a further grace period, main ends the
 application as a fatal startup failure rather than showing a window it cannot
-vouch for.
+vouch for. The presentation deadline is the backend's readiness deadline
+(`BACKEND_READINESS_TIMEOUT_MS`, 30 seconds, which also bounds the startup
+health check) plus 15 seconds, so a slow or hung backend ends startup with
+its own reason ("did not finish starting within 30 seconds") before the
+watchdog can replace it with the reasonless bridge-unavailable screen.
 
 ## Sidecar and Events
 
@@ -300,7 +312,48 @@ npm run -w electron dev
 ```
 
 The direct development command expects a built renderer and an available
-sidecar. For the supported end-to-end workflow, use:
+sidecar.
+
+### GUI acceptance runs
+
+`pnpm --dir electron test:gui-acceptance` drives the built desktop entry
+(`electron/dist` with a built renderer beside it) with Playwright for Electron
+against a real `pumas-rpc`. It needs `pnpm --dir electron build` first and
+three inputs, as absolute paths: `PUMAS_GUI_ACCEPTANCE_BACKEND` (the `pumas-rpc` to run),
+`PUMAS_GUI_ACCEPTANCE_RENDERER` (a built renderer directory) and
+`PUMAS_GUI_ACCEPTANCE_VARIANT` (`default` or `library-only`, its build mode);
+`PUMAS_GUI_ACCEPTANCE_EVIDENCE` optionally keeps each scenario's probe
+timeline, Electron log and screenshot. A missing input fails the run.
+
+```bash
+pnpm --dir electron build
+PUMAS_GUI_ACCEPTANCE_BACKEND="$PWD/rust/target/release/pumas-rpc" \
+PUMAS_GUI_ACCEPTANCE_RENDERER="$PWD/frontend/dist" PUMAS_GUI_ACCEPTANCE_VARIANT=default \
+  xvfb-run -a pnpm --dir electron test:gui-acceptance
+```
+
+Every launch gets its own Electron user data, home and XDG directories (on
+Windows, `APPDATA` and `LOCALAPPDATA`), its own library registry
+(`PUMAS_REGISTRY_DB_PATH`) and a scratch library, so the run never touches
+your library, settings, registry or a running Pumas window. On Windows the
+backend still finds its Hugging Face token file through the system's known
+folder, which ignores `APPDATA`, so a local run there reads (never writes) a
+token you saved in Pumas. On Linux, run it under `xvfb-run` (or another X
+display of its own); it refuses a Wayland session. Chromium's sandbox stays
+on, so Ubuntu 24.04 needs unprivileged user namespaces
+(`sysctl kernel.apparmor_restrict_unprivileged_userns=0`), as CI sets.
+
+`gui-acceptance/main-probe.cjs` is loaded into main with Node's `-r` (so the
+installed package, which refuses `-r`, is out of scope). It records the
+window lifecycle and reveal barrier, and stands in at the operating-system
+boundary: `shell.openExternal` records the URL instead of opening a browser,
+the directory chooser returns a scratch library, `app.relaunch` is recorded
+and a fatal dialog is logged instead of blocking. Two scenarios inject a
+fault there: a backend that never becomes ready, and main never answering the
+renderer's startup-state request (the only way to reach the presentation
+watchdog now that it waits out the backend deadline). CI runs the suite in
+the candidate desktop jobs on Linux, macOS and Windows, for both renderer
+build modes; see [Development](../docs/DEVELOPMENT.md). For the supported end-to-end workflow, use:
 
 ```bash
 ./launcher.sh --build

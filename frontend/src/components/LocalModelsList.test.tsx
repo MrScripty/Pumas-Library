@@ -133,6 +133,30 @@ describe('LocalModelsList', () => {
     expect(screen.getByText('50%')).toBeVisible();
   });
 
+  it('shows a download notice in its row and details, never as a failure', () => {
+    const notice = 'The 500000 bytes of model.gguf already on disk were not the start of the published file; they were discarded and the file is fetched whole';
+    const catalog: ModelCategory[] = [{ category: 'llm', models: [{
+      id: 'llm/acme/model', name: 'model', category: 'llm', provenance: 'catalog',
+    }] }];
+    const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
+      'dl-notice': {
+        downloadId: 'dl-notice', libraryModelId: 'llm/acme/model', repoId: 'acme/model',
+        status: 'downloading', progress: 0.5, totalBytes: 4096, notices: [notice],
+      },
+    }));
+    render(<LocalModelsList
+      modelGroups={groups}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()}
+    />);
+
+    expect(screen.getByRole('list', { name: 'model download notices' })).toHaveTextContent(notice);
+    expect(screen.getByLabelText('1 download notice(s)')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it.each([false, true])('uses current recovery authority for inactive partial models (ticket=%s)', (hasRecovery) => {
     const onRecoverPartialDownload = vi.fn();
     const model = {

@@ -162,6 +162,8 @@ export interface ModelDownloadSnapshotEntry {
   retrying?: boolean;
   nextRetryDelaySeconds?: number;
   error?: string;
+  /** Non-fatal events the backend reports; never a failure. */
+  notices?: string[];
 }
 
 // Declared once by the backend (`/events/model-download-updates`) and generated.

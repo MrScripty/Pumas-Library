@@ -1,11 +1,12 @@
-//! The managed-process lifecycle of a trellis.cpp profile on each platform.
+//! The managed-process lifecycle of trellis.cpp and llama.cpp (dedicated and
+//! router) profiles on each platform.
 //!
-//! The test executable stands in for `trellis-server`: it starts a descendant,
-//! listens on the profile's endpoint, prints the server's ready line and
-//! answers every request (`/health`) with `ok`. The owner must launch it,
+//! The test executable stands in for `trellis-server` and `llama-server`: it
+//! starts a descendant, listens on the profile's endpoint, prints a ready line
+//! and answers every request (`/health`) with `ok`. The owner must launch it,
 //! attribute the listener to it, and on stop leave neither it nor its
 //! descendant running; a restart (stop, then launch again) owns a new process.
-//! On a platform that does not qualify trellis.cpp the launch is refused with
+//! On a platform that does not qualify the runtime the launch is refused with
 //! the reason.
 
 use super::*;
@@ -15,9 +16,9 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::time::Instant;
 
-const STUB_ADDRESS: &str = "PUMAS_STUB_TRELLIS_ADDRESS";
-const STUB_DESCENDANT_FILE: &str = "PUMAS_STUB_TRELLIS_DESCENDANT_FILE";
-const STUB_DESCENDANT: &str = "PUMAS_STUB_TRELLIS_DESCENDANT";
+const STUB_ADDRESS: &str = "PUMAS_STUB_SERVER_ADDRESS";
+const STUB_DESCENDANT_FILE: &str = "PUMAS_STUB_SERVER_DESCENDANT_FILE";
+const STUB_DESCENDANT: &str = "PUMAS_STUB_SERVER_DESCENDANT";
 /// Fixture processes end on their own after this, even if a test is killed.
 const STUB_LIFETIME: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(15);
@@ -26,11 +27,11 @@ fn entry(name: &str) -> String {
     format!("runtime_profiles::process_owner::platform_tests::{name}")
 }
 
-/// The stand-in `trellis-server` (a no-op unless launched by the test below).
+/// The stand-in server (a no-op unless launched by the tests below).
 /// It never waits for its descendant: the process owner's stop must end it.
 #[test]
 #[allow(clippy::zombie_processes)]
-fn stub_trellis_server_entry() {
+fn stub_server_entry() {
     let Ok(address) = std::env::var(STUB_ADDRESS) else {
         return;
     };
@@ -48,7 +49,7 @@ fn stub_trellis_server_entry() {
     .unwrap();
     let listener = std::net::TcpListener::bind(&address).unwrap();
     listener.set_nonblocking(true).unwrap();
-    eprintln!("[trellis-server] models=stub gpu=0 listening on http://{address}");
+    eprintln!("[stub-server] listening on http://{address}");
     let deadline = Instant::now() + STUB_LIFETIME;
     while Instant::now() < deadline {
         match listener.accept() {
@@ -73,40 +74,66 @@ fn stub_descendant_entry() {
     }
 }
 
+/// The runtime a fixture profile stands for.
+#[derive(Clone, Copy)]
+struct Runtime {
+    provider: RuntimeProviderId,
+    mode: RuntimeProviderMode,
+    kind: RuntimeProfileBinaryLaunchKind,
+}
+
+const TRELLIS: Runtime = Runtime {
+    provider: RuntimeProviderId::TrellisCpp,
+    mode: RuntimeProviderMode::TrellisServe,
+    kind: RuntimeProfileBinaryLaunchKind::TrellisServe,
+};
+const LLAMA_CPP_DEDICATED: Runtime = Runtime {
+    provider: RuntimeProviderId::LlamaCpp,
+    mode: RuntimeProviderMode::LlamaCppDedicated,
+    kind: RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
+};
+const LLAMA_CPP_ROUTER: Runtime = Runtime {
+    provider: RuntimeProviderId::LlamaCpp,
+    mode: RuntimeProviderMode::LlamaCppRouter,
+    kind: RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
+};
+
 struct Launch {
     config: BinaryLaunchConfig,
     spec: RuntimeProfileLaunchSpec,
     guard: RuntimeProfileOperationGuard,
 }
 
-fn trellis_launch(root: &Path, address: std::net::SocketAddr) -> Launch {
-    let id = RuntimeProfileId::parse("trellis-platform-fixture").unwrap();
+fn fixture_id() -> RuntimeProfileId {
+    RuntimeProfileId::parse("platform-fixture").unwrap()
+}
+
+fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) -> Launch {
+    let id = fixture_id();
     let endpoint = RuntimeEndpointUrl::parse(format!("http://{address}")).unwrap();
     let spec = RuntimeProfileLaunchSpec {
         profile_id: id.clone(),
-        provider: RuntimeProviderId::TrellisCpp,
-        provider_mode: RuntimeProviderMode::TrellisServe,
-        launch_strategy: RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::TrellisServe,
-        ),
+        provider: runtime.provider,
+        provider_mode: runtime.mode,
+        launch_strategy: RuntimeProfileLaunchStrategy::BinaryProcess(runtime.kind),
         endpoint_url: endpoint.clone(),
         port: RuntimePort::parse(address.port()).unwrap(),
         extra_args: vec![],
         env_vars: HashMap::new(),
         runtime_dir: root.to_path_buf(),
-        pid_file: root.join("trellis-server.pid"),
-        log_file: root.join("trellis-server.log"),
+        pid_file: root.join("server.pid"),
+        log_file: root.join("server.log"),
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
         device: Default::default(),
     };
     let config = BinaryLaunchConfig {
-        tag: "fixture+vulkan".into(),
+        tag: "fixture+cpu".into(),
         version_dir: root.to_path_buf(),
         binary_path: std::env::current_exe().unwrap(),
         command: None,
         extra_args: vec![
             "--exact".into(),
-            entry("stub_trellis_server_entry"),
+            entry("stub_server_entry"),
             "--nocapture".into(),
         ],
         env_vars: HashMap::from([
@@ -143,7 +170,6 @@ async fn launch(
             Some(PathBuf::from("models")),
             None,
             launch.guard,
-            #[cfg(target_os = "linux")]
             None,
         )
         .await
@@ -194,38 +220,62 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     assert!(all
         .iter()
         .all(|provider| platform_launch_refusal(*provider, "linux").is_none()));
-    for provider in [Provider::Torch, Provider::OnnxRuntime, Provider::TrellisCpp] {
+    for provider in [
+        Provider::Torch,
+        Provider::OnnxRuntime,
+        Provider::TrellisCpp,
+        Provider::LlamaCpp,
+    ] {
         assert_eq!(platform_launch_refusal(provider, "windows"), None);
     }
-    let llama = platform_launch_refusal(Provider::LlamaCpp, "windows").unwrap();
-    assert!(
-        llama.starts_with("llama.cpp profiles cannot be launched as managed processes on Windows")
-            && llama.ends_with("Torch, ONNX Runtime, trellis.cpp"),
-        "{llama}"
-    );
-    for provider in [Provider::Torch, Provider::OnnxRuntime] {
+    for provider in [Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp] {
         assert_eq!(platform_launch_refusal(provider, "macos"), None);
     }
-    let trellis = platform_launch_refusal(Provider::TrellisCpp, "macos").unwrap();
-    assert!(
-        trellis
-            .starts_with("trellis.cpp profiles cannot be launched as managed processes on macOS"),
-        "{trellis}"
+
+    // Every refusal names the qualified runtimes, and whether the refused
+    // runtime is planned there or out of scope, and why.
+    let refusal = |provider, os| platform_launch_refusal(provider, os).unwrap();
+    assert_eq!(
+        refusal(Provider::Ollama, "windows"),
+        "Ollama profiles cannot be launched as managed processes on Windows; the managed \
+         runtimes qualified there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. A managed \
+         Ollama is not planned there: run Ollama yourself and add it as an external profile"
     );
-    assert!(platform_launch_refusal(Provider::Torch, "freebsd")
-        .unwrap()
-        .ends_with("are: none"));
+    assert_eq!(
+        refusal(Provider::Basalt, "windows"),
+        "Basalt profiles cannot be launched as managed processes on Windows; the managed \
+         runtimes qualified there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. Basalt is \
+         not yet qualified on Windows: Basalt publishes Windows x64 builds, but Pumas has not \
+         qualified them"
+    );
+    assert_eq!(
+        refusal(Provider::Ollama, "macos"),
+        "Ollama profiles cannot be launched as managed processes on macOS; the managed \
+         runtimes qualified there are: Torch, ONNX Runtime, llama.cpp. A managed Ollama is not \
+         planned there: run Ollama yourself and add it as an external profile"
+    );
+    assert!(refusal(Provider::Basalt, "macos")
+        .ends_with("Basalt is out of scope on macOS: Basalt publishes no macOS build"));
+    assert!(refusal(Provider::TrellisCpp, "macos")
+        .ends_with("trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"));
+    assert!(refusal(Provider::Torch, "freebsd").ends_with("are: none"));
 }
 
-#[tokio::test]
-async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+/// Launch the runtime's stand-in twice (the second is a restart) and check
+/// that each launch owns its listener and answers `/health`, and that each
+/// stop ends the whole tree and frees the port.
+async fn starts_listens_restarts_and_stops_its_whole_tree(runtime: Runtime) {
     let root = tempfile::tempdir().unwrap();
-    let owner = RuntimeProfileProcessOwner::default();
+    // A router launch captures the preset the router was started with.
+    std::fs::write(
+        root.path().join("models-preset.ini"),
+        "version = 1\n\n[*]\nload-on-startup = false\n",
+    )
+    .unwrap();
+    let owner = Arc::new(RuntimeProfileProcessOwner::default());
     let address = vacant_address();
-    if let Some(reason) =
-        platform_launch_refusal(RuntimeProviderId::TrellisCpp, std::env::consts::OS)
-    {
-        let refused = launch(&owner, trellis_launch(root.path(), address))
+    if let Some(reason) = platform_launch_refusal(runtime.provider, std::env::consts::OS) {
+        let refused = launch(&owner, runtime_launch(root.path(), address, runtime))
             .await
             .unwrap_err();
         assert_eq!(refused.to_string(), failure(reason).to_string());
@@ -236,13 +286,13 @@ async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
     // The second round is a restart: the stop of the first, then a new launch.
     for _ in 0..2 {
         let _ = std::fs::remove_file(&descendant_file);
-        let receipt = launch(&owner, trellis_launch(root.path(), address))
+        let receipt = launch(&owner, runtime_launch(root.path(), address, runtime))
             .await
             .unwrap();
         assert!(receipt.response.success, "{:?}", receipt.response.error);
         let owned = receipt.observation.unwrap();
         assert_eq!(owned.state, RuntimeLifecycleState::Running);
-        let id = RuntimeProfileId::parse("trellis-platform-fixture").unwrap();
+        let id = fixture_id();
         let leader = owned.pid.unwrap();
 
         // Readiness as the serving adapter sees it: the listener is the
@@ -251,7 +301,7 @@ async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
             owner.owns_current_listener(&id, &owned).unwrap_or(false)
         })
         .await;
-        let log = root.path().join("trellis-server.log");
+        let log = root.path().join("server.log");
         eventually("ready line in the log", || {
             std::fs::read_to_string(&log).is_ok_and(|text| text.contains("listening on http://"))
         })
@@ -266,6 +316,31 @@ async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
             .parse()
             .unwrap();
         assert!(crate::platform::process::is_process_alive(descendant));
+        if runtime.mode == RuntimeProviderMode::LlamaCppRouter {
+            // The router's preset is captured at launch, and the worker that
+            // owns the process commits a model edit to it after checking the
+            // listener is still the launched process's.
+            let (preset, busy, uncertain) = owner.router_observation_preset(&id, &owned).unwrap();
+            assert!(preset.starts_with(b"version = 1"));
+            assert!(!busy && !uncertain);
+            let mut edited = preset.clone();
+            edited.extend_from_slice(b"\n[model/a]\nmodel = a.gguf\n");
+            let mut operation = owner.begin_router_model_operation(&id, &owned).unwrap();
+            assert!(operation
+                .replace_preset(preset, edited.clone())
+                .await
+                .unwrap());
+            operation.finish().unwrap();
+            assert_eq!(
+                std::fs::read(root.path().join("models-preset.ini")).unwrap(),
+                edited
+            );
+            std::fs::write(
+                root.path().join("models-preset.ini"),
+                "version = 1\n\n[*]\nload-on-startup = false\n",
+            )
+            .unwrap();
+        }
 
         // Stop the generation, as a restart does: the whole tree ends, the
         // PID record goes, the port is free.
@@ -281,7 +356,7 @@ async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
                 && !crate::platform::process::is_process_alive(descendant)
         })
         .await;
-        assert!(!root.path().join("trellis-server.pid").exists());
+        assert!(!root.path().join("server.pid").exists());
         assert_eq!(
             owner.snapshot(&id).unwrap().unwrap().state,
             RuntimeLifecycleState::Stopped
@@ -293,4 +368,135 @@ async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
         generations.push(owned.generation);
     }
     assert!(generations[1] > generations[0]);
+}
+
+#[tokio::test]
+async fn trellis_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(TRELLIS).await;
+}
+
+#[tokio::test]
+async fn llama_cpp_dedicated_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(LLAMA_CPP_DEDICATED).await;
+}
+
+#[tokio::test]
+async fn llama_cpp_router_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(LLAMA_CPP_ROUTER).await;
+}
+
+/// A router preset edit is committed only while the launched process still
+/// owns the endpoint: once it has exited, the edit is refused with the reason
+/// and the preset is left as it was.
+#[tokio::test]
+async fn llama_cpp_router_refuses_a_preset_edit_once_its_server_has_exited() {
+    let root = tempfile::tempdir().unwrap();
+    let preset_path = root.path().join("models-preset.ini");
+    let preset = b"version = 1\n\n[*]\nload-on-startup = false\n".to_vec();
+    std::fs::write(&preset_path, &preset).unwrap();
+    let owner = Arc::new(RuntimeProfileProcessOwner::default());
+    let address = vacant_address();
+    if platform_launch_refusal(LLAMA_CPP_ROUTER.provider, std::env::consts::OS).is_some() {
+        return;
+    }
+    let id = fixture_id();
+    let owned = launch(
+        &owner,
+        runtime_launch(root.path(), address, LLAMA_CPP_ROUTER),
+    )
+    .await
+    .unwrap()
+    .observation
+    .unwrap();
+    let leader = owned.pid.unwrap();
+    eventually("listener owned by the launched process", || {
+        owner.owns_current_listener(&id, &owned).unwrap_or(false)
+    })
+    .await;
+    let descendant_file = root.path().join("descendant.pid");
+    eventually("descendant started", || {
+        std::fs::read_to_string(&descendant_file).is_ok_and(|text| text.parse::<u32>().is_ok())
+    })
+    .await;
+    let descendant: u32 = std::fs::read_to_string(&descendant_file)
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Hold the worker between taking the edit and committing it, end the
+    // server meanwhile, then let the worker commit.
+    let (release, gate) = std::sync::mpsc::channel();
+    let models = {
+        let registry = owner.registry.lock().unwrap();
+        Arc::clone(registry.sessions[&id].router_models.as_ref().unwrap())
+    };
+    RouterModelState::set_command_gate(&models, gate);
+    let mut operation = owner.begin_router_model_operation(&id, &owned).unwrap();
+    let mut edited = preset.clone();
+    edited.extend_from_slice(b"\n[model/a]\nmodel = a.gguf\n");
+    let (result, ()) = tokio::join!(operation.replace_preset(preset.clone(), edited), async {
+        eventually("worker holds the edit", || {
+            RouterModelState::command_gate_taken(&models)
+        })
+        .await;
+        kill_leader(leader);
+        eventually("launched process exited", || {
+            leader_exited(&owner, &id, &owned, leader)
+        })
+        .await;
+        release.send(()).unwrap();
+    });
+    let refusal = result.unwrap_err().to_string();
+    assert!(
+        refusal.contains("Runtime endpoint listener is not owned by the admitted child"),
+        "{refusal}"
+    );
+    assert_eq!(std::fs::read(&preset_path).unwrap(), preset);
+    drop(operation);
+
+    let _ = owner
+        .stop_if_generation_with_receipt(&id, owned.generation)
+        .await;
+    eventually("descendant gone", || {
+        !crate::platform::process::is_process_alive(descendant)
+    })
+    .await;
+    assert_eq!(std::fs::read(&preset_path).unwrap(), preset);
+}
+
+/// Whether the killed leader has exited, as the owner's check observes it:
+/// Linux sees the unreaped leader's exit status.
+#[cfg(target_os = "linux")]
+fn leader_exited(
+    _owner: &RuntimeProfileProcessOwner,
+    _id: &RuntimeProfileId,
+    _owned: &OwnedRuntimeProfileObservation,
+    leader: u32,
+) -> bool {
+    crate::platform::linux_group::observe_exit(leader).is_ok_and(|status| status.is_some())
+}
+
+/// Whether the killed leader has exited, as the owner's check observes it:
+/// an exited (or unreaped) leader owns no listener.
+#[cfg(not(target_os = "linux"))]
+fn leader_exited(
+    owner: &RuntimeProfileProcessOwner,
+    id: &RuntimeProfileId,
+    owned: &OwnedRuntimeProfileObservation,
+    _leader: u32,
+) -> bool {
+    matches!(owner.owns_current_listener(id, owned), Ok(false))
+}
+
+/// End only the launched process, leaving its descendant to the owner's stop.
+fn kill_leader(pid: u32) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .status();
+    assert!(status.unwrap().success());
 }

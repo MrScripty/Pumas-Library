@@ -35,6 +35,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   profile that sets its own number of GPU layers keeps layer offload. A GGUF
   header with an out-of-range block index, block count or alignment is
   refused, and its attention sizes cannot overflow the estimate.
+- Importing a truncated copy of a published file completes it instead of
+  downloading the whole file again. Planned against the repository it is
+  claimed from (`plan_model_import` with `repo_id`), the file is listed
+  `truncated` with the bytes reused from disk and the bytes to fetch
+  (`reused_bytes`, `fetch_bytes`, and "N GB on disk reused, M GB to fetch"
+  in the plan's reasons). Consent covers only the rest. The import resumes
+  the download after the local bytes (a copy of them; the original is never
+  touched), and the published SHA-256 checks the assembled file. If the local
+  bytes were not the file's start, they are discarded and the file is
+  fetched whole, with the reason as a notice on the download.
+- Download progress carries `notices`: non-fatal events, such as a file
+  whose bytes on disk were not its start being fetched whole. A notice is
+  never a failure (that is `error`), it is kept with the saved download
+  across pause, resume and restart, and the library row shows it.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and
@@ -145,6 +159,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `/v1/served-models` and `/v1/capabilities` report the license the library
   records for each model. It serves on Linux and Windows (upstream's
   Windows zips); on macOS it is refused with the reason.
+- llama.cpp runs as a managed runtime on Windows (x64) and macOS (Apple
+  silicon), in both dedicated and router mode, as it does on Linux. Pumas
+  installs upstream's current release:
+  - on Windows, the CPU, Vulkan, ROCm, CUDA 12, CUDA 13 or SYCL zip;
+  - on macOS, the arm64 build, listed as `+metal` because it runs on Metal.
+
+  Pumas starts, restarts and stops the server, and serves through it. On
+  macOS, a watcher in the server's process group ends the group if Pumas
+  crashes, so no `llama-server` is left running. Windows uses its
+  kill-on-close Job for this. Model and projector paths, and the paths in the
+  router's preset, reach the server in plain form, never as `\\?\` paths.
+  Ollama and Basalt are still not launched there; their refusals now say why.
 - Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
   or too old is refused before anything downloads, with the reason (the CUDA
   version the build needs and what the driver supports) and NVIDIA's driver
@@ -299,6 +325,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   own trained context and labels a readable subset of its stops. Editing the
   context right after a preset was chosen could be lost when the panel
   initialised its settings; that no longer happens.
+- Closing the library on Windows could hang another thread forever. When the
+  model-library watcher stopped, it closed its directory handle before the
+  last change notification was handled. That notification then re-armed a
+  directory watch on the closed handle number, which Windows may already have
+  given to another thread's open directory. The re-armed watch blocked that
+  directory until something changed in it, so listing or closing it on the
+  other thread never returned. The watcher's file-notification library is
+  now notify 9. It waits for the pending notification before closing the
+  handle. This was the S3 acquisition test hang on Windows (#274).
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without
@@ -356,6 +391,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   until its exec, so the next owner, or the confirmation step of
   `--release-stale-instance`, could be refused as if a Pumas process still
   held the library.
+- Desktop startup with a slow or hung backend now ends on "Library could not
+  start" with the reason ("The library backend did not finish starting within
+  30 seconds") instead of the reasonless "Desktop bridge unavailable" screen,
+  or a guess that another app was using the library. The window's
+  presentation watchdog now waits out the backend's readiness deadline, and
+  that deadline also bounds the startup health check.
+- The desktop window sometimes stayed hidden at startup until its watchdog
+  fired and then showed "Desktop bridge unavailable" (or, rarely, quit with a
+  startup error): a repaint request during the first-frame check could
+  produce no frame. While it waits, the check now repeats the request with a
+  copy of the page's current surface.
+- Quitting while the backend is still starting, or after it never became
+  ready, no longer sends a shutdown request to `127.0.0.1:80`; the desktop
+  closes the backend's stdin, its own shutdown signal. On Windows the quit
+  used to wait 30 seconds and then force-kill the backend.
 - A model download shows how far it has come. Its total was unknown
   whenever one selected file was stored as a plain Git file (a README,
   license, config or index beside the weights), so explicit-filename and

@@ -2208,6 +2208,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             domain: DownloadAdmissionDomain::Ambient,
             destination: root

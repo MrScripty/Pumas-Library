@@ -48,6 +48,15 @@ class MatchingTests(unittest.TestCase):
             }
             self.assertEqual(hosts, {nq.ALL}, text)
 
+    def test_s3_acquisition_runs_on_windows_with_s3_enabled(self):
+        groups = [
+            group
+            for group in nq.GROUPS
+            if "s3_acquisition::" in nq.active_filters(group, "Windows")
+        ]
+        self.assertEqual(len(groups), 1)
+        self.assertIn("s3", groups[0].features)
+
     def test_every_shard_runs_something_on_every_host(self):
         for shard in nq.SHARDS:
             for host in nq.HOSTS:

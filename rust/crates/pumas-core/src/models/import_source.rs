@@ -196,6 +196,14 @@ pub struct PlannedPackageFile {
     /// How the local copy was verified, when `state` is `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<PlannedFileVerification>,
+    /// Bytes of this file on disk the import reuses: the whole file when
+    /// `local`, the prefix it resumes from when `truncated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reused_bytes: Option<u64>,
+    /// Bytes the import fetches for this file: the rest of a `truncated`
+    /// file, the whole of a `missing` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_bytes: Option<u64>,
 }
 
 /// The download a user would have made to obtain the local files.

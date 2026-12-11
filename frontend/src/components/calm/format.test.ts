@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeTokens, formatTokenCount, formatTokens } from './format';
+import { describeTokens, formatTokenCount, formatTokens, formatTokensExact } from './format';
 
 describe('formatTokens', () => {
   it('uses M for mebi-token multiples and K below', () => {
@@ -31,6 +31,17 @@ describe('formatTokens', () => {
   it('shows small counts as they are', () => {
     expect(formatTokens(1000)).toBe('1000');
     expect(formatTokens(512)).toBe('512');
+  });
+});
+
+describe('formatTokensExact', () => {
+  it('keeps the short form when it is exact and the grouped count otherwise', () => {
+    expect(formatTokensExact(1048576)).toBe('1M');
+    expect(formatTokensExact(131072)).toBe('128K');
+    expect(formatTokensExact(100000)).toBe('100,000');
+    expect(formatTokensExact(32000)).toBe('32,000');
+    expect(formatTokensExact(512)).toBe('512');
+    expect(formatTokensExact(1572864)).toBe('1.5M');
   });
 });
 

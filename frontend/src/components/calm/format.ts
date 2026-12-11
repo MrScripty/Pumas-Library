@@ -47,6 +47,16 @@ export function formatTokenCount(tokens: number): string {
 }
 
 /**
+ * A context length in one short, exact form: the binary short form for a
+ * whole number of K ("1M", "128K", "1.5M"), otherwise the grouped count
+ * ("100,000", "32,000"), so a count the user typed is never shown as an
+ * approximation or an odd fraction ("31.25K").
+ */
+export function formatTokensExact(tokens: number): string {
+  return tokens < 1024 || tokens % 1024 === 0 ? formatTokens(tokens) : formatTokenCount(tokens);
+}
+
+/**
  * A context length stated without ambiguity: "1M tokens (1,048,576)", or
  * "512 tokens" when the short form is already exact.
  */

@@ -116,7 +116,7 @@ pub struct InstallationProgressTracker {
 }
 
 /// In-flight transfers report once per network chunk. The file is a
-/// diagnostic that is never reloaded, so their snapshots reach it at most this
+/// diagnostic that Pumas does not reload, so their snapshots reach it at most this
 /// often; every other change, and a transfer's end, is written at once.
 const TRANSFER_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -131,7 +131,7 @@ const TRANSFER_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 /// newer generation already settled (a newer write or a removal) does
 /// nothing. Each write replaces the file whole through a temporary file and a
 /// rename, so a reader never sees a torn or interleaved file. The file is a
-/// diagnostic snapshot that is never reloaded, so it is not fsynced.
+/// diagnostic snapshot that Pumas does not reload, so it is not fsynced.
 #[derive(Debug, Default)]
 struct PersistOrder {
     /// Last generation handed out.
@@ -227,9 +227,9 @@ impl PersistOrder {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // Every app's tracker shares this cache directory and each counts
-        // its own generations, so the temporary name takes a process-wide
-        // sequence: two trackers never write through the same temporary file.
+        // The process id and a process-wide sequence keep temporary names
+        // unique across state files in this directory and across processes
+        // that share it; writes to one path are already serialized above.
         static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!(
@@ -834,7 +834,7 @@ impl InstallationProgressTracker {
 
     /// Persist state to disk.
     ///
-    /// The file is a diagnostic snapshot that is never reloaded, so a failed
+    /// The file is a diagnostic snapshot that Pumas does not reload, so a failed
     /// write is logged and never fails the operation that changed the state.
     fn persist_state(&self) -> Result<()> {
         let snapshot = match self.snapshot_persist_payload() {
@@ -846,11 +846,12 @@ impl InstallationProgressTracker {
             }
         };
         let (state_path, json, generation) = snapshot;
-        // Written before the change is reported, so the file has settled
-        // whenever a caller observes the new state. The file is a few hundred
-        // bytes and is written on the caller's thread: stage changes are rare
-        // and chunk-rate transfer updates are throttled by
-        // `persist_transfer_state`.
+        // Written on the caller's thread before the change is reported, so
+        // the file holds the new state whenever a caller observes it, except
+        // that in-flight transfer updates may lag by up to
+        // `TRANSFER_PERSIST_INTERVAL` and a failed write is only logged. The
+        // file is a few hundred bytes; stage changes are rare and chunk-rate
+        // transfer updates are throttled by `persist_transfer_state`.
         if let Err(err) = self.persistence.write(&state_path, &json, generation) {
             warn!("{}", err);
         }
@@ -858,6 +859,10 @@ impl InstallationProgressTracker {
     }
 
     /// Load state from disk (for recovery).
+    ///
+    /// Pumas does not call this. The file is a diagnostic: it may lag an
+    /// in-flight transfer by up to `TRANSFER_PERSIST_INTERVAL`, may miss a
+    /// write that failed, and is not fsynced.
     pub fn load_from_disk(&mut self) -> Option<InstallationProgress> {
         let state_path = self.cache_dir.join(&self.state_filename);
         if !state_path.exists() {
@@ -1173,7 +1178,7 @@ mod tests {
             .map(|writer| {
                 let dir = temp_dir.path().to_path_buf();
                 std::thread::spawn(move || {
-                    // Each app's tracker counts its own generations from 1.
+                    // One tracker per app, all of the same file.
                     let mut tracker = InstallationProgressTracker::new(dir);
                     for round in 0..100 {
                         let tag = format!("{}-{round}", "x".repeat(writer * 40));

@@ -10,10 +10,11 @@ use pumas_library::network::{
 };
 use pumas_library::{PumasError, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::fs;
 use tracing::{debug, warn};
 
@@ -107,14 +108,17 @@ pub struct InstallationProgressTracker {
     state: Mutex<Option<InstallationProgressState>>,
     /// Transfer observations shared by the library's network producers.
     network_activity: NetworkActivityRegistry,
-    /// Orders persisted snapshots; shared with the blocking writers.
+    /// Orders persisted snapshots; shared by every tracker of this file.
     persistence: Arc<PersistOrder>,
 }
 
 /// Orders the state file's writes and removals.
 ///
-/// Every snapshot gets a generation while the state lock is held, so
-/// generations follow the order of state changes. Callers that change state
+/// Every app's tracker writes the same file, so one order exists per path in
+/// the process (see [`PersistOrder::for_path`]). Every snapshot gets a
+/// generation while its tracker's state lock is held, so one tracker's
+/// generations follow its state changes, and generations from different
+/// trackers follow the order they were taken in. Callers that change state
 /// concurrently may reach the disk in either order; a write that finds a
 /// newer generation already settled (a newer write or a removal) does
 /// nothing. Each write replaces the file whole through a temporary file and a
@@ -133,36 +137,66 @@ fn temp_prefix(name: &str) -> String {
     format!(".{name}.")
 }
 
-/// Remove temporary files for `state_path` left by an earlier process that
-/// stopped between creating one and renaming it over the state file. This
-/// process's own temporary files are in use and are kept.
+/// A temporary file lives from its creation to its rename, a few hundred
+/// bytes later. One left untouched this long was abandoned by a process that
+/// stopped in between, whichever process it was: a live writer, here or in
+/// another instance sharing the directory, is never this slow, and a process
+/// id says nothing once ids are reused.
+const ABANDONED_TEMP_AGE: Duration = Duration::from_secs(60);
+
+/// Remove temporary files for `state_path` that were abandoned between their
+/// creation and their rename over the state file.
 async fn remove_abandoned_temp_files(state_path: &Path) {
     let (Some(parent), Some(name)) = (state_path.parent(), state_path.file_name()) else {
         return;
     };
     let prefix = temp_prefix(&name.to_string_lossy());
-    let own = format!("{prefix}{}.", std::process::id());
     let Ok(mut entries) = fs::read_dir(parent).await else {
         return;
     };
+    let now = SystemTime::now();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let file_name = entry.file_name().to_string_lossy().into_owned();
-        if file_name.starts_with(&prefix)
-            && file_name.ends_with(".tmp")
-            && !file_name.starts_with(&own)
-        {
-            if let Err(err) = fs::remove_file(entry.path()).await {
-                warn!(
-                    "Failed to remove abandoned progress state {}: {}",
-                    entry.path().display(),
-                    err
-                );
-            }
+        if !(file_name.starts_with(&prefix) && file_name.ends_with(".tmp")) {
+            continue;
+        }
+        let abandoned = match entry.metadata().await.and_then(|meta| meta.modified()) {
+            Ok(modified) => now
+                .duration_since(modified)
+                .is_ok_and(|age| age >= ABANDONED_TEMP_AGE),
+            Err(_) => false,
+        };
+        if !abandoned {
+            continue;
+        }
+        match fs::remove_file(entry.path()).await {
+            Ok(()) => warn!(
+                "Removed abandoned progress state temporary file {}",
+                entry.path().display()
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => warn!(
+                "Failed to remove abandoned progress state {}: {}",
+                entry.path().display(),
+                err
+            ),
         }
     }
 }
 
 impl PersistOrder {
+    /// The one order for `state_path` in this process.
+    fn for_path(state_path: &Path) -> Arc<Self> {
+        static ORDERS: OnceLock<Mutex<HashMap<PathBuf, Arc<PersistOrder>>>> = OnceLock::new();
+        ORDERS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(state_path.to_path_buf())
+            .or_default()
+            .clone()
+    }
+
     fn next(&self) -> u64 {
         self.issued.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -181,11 +215,6 @@ impl PersistOrder {
             path: Some(state_path.to_path_buf()),
             source: None,
         })?;
-        std::fs::create_dir_all(parent).map_err(|e| PumasError::Io {
-            message: format!("Failed to create cache directory: {}", e),
-            path: Some(parent.to_path_buf()),
-            source: Some(e),
-        })?;
         let name = state_path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -202,7 +231,15 @@ impl PersistOrder {
         ));
         let written = (|| {
             use std::io::Write;
-            let mut file = std::fs::File::create(&temp)?;
+            // The directory exists after the first write; create it only
+            // when it is missing.
+            let mut file = match std::fs::File::create(&temp) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir_all(parent)?;
+                    std::fs::File::create(&temp)?
+                }
+                created => created?,
+            };
             file.write_all(json.as_bytes())?;
             std::fs::rename(&temp, state_path)
         })();
@@ -275,12 +312,14 @@ struct InstallationProgressState {
 impl InstallationProgressTracker {
     /// Create a new progress tracker.
     pub fn new(cache_dir: PathBuf) -> Self {
+        let state_filename = "installation-state.json".to_string();
+        let persistence = PersistOrder::for_path(&cache_dir.join(&state_filename));
         Self {
             cache_dir,
-            state_filename: "installation-state.json".to_string(),
+            state_filename,
             state: Mutex::new(None),
             network_activity: NetworkActivityRegistry::new(),
-            persistence: Arc::new(PersistOrder::default()),
+            persistence,
         }
     }
 
@@ -1126,21 +1165,50 @@ mod tests {
     #[tokio::test]
     async fn abandoned_temporary_files_are_removed_at_startup() {
         let temp_dir = TempDir::new().unwrap();
-        let abandoned = temp_dir
-            .path()
-            .join(".installation-state.json.4000000000.7.tmp");
-        let own = temp_dir.path().join(format!(
-            ".installation-state.json.{}.9.tmp",
-            std::process::id()
-        ));
+        let name = |pid: u32, sequence: u32| {
+            temp_dir
+                .path()
+                .join(format!(".installation-state.json.{pid}.{sequence}.tmp"))
+        };
+        // Old files are abandoned whoever wrote them, this process id
+        // included, since ids are reused. A recent one may be in flight.
+        let abandoned = name(4_000_000_000, 7);
+        let abandoned_own_id = name(std::process::id(), 8);
+        let in_flight = name(4_000_000_000, 9);
         let unrelated = temp_dir.path().join(".other.json.4000000000.7.tmp");
-        for path in [&abandoned, &own, &unrelated] {
+        for path in [&abandoned, &abandoned_own_id, &in_flight, &unrelated] {
             std::fs::write(path, "{").unwrap();
+        }
+        let old = SystemTime::now() - ABANDONED_TEMP_AGE - Duration::from_secs(1);
+        for path in [&abandoned, &abandoned_own_id, &unrelated] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
         assert!(!abandoned.exists());
-        assert!(own.exists());
+        assert!(!abandoned_own_id.exists());
+        assert!(in_flight.exists());
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn trackers_of_one_file_share_its_order() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut first = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        let mut second = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        assert!(Arc::ptr_eq(&first.persistence, &second.persistence));
+        first.start_installation("v1", None, None, None);
+        let (path, json, stale) = first.snapshot_persist_payload().unwrap().unwrap();
+        // Another app's tracker clears the shared file after that snapshot.
+        second.start_installation("v2", None, None, None);
+        second.clear();
+        first.persistence.write(&path, &json, stale).unwrap();
+        assert!(!path.exists());
+        first.clear();
     }
 
     #[test]

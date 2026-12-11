@@ -322,10 +322,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   published as installation progress. Staging that is present is still kept
   for reconciliation and reported.
 - The installation progress file (`launcher-data/cache/installation-state.json`)
-  is replaced whole through a temporary file and a rename, in the order the
-  progress changed. Its writes used to run detached and could overlap, so a
-  shorter record could land over a longer one and leave a torn file. A torn
-  or unreadable file, and temporary files a stopped process left behind, are
+  is replaced whole through a temporary file and a rename, and every
+  tracker that shares it writes in the order its snapshots were taken, so an
+  older snapshot never replaces a newer one. Its writes used to run detached
+  and could overlap, so a shorter record could land over a longer one and
+  leave a torn file. A torn or unreadable file, and temporary files left
+  behind by a process that stopped mid-write (untouched for a minute), are
   removed at startup with a warning. A failed write is logged and never fails
   the install step that changed the progress.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives

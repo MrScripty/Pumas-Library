@@ -429,10 +429,15 @@ impl NativeCleanupReport {
         }
     }
 
+    /// Gate for callers that go on to reuse, replace or remove what the
+    /// custody names. An unbound root is not proof of ownership, so it stays
+    /// a refusal here; only startup recovery settles it.
     pub(crate) fn into_result(self) -> Result<()> {
         match self {
-            Self::Removed | Self::Absent | Self::AbsentUnbound { .. } => Ok(()),
-            Self::Retained { reason } | Self::DiagnosticPending { reason } => {
+            Self::Removed | Self::Absent => Ok(()),
+            Self::Retained { reason }
+            | Self::DiagnosticPending { reason }
+            | Self::AbsentUnbound { reason } => {
                 Err(PumasError::InstallationFailed { message: reason })
             }
         }
@@ -3220,6 +3225,8 @@ impl VersionInstaller {
             .await?;
         if let Some(pending) = report.pending_message() {
             warn!("Superseded install attempt of {tag}: {pending}");
+        } else if let NativeCleanupReport::AbsentUnbound { reason } = &report {
+            warn!("Superseded install attempt of {tag}: {reason}");
         }
         Ok(true)
     }
@@ -6103,6 +6110,25 @@ mod tests {
         assert!(NativeVersionsLock::try_acquire(root.path()).is_err());
         drop(workspace);
         drop(custody);
+    }
+
+    #[test]
+    fn an_unbound_root_settles_only_in_recovery_and_still_refuses_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let report = native_root_changed_report(&root.path().join("absent"), "root changed");
+        assert!(report.pending_message().is_none());
+        let error = report.into_result().unwrap_err().to_string();
+        assert!(error.contains("root changed"), "{error}");
+
+        let staged = root.path().join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let report = native_root_changed_report(&staged, "root changed");
+        assert!(report
+            .pending_message()
+            .unwrap()
+            .contains("kept for reconciliation"));
+        assert!(report.into_result().is_err());
+        assert!(staged.is_dir());
     }
 
     #[test]

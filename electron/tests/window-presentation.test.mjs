@@ -976,8 +976,12 @@ test('after the one reveal, renderer activity never shows or focuses the window 
   owner.documentChanged();
   owner.documentReady();
   owner.browserReady();
-  owner.preloadFailed();
   owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  assert.deepEqual({ show: calls.show, focus: calls.focus }, { show: 1, focus: 0 });
+
+  // A failed preload after the reveal is terminal for presentation, and it
+  // too leaves the window where the user put it.
+  owner.preloadFailed();
   assert.deepEqual({ show: calls.show, focus: calls.focus }, { show: 1, focus: 0 });
 });
 

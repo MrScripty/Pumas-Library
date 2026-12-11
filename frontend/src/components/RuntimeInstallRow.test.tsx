@@ -31,7 +31,7 @@ const install: RuntimeInstallView = {
   provider: 'llama_cpp',
 };
 
-function renderDownloads(runtimeInstalls: readonly RuntimeInstallView[], onOpen = vi.fn(), onDismiss = vi.fn()) {
+function renderDownloads(runtimeInstalls: readonly RuntimeInstallView[], onOpen = vi.fn()) {
   render(
     <LocalModelsList
       modelGroups={[]}
@@ -49,7 +49,6 @@ function renderDownloads(runtimeInstalls: readonly RuntimeInstallView[], onOpen 
       onOpenRelatedUrl={vi.fn()}
       runtimeInstalls={runtimeInstalls}
       onOpenRuntimeInstall={onOpen}
-      onDismissRuntimeInstallFailure={onDismiss}
     />
   );
   return onOpen;
@@ -103,21 +102,6 @@ describe('runtime installs in the Downloads list', () => {
     renderDownloads([{ ...install, provider: null }]);
     const group = screen.getByRole('region', { name: /Runtimes/ });
     expect(within(group).queryByRole('button')).not.toBeInTheDocument();
-  });
-
-  it('shows a failed install with its reason and dismisses it', () => {
-    const onDismiss = vi.fn();
-    renderDownloads(
-      [{ ...install, progress: null, failure: { error: 'Archive digest did not match', startedAt: 't0' } }],
-      vi.fn(),
-      onDismiss
-    );
-    const group = screen.getByRole('region', { name: /Runtimes/ });
-    expect(within(group).getByText('Archive digest did not match')).toBeVisible();
-    expect(within(group).getByText('Failed')).toBeVisible();
-    expect(within(group).queryByRole('progressbar')).not.toBeInTheDocument();
-    fireEvent.click(within(group).getByRole('button', { name: 'Dismiss the failed install of llama.cpp v1.1.1+cuda-13' }));
-    expect(onDismiss).toHaveBeenCalledWith('llama-cpp', 't0');
   });
 
   it('says nothing downloads only when no runtime installs either', () => {

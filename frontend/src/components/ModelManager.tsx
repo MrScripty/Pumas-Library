@@ -74,12 +74,10 @@ export interface ModelManagerProps {
   /** Active version tag for link health check */
   activeVersion?: string | null;
   onChooseExistingLibrary?: () => Promise<void> | void;
-  /** Runtime installations in progress or failed, listed with the downloads. */
+  /** Runtime installations in progress, listed with the downloads. */
   runtimeInstalls?: readonly RuntimeInstallView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
-  /** Dismisses a failed runtime install. */
-  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => void;
 }
 
 interface ModelWorkspaceProps extends ModelManagerProps {
@@ -152,7 +150,6 @@ export function ModelManager({
   onChooseExistingLibrary,
   runtimeInstalls = [],
   onOpenRuntimeInstall,
-  onDismissRuntimeInstallFailure,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
@@ -408,7 +405,6 @@ export function ModelManager({
             isChoosingExistingLibrary={isChoosingExistingLibrary}
             runtimeInstalls={runtimeInstalls}
             onOpenRuntimeInstall={onOpenRuntimeInstall}
-            onDismissRuntimeInstallFailure={onDismissRuntimeInstallFailure}
           />
         )
       )}

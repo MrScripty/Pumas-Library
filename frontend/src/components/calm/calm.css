@@ -211,7 +211,6 @@
 .calm .name { min-width: 0; text-align: left; }
 .calm .name .n1 { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .name .n2 { display: block; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.calm .name .n2.err { color: var(--error); }
 .calm button.name:hover .n1 { text-decoration: underline; text-underline-offset: 3px; }
 .calm .cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }

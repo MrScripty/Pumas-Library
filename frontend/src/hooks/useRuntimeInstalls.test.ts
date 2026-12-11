@@ -2,21 +2,19 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeInstallationProgress, RuntimeInstallsOutcome } from '@pumas/desktop-contract';
 
-const { listRuntimeInstallsMock, getInstallationProgressMock, isApiAvailableMock } = vi.hoisted(() => ({
+const { listRuntimeInstallsMock, isApiAvailableMock } = vi.hoisted(() => ({
   listRuntimeInstallsMock: vi.fn<() => Promise<RuntimeInstallsOutcome>>(),
-  getInstallationProgressMock: vi.fn<(appId: string) => Promise<RuntimeInstallationProgress | null>>(),
   isApiAvailableMock: vi.fn<() => boolean>(),
 }));
 
 vi.mock('../api/adapter', () => ({
-  api: { list_runtime_installs: listRuntimeInstallsMock, get_installation_progress: getInstallationProgressMock },
+  api: { list_runtime_installs: listRuntimeInstallsMock },
   isAPIAvailable: isApiAvailableMock,
 }));
 
 import {
   ACTIVE_INSTALLS_POLL_MS,
   IDLE_INSTALLS_POLL_MS,
-  dismissRuntimeInstallFailure,
   findRuntimeInstall,
   projectRuntimeInstalls,
   refreshRuntimeInstalls,
@@ -65,8 +63,6 @@ describe('useRuntimeInstalls', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     listRuntimeInstallsMock.mockReset();
-    getInstallationProgressMock.mockReset();
-    getInstallationProgressMock.mockResolvedValue(null);
     isApiAvailableMock.mockReturnValue(true);
     resetRuntimeInstallsForTests();
   });
@@ -124,6 +120,28 @@ describe('useRuntimeInstalls', () => {
     expect(listRuntimeInstallsMock).toHaveBeenCalledTimes(3);
   });
 
+  it('re-renders no one for an answer that says nothing new', async () => {
+    listRuntimeInstallsMock.mockResolvedValue(ACTIVE);
+    let renders = 0;
+    const { result, unmount } = renderHook(() => {
+      renders += 1;
+      return useRuntimeInstalls();
+    });
+    await flush();
+    const first = result.current;
+    const rendersAfterFirstAnswer = renders;
+
+    await act(async () => {
+      vi.advanceTimersByTime(ACTIVE_INSTALLS_POLL_MS * 3);
+    });
+    await flush();
+
+    expect(listRuntimeInstallsMock.mock.calls.length).toBeGreaterThan(1);
+    expect(renders).toBe(rendersAfterFirstAnswer);
+    expect(result.current).toBe(first);
+    unmount();
+  });
+
   it('shares one reader between consumers', async () => {
     listRuntimeInstallsMock.mockResolvedValue(ACTIVE);
     const first = renderHook(() => useRuntimeInstalls());
@@ -170,56 +188,6 @@ describe('useRuntimeInstalls', () => {
     await flush();
     expect(second.result.current.installs).toHaveLength(1);
     second.unmount();
-  });
-
-  it('keeps a failed install with its reason until it is dismissed', async () => {
-    listRuntimeInstallsMock.mockResolvedValueOnce(ACTIVE).mockResolvedValue(NONE);
-    getInstallationProgressMock.mockResolvedValue({
-      ...downloading,
-      completedAt: '2026-12-10T10:05:00Z',
-      success: false,
-      error: 'Archive digest did not match',
-    });
-    const { result, unmount } = renderHook(() => useRuntimeInstalls());
-    await flush();
-    await act(async () => {
-      await refreshRuntimeInstalls();
-    });
-    await flush();
-
-    expect(getInstallationProgressMock).toHaveBeenCalledWith('llama-cpp');
-    expect(result.current.installs).toEqual([]);
-    expect(result.current.failures).toEqual([{
-      appId: 'llama-cpp',
-      tag: 'v1.1.1+cuda-13',
-      error: 'Archive digest did not match',
-      startedAt: '2026-12-10T10:00:00Z',
-    }]);
-
-    act(() => dismissRuntimeInstallFailure('llama-cpp', '2026-12-10T10:00:00Z'));
-    expect(result.current.failures).toEqual([]);
-    unmount();
-  });
-
-  it('keeps no failure for an install that succeeded, was cancelled or was replaced', async () => {
-    for (const ended of [
-      { ...downloading, completedAt: '2026-12-10T10:05:00Z', success: true },
-      { ...downloading, completedAt: '2026-12-10T10:05:00Z', success: false, error: 'Installation cancelled by user' },
-      { ...downloading, tag: 'b2', completedAt: '2026-12-10T10:05:00Z', success: false, error: 'other attempt' },
-    ]) {
-      resetRuntimeInstallsForTests();
-      listRuntimeInstallsMock.mockReset();
-      listRuntimeInstallsMock.mockResolvedValueOnce(ACTIVE).mockResolvedValue(NONE);
-      getInstallationProgressMock.mockResolvedValue(ended);
-      const { result, unmount } = renderHook(() => useRuntimeInstalls());
-      await flush();
-      await act(async () => {
-        await refreshRuntimeInstalls();
-      });
-      await flush();
-      expect(result.current.failures).toEqual([]);
-      unmount();
-    }
   });
 
   it('keeps the last list and says why when a read fails', async () => {

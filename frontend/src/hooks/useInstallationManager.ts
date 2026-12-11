@@ -242,16 +242,20 @@ export function useInstallationManager({
 
     stopInstallPolling();
     generationRef.current += 1;
+    // Only an attempt seen to its end is settled. One this renderer lost
+    // contact with may still run, and the list may follow it again.
     const listed = activeInstallRef.current;
-    settledInstallRef.current = {
-      appId: lifecycle.appId,
-      tag: terminalProgress?.tag || lifecycle.tag,
-      startedAt: [
-        terminalProgress?.started_at,
-        lastProgressRef.current?.started_at,
-        listed?.tag === lifecycle.tag ? listed.progress?.started_at : undefined,
-      ].filter((startedAt): startedAt is string => Boolean(startedAt)),
-    };
+    if (terminalProgress) {
+      settledInstallRef.current = {
+        appId: lifecycle.appId,
+        tag: terminalProgress.tag || lifecycle.tag,
+        startedAt: [
+          terminalProgress.started_at,
+          lastProgressRef.current?.started_at,
+          listed?.tag === lifecycle.tag ? listed.progress?.started_at : undefined,
+        ].filter((startedAt): startedAt is string => Boolean(startedAt)),
+      };
+    }
     resetTracking();
     followedTagRef.current = null;
     setInstallingTag(null);
@@ -306,6 +310,7 @@ export function useInstallationManager({
 
         if (progress && !progress.completed_at) {
           pendingInstallTagRef.current = progress.tag || lifecycle.tag;
+          followedTagRef.current = progress.tag || lifecycle.tag;
           missingProgressPollsRef.current = 0;
           setInstallingTag(progress.tag || lifecycle.tag);
 

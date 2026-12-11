@@ -114,7 +114,7 @@ describe('useVersions', () => {
       fetchAvailableVersions: vi.fn().mockResolvedValue(undefined),
       setDefaultVersion: vi.fn().mockResolvedValue(undefined),
     });
-    useRuntimeInstallsMock.mockReturnValue({ installs: [], failures: [], loaded: true, error: null });
+    useRuntimeInstallsMock.mockReturnValue({ installs: [], loaded: true, error: null });
     useInstallationManagerMock.mockReturnValue({
       installingTag: null,
       installationProgress,
@@ -174,7 +174,6 @@ describe('useVersions', () => {
     const torchInstall = { appId: 'torch', tag: 'v2.0.0', progress: null };
     useRuntimeInstallsMock.mockReturnValue({
       installs: [{ appId: 'llama-cpp', tag: 'b1', progress: null }, torchInstall],
-      failures: [],
       loaded: true,
       error: null,
     });

@@ -93,12 +93,10 @@ interface LocalModelsListProps {
   engineInfo?: (provider: string) => RowEngineInfo;
   onChooseExistingLibrary?: () => Promise<void> | void;
   isChoosingExistingLibrary?: boolean;
-  /** Runtime installations in progress or failed; the Downloads filter lists them first. */
+  /** Runtime installations in progress; the Downloads filter lists them first. */
   runtimeInstalls?: readonly RuntimeInstallView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
-  /** Dismisses a failed runtime install. */
-  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => void;
 }
 
 export function LocalModelsList({
@@ -135,7 +133,6 @@ export function LocalModelsList({
   isChoosingExistingLibrary = false,
   runtimeInstalls = NO_RUNTIME_INSTALLS,
   onOpenRuntimeInstall,
-  onDismissRuntimeInstallFailure,
 }: LocalModelsListProps) {
   const serving = useMemo(
     () => projectServingState(servedModels, routerProfiles, servingControlObservation),
@@ -205,12 +202,7 @@ export function LocalModelsList({
           </h2>
           <ul className="rows">
             {listedRuntimeInstalls.map((install) => (
-              <RuntimeInstallRow
-                key={install.appId}
-                install={install}
-                onOpen={onOpenRuntimeInstall}
-                onDismiss={onDismissRuntimeInstallFailure}
-              />
+              <RuntimeInstallRow key={install.appId} install={install} onOpen={onOpenRuntimeInstall} />
             ))}
           </ul>
         </section>

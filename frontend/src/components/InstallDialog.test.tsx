@@ -272,4 +272,33 @@ describe('InstallDialog', () => {
     expect(await screen.findByText('Cancellation unavailable')).toBeInTheDocument();
     expect(screen.queryByText('Installation canceled')).not.toBeInTheDocument();
   });
+
+  it('shows a refused start beside its version and keeps the running install', async () => {
+    const reason = 'Version installation failed: ollama v0.22.1 is already being installed, and ollama installs '
+      + 'one version at a time. Follow or cancel it in Downloads, then try again.';
+    const onInstallVersion = vi.fn().mockRejectedValue(new APIError(reason, 'install_version'));
+    render(
+      <InstallDialog
+        isOpen={true}
+        onClose={vi.fn()}
+        availableVersions={ollamaPatchReleases}
+        installedVersions={[]}
+        isLoading={false}
+        onInstallVersion={onInstallVersion}
+        onCancelInstallation={vi.fn().mockResolvedValue(true)}
+        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+        onRemoveVersion={vi.fn().mockResolvedValue(true)}
+        installingTag="v0.22.1"
+        installationProgress={activeProgress}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Install version' }));
+
+    await waitFor(() => expect(onInstallVersion).toHaveBeenCalledWith('v0.20.7', undefined));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'Overall installation progress' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel current version installation' })).toBeInTheDocument();
+  });
 });

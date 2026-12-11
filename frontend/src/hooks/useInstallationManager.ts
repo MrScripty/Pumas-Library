@@ -139,6 +139,8 @@ export function useInstallationManager({
   const lastStageRef = useRef<InstallationProgress['stage'] | null>(null);
   const lastDownloadSourceUrlRef = useRef<string | null>(null);
   const pendingInstallTagRef = useRef<string | null>(null);
+  /** The install the current lifecycle follows, if any. */
+  const followedTagRef = useRef<string | null>(null);
   const missingProgressPollsRef = useRef(0);
   const consecutiveProgressFailuresRef = useRef(0);
   const lastProgressRef = useRef<InstallationProgress | null>(null);
@@ -177,6 +179,7 @@ export function useInstallationManager({
   }, []);
 
   const resetInstallState = useCallback(() => {
+    followedTagRef.current = null;
     setInstallingTag(null);
     setInstallationProgress(null);
     setInstallNetworkStatus('idle');
@@ -203,6 +206,7 @@ export function useInstallationManager({
     stopInstallPolling();
     resetTracking();
     pendingInstallTagRef.current = tag;
+    followedTagRef.current = tag;
     setInstallingTag(tag);
     setInstallationProgress(null);
     setInstallNetworkStatus('idle');
@@ -224,6 +228,7 @@ export function useInstallationManager({
     stopInstallPolling();
     generationRef.current += 1;
     resetTracking();
+    followedTagRef.current = null;
     setInstallingTag(null);
     const listed = activeInstallRef.current;
     if (listed && (listed.tag === lifecycle.tag || listed.tag === terminalProgress?.tag)) {
@@ -473,6 +478,19 @@ export function useInstallationManager({
   const installVersion = useCallback(async (tag: string, previewId?: string) => {
     if (!isAPIAvailable() || !isEnabled) {
       throw new APIError('API not available', 'install_version');
+    }
+
+    // While another install of this app is followed, ask first: the backend
+    // decides, and a refusal must leave the running install's progress shown.
+    const followed = followedTagRef.current;
+    if (followed !== null && followed !== tag) {
+      const result = await api.install_version(tag, resolvedAppId, previewId);
+      if (!result.success) {
+        throw new APIError(result.error || 'Failed to install version', 'install_version');
+      }
+      runPollRef.current(beginInstallationLifecycle(tag));
+      void refreshRuntimeInstalls();
+      return true;
     }
 
     const lifecycle = beginInstallationLifecycle(tag);

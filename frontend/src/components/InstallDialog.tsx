@@ -184,7 +184,10 @@ export function InstallDialog({
 
   const handleInstall = async (tag: string, previewId?: string) => {
     logger.info('Starting installation', { tag });
-    setInstallingVersion(tag);
+    // An install the manager already follows stays the one shown until the
+    // backend accepts this one.
+    const followedTag = installingTag ?? null;
+    setInstallingVersion(followedTag ?? tag);
     setErrorVersion(null);
     setErrorMessage(null);
     setShowCompletedItems(false);
@@ -206,7 +209,7 @@ export function InstallDialog({
         showCancellationNotice();
       }
 
-      setInstallingVersion(null);
+      setInstallingVersion(followedTag);
     }
   };
 

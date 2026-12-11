@@ -241,6 +241,38 @@ describe('useInstallationManager', () => {
     expect(result.current.installationProgress?.tag).toBe('v1.2.3');
   });
 
+  it('keeps the running install shown while a start of another version is refused', async () => {
+    getInstallationProgressMock.mockResolvedValue(activeWireProgress);
+    installVersionApiMock.mockResolvedValue({
+      success: false,
+      error: 'Version installation failed: torch v1.2.3 is already being installed',
+    });
+    const shown: (string | null)[] = [];
+    const { result } = renderHook(() => {
+      const manager = useInstallationManager({
+        appId: 'torch',
+        availableVersions,
+        activeInstall: listedInstall('torch', 'v1.2.3'),
+        onRefreshVersions: vi.fn(),
+      });
+      shown.push(manager.installationProgress?.tag ?? null);
+      return manager;
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.installationProgress?.tag).toBe('v1.2.3');
+    shown.length = 0;
+
+    await act(async () => {
+      await result.current.installVersion('v2.0.0').catch(() => undefined);
+    });
+
+    expect(installVersionApiMock).toHaveBeenCalledWith('v2.0.0', 'torch', undefined);
+    expect(shown.every((tag) => tag === 'v1.2.3')).toBe(true);
+    expect(result.current.installingTag).toBe('v1.2.3');
+  });
+
   it('does not follow a finished install again from the answer that listed it', async () => {
     getInstallationProgressMock.mockResolvedValue({
       ...activeWireProgress,

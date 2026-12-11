@@ -20,9 +20,11 @@ device number), #158 (import publication kept out of the watcher).
 `feat/import-via-download`; A1 and the A5 dry run passed against the real
 Hub. Verifying in review.
 
-**Next slice:** S4b (resume a truncated local file through download custody
-instead of refetching it whole). S7 and S8 are implemented on
-`feat/import-multifile-and-background-lookup`.
+**Next slice:** S4b, resuming a truncated local file through download
+custody instead of refetching it whole, is implemented on
+`feat/import-resume-truncated`. A2b gates 0.9.0 (owner decision 2026-12-09:
+"the point of importing is that you dont need to download what is already
+on disk"). S7 and S8 are implemented.
 
 **Composed-design review:** applicable. The composition adds one owner
 (`model_library::source_identification`, the reverse search) and one API
@@ -108,10 +110,29 @@ each now a regression test:
 | --- | --- | --- | --- |
 | A1 | Importing a file whose bytes match a repository yields a record equal to a download of the same files at the same revision (repo, revision, evidence, pipeline tag, task, modalities, license, card, artifact ID, expected files, model ID) | integration, simulated Hub, automated: `import_of_published_bytes_equals_a_download_of_them` compares the whole `metadata.json` except timestamps; system, real Hub, opt-in: `live_import_record_equals_download_record` | satisfied (both; live evidence below) |
 | A2 | A missing companion is reported by name and refused without consent; with consent it is fetched through download custody | integration, simulated, automated (same test) | satisfied |
-| A2b | A truncated local file is completed by resuming, not refetching | — | pending (S4b); today it is planned as `truncated` and refetched whole with consent |
+| A2b | A truncated local file is completed by resuming, not refetching. Gates 0.9.0 | integration, simulated Hub, automated: `a_truncated_local_file_is_completed_by_resuming_it` (one ranged transfer, no whole one, original untouched), `a_truncated_file_whose_bytes_are_not_the_start_is_fetched_whole_with_a_reason`, `a_truncated_file_is_planned_only_for_its_claimed_repository`; system, real Hub: a 1 MB LFS file truncated in a scratch root (below) | simulated and live (tiny file) satisfied; a larger file once the owner lifts the bandwidth pause |
 | A3 | Weak matches are never applied without confirmation; each 0.8.0 lookup bug has a regression test | focused, automated (table above) | satisfied |
 | A4 | RPC, native crate and desktop imports run the same backend path; wizard matching code removed | contract + component tests; desktop wiring | satisfied (frontend projection tests, RPC dispatch) |
 | A5 | Existing imported records can be re-identified without re-copying; the two 0.8.0 test imports are repaired this way | integration simulated (`refetch_without_repo_id_…`); real records, read-only dry run (`live_reidentification_dry_run_of_existing_records`) | simulated satisfied; real dry run confirms both (below); applying is D5 |
+
+### Live evidence (2026-12-09, real huggingface.co): A2b
+
+- **Resumed.** `ggml-org/tinygemma3-GGUF`'s `mmproj-tinygemma3.gguf`
+  (1 039 072 bytes, LFS, SHA-256 `93c2ba8c…`) was downloaded through Pumas
+  RPC in one scratch root, and its first 500 000 bytes were written to a
+  separate folder. In a fresh scratch root, `plan_model_import` with the
+  claimed repository planned the file `truncated` with `reused_bytes`
+  500 000 and `fetch_bytes` 539 072 ("488.3 KB on disk reused, 526.4 KB to
+  fetch"), and the README as missing (203 bytes, `missing_bytes` 539 275).
+  `start_source_import` completed it: the library's file has SHA-256
+  `93c2ba8c…`, and the truncated original kept its own (`262d89ae…`).
+- **Wrong prefix.** The same with 500 000 other bytes: the resumed file
+  failed the published SHA-256, so the bytes were discarded and the file was
+  fetched whole. The download completed with the reason on it (then in `error`; now a notice, "The 500000
+  bytes of mmproj-tinygemma3.gguf already on disk were not the start of the
+  published file (expected SHA-256 93c2ba8c… of mmproj-tinygemma3.gguf, got
+  SHA-256 a4998116…); they were discarded and the file is fetched whole").
+  The library's file has SHA-256 `93c2ba8c…`; the original was untouched.
 
 ### Live evidence (2026-12-01, real huggingface.co)
 
@@ -174,7 +195,7 @@ each now a regression test:
 | S2 | Read-only plan: identification, request, selection, artifact ID, destination, completeness; `plan_model_import` RPC | Implemented |
 | S3 | Ingest by seeding the download destination; equivalence test | Implemented |
 | S4 | Missing files fetched through download custody with consent | Implemented |
-| S4b | Truncated local files resumed as `.part` through custody | Planned |
+| S4b | Truncated local files resumed as `.part` through custody | Implemented (see D6) |
 | S5 | `reidentify_imported_models` (dry run first); refetch by bytes | Implemented |
 | S6 | Wizard projects `plan_model_import`; frontend matching removed | Implemented (minimal; GUI redesign owns the visual design) |
 | S7 | Multi-file packages (diffusers, shard sets, model directories) through the download: files outside LFS match by size and Git blob id, verified local copies are seeded with an attested SHA-256 | Implemented (owner decision 2026-12-01, reverses D2) |
@@ -198,6 +219,28 @@ Owner decisions of 2026-12-01:
   automatically; not-found is recorded with when and why and not retried
   automatically; offline and rate limits defer with backoff.
 - **D4 (accepted).** Only the commit `main` resolves to is compared.
+
+Owner decision of 2026-12-09:
+
+- **D6: a truncated local file is resumed, not refetched.** A local weight
+  file smaller than a published LFS file of the same name is a truncated
+  copy. Its prefix cannot be checked before the rest arrives (an LFS file
+  publishes one SHA-256), so it is never a byte-confirmed match: without a
+  claim the identification needs confirmation, as before. When the caller
+  claims the repository and every local weight file is published whole or
+  as the full file of a truncated copy, the plan is the download those
+  files belong to. Each truncated file is planned `truncated` with
+  `reused_bytes` (on disk) and `fetch_bytes` (the rest), and a reason
+  "`<file>`: N GB on disk reused, M GB to fetch"; consent covers only what
+  is fetched. Ingest copies the local bytes into the import stage as the
+  file's `.part` (the original is never touched), and the download resumes
+  after them with an HTTP Range request. The published SHA-256 checks the
+  assembled file. If it fails, the prefix was not the file's start: the
+  bytes are discarded and the file is fetched whole once, with the reason
+  as a notice on the download (`notices`, kept with the saved download
+  across pause, resume and restart; never an `error`). Plain Git files are small
+  and are fetched whole. The Hub's LFS publishes no chunk digests Pumas
+  reads today, so no prefix is verified up front.
 - **D5 (accepted).** Apply re-identification to the real library after
   merge, dry run first, with the owner's OK.
 - **D6 (accepted).** Hint-less repositories plan as `unknown/<owner>` for

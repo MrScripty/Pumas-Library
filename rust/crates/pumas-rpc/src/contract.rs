@@ -1771,6 +1771,8 @@ struct DownloadProgressOutcome {
     retrying: Option<bool>,
     next_retry_delay_seconds: Option<f64>,
     error: Option<Cow<'static, str>>,
+    /// Non-fatal events, oldest first; never a failure (`error` is).
+    notices: Vec<String>,
 }
 
 /// Private, closed diagnostics; no domain values or messages reach logs or wire.
@@ -1842,6 +1844,11 @@ impl DownloadProgressOutcome {
             error: progress
                 .error
                 .map(|error| Cow::Owned(crate::public_text::public_reason(&error))),
+            notices: progress
+                .notices
+                .iter()
+                .map(|notice| crate::public_text::public_reason(notice))
+                .collect(),
         })
     }
 }
@@ -9518,6 +9525,7 @@ mod tests {
             retrying: None,
             next_retry_delay_seconds: None,
             error: Some(format!("credential {SECRET} failed at {PRIVATE_PATH}")),
+            notices: Vec::new(),
         };
         let encoded = RpcOutcome::DownloadStatus(Box::new(
             DownloadStatusOutcome::new(Some(progress.clone())).unwrap(),

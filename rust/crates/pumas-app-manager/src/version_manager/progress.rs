@@ -10,8 +10,9 @@ use pumas_library::network::{
 };
 use pumas_library::{PumasError, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::fs;
 use tracing::{debug, warn};
@@ -106,6 +107,94 @@ pub struct InstallationProgressTracker {
     state: Mutex<Option<InstallationProgressState>>,
     /// Transfer observations shared by the library's network producers.
     network_activity: NetworkActivityRegistry,
+    /// Orders persisted snapshots; shared with the blocking writers.
+    persistence: Arc<PersistOrder>,
+}
+
+/// Orders the state file's writes and removals.
+///
+/// Every snapshot gets a generation while the state lock is held, so
+/// generations follow the order of state changes. Callers that change state
+/// concurrently may reach the disk in either order; a write that finds a
+/// newer generation already settled (a newer write or a removal) does
+/// nothing. Each write replaces the file whole through a temporary file and a
+/// rename, so a reader never sees a torn or interleaved file. The file is a
+/// diagnostic snapshot that is never reloaded, so it is not fsynced.
+#[derive(Debug, Default)]
+struct PersistOrder {
+    /// Last generation handed out.
+    issued: AtomicU64,
+    /// Generation of the write or removal that last reached the disk.
+    settled: Mutex<u64>,
+}
+
+impl PersistOrder {
+    fn next(&self) -> u64 {
+        self.issued.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Replace the state file with `json` unless a newer generation settled.
+    fn write(&self, state_path: &Path, json: &str, generation: u64) -> Result<()> {
+        let mut settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if generation <= *settled {
+            return Ok(());
+        }
+        let parent = state_path.parent().ok_or_else(|| PumasError::Io {
+            message: "Progress state path has no parent directory".into(),
+            path: Some(state_path.to_path_buf()),
+            source: None,
+        })?;
+        std::fs::create_dir_all(parent).map_err(|e| PumasError::Io {
+            message: format!("Failed to create cache directory: {}", e),
+            path: Some(parent.to_path_buf()),
+            source: Some(e),
+        })?;
+        let name = state_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let temp = parent.join(format!(".{name}.{}.{generation}.tmp", std::process::id()));
+        let written = (|| {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&temp)?;
+            file.write_all(json.as_bytes())?;
+            std::fs::rename(&temp, state_path)
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(PumasError::Io {
+                message: format!("Failed to write progress state: {}", e),
+                path: Some(state_path.to_path_buf()),
+                source: Some(e),
+            });
+        }
+        *settled = generation;
+        Ok(())
+    }
+
+    /// Remove the state file and fence off every older pending write.
+    fn remove(&self, state_path: &Path, generation: u64) {
+        let mut settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if generation <= *settled {
+            return;
+        }
+        *settled = generation;
+        if let Err(err) = std::fs::remove_file(state_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                warn!(
+                    "Failed to remove progress state {}: {}",
+                    state_path.display(),
+                    err
+                );
+            }
+        }
+    }
 }
 
 /// Internal state for tracking.
@@ -148,6 +237,7 @@ impl InstallationProgressTracker {
             state_filename: "installation-state.json".to_string(),
             state: Mutex::new(None),
             network_activity: NetworkActivityRegistry::new(),
+            persistence: Arc::new(PersistOrder::default()),
         }
     }
 
@@ -169,11 +259,23 @@ impl InstallationProgressTracker {
 
         match fs::read_to_string(&state_path).await {
             Ok(json) => {
-                if let Ok(state) = serde_json::from_str::<InstallationProgressState>(&json) {
-                    if state.completed_at.is_some() {
-                        debug!(
-                            "Clearing stale completed installation state for {} from previous session",
-                            state.tag
+                match serde_json::from_str::<InstallationProgressState>(&json) {
+                    Ok(state) => {
+                        if state.completed_at.is_some() {
+                            debug!(
+                                "Clearing stale completed installation state for {} from previous session",
+                                state.tag
+                            );
+                            let _ = fs::remove_file(&state_path).await;
+                        }
+                    }
+                    Err(err) => {
+                        // A torn or otherwise unreadable record can never be
+                        // reloaded; keeping it would only mislead its readers.
+                        warn!(
+                            "Removing unreadable installation state {}: {}",
+                            state_path.display(),
+                            err
                         );
                         let _ = fs::remove_file(&state_path).await;
                     }
@@ -539,11 +641,16 @@ impl InstallationProgressTracker {
 
     /// Clear the current state.
     pub fn clear(&mut self) {
-        *self.state.lock().unwrap() = None;
+        let generation = self.clear_state();
         let state_path = self.cache_dir.join(&self.state_filename);
-        if state_path.exists() {
-            let _ = std::fs::remove_file(&state_path);
-        }
+        self.persistence.remove(&state_path, generation);
+    }
+
+    /// Drop the in-memory state and take the generation of its removal.
+    fn clear_state(&self) -> u64 {
+        let mut guard = self.state.lock().unwrap();
+        *guard = None;
+        self.persistence.next()
     }
 
     /// Clear state only if installation is completed.
@@ -573,10 +680,14 @@ impl InstallationProgressTracker {
         };
         if should_clear {
             debug!("Clearing completed installation state");
-            *self.state.lock().unwrap() = None;
+            let generation = self.clear_state();
             let state_path = self.cache_dir.join(&self.state_filename);
-            if fs::try_exists(&state_path).await.unwrap_or(false) {
-                let _ = fs::remove_file(&state_path).await;
+            let persistence = self.persistence.clone();
+            if let Err(err) =
+                tokio::task::spawn_blocking(move || persistence.remove(&state_path, generation))
+                    .await
+            {
+                warn!("Progress state removal task failed: {}", err);
             }
         }
     }
@@ -597,7 +708,7 @@ impl InstallationProgressTracker {
         ((stage_start + stage_contribution) * 100.0).clamp(0.0, 100.0)
     }
 
-    fn snapshot_persist_payload(&self) -> Result<Option<(PathBuf, String)>> {
+    fn snapshot_persist_payload(&self) -> Result<Option<(PathBuf, String, u64)>> {
         let guard = self.state.lock().unwrap();
         let Some(state) = guard.as_ref() else {
             return Ok(None);
@@ -605,59 +716,24 @@ impl InstallationProgressTracker {
 
         let state_path = self.cache_dir.join(&self.state_filename);
         let json = serde_json::to_string_pretty(state)?;
-        Ok(Some((state_path, json)))
-    }
-
-    async fn persist_payload_async(state_path: PathBuf, json: String) {
-        if let Some(parent) = state_path.parent() {
-            if let Err(err) = fs::create_dir_all(parent).await {
-                warn!("Failed to create progress cache directory: {}", err);
-                return;
-            }
-        }
-
-        if let Err(err) = fs::write(&state_path, json).await {
-            warn!(
-                "Failed to write progress state {}: {}",
-                state_path.display(),
-                err
-            );
-        }
-    }
-
-    fn persist_payload_blocking(state_path: &PathBuf, json: &str) -> Result<()> {
-        if let Some(parent) = state_path.parent() {
-            if !parent.exists() {
-                std::fs::create_dir_all(parent).map_err(|e| PumasError::Io {
-                    message: format!("Failed to create cache directory: {}", e),
-                    path: Some(parent.to_path_buf()),
-                    source: Some(e),
-                })?;
-            }
-        }
-
-        std::fs::write(state_path, json).map_err(|e| PumasError::Io {
-            message: format!("Failed to write progress state: {}", e),
-            path: Some(state_path.clone()),
-            source: Some(e),
-        })?;
-
-        Ok(())
+        // Taken under the state lock, so generations follow state changes.
+        let generation = self.persistence.next();
+        Ok(Some((state_path, json, generation)))
     }
 
     /// Persist state to disk.
     fn persist_state(&self) -> Result<()> {
-        let Some((state_path, json)) = self.snapshot_persist_payload()? else {
+        let Some((state_path, json, generation)) = self.snapshot_persist_payload()? else {
             return Ok(());
         };
-
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(Self::persist_payload_async(state_path, json));
-            return Ok(());
+        // Written before the change is reported, so the file has settled
+        // whenever a caller observes the new state. The file is a few hundred
+        // bytes; the write costs what the detached writes it replaces did.
+        let written = self.persistence.write(&state_path, &json, generation);
+        if let Err(err) = &written {
+            warn!("{}", err);
         }
-
-        Self::persist_payload_blocking(&state_path, &json)?;
-        Ok(())
+        written
     }
 
     /// Load state from disk (for recovery).
@@ -914,6 +990,89 @@ mod tests {
             assert!(loaded.is_some());
             assert_eq!(loaded.unwrap().tag, Some("v1.0.0".to_string()));
         }
+    }
+
+    fn read_state_file(dir: &Path) -> Option<serde_json::Value> {
+        let bytes = std::fs::read(dir.join("installation-state.json")).ok()?;
+        Some(serde_json::from_slice(&bytes).expect("the state file is whole JSON"))
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_report_sequence_leaves_the_newest_whole_state() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        // The sequence a native cleanup report runs: three snapshots of
+        // different lengths written back to back, the last one longest.
+        for round in 0..50 {
+            let tag = format!("b{round}+cuda-12");
+            tracker.start_installation(&tag, None, None, None);
+            tracker.update_stage(
+                InstallationStage::Setup,
+                100.0,
+                Some("Installed output verified; staging cleanup pending: reason"),
+            );
+            tracker.complete_installation(true);
+            let persisted = read_state_file(temp_dir.path()).unwrap();
+            assert_eq!(persisted["tag"], tag);
+            assert_eq!(persisted["success"], true);
+            assert!(persisted["completedAt"].is_string());
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(temp_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn an_older_or_shorter_write_never_tears_a_newer_one() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("installation-state.json");
+        let order = PersistOrder::default();
+        let (first, second, third) = (order.next(), order.next(), order.next());
+        order
+            .write(&path, r#"{"n": "a much longer older record"}"#, second)
+            .unwrap();
+        // A write overtaken by a newer generation does nothing.
+        order.write(&path, r#"{"n": 1}"#, first).unwrap();
+        assert_eq!(
+            read_state_file(temp_dir.path()).unwrap()["n"],
+            "a much longer older record"
+        );
+        // A shorter newer write replaces the file whole.
+        order.write(&path, r#"{"n": 3}"#, third).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"n": 3}"#);
+    }
+
+    #[test]
+    fn a_write_issued_before_a_clear_cannot_resurrect_the_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        tracker.start_installation("v1", None, None, None);
+        tracker.complete_installation(true);
+        let (path, json, stale) = tracker.snapshot_persist_payload().unwrap().unwrap();
+        tracker.clear();
+        tracker.persistence.write(&path, &json, stale).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_state_file_is_removed_at_startup() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("installation-state.json");
+        // Torn the way one was found on a user's machine: a whole record
+        // followed by the tail of a longer one.
+        std::fs::write(
+            &path,
+            "{\n  \"tag\": \"b12099+cuda-12\",\n  \"completedAt\": null\n}pletedWeight\": 0,\n  \"pid\": null\n}",
+        )
+        .unwrap();
+        let tracker =
+            InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf())
+                .await;
+        assert!(!path.exists());
+        assert!(tracker.get_current_state().is_none());
     }
 
     #[test]

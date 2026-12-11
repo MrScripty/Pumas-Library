@@ -411,6 +411,15 @@ pub(crate) enum NativeCleanupReport {
     DiagnosticPending {
         reason: String,
     },
+    /// Nothing is staged under the current root, but the root no longer
+    /// matches the identity the custody recorded. A legacy custody record
+    /// names its root by a device number, which a reboot can give to another
+    /// volume, so this happens without any change on disk. Nothing here can
+    /// be reclaimed and no retry changes the identities, so the outcome
+    /// settles with its reason instead of staying pending.
+    AbsentUnbound {
+        reason: String,
+    },
 }
 
 impl NativeCleanupReport {
@@ -422,7 +431,7 @@ impl NativeCleanupReport {
 
     pub(crate) fn into_result(self) -> Result<()> {
         match self {
-            Self::Removed | Self::Absent => Ok(()),
+            Self::Removed | Self::Absent | Self::AbsentUnbound { .. } => Ok(()),
             Self::Retained { reason } | Self::DiagnosticPending { reason } => {
                 Err(PumasError::InstallationFailed { message: reason })
             }
@@ -440,6 +449,27 @@ impl NativeCleanupReport {
     }
 }
 
+/// The outcome of a cleanup whose recorded root identity no longer matches.
+/// Staging that is present stays retained for reconciliation: it is never
+/// removed under a root that cannot be proven to be the recorded one. Absent
+/// staging leaves nothing to reclaim, so the outcome settles with its reason.
+fn native_root_changed_report(staging: &Path, cause: &str) -> NativeCleanupReport {
+    match path_exists_sync(staging) {
+        Ok(false) => NativeCleanupReport::AbsentUnbound {
+            reason: format!(
+                "{cause}; no staging exists under the current root, so nothing is left to \
+                 clean (a legacy root identity recorded by device number can name another \
+                 volume after a reboot)"
+            ),
+        },
+        Ok(true) => NativeCleanupReport::retained(format!(
+            "{cause}; staging at {} is kept for reconciliation",
+            staging.display()
+        )),
+        Err(error) => NativeCleanupReport::retained(format!("{cause}; {error}")),
+    }
+}
+
 fn cleanup_native_workspace_if_present(
     versions: &Path,
     identity: &NativeAttemptIdentity,
@@ -450,8 +480,9 @@ fn cleanup_native_workspace_if_present(
         match binding.matches_root(versions) {
             Ok(true) => {}
             Ok(false) => {
-                return NativeCleanupReport::retained(
-                    "Native staging root binding changed; reconciliation required",
+                return native_root_changed_report(
+                    &directory,
+                    "Native staging root binding changed",
                 )
             }
             Err(error) => return NativeCleanupReport::retained(error),
@@ -2026,8 +2057,9 @@ impl VersionInstaller {
                         relative_workspace,
                     )?;
                     if actual_workspace != expected_workspace {
-                        return Ok(NativeCleanupReport::retained(
-                            "Native staging cleanup pending: workspace root changed",
+                        return Ok(native_root_changed_report(
+                            &workspace,
+                            "Native staging workspace root changed",
                         ));
                     }
                     Ok(cleanup_native_workspace_if_present(
@@ -2140,6 +2172,11 @@ impl VersionInstaller {
                     .await;
             }
         } else {
+            if let NativeCleanupReport::AbsentUnbound { reason } = report {
+                // Settled: the installed output is verified and nothing is
+                // staged here. Not an installation, so not progress.
+                warn!("{:?} {tag}: {reason}", self.app_id);
+            }
             let mut tracker = self.progress_tracker.write().await;
             if tracker.get_current_state().as_ref().is_some_and(|state| {
                 state.tag.as_deref() == Some(tag) && has_native_cleanup_pending(state)

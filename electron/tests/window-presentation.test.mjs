@@ -964,6 +964,23 @@ test('focus requests never bypass readiness and are applied after the one reveal
   assert.deepEqual({ show: calls.show, focus: calls.focus }, { show: 1, focus: 2 });
 });
 
+test('after the one reveal, renderer activity never shows or focuses the window again', () => {
+  const { calls, owner } = createHarness();
+  owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  owner.browserReady();
+  assert.deepEqual({ show: calls.show, focus: calls.focus }, { show: 1, focus: 0 });
+
+  // Background work (install progress, polling, reloads) reaches the owner
+  // only as renderer and document events; none of them may raise a window
+  // the user minimized. Only an explicit second launch asks for focus.
+  owner.documentChanged();
+  owner.documentReady();
+  owner.browserReady();
+  owner.preloadFailed();
+  owner.rendererCommitted({ currentTopDocument: true, presentation: 'ready' });
+  assert.deepEqual({ show: calls.show, focus: calls.focus }, { show: 1, focus: 0 });
+});
+
 test('window disposal cancels deadlines and makes late work terminal', () => {
   const { calls, owner, scheduler } = createHarness();
 

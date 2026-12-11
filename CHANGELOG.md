@@ -341,6 +341,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   until its exec, so the next owner, or the confirmation step of
   `--release-stale-instance`, could be refused as if a Pumas process still
   held the library.
+- Desktop startup with a slow or hung backend now ends on "Library could not
+  start" with the reason ("The library backend did not finish starting within
+  30 seconds") instead of the reasonless "Desktop bridge unavailable" screen,
+  or a guess that another app was using the library. The window's
+  presentation watchdog now waits out the backend's readiness deadline, and
+  that deadline also bounds the startup health check.
+- The desktop window sometimes stayed hidden at startup until its watchdog
+  fired and then showed "Desktop bridge unavailable" (or, rarely, quit with a
+  startup error): a repaint request during the first-frame check could
+  produce no frame. While it waits, the check now repeats the request with a
+  copy of the page's current surface.
+- Quitting while the backend is still starting, or after it never became
+  ready, no longer sends a shutdown request to `127.0.0.1:80`; the desktop
+  closes the backend's stdin, its own shutdown signal. On Windows the quit
+  used to wait 30 seconds and then force-kill the backend.
 - A model download shows how far it has come. Its total was unknown
   whenever one selected file was stored as a plain Git file (a README,
   license, config or index beside the weights), so explicit-filename and

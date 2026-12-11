@@ -238,6 +238,7 @@ test('failed backend startup preserves the recovery window and never publishes r
     assert.equal(runtime.requests.length, 1, 'bootstrap must not start another backend request');
     runtime.children[0].emit('exit', 1, null);
     runtime.children[0].emit('close', 1, null);
+    await setImmediate();
     assert.deepEqual(
       [...runtime.timers].map((timer) => timer.delayMs).sort((a, b) => a - b),
       [],

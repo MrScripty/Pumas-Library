@@ -437,6 +437,77 @@ async fn a_pointer_to_a_build_of_another_commit_is_listed_with_the_reason() {
         none_contain(&requests, &["/releases/tags/b", "/git/ref/", "/download/"]),
         "{requests:?}"
     );
+
+    // Once due, a recheck a rate limit stops lists the finding, which stays
+    // due, and the refresh succeeds.
+    let path = client.tag_memo_path(REPO);
+    let mut memo: TagMemo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for entry in memo.tags.values_mut() {
+        entry.unpaired_checked_at = entry.unpaired_checked_at.map(|_| 0);
+    }
+    std::fs::write(&path, serde_json::to_vec(&memo).unwrap()).unwrap();
+    rate_limit(&github, &format!("/api/repos/{REPO}/releases/tags/b12359"));
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").unavailable_reason.as_deref(),
+        Some(reason.as_str())
+    );
+    let memo: TagMemo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(memo.tags["v1.1.0"].unpaired_checked_at, Some(0));
+}
+
+#[test]
+fn an_old_listing_pairs_only_commits_and_prefers_builds_for_the_platform() {
+    let release = |tag: &str, target: &str, assets: &[&str]| -> GitHubRelease {
+        serde_json::from_value(serde_json::json!({
+            "tag_name": tag,
+            "name": tag,
+            "published_at": "2026-12-03T10:00:00Z",
+            "html_url": "",
+            "target_commitish": target,
+            "assets": assets
+                .iter()
+                .map(|name| serde_json::json!({
+                    "name": name,
+                    "size": 1,
+                    "browser_download_url": format!("https://example.invalid/{name}"),
+                }))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    };
+    let old = |releases: Vec<GitHubRelease>| {
+        StoredReleasesCache {
+            snapshot: GitHubReleasesCache {
+                last_fetched: Utc::now().to_rfc3339(),
+                ttl: 3600,
+                releases,
+            },
+            listing_complete: true,
+            listing_schema: 0,
+        }
+        .upgraded_for(REPO, "linux", "x64")
+    };
+    let paired = |cache: &StoredReleasesCache, tag: &str| {
+        find(&cache.snapshot.releases, tag)
+            .asset_release_tag
+            .clone()
+    };
+
+    // A branch names no build.
+    let branch = old(vec![
+        release("v2.0.0", "master", &["nightly-tag.txt"]),
+        release("b13000", "master", &["llama-b13000-bin-ubuntu-x64.tar.gz"]),
+    ]);
+    assert_eq!(paired(&branch, "v2.0.0"), None);
+
+    // Of two builds of the commit, the one with archives for the platform.
+    let builds = old(vec![
+        release("v2.0.0", C_B12977, &["nightly-tag.txt"]),
+        release("b12976", C_B12977, &["llama-b12976-bin-macos-arm64.tar.gz"]),
+        release("b12977", C_B12977, &["llama-b12977-bin-ubuntu-x64.tar.gz"]),
+    ]);
+    assert_eq!(paired(&builds, "v2.0.0").as_deref(), Some("b12977"));
 }
 
 #[tokio::test]

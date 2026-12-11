@@ -656,17 +656,20 @@ impl TagLookups<'_> {
                 }
             }
         }
-        // A finding a lookup would repeat is reused on the recheck schedule.
-        if let Some(entry) = self.prior.current(&tag) {
+        // A finding a lookup would repeat is reused on the recheck schedule,
+        // and when a rate limit stops its recheck, which then stays due.
+        let prior_unpaired = self.prior.current(&tag).and_then(|entry| {
+            let reason = entry.unpaired.clone()?;
             let key = format!("{}#unpaired", tag.name);
-            if let Some(reason) = entry
-                .unpaired
-                .clone()
-                .filter(|_| is_recent(entry.unpaired_checked_at, &key, self.now))
-            {
-                return (Pairing::Unpaired(reason), Some((tag, found)));
-            }
+            Some((reason, is_recent(entry.unpaired_checked_at, &key, self.now)))
+        });
+        if let Some((reason, true)) = &prior_unpaired {
+            return (Pairing::Unpaired(reason.clone()), Some((tag, found)));
         }
+        let stopped = |tag: TagRef, found: Found| match &prior_unpaired {
+            Some((reason, _)) => (Pairing::Unpaired(reason.clone()), Some((tag, found))),
+            None => (Pairing::Refused, Some((tag, found))),
+        };
         let Some(pointer) = release
             .assets
             .iter()
@@ -683,9 +686,7 @@ impl TagLookups<'_> {
             .await
         {
             Ok(build) => build,
-            Err(PumasError::RateLimited { .. }) => {
-                return (Pairing::Refused, Some((tag, found)));
-            }
+            Err(PumasError::RateLimited { .. }) => return stopped(tag, found),
             Err(error) => {
                 let reason = format!(
                     "llama.cpp {name} publishes no binaries of its own; they are in the build \
@@ -716,9 +717,7 @@ impl TagLookups<'_> {
             match self.tag_commit(&build.tag_name).await {
                 Ok(Some(tag_commit)) => Some(tag_commit),
                 Ok(None) => build.target_commitish.clone(),
-                Err(PumasError::RateLimited { .. }) => {
-                    return (Pairing::Refused, Some((tag, found)));
-                }
+                Err(PumasError::RateLimited { .. }) => return stopped(tag, found),
                 Err(error) => {
                     warn!(
                         "Could not read the commit of llama.cpp build tag {}: {error}",

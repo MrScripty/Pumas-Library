@@ -202,9 +202,25 @@ impl StoredReleasesCache {
     /// release of its `target_commitish` when it was expanded; that pairing
     /// is recorded here, so the listing installs as it did while it is
     /// served until a refresh replaces it.
-    fn upgraded(mut self, repo: &str) -> Self {
+    fn upgraded(self, repo: &str) -> Self {
+        let (os, arch) = host_platform();
+        self.upgraded_for(repo, os, arch)
+    }
+
+    /// As [`Self::upgraded`], on `os`-`arch`: as schema 0 did, a target
+    /// that is not a commit (a branch) pairs with nothing, and a build with
+    /// archives for the platform is preferred.
+    fn upgraded_for(mut self, repo: &str, os: &str, arch: &str) -> Self {
         if repo == AppId::LlamaCpp.github_repo() && self.listing_schema == 0 {
             let releases = &mut self.snapshot.releases;
+            let installs_here = |build: &GitHubRelease| {
+                !GitHubClient::expand_llama_cpp_release_variants_for_platform(
+                    build.clone(),
+                    os,
+                    arch,
+                )
+                .is_empty()
+            };
             let pairs: Vec<(usize, String)> = releases
                 .iter()
                 .enumerate()
@@ -212,12 +228,22 @@ impl StoredReleasesCache {
                     release.asset_release_tag.is_none() && tags::publishes_build_pointer(release)
                 })
                 .filter_map(|(index, release)| {
-                    let commit = release.target_commitish.as_deref()?;
-                    let build = releases.iter().find(|build| {
-                        build.tag_name != release.tag_name
-                            && build.target_commitish.as_deref() == Some(commit)
-                            && !tags::publishes_build_pointer(build)
-                    })?;
+                    let commit = release
+                        .target_commitish
+                        .as_deref()
+                        .filter(|commit| is_commit_sha(commit))?;
+                    let builds: Vec<&GitHubRelease> = releases
+                        .iter()
+                        .filter(|build| {
+                            build.tag_name != release.tag_name
+                                && build.target_commitish.as_deref() == Some(commit)
+                                && !tags::publishes_build_pointer(build)
+                        })
+                        .collect();
+                    let build = builds
+                        .iter()
+                        .find(|build| installs_here(build))
+                        .or_else(|| builds.first())?;
                     Some((index, build.tag_name.clone()))
                 })
                 .collect();
@@ -660,6 +686,16 @@ async fn read_bounded_body(mut response: reqwest::Response, limit: usize) -> Res
 
 /// Whether a release's `target_commitish` names one commit (a full SHA-1 or
 /// SHA-256 object id) rather than a branch, whose commit moves.
+/// This machine's platform, as llama.cpp names it in its archives' names.
+fn host_platform() -> (&'static str, &'static str) {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    (std::env::consts::OS, arch)
+}
+
 fn is_commit_sha(target: &str) -> bool {
     matches!(target.len(), 40 | 64) && target.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -1301,12 +1337,7 @@ impl GitHubClient {
     }
 
     fn expand_llama_cpp_release_variants(releases: Vec<GitHubRelease>) -> Vec<GitHubRelease> {
-        let os = std::env::consts::OS;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            _ => std::env::consts::ARCH,
-        };
+        let (os, arch) = host_platform();
         Self::expand_llama_cpp_releases_for_platform(releases, os, arch)
     }
 

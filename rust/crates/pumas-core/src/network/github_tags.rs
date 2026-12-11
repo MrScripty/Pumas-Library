@@ -133,6 +133,15 @@ struct TagMemoEntry {
     /// When `build` was last fetched, in seconds since the Unix epoch.
     #[serde(default)]
     build_checked_at: Option<u64>,
+    /// Why the tag's release does not install, when its build pointer led
+    /// to a finding a lookup would repeat: it names a release GitHub does
+    /// not have, or a build release of another commit. Reused on the same
+    /// schedule as `release`; a failure that may pass is never kept.
+    #[serde(default)]
+    unpaired: Option<String>,
+    /// When `unpaired` was found, in seconds since the Unix epoch.
+    #[serde(default)]
+    unpaired_checked_at: Option<u64>,
 }
 
 impl TagMemo {
@@ -207,6 +216,8 @@ impl TagMemo {
             release_checked_at: None,
             build: None,
             build_checked_at: None,
+            unpaired: None,
+            unpaired_checked_at: None,
         };
         let entry = self.tags.entry(tag.name.clone()).or_insert_with(fresh);
         if entry.object != tag.object {
@@ -220,6 +231,14 @@ impl TagMemo {
         if let Some((build, checked_at)) = found.build {
             entry.build = Some(build);
             entry.build_checked_at = Some(checked_at);
+            entry.unpaired = None;
+            entry.unpaired_checked_at = None;
+        }
+        if let Some((reason, checked_at)) = found.unpaired {
+            entry.build = None;
+            entry.build_checked_at = None;
+            entry.unpaired = Some(reason);
+            entry.unpaired_checked_at = Some(checked_at);
         }
     }
 }
@@ -248,6 +267,9 @@ struct Found {
     release: Option<ReleaseLookup>,
     /// The build release, and when it was fetched.
     build: Option<(GitHubRelease, u64)>,
+    /// Why the release does not install, and when that was found; only for
+    /// a finding a lookup would repeat.
+    unpaired: Option<(String, u64)>,
 }
 
 /// A tag's release as looked up by its tag (`None`: the tag has none), and
@@ -334,20 +356,38 @@ impl TagLookups<'_> {
     }
 
     /// Make a GitHub request, unless GitHub has refused one for its rate
-    /// limit during this listing.
+    /// limit during this listing, or it would spend requests kept for the
+    /// other listings ([`TagLookups::reserve`]).
     async fn request<T>(&self, request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        self.request_within(request, self.reserve).await
+    }
+
+    /// The listing's own request for the tag list, like the release page:
+    /// held back only by a refusal, not by the reserve.
+    async fn request_tag_list<T>(
+        &self,
+        request: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        self.request_within(request, 0).await
+    }
+
+    async fn request_within<T>(
+        &self,
+        request: impl std::future::Future<Output = Result<T>>,
+        reserve: u64,
+    ) -> Result<T> {
         if let Some(refusal) = self.refusal() {
             return Err(refusal);
         }
-        if let Some(budget) = self.client.api_budget() {
-            if budget.remaining <= self.reserve {
+        if let Some(budget) = self.client.api_budget().filter(|_| reserve > 0) {
+            if budget.remaining <= reserve {
                 let retry_after_secs = budget.reset_at.map(|reset| reset.saturating_sub(self.now));
                 let mut refused = self.refused();
                 if refused.is_none() {
                     warn!(
                         "Stopping the {} tag lookups with {} GitHub API requests left before \
                          the rate limit resets, kept for the other release listings ({} needed)",
-                        self.repo, budget.remaining, self.reserve
+                        self.repo, budget.remaining, reserve
                     );
                     *refused = Some(("GitHub".to_string(), retry_after_secs));
                 }
@@ -537,6 +577,17 @@ impl TagLookups<'_> {
                 }
             }
         }
+        // A finding a lookup would repeat is reused on the recheck schedule.
+        if let Some(entry) = self.prior.current(&tag) {
+            let key = format!("{}#unpaired", tag.name);
+            if let Some(reason) = entry
+                .unpaired
+                .clone()
+                .filter(|_| is_recent(entry.unpaired_checked_at, &key, self.now))
+            {
+                return (Pairing::Unpaired(reason), Some((tag, found)));
+            }
+        }
         let Some(pointer) = release
             .assets
             .iter()
@@ -560,8 +611,21 @@ impl TagLookups<'_> {
                 let reason = format!(
                     "llama.cpp {name} publishes no binaries of its own; they are in the build \
                      release its {LLAMA_CPP_BUILD_POINTER} names, which could not be read from \
-                     GitHub ({error}). Refresh the version list, or install a build release"
+                     GitHub ({error}). Install the build release made from commit {}, which \
+                     the {name} tag points at, or refresh the version list",
+                    short_commit(&commit),
                 );
+                // A release GitHub does not have stays missing; a failure
+                // that may pass is looked up again next time.
+                if matches!(
+                    error,
+                    PumasError::GitHubApi {
+                        status_code: Some(404),
+                        ..
+                    }
+                ) {
+                    found.unpaired = Some((reason.clone(), self.now));
+                }
                 return (Pairing::Unpaired(reason), Some((tag, found)));
             }
         };
@@ -596,6 +660,7 @@ impl TagLookups<'_> {
                 short_commit(build_commit.as_deref().unwrap_or("none")),
                 short_commit(&commit),
             );
+            found.unpaired = Some((reason.clone(), self.now));
             return (Pairing::Unpaired(reason), Some((tag, found)));
         }
         let paired = pairing(&build);
@@ -615,6 +680,43 @@ pub(super) fn publishes_build_pointer(release: &GitHubRelease) -> bool {
         .assets
         .iter()
         .any(|asset| asset.name == LLAMA_CPP_BUILD_POINTER)
+}
+
+/// The GitHub API requests the listing of `repo` takes to refresh before the
+/// rate limit resets at `reset_at`: none while its stored `entry` is `fresh`
+/// past the reset; else its release pages, one more for a listing that is
+/// complete only after a short page; one page for a listing not yet made.
+fn refresh_cost(
+    repo: &str,
+    entry: Option<&StoredReleasesCache>,
+    fresh: bool,
+    reset_at: Option<u64>,
+    now: u64,
+) -> u64 {
+    let Some(entry) = entry else {
+        return 1;
+    };
+    let expires_at = DateTime::parse_from_rfc3339(&entry.snapshot.last_fetched)
+        .ok()
+        .and_then(|fetched| u64::try_from(fetched.timestamp()).ok())
+        .map(|fetched| fetched + entry.snapshot.ttl);
+    let fresh_past_reset = match (reset_at, expires_at) {
+        (Some(reset), Some(expires)) => expires > reset,
+        (None, Some(expires)) => expires > now,
+        (_, None) => false,
+    };
+    if fresh && fresh_past_reset {
+        return 0;
+    }
+    let policy = page_policy(repo);
+    let per_page = NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize;
+    let listed = entry.snapshot.releases.len();
+    let pages = if policy.require_complete {
+        listed / per_page + 1
+    } else {
+        listed.div_ceil(per_page).max(1)
+    };
+    (pages as u64).min(u64::from(policy.max_pages))
 }
 
 /// The stable release of `tag`, which could not be fetched, listed with the
@@ -644,21 +746,24 @@ fn unreadable_release(repo: &str, tag: &str, error: &PumasError) -> GitHubReleas
 
 impl GitHubClient {
     /// The GitHub API requests to leave for the release listings of the
-    /// other managed apps: as many as each one's last listing took (its
-    /// release pages), one for a listing not yet made.
+    /// other managed apps that are due for a refresh before the rate limit
+    /// resets ([`refresh_cost`]).
     async fn rate_limit_reserve(&self, repo: &str) -> u64 {
-        let per_page = NetworkConfig::GITHUB_RELEASES_PER_PAGE as usize;
+        let reset_at = self.api_budget().and_then(|budget| budget.reset_at);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
         let mut reserve = 0;
         for app in AppId::ALL {
             let other = app.github_repo();
             if other == repo || !app.has_version_manager() {
                 continue;
             }
-            let pages = match self.cache.get_disk_entry_async(other).await {
-                Some(entry) => entry.snapshot.releases.len().div_ceil(per_page).max(1),
-                None => 1,
-            };
-            reserve += pages as u64;
+            let entry = self.cache.get_disk_entry_async(other).await;
+            let fresh = entry
+                .as_ref()
+                .is_some_and(|entry| self.cache.is_entry_fresh(other, entry));
+            reserve += refresh_cost(other, entry.as_ref(), fresh, reset_at, now);
         }
         reserve
     }
@@ -706,7 +811,7 @@ impl GitHubClient {
         use futures::stream::{self, StreamExt};
         let concurrency = NetworkConfig::GITHUB_API_REQUEST_CONCURRENCY;
         let tags = lookups
-            .request(
+            .request_tag_list(
                 lookups
                     .client
                     .fetch_tag_refs(lookups.repo, LLAMA_CPP_STABLE_TAG_PREFIX),

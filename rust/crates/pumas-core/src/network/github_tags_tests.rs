@@ -424,6 +424,64 @@ async fn a_pointer_to_a_build_of_another_commit_is_listed_with_the_reason() {
         find(&listed, "v1.1.0").unavailable_reason.as_deref(),
         Some(reason.as_str())
     );
+
+    // The finding is kept: the next refresh asks nothing about that build.
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").unavailable_reason.as_deref(),
+        Some(reason.as_str())
+    );
+    let requests = github.take_requests();
+    assert!(
+        none_contain(&requests, &["/releases/tags/b", "/git/ref/", "/download/"]),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pointer_to_a_release_github_does_not_have_is_not_followed_again() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    github.route("/download/v1.1.0/nightly-tag.txt", 200, "b99999\n");
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    let reason = find(&releases, "v1.1.0")
+        .unavailable_reason
+        .clone()
+        .unwrap();
+    assert!(
+        reason.contains("b99999") && reason.contains(&C_B12774[..12]),
+        "{reason}"
+    );
+
+    github.take_requests();
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").unavailable_reason.as_deref(),
+        Some(reason.as_str())
+    );
+    let requests = github.take_requests();
+    assert!(
+        none_contain(&requests, &["b99999", "/download/v1.1.0"]),
+        "{requests:?}"
+    );
+
+    // Once the recheck comes due, the pointer is followed again.
+    let path = client.tag_memo_path(REPO);
+    let mut memo: TagMemo = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for entry in memo.tags.values_mut() {
+        entry.unpaired_checked_at = entry.unpaired_checked_at.map(|_| 0);
+    }
+    std::fs::write(&path, serde_json::to_vec(&memo).unwrap()).unwrap();
+    github.route("/download/v1.1.0/nightly-tag.txt", 200, "b12774\n");
+    let releases = client.get_releases(REPO, true).await.unwrap();
+    assert_eq!(
+        find(&releases, "v1.1.0").asset_release_tag.as_deref(),
+        Some("b12774")
+    );
 }
 
 #[tokio::test]
@@ -975,10 +1033,19 @@ async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
         .unwrap()
         .as_secs()
         + 600;
-    github.route_header(
-        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
-        format!("x-ratelimit-remaining: 1\r\nx-ratelimit-reset: {reset}"),
-    );
+    // GitHub reports the budget on every response.
+    let report = |remaining: u64| {
+        for path in [
+            format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+            format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+        ] {
+            github.route_header(
+                &path,
+                format!("x-ratelimit-remaining: {remaining}\r\nx-ratelimit-reset: {reset}"),
+            );
+        }
+    };
+    report(1);
     let root = TempDir::new().unwrap();
     let client = github.client(&root);
 
@@ -991,17 +1058,103 @@ async fn tag_lookups_stop_short_of_the_requests_other_listings_need() {
         } => assert!((590..=600).contains(&retry_after), "{retry_after}"),
         other => panic!("{other}"),
     }
-    // Nothing after the page: the requests left are the other listings'.
+    // The page and the tag list, the listing's own, and nothing after:
+    // the requests left are the other listings'.
+    let mut requests = github.take_requests();
+    requests.sort();
     assert_eq!(
-        github.take_requests(),
-        [format!("/api/repos/{REPO}/releases?per_page=100&page=1")]
+        requests,
+        [
+            format!("/api/repos/{REPO}/git/matching-refs/tags/v"),
+            format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        ]
     );
 
     // With requests to spare, the lookups go on.
-    github.route_header(
-        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
-        format!("x-ratelimit-remaining: 59\r\nx-ratelimit-reset: {reset}"),
-    );
+    report(59);
     let releases = client.get_releases(REPO, true).await.unwrap();
     assert!(tags(&releases).contains(&"v1.0.0"));
+}
+
+#[tokio::test]
+async fn listings_that_stay_fresh_past_the_reset_hold_no_requests_back() {
+    let github = FakeGitHub::start().await;
+    github.serve_llama_cpp();
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    github.route_header(
+        &format!("/api/repos/{REPO}/releases?per_page=100&page=1"),
+        format!("x-ratelimit-remaining: 1\r\nx-ratelimit-reset: {reset}"),
+    );
+    let root = TempDir::new().unwrap();
+    let client = github.client(&root);
+    // Every other app's listing was refreshed just now, for an hour.
+    for app in AppId::ALL {
+        if app != AppId::LlamaCpp {
+            client.cache.set_disk(app.github_repo(), &[]).unwrap();
+        }
+    }
+
+    let releases = client.get_releases(REPO, true).await.unwrap();
+
+    assert!(tags(&releases).contains(&"v1.0.0"));
+}
+
+#[test]
+fn a_listing_costs_its_pages_until_it_is_fresh_past_the_reset() {
+    let now = 1_000_000;
+    let entry = |releases: usize, fetched: i64, ttl: u64| StoredReleasesCache {
+        snapshot: GitHubReleasesCache {
+            last_fetched: DateTime::from_timestamp(fetched, 0).unwrap().to_rfc3339(),
+            ttl,
+            releases: (0..releases)
+                .map(|index| {
+                    serde_json::from_value(serde_json::json!({
+                        "tag_name": format!("v{index}"),
+                        "name": "",
+                        "published_at": "",
+                        "html_url": "",
+                        "assets": [],
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        },
+        listing_complete: true,
+        listing_schema: 0,
+    };
+    let torch = AppId::Torch.github_repo();
+    let ollama = AppId::Ollama.github_repo();
+    // Not listed yet: its first page.
+    assert_eq!(refresh_cost(ollama, None, false, Some(now + 600), now), 1);
+    // Due before the reset: its pages; Torch's needs one more, short page
+    // to know it is complete.
+    let stale = entry(100, now as i64 - 7200, 3600);
+    assert_eq!(
+        refresh_cost(ollama, Some(&stale), false, Some(now + 600), now),
+        1
+    );
+    assert_eq!(
+        refresh_cost(torch, Some(&stale), false, Some(now + 600), now),
+        2
+    );
+    assert_eq!(
+        refresh_cost(torch, Some(&entry(250, 0, 0)), false, None, now),
+        3
+    );
+    // Fresh, but expiring before the reset: still due.
+    let expiring = entry(100, now as i64 - 3300, 3600);
+    assert_eq!(
+        refresh_cost(ollama, Some(&expiring), true, Some(now + 600), now),
+        1
+    );
+    // Fresh past the reset: nothing.
+    let fresh = entry(100, now as i64, 3600);
+    assert_eq!(
+        refresh_cost(torch, Some(&fresh), true, Some(now + 600), now),
+        0
+    );
 }

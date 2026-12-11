@@ -452,14 +452,16 @@ impl NativeCleanupReport {
 /// The outcome of a cleanup whose recorded root identity no longer matches.
 /// Staging that is present stays retained for reconciliation: it is never
 /// removed under a root that cannot be proven to be the recorded one. Absent
-/// staging leaves nothing to reclaim, so the outcome settles with its reason.
+/// staging leaves nothing to reclaim here, whatever changed the identity, so
+/// the outcome settles with its reason. Staging left under a root that really
+/// moved is out of reach from here either way, and retrying cannot reach it.
 fn native_root_changed_report(staging: &Path, cause: &str) -> NativeCleanupReport {
     match path_exists_sync(staging) {
         Ok(false) => NativeCleanupReport::AbsentUnbound {
             reason: format!(
-                "{cause}; no staging exists under the current root, so nothing is left to \
-                 clean (a legacy root identity recorded by device number can name another \
-                 volume after a reboot)"
+                "{cause}; no staging exists under the current root, so nothing here is left \
+                 to clean (the recorded root may have moved, or a legacy identity recorded \
+                 by device number may name another volume after a reboot)"
             ),
         },
         Ok(true) => NativeCleanupReport::retained(format!(
@@ -2057,6 +2059,8 @@ impl VersionInstaller {
                         relative_workspace,
                     )?;
                     if actual_workspace != expected_workspace {
+                        // `actual_workspace` was computed for `workspace`
+                        // under the current root: probe that same path.
                         return Ok(native_root_changed_report(
                             &workspace,
                             "Native staging workspace root changed",

@@ -315,15 +315,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   installation at every startup. Its custody record names the versions
   folder by a device number, which a reboot can give to another drive, so
   startup recovery found the folder "changed" and kept reporting a staging
-  cleanup that could never run. When nothing is staged there, recovery now
-  settles: the version reads as installed, and the reason is logged once per
-  startup instead of being published as installation progress. Staging that
-  is present is still kept for reconciliation and reported.
+  cleanup that could never run. Whenever a recorded root no longer matches
+  (for this reason or because the root really moved) and nothing is staged
+  under the current root, recovery now settles: the version reads as
+  installed, and the reason is logged once per startup instead of being
+  published as installation progress. Staging that is present is still kept
+  for reconciliation and reported.
 - The installation progress file (`launcher-data/cache/installation-state.json`)
   is replaced whole through a temporary file and a rename, in the order the
   progress changed. Its writes used to run detached and could overlap, so a
   shorter record could land over a longer one and leave a torn file. A torn
-  or unreadable file is removed at startup with a warning.
+  or unreadable file, and temporary files a stopped process left behind, are
+  removed at startup with a warning. A failed write is logged and never fails
+  the install step that changed the progress.
 - llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
   link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
   loaded whatever CUDA toolkit the host had installed, and on a host without

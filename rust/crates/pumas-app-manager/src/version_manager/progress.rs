@@ -128,6 +128,40 @@ struct PersistOrder {
     settled: Mutex<u64>,
 }
 
+/// Temporary files for `name` are `<prefix><pid>.<sequence>.tmp`.
+fn temp_prefix(name: &str) -> String {
+    format!(".{name}.")
+}
+
+/// Remove temporary files for `state_path` left by an earlier process that
+/// stopped between creating one and renaming it over the state file. This
+/// process's own temporary files are in use and are kept.
+async fn remove_abandoned_temp_files(state_path: &Path) {
+    let (Some(parent), Some(name)) = (state_path.parent(), state_path.file_name()) else {
+        return;
+    };
+    let prefix = temp_prefix(&name.to_string_lossy());
+    let own = format!("{prefix}{}.", std::process::id());
+    let Ok(mut entries) = fs::read_dir(parent).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if file_name.starts_with(&prefix)
+            && file_name.ends_with(".tmp")
+            && !file_name.starts_with(&own)
+        {
+            if let Err(err) = fs::remove_file(entry.path()).await {
+                warn!(
+                    "Failed to remove abandoned progress state {}: {}",
+                    entry.path().display(),
+                    err
+                );
+            }
+        }
+    }
+}
+
 impl PersistOrder {
     fn next(&self) -> u64 {
         self.issued.fetch_add(1, Ordering::SeqCst) + 1
@@ -156,7 +190,16 @@ impl PersistOrder {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let temp = parent.join(format!(".{name}.{}.{generation}.tmp", std::process::id()));
+        // Every app's tracker shares this cache directory and each counts
+        // its own generations, so the temporary name takes a process-wide
+        // sequence: two trackers never write through the same temporary file.
+        static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            "{}{}.{sequence}.tmp",
+            temp_prefix(&name),
+            std::process::id()
+        ));
         let written = (|| {
             use std::io::Write;
             let mut file = std::fs::File::create(&temp)?;
@@ -252,6 +295,7 @@ impl InstallationProgressTracker {
     /// This prevents stale "completed" states from persisting across restarts.
     async fn clear_stale_state_file_async(&self) {
         let state_path = self.cache_dir.join(&self.state_filename);
+        remove_abandoned_temp_files(&state_path).await;
         let exists: bool = fs::try_exists(&state_path).await.unwrap_or_default();
         if !exists {
             return;
@@ -722,18 +766,26 @@ impl InstallationProgressTracker {
     }
 
     /// Persist state to disk.
+    ///
+    /// The file is a diagnostic snapshot that is never reloaded, so a failed
+    /// write is logged and never fails the operation that changed the state.
     fn persist_state(&self) -> Result<()> {
-        let Some((state_path, json, generation)) = self.snapshot_persist_payload()? else {
-            return Ok(());
+        let snapshot = match self.snapshot_persist_payload() {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return Ok(()),
+            Err(err) => {
+                warn!("Failed to serialize progress state: {}", err);
+                return Ok(());
+            }
         };
+        let (state_path, json, generation) = snapshot;
         // Written before the change is reported, so the file has settled
         // whenever a caller observes the new state. The file is a few hundred
         // bytes; the write costs what the detached writes it replaces did.
-        let written = self.persistence.write(&state_path, &json, generation);
-        if let Err(err) = &written {
+        if let Err(err) = self.persistence.write(&state_path, &json, generation) {
             warn!("{}", err);
         }
-        written
+        Ok(())
     }
 
     /// Load state from disk (for recovery).
@@ -1043,6 +1095,52 @@ mod tests {
         // A shorter newer write replaces the file whole.
         order.write(&path, r#"{"n": 3}"#, third).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"n": 3}"#);
+    }
+
+    #[test]
+    fn trackers_sharing_a_cache_dir_never_tear_the_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|writer| {
+                let dir = temp_dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    // Each app's tracker counts its own generations from 1.
+                    let mut tracker = InstallationProgressTracker::new(dir);
+                    for round in 0..100 {
+                        let tag = format!("{}-{round}", "x".repeat(writer * 40));
+                        tracker.start_installation(&tag, None, None, None);
+                        tracker.complete_installation(true);
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..200 {
+            read_state_file(temp_dir.path());
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert!(read_state_file(temp_dir.path()).is_some());
+    }
+
+    #[tokio::test]
+    async fn abandoned_temporary_files_are_removed_at_startup() {
+        let temp_dir = TempDir::new().unwrap();
+        let abandoned = temp_dir
+            .path()
+            .join(".installation-state.json.4000000000.7.tmp");
+        let own = temp_dir.path().join(format!(
+            ".installation-state.json.{}.9.tmp",
+            std::process::id()
+        ));
+        let unrelated = temp_dir.path().join(".other.json.4000000000.7.tmp");
+        for path in [&abandoned, &own, &unrelated] {
+            std::fs::write(path, "{").unwrap();
+        }
+        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
+        assert!(!abandoned.exists());
+        assert!(own.exists());
+        assert!(unrelated.exists());
     }
 
     #[test]

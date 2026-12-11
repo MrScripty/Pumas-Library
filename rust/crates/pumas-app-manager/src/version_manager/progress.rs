@@ -12,7 +12,7 @@ use pumas_library::{PumasError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::fs;
@@ -140,6 +140,8 @@ struct PersistOrder {
     issued: AtomicU64,
     /// Generation of the write or removal that last reached the disk.
     settled: Mutex<u64>,
+    /// Whether this process already judged the file left by an earlier one.
+    swept: AtomicBool,
 }
 
 /// Temporary files for `name` are `<prefix><pid>.<sequence>.tmp`.
@@ -266,14 +268,22 @@ impl PersistOrder {
     }
 
     /// Remove the state file if it holds a completed installation from an
-    /// earlier session, or cannot be read. The file is read, judged and
-    /// removed under the order's lock, so a newer snapshot another tracker
-    /// writes meanwhile is never the one removed.
+    /// earlier session, or cannot be read.
+    ///
+    /// Every app's version manager sweeps at startup, one after another, so
+    /// only the first sweep of this path in the process judges the file, and
+    /// only if this process has not written or removed it yet: a snapshot
+    /// written this session (a recovery report, for example) is current. The
+    /// file is read, judged and removed under the order's lock, so no write
+    /// lands in between.
     fn remove_stale(&self, state_path: &Path) {
         let _settled = self
             .settled
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if self.swept.swap(true, Ordering::SeqCst) || self.issued.load(Ordering::SeqCst) > 0 {
+            return;
+        }
         match std::fs::read(state_path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => warn!(
@@ -1319,22 +1329,41 @@ mod tests {
 
     #[tokio::test]
     async fn startup_removes_torn_bytes_and_completed_records_but_keeps_in_progress_ones() {
+        // Records as an earlier session left them.
+        let source = TempDir::new().unwrap();
+        let mut writer = InstallationProgressTracker::new(source.path().to_path_buf());
+        writer.start_installation("v1", None, None, None);
+        let in_progress = std::fs::read(source.path().join("installation-state.json")).unwrap();
+        writer.complete_installation(true);
+        let completed = std::fs::read(source.path().join("installation-state.json")).unwrap();
+        writer.clear();
+
+        // A splice inside a multi-byte character is not even UTF-8.
+        let torn = b"{\"tag\": \"b\xe2\x80".to_vec();
+        for (bytes, kept) in [(torn, false), (in_progress, true), (completed, false)] {
+            let temp_dir = TempDir::new().unwrap();
+            let path = temp_dir.path().join("installation-state.json");
+            std::fs::write(&path, &bytes).unwrap();
+            InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf())
+                .await;
+            assert_eq!(path.exists(), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_startup_sweep_keeps_what_this_session_wrote() {
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("installation-state.json");
-        // A splice inside a multi-byte character is not even UTF-8.
-        std::fs::write(&path, b"{\"tag\": \"b\xe2\x80").unwrap();
-        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
-        assert!(!path.exists());
-
-        let mut writer = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
-        writer.start_installation("v1", None, None, None);
+        // The first manager's recovery publishes a completed report...
+        let mut first =
+            InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf())
+                .await;
+        first.start_installation("b1", None, None, None);
+        first.complete_installation(true);
+        // ...and the next manager's startup sweep must leave it in place.
         InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
         assert!(path.exists());
-
-        writer.complete_installation(true);
-        InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
-        assert!(!path.exists());
-        writer.clear();
+        first.clear();
     }
 
     #[test]

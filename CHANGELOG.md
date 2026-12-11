@@ -242,6 +242,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A runtime install or repair started while another of the same runtime runs
+  is now refused at once, with a reason naming what runs (or that it is
+  stopping after a cancel request), instead of waiting behind it. This holds
+  for every client of `install_version` and `repair_version`. The desktop
+  lists runtime installs in progress with the downloads (the new additive
+  `list_runtime_installs` RPC), so an install stays visible after navigating
+  away or reloading.
 - Torch image generation is generic: any Diffusers image package loads from
   what it declares (its `model_index.json` pipeline and component classes,
   each component's `quantization_config`, its weight variant and its pipeline
@@ -309,6 +316,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the Nunchaku extra installed.
 
 ### Fixed
+
+- The model library's columns line up across rows and groups at every window
+  width: every row shares one column template, a row's modalities cell no
+  longer shifts the cells after it when that column is hidden, and cells that
+  truncate show their full text on hover.
 
 - The version manager lists every stable llama.cpp release. llama.cpp now
   publishes stable `vX.Y.Z` releases beside its daily `bNNNNN` builds; a

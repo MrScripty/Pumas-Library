@@ -22,6 +22,7 @@ import {
   resetInstallationProgressTracking,
 } from './installationProgressTracking';
 import { useInstallationAccess } from './useInstallationAccess';
+import { refreshRuntimeInstalls, type RuntimeInstallEntry } from './useRuntimeInstalls';
 
 const logger = getLogger('useInstallationManager');
 const INSTALLATION_POLL_INTERVAL_MS = 800;
@@ -83,6 +84,12 @@ interface UseInstallationManagerOptions {
   appId?: string;
   enabled?: boolean;
   availableVersions: VersionRelease[];
+  /**
+   * The backend's install of this app (`list_runtime_installs`), if one
+   * runs. It is followed even when this renderer did not start it, so
+   * leaving the view or reloading does not lose it.
+   */
+  activeInstall?: RuntimeInstallEntry | null;
   onRefreshVersions: () => Promise<void>;
 }
 
@@ -110,10 +117,26 @@ interface ProgressRequest {
   promise: Promise<boolean>;
 }
 
+/** An install attempt that a lifecycle here followed to its end. */
+interface SettledAttempt {
+  appId: string;
+  tag: string;
+  /** Every start time the attempt was seen with (its progress, the list's answer). */
+  startedAt: readonly string[];
+}
+
+/** Whether `listed` names the settled attempt, or has no start to tell it apart by yet. */
+function isSettledAttempt(settled: SettledAttempt | null, listed: RuntimeInstallEntry): boolean {
+  if (!settled || settled.appId !== listed.appId || settled.tag !== listed.tag) return false;
+  const startedAt = listed.progress?.started_at ?? null;
+  return startedAt === null || settled.startedAt.includes(startedAt);
+}
+
 export function useInstallationManager({
   appId,
   enabled = true,
   availableVersions,
+  activeInstall = null,
   onRefreshVersions,
 }: UseInstallationManagerOptions): UseInstallationManagerResult {
   const resolvedAppId = appId ?? 'ollama';
@@ -131,11 +154,27 @@ export function useInstallationManager({
   const lastStageRef = useRef<InstallationProgress['stage'] | null>(null);
   const lastDownloadSourceUrlRef = useRef<string | null>(null);
   const pendingInstallTagRef = useRef<string | null>(null);
+  /** The install the current lifecycle follows, if any. */
+  const followedTagRef = useRef<string | null>(null);
   const missingProgressPollsRef = useRef(0);
   const consecutiveProgressFailuresRef = useRef(0);
   const lastProgressRef = useRef<InstallationProgress | null>(null);
   const networkStateRef = useRef<NetworkStatusState>(createNetworkStatusState());
   const runPollRef = useRef<(lifecycle: InstallationLifecycle) => void>(() => {});
+  const activeInstallRef = useRef<RuntimeInstallEntry | null>(activeInstall);
+  /**
+   * The attempt the last lifecycle followed to its end. A list answer read
+   * before that end can still arrive and name it; it is not followed again.
+   * A later attempt of the same tag has another start time and is followed.
+   */
+  const settledInstallRef = useRef<SettledAttempt | null>(null);
+  /**
+   * The list answer naming an install this renderer lost contact with. The
+   * shared list keeps an unchanged answer, so only a newer answer (the
+   * backend reachable and the install moving) follows it again.
+   */
+  const lostContactInstallRef = useRef<RuntimeInstallEntry | null>(null);
+  activeInstallRef.current = activeInstall;
 
   renderIdentityRef.current = { appId: resolvedAppId, enabled: isEnabled };
 
@@ -161,6 +200,7 @@ export function useInstallationManager({
   }, []);
 
   const resetInstallState = useCallback(() => {
+    followedTagRef.current = null;
     setInstallingTag(null);
     setInstallationProgress(null);
     setInstallNetworkStatus('idle');
@@ -182,11 +222,18 @@ export function useInstallationManager({
       && generationRef.current === lifecycle.generation;
   }, []);
 
+  /** True while the hook still shows, enabled and mounted, the app of this render. */
+  const showsThisApp = useCallback(() => {
+    const renderIdentity = renderIdentityRef.current;
+    return mountedRef.current && renderIdentity.enabled && renderIdentity.appId === resolvedAppId;
+  }, [resolvedAppId]);
+
   const beginInstallationLifecycle = useCallback((tag: string): InstallationLifecycle => {
     generationRef.current += 1;
     stopInstallPolling();
     resetTracking();
     pendingInstallTagRef.current = tag;
+    followedTagRef.current = tag;
     setInstallingTag(tag);
     setInstallationProgress(null);
     setInstallNetworkStatus('idle');
@@ -199,7 +246,9 @@ export function useInstallationManager({
 
   const finishInstallationLifecycle = useCallback((
     lifecycle: InstallationLifecycle,
-    terminalProgress?: InstallationProgress
+    terminalProgress?: InstallationProgress,
+    /** False when this renderer lost contact; true when the backend ended or refused the attempt. */
+    endedInBackend = Boolean(terminalProgress)
   ) => {
     if (!isCurrentLifecycle(lifecycle)) {
       return;
@@ -207,8 +256,28 @@ export function useInstallationManager({
 
     stopInstallPolling();
     generationRef.current += 1;
+    // Only an attempt the backend reported ended is settled. One this
+    // renderer lost contact with may still run, and the list follows it again.
+    const listed = activeInstallRef.current;
+    if (!endedInBackend && listed?.appId === lifecycle.appId) {
+      lostContactInstallRef.current = listed;
+    }
+    if (terminalProgress && endedInBackend) {
+      settledInstallRef.current = {
+        appId: lifecycle.appId,
+        tag: terminalProgress.tag || lifecycle.tag,
+        startedAt: [
+          terminalProgress.started_at,
+          lastProgressRef.current?.started_at,
+          listed?.tag === lifecycle.tag ? listed.progress?.started_at : undefined,
+        ].filter((startedAt): startedAt is string => Boolean(startedAt)),
+      };
+    }
     resetTracking();
+    followedTagRef.current = null;
     setInstallingTag(null);
+    // Other surfaces (Downloads, the title bar) list installs from the backend.
+    void refreshRuntimeInstalls();
 
     if (terminalProgress) {
       setInstallationProgress(terminalProgress);
@@ -258,6 +327,7 @@ export function useInstallationManager({
 
         if (progress && !progress.completed_at) {
           pendingInstallTagRef.current = progress.tag || lifecycle.tag;
+          followedTagRef.current = progress.tag || lifecycle.tag;
           missingProgressPollsRef.current = 0;
           setInstallingTag(progress.tag || lifecycle.tag);
 
@@ -354,7 +424,7 @@ export function useInstallationManager({
             lastProgressRef.current,
             describeProgressFailure(error),
             failures
-          ));
+          ), false);
           return false;
         }
         setInstallNetworkStatus('failed');
@@ -407,14 +477,23 @@ export function useInstallationManager({
     resetInstallState();
   }, [isEnabled, resetInstallState, resolvedAppId, stopInstallPolling]);
 
-  const installingReleaseTag = availableVersions.find((release) => release.installing)?.tagName ?? null;
+  // Follow the backend's install of this app when nothing here follows one:
+  // after a reload, on returning to the view, or after a refused start.
   useEffect(() => {
-    if (!isEnabled || !installingReleaseTag || pendingInstallTagRef.current === installingReleaseTag) {
+    if (
+      !isEnabled
+      || !activeInstall
+      || activeInstall.appId !== resolvedAppId
+      || installingTag !== null
+      || pendingInstallTagRef.current === activeInstall.tag
+      || isSettledAttempt(settledInstallRef.current, activeInstall)
+      || lostContactInstallRef.current === activeInstall
+    ) {
       return;
     }
-    const lifecycle = beginInstallationLifecycle(installingReleaseTag);
+    const lifecycle = beginInstallationLifecycle(activeInstall.tag);
     runPollRef.current(lifecycle);
-  }, [beginInstallationLifecycle, installingReleaseTag, isEnabled]);
+  }, [activeInstall, beginInstallationLifecycle, installingTag, isEnabled, resolvedAppId]);
 
   const switchVersion = useCallback(async (tag: string) => {
     if (!isAPIAvailable() || !isEnabled) {
@@ -445,17 +524,36 @@ export function useInstallationManager({
       throw new APIError('API not available', 'install_version');
     }
 
-    const lifecycle = beginInstallationLifecycle(tag);
+    // While an install of this app is followed, ask first: the backend
+    // decides, and a refusal (of this version or another) must leave the
+    // running install's progress shown. With nothing followed, show the
+    // start at once and take it back if the backend refuses.
+    const lifecycle = followedTagRef.current === null ? beginInstallationLifecycle(tag) : null;
 
     try {
       const result = await api.install_version(tag, resolvedAppId, previewId);
       if (!result.success) {
         throw new APIError(result.error || 'Failed to install version', 'install_version');
       }
-      runPollRef.current(lifecycle);
+      if (lifecycle !== null) {
+        runPollRef.current(lifecycle);
+      } else if (showsThisApp()) {
+        // Accepted, so the install followed before has ended in the backend.
+        // This attempt's progress takes its place; refresh the versions that
+        // end may have installed, which its own poll no longer will.
+        void Promise.resolve().then(onRefreshVersions).catch((error: unknown) => {
+          logger.error('Failed to refresh versions after an install ended', { error, tag });
+        });
+        runPollRef.current(beginInstallationLifecycle(tag));
+      }
+      // Another app shown now follows this install from the list on return.
+      void refreshRuntimeInstalls();
       return true;
     } catch (error) {
-      finishInstallationLifecycle(lifecycle);
+      if (lifecycle !== null) {
+        // The start is taken back; nothing was lost contact with or settled.
+        finishInstallationLifecycle(lifecycle, undefined, true);
+      }
       if (error instanceof APIError) {
         logger.error('API error installing version', { error: error.message, endpoint: error.endpoint, tag });
       } else if (error instanceof Error) {
@@ -465,7 +563,14 @@ export function useInstallationManager({
       }
       throw error;
     }
-  }, [beginInstallationLifecycle, finishInstallationLifecycle, isEnabled, resolvedAppId]);
+  }, [
+    beginInstallationLifecycle,
+    finishInstallationLifecycle,
+    isEnabled,
+    onRefreshVersions,
+    resolvedAppId,
+    showsThisApp,
+  ]);
 
   const cancelInstallation = useCallback(async () => {
     if (!isAPIAvailable() || !isEnabled) {

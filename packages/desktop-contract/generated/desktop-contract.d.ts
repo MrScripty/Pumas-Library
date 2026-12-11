@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 8a88f673f1ef3dccdcdd09595aad5826221ecf2fc84386fc2586b67005cdf3e6. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 916ed5261c38034b9ed6cc466f4324c28e80d8afe427cd87dae9cf97360289e1. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -375,9 +375,11 @@ export type RunModelOperationParams = { "request": ModalityRequest };
 export type RuntimeAppParams = { "app_id": string };
 export type RuntimeDeviceMode = "auto" | "cpu" | "gpu" | "hybrid" | "specific_device";
 export type RuntimeDeviceSettings = { "cpu_moe_layers"?: number | null; "device_id"?: string | null; "fit_min_context"?: number | null; "fit_target_mib"?: number | null; "gpu_layers"?: number | null; "mode": RuntimeDeviceMode; "tensor_split"?: ReadonlyArray<number> | null; "ubatch_size"?: number | null };
+export type RuntimeInstall = { "app_id": string; "progress": (InstallationProgressOutcome); "tag": string };
 export type RuntimeInstallationProgress = { "completedAt": string | null; "completedDependencies": number; "completedItems": ReadonlyArray<RuntimeInstallationProgressItem>; "currentItem": string | null; "dependencyCount": number | null; "downloadActive": boolean; "downloadMeasurementAvailable": boolean | null; "downloadSourceUrl": string | null; "downloadSpeed": number | null; "downloadedBytes": number; "error": string | null; "etaSeconds": number | null; "logPath": string | null; "overallProgress": number | null; "stage": RuntimeInstallationStage; "stageProgress": number | null; "startedAt": string; "success": boolean | null; "tag": string; "totalSize": number | null };
 export type RuntimeInstallationProgressItem = { "completedAt": string; "name": string; "size": number | null; "type": string };
 export type RuntimeInstallationStage = "resolving" | "download" | "extract" | "venv" | "dependencies" | "setup";
+export type RuntimeInstallsOutcome = { "installs": ReadonlyArray<RuntimeInstall>; "success": true };
 export type RuntimeLaunchOutcome = { "error"?: string; "log_path"?: string; "ready"?: boolean; "success": boolean };
 export type RuntimeLaunchParams = Readonly<Record<string, never>>;
 export type RuntimeLifecycleState = "unknown" | "stopped" | "starting" | "running" | "stopping" | "failed" | "external";
@@ -714,6 +716,7 @@ export declare function decodeResolvedModelPackageFacts(input: unknown): DecodeO
 export declare function decodeRouterProfileSyncStatus(input: unknown): DecodeOutcome<RouterProfileSyncStatus>;
 export declare function decodeRunModelOperationParams(input: unknown): DecodeOutcome<RunModelOperationParams>;
 export declare function decodeRuntimeAppParams(input: unknown): DecodeOutcome<RuntimeAppParams>;
+export declare function decodeRuntimeInstallsOutcome(input: unknown): DecodeOutcome<RuntimeInstallsOutcome>;
 export declare function decodeRuntimeLaunchOutcome(input: unknown): DecodeOutcome<RuntimeLaunchOutcome>;
 export declare function decodeRuntimeLaunchParams(input: unknown): DecodeOutcome<RuntimeLaunchParams>;
 export declare function decodeRuntimeProfileMutationResponse(input: unknown): DecodeOutcome<RuntimeProfileMutationResponse>;

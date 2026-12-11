@@ -52,6 +52,8 @@ pub(crate) mod generated_artifacts;
 #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
 pub(crate) mod model_operations;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod runtime_installs;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_discovery;
@@ -64,6 +66,8 @@ mod s3_sources;
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod version_repair;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use runtime_installs::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
@@ -398,6 +402,8 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     GetRuntimeProviders,
     #[cfg(feature = "inference-plugins")]
+    ListRuntimeInstalls,
+    #[cfg(feature = "inference-plugins")]
     GetModelRunOptions {
         model_id: String,
     },
@@ -668,6 +674,8 @@ impl RpcCommand {
             #[cfg(feature = "inference-plugins")]
             Self::GetRuntimeProviders => "get_runtime_providers",
             #[cfg(feature = "inference-plugins")]
+            Self::ListRuntimeInstalls => "list_runtime_installs",
+            #[cfg(feature = "inference-plugins")]
             Self::GetModelRunOptions { .. } => "get_model_run_options",
             #[cfg(feature = "inference-plugins")]
             Self::GetTorchRuntimeOptions => "get_torch_runtime_options",
@@ -838,6 +846,8 @@ pub(crate) enum RpcOutcome {
     #[cfg(feature = "inference-plugins")]
     RuntimeProviders(RuntimeProvidersOutcome),
     #[cfg(feature = "inference-plugins")]
+    RuntimeInstalls(RuntimeInstallsOutcome),
+    #[cfg(feature = "inference-plugins")]
     ModelRunOptions(Box<ModelRunOptionsOutcome>),
     #[cfg(feature = "inference-plugins")]
     TorchRuntimeOptions(TorchRuntimeOptionsOutcome),
@@ -973,6 +983,8 @@ impl RpcOutcome {
             Self::InstallVersion(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::RuntimeProviders(value) => serde_json::to_value(value),
+            #[cfg(feature = "inference-plugins")]
+            Self::RuntimeInstalls(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::ModelRunOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
@@ -7862,6 +7874,8 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }
         #[cfg(feature = "inference-plugins")]
         "get_runtime_providers" => empty().map(|()| RpcCommand::GetRuntimeProviders),
+        #[cfg(feature = "inference-plugins")]
+        "list_runtime_installs" => empty().map(|()| RpcCommand::ListRuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
         "get_model_run_options" => parse_params::<ModelIdParams>(params).and_then(|params| {
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)

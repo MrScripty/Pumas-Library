@@ -87,20 +87,24 @@ export function Modalities({
   outputs: readonly string[];
 }) {
   if (inputs.length === 0 && outputs.length === 0) {
-    return <span className="mods" />;
+    return <div className="mods" />;
   }
   const describe = (list: readonly string[]) =>
     list.length ? list.map((item) => modalityLabel(item).toLowerCase()).join(', ') : 'unknown';
   const text = `Takes ${describe(inputs)}, gives ${describe(outputs)}`;
+  // The cell itself is the row's grid item; the tooltip's wrapper sits
+  // inside it, so hiding the column hides the whole cell in every row.
   return (
-    <Tooltip content={text}>
-      <span className="mods" role="img" aria-label={text} tabIndex={-1}>
-        <ModalityStack modalities={inputs} />
-        <span className="to">
-          <ArrowRight className="i xs" aria-hidden="true" />
+    <div className="mods">
+      <Tooltip content={text}>
+        <span className="mods-icons" role="img" aria-label={text} tabIndex={-1}>
+          <ModalityStack modalities={inputs} />
+          <span className="to">
+            <ArrowRight className="i xs" aria-hidden="true" />
+          </span>
+          <ModalityStack modalities={outputs} />
         </span>
-        <ModalityStack modalities={outputs} />
-      </span>
-    </Tooltip>
+      </Tooltip>
+    </div>
   );
 }

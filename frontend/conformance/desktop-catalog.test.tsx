@@ -281,7 +281,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
         return response;
       });
     const onRefreshVersions = vi.fn();
-    const { result } = renderHook(() => useInstallationManager({
+    const { result, unmount } = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions,
     }));
 
@@ -310,7 +310,41 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests.filter(request => request.method === 'install_version')).toHaveLength(4);
     expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(1);
     expect(onRefreshVersions).not.toHaveBeenCalled();
-    expect(result.current.installingTag).toBeNull();
+    // Refused starts leave the install the producer reported running followed.
+    // They asked for another version than the one running, so they took the
+    // ask-first path.
+    const running = fixture['installation_progress_populated'] as { tag: string };
+    expect(running.tag).not.toBe('fixture-version');
+    expect(result.current.installingTag).toBe(running.tag);
+    expect(result.current.installationProgress?.tag).toBe(running.tag);
+
+    // With nothing followed, a refused start is taken back and never polled.
+    // The first hook goes first, so its poll timer cannot add a request.
+    unmount();
+    const idle = renderHook(() => useInstallationManager({
+      appId: 'ollama', availableVersions: [], onRefreshVersions,
+    }));
+    const refused: [unknown, Record<string, unknown> | string][] = [
+      [fixture['install_version_no_manager'], {
+        name: 'APIError', endpoint: 'install_version',
+        message: 'Version manager not initialized for app: unregistered-runtime',
+      }],
+      [{ success: true }, { name: 'DesktopContractError' }],
+      [new Error('transport unavailable'), 'transport unavailable'],
+    ];
+    for (const [reply, rejection] of refused) {
+      response = reply;
+      await act(async () => {
+        const start = expect(idle.result.current.installVersion('fixture-version')).rejects;
+        await (typeof rejection === 'string' ? start.toThrow(rejection) : start.toMatchObject(rejection));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(idle.result.current.installingTag).toBeNull();
+      expect(idle.result.current.installationProgress).toBeNull();
+    }
+    expect(requests.filter(request => request.method === 'install_version')).toHaveLength(7);
+    expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(1);
+    expect(onRefreshVersions).not.toHaveBeenCalled();
   });
 
   it('validates default selection before applying actual hook state without retry', async () => {

@@ -31,6 +31,32 @@ export interface InstallationProgress {
   log_path?: string | null;
 }
 
+/** The runtime install the title bar describes. */
+export interface HeaderInstallSource {
+  appId: string | null;
+  installingTag: string | null;
+  installationProgress: InstallationProgress | null;
+}
+
+/**
+ * The open engine's own install while it has one, else the first install
+ * the backend lists, so an install stays visible from every view. With
+ * neither, the open engine's (possibly finished) progress is kept.
+ */
+export function selectHeaderInstall(
+  selected: HeaderInstallSource,
+  listed: readonly { appId: string; tag: string; progress: InstallationProgress | null }[]
+): HeaderInstallSource {
+  const selectedActive = Boolean(
+    selected.installingTag || (selected.installationProgress && !selected.installationProgress.completed_at)
+  );
+  const first = listed[0];
+  if (selectedActive || !first) {
+    return selected;
+  }
+  return { appId: first.appId, installingTag: first.tag, installationProgress: first.progress };
+}
+
 export interface HeaderStatusInfo {
   icon: LucideIcon;
   spinning: boolean;
@@ -55,16 +81,18 @@ function getCombinedDownloadStatus({
   activeModelDownloadCount,
   installationProgress,
   runtimePending = false,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
   installationProgress?: InstallationProgress | null;
   runtimePending?: boolean;
+  runtimeInstallCount?: number;
 }): HeaderStatusInfo | null {
   const runtimeActive = runtimePending || Boolean(installationProgress && !installationProgress.completed_at);
   const modelCount = activeModelDownload ? Math.max(activeModelDownloadCount, 1) : 0;
-  const runtimeCount = runtimeActive ? 1 : 0;
+  const runtimeCount = runtimeActive ? Math.max(runtimeInstallCount, 1) : 0;
 
   if (!runtimeActive) {
     return null;
@@ -193,10 +221,13 @@ export function getHeaderStatusInfo({
   installingTag,
   modelLibraryLoaded,
   networkAvailable,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
+  /** How many runtime installs the backend lists; the text counts them all. */
+  runtimeInstallCount?: number;
   /** Why the download list could not be read; null when it was read. */
   activeModelDownloadError?: string | null;
   installationProgress?: InstallationProgress | null;
@@ -211,6 +242,7 @@ export function getHeaderStatusInfo({
     activeModelDownloadCount,
     installationProgress,
     runtimePending: activity.active,
+    runtimeInstallCount,
   });
   if (activity.active && activeModelDownload && activeModelDownload.status !== 'downloading') {
     const modelStatus = getActiveDownloadStatus(activeModelDownload, activeModelDownloadCount);

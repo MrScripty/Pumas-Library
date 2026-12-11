@@ -12,12 +12,14 @@ import { modelCategoryLabel } from '../utils/modelCategories';
 import { projectServingState, type ModelServingState } from './modelServingState';
 import { LocalModelRow, type RowEngineInfo } from './LocalModelRow';
 import { LocalModelsEmptyState } from './LocalModelsEmptyState';
+import { RuntimeInstallRow, type RuntimeInstallView } from './RuntimeInstallRow';
 import { ModelMetadataModal } from './ModelMetadataModal';
 import type { LibraryFilter } from './calm/navigation';
 
 const EMPTY_SERVED: ServedModelStatus[] = [];
 const EMPTY_ROUTER_PROFILES: RouterProfileSyncStatus[] = [];
 const KNOWN_EMPTY: ServingControlObservation = { kind: 'known', rows: [] };
+const NO_RUNTIME_INSTALLS: readonly RuntimeInstallView[] = [];
 const providerAsName = (provider: string): RowEngineInfo => ({ name: provider, iconSrc: '' });
 
 interface LibraryGroup {
@@ -91,6 +93,12 @@ interface LocalModelsListProps {
   engineInfo?: (provider: string) => RowEngineInfo;
   onChooseExistingLibrary?: () => Promise<void> | void;
   isChoosingExistingLibrary?: boolean;
+  /** Runtime installations in progress; the Downloads filter lists them first. */
+  runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Opens a runtime's version manager, where its install's progress is. */
+  onOpenRuntimeInstall?: (appId: string) => void;
+  /** Why the runtime install list could not be read again, if it could not. */
+  runtimeInstallsError?: string | null;
 }
 
 export function LocalModelsList({
@@ -125,6 +133,9 @@ export function LocalModelsList({
   engineInfo = providerAsName,
   onChooseExistingLibrary,
   isChoosingExistingLibrary = false,
+  runtimeInstalls = NO_RUNTIME_INSTALLS,
+  onOpenRuntimeInstall,
+  runtimeInstallsError = null,
 }: LocalModelsListProps) {
   const serving = useMemo(
     () => projectServingState(servedModels, routerProfiles, servingControlObservation),
@@ -158,7 +169,9 @@ export function LocalModelsList({
     </>
   );
 
-  if (groups.length === 0) {
+  const listedRuntimeInstalls = filter === 'downloads' ? runtimeInstalls : NO_RUNTIME_INSTALLS;
+
+  if (groups.length === 0 && listedRuntimeInstalls.length === 0) {
     if (filter === 'running') {
       return <>{profileNotices}<p className="note">Nothing is running. Use the run button on a model to start it.</p></>;
     }
@@ -179,9 +192,25 @@ export function LocalModelsList({
     );
   }
 
+  // One grid for every group: rows share its columns through subgrid, so a
+  // row's content (a long name, more actions) cannot move another's columns.
   return (
     <>
       {profileNotices}
+      <div className="lib-list">
+      {listedRuntimeInstalls.length > 0 && (
+        <section className="lib-group" aria-labelledby="group-runtime-installs">
+          <h2 className="lib-group-h" id="group-runtime-installs">
+            Runtimes <span className="n">{listedRuntimeInstalls.length}</span>
+          </h2>
+          <ul className="rows">
+            {listedRuntimeInstalls.map((install) => (
+              <RuntimeInstallRow key={install.appId} install={install} onOpen={onOpenRuntimeInstall}
+                stale={runtimeInstallsError} />
+            ))}
+          </ul>
+        </section>
+      )}
       {groups.map((group) => (
         <section key={group.key} className="lib-group" aria-labelledby={`group-${group.key}`}>
           <h2 className="lib-group-h" id={`group-${group.key}`}>
@@ -225,6 +254,7 @@ export function LocalModelsList({
           </ul>
         </section>
       ))}
+      </div>
 
       {metadataModal && (
         <ModelMetadataModal

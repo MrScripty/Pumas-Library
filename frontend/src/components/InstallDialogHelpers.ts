@@ -25,7 +25,8 @@ export function isInstallationCancellation(
   cancellationRequested: boolean
 ): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return cancellationRequested || message.toLowerCase().includes('cancel');
+  // A cancelled install says so; a refusal may merely mention cancelling.
+  return cancellationRequested || /\bcancell?ed\b/i.test(message);
 }
 
 export function getErrorMessage(error: unknown): string {

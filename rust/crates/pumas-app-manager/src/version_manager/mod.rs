@@ -1092,6 +1092,39 @@ impl VersionManager {
         tracker.get_current_state()
     }
 
+    /// Admit one installation (or repair) at a time.
+    ///
+    /// A start while another holds admission is refused at once, naming what
+    /// is running, rather than queued behind it: a queued request would hold
+    /// its caller for the whole running download and then usually fail
+    /// anyway (the same version is installed by then).
+    async fn admit_installation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(guard) = self.install_lock.clone().try_lock_owned() {
+            return Ok(guard);
+        }
+        if self.torch_shutting_down.load(Ordering::SeqCst) {
+            return Err(PumasError::InstallationFailed {
+                message: "Version manager is shutting down".into(),
+            });
+        }
+        let app = self.app_id;
+        let message = match self.get_installing_tag().await {
+            // A cancelled attempt keeps admission until it has unwound.
+            Some(tag) if self.cancel_flag.load(Ordering::SeqCst) => format!(
+                "{app} {tag} is stopping after a cancel request. Try again when it has stopped."
+            ),
+            Some(tag) => format!(
+                "{app} {tag} is already being installed or repaired, and {app} runs one at a \
+                 time. Try again when it finishes."
+            ),
+            None => format!(
+                "Another {app} installation or removal is in progress. Try again when it \
+                 finishes."
+            ),
+        };
+        Err(PumasError::InstallationFailed { message })
+    }
+
     /// Cancel the current installation.
     pub async fn cancel_installation(&self) -> Result<bool> {
         // Keep the tag lock until both the control transition and progress
@@ -1255,8 +1288,7 @@ impl VersionManager {
             }
         }
 
-        // Acquire install lock
-        let install_guard = self.install_lock.clone().lock_owned().await;
+        let install_guard = self.admit_installation().await?;
         if self.torch_shutting_down.load(Ordering::SeqCst) {
             return Err(PumasError::InstallationFailed {
                 message: "Version manager is shutting down".into(),
@@ -1562,7 +1594,7 @@ impl VersionManager {
                 tag: tag.to_owned(),
             });
         }
-        let install_guard = self.install_lock.clone().lock_owned().await;
+        let install_guard = self.admit_installation().await?;
         if self.torch_shutting_down.load(Ordering::SeqCst) {
             return Err(PumasError::InstallationFailed {
                 message: "Version manager is shutting down".into(),
@@ -2935,6 +2967,134 @@ mod tests {
             assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
             reopened.shutdown_installations().await.unwrap();
             reopened_api.shutdown_instance().await.unwrap();
+        }
+    }
+
+    /// A legacy custody record names its root by a device number, and a
+    /// reboot can hand that number to another volume: the recorded root
+    /// identity then never matches again. With nothing staged, recovery
+    /// settles: the version is installed and nothing reads as in progress.
+    /// Staging that is present stays retained and visible.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn native_recovery_settles_when_a_changed_root_has_nothing_staged() {
+        for staged in [false, true] {
+            let root = TempDir::new().unwrap();
+            let (server, observed, release, base_url) = native_archive_fixture(root.path()).await;
+            let api = pumas_library::PumasApi::builder(root.path())
+                .with_hf_client(false)
+                .with_process_manager(false)
+                .build()
+                .await
+                .unwrap();
+            let mut manager = VersionManager::new_with_acquisition(
+                root.path(),
+                AppId::LlamaCpp,
+                api.acquisition().clone(),
+            )
+            .await
+            .unwrap();
+            manager.github_client = Arc::new(
+                GitHubClient::with_loopback_api(
+                    manager.cache_dir(),
+                    Duration::from_secs(3600),
+                    base_url,
+                )
+                .unwrap(),
+            );
+            let mut updates = manager.install_version("b1234+cpu").await.unwrap();
+            tokio::time::timeout(FIXTURE_READINESS_TIMEOUT, observed)
+                .await
+                .unwrap()
+                .unwrap();
+            release.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match updates.recv().await.unwrap() {
+                        ProgressUpdate::Completed { success: true } => break,
+                        ProgressUpdate::Error { message } => {
+                            panic!("installation failed: {message}")
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            server.await.unwrap();
+            manager.shutdown_installations().await.unwrap();
+            api.shutdown_instance().await.unwrap();
+            let versions = manager.versions_dir();
+
+            // Rename the recorded root's volume the way a translated legacy
+            // device number does; the file number and target stay.
+            let store_path = root.path().join("launcher-data/downloads.json");
+            let mut store: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&store_path).unwrap()).unwrap();
+            let id = store["acquisitions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .unwrap()
+                .clone();
+            let recorded = store["acquisitions"][&id]["workspace"]["root_identity"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (_, file) = recorded.rsplit_once(':').unwrap();
+            let moved = serde_json::json!(format!("e9cacb89343ed036:{file}"));
+            assert_ne!(moved, serde_json::json!(recorded));
+            store["acquisitions"][&id]["workspace"]["root_identity"] = moved.clone();
+            store["consumer_receipts"][&id]["workspace"]["root_identity"] = moved;
+            std::fs::write(&store_path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+            let stage = versions.join(
+                store["acquisitions"][&id]["workspace"]["relative_target"]
+                    .as_str()
+                    .unwrap(),
+            );
+            assert!(!stage.exists());
+            if staged {
+                std::fs::create_dir(&stage).unwrap();
+                std::fs::write(stage.join("sentinel"), b"retained stage").unwrap();
+            }
+            let store_before = std::fs::read(&store_path).unwrap();
+            drop(manager);
+            drop(api);
+
+            // Reopen twice: the outcome is the same on every startup.
+            for _ in 0..2 {
+                let reopened_api = reopen_after_fork_release(root.path()).await.unwrap();
+                let reopened = VersionManager::new_with_acquisition(
+                    root.path(),
+                    AppId::LlamaCpp,
+                    reopened_api.acquisition().clone(),
+                )
+                .await
+                .unwrap();
+                let progress = reopened.progress_tracker.read().await.get_current_state();
+                if staged {
+                    let progress = progress.unwrap();
+                    assert_eq!(progress.success, Some(true));
+                    assert!(progress.completed_at.is_some());
+                    let item = progress.current_item.unwrap();
+                    assert!(item.contains("kept for reconciliation"), "{item}");
+                    assert_eq!(
+                        std::fs::read(stage.join("sentinel")).unwrap(),
+                        b"retained stage"
+                    );
+                } else {
+                    assert!(progress.is_none(), "{progress:?}");
+                }
+                assert!(reopened
+                    .metadata_manager
+                    .get_installed_version("b1234+cpu", Some(AppId::LlamaCpp))
+                    .unwrap()
+                    .is_some());
+                assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
+                reopened.shutdown_installations().await.unwrap();
+                reopened_api.shutdown_instance().await.unwrap();
+            }
         }
     }
 
@@ -6419,6 +6579,53 @@ mod tests {
             .unwrap();
         assert!(!manager.is_installing().await);
         assert!(manager.get_installation_progress().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_second_install_is_refused_at_once_with_what_is_running() {
+        let (manager, _root) = create_torch_test_manager().await;
+        let running = manager.install_lock.clone().lock_owned().await;
+
+        // Admission is held before the running install names its tag.
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a second install is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("Another torch installation or removal is in progress")),
+            "{error}"
+        );
+
+        *manager.installing_tag.lock().await = Some("v2.9.0".into());
+        for tag in ["v2.9.0", "v2.9.1"] {
+            let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version(tag))
+                .await
+                .expect("a second install is refused, not queued")
+                .unwrap_err();
+            assert!(
+                matches!(&error, PumasError::InstallationFailed { message }
+                    if message.contains("torch v2.9.0 is already being installed")),
+                "{error}"
+            );
+        }
+
+        // A cancelled attempt still unwinding is named as such.
+        manager.cancel_flag.store(true, Ordering::SeqCst);
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a start during cancellation is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("torch v2.9.0 is stopping after a cancel request")),
+            "{error}"
+        );
+        manager.cancel_flag.store(false, Ordering::SeqCst);
+
+        *manager.installing_tag.lock().await = None;
+        drop(running);
+        assert!(manager.install_lock.try_lock().is_ok());
     }
 
     async fn register_test_version(manager: &VersionManager, tag: &str) {

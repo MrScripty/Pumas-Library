@@ -88,6 +88,9 @@ export function InstallDialog({
 
   const isPageMode = displayMode === 'page';
   const [installingVersion, setInstallingVersion] = useState<string | null>(installingTag || null);
+  /** The install the manager follows, as of the latest render. */
+  const installingTagRef = useRef(installingTag);
+  installingTagRef.current = installingTag;
   const [errorVersion, setErrorVersion] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showCancelConfirmation, setShowCancelConfirmation] = useState(false);
@@ -185,7 +188,10 @@ export function InstallDialog({
 
   const handleInstall = async (tag: string, previewId?: string) => {
     logger.info('Starting installation', { tag });
-    setInstallingVersion(tag);
+    // An install the manager already follows stays the one shown until the
+    // backend accepts this one.
+    const followedBefore = installingTag ?? null;
+    setInstallingVersion(followedBefore ?? tag);
     setErrorVersion(null);
     setErrorMessage(null);
     setShowCompletedItems(false);
@@ -207,7 +213,11 @@ export function InstallDialog({
         showCancellationNotice();
       }
 
-      setInstallingVersion(null);
+      // Show what the manager follows now; the install followed before the
+      // request may have ended meanwhile. This tag counts only if it was
+      // followed before the request: a refused fresh start is not running.
+      const followedNow = installingTagRef.current ?? null;
+      setInstallingVersion(followedNow !== tag || followedBefore === tag ? followedNow : null);
     }
   };
 

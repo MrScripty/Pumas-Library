@@ -13,6 +13,7 @@ import { useEffect } from 'react';
 import { isAPIAvailable } from '../api/adapter';
 import { useVersionFetching } from './useVersionFetching';
 import { useInstallationManager } from './useInstallationManager';
+import { findRuntimeInstall, useRuntimeInstalls } from './useRuntimeInstalls';
 import type {
   VersionRelease,
   VersionStatus,
@@ -97,6 +98,10 @@ export function useVersions({
     trackAvailableVersions,
   });
 
+  // The backend's install of this app, if one runs, wherever it was started.
+  const { installs: runtimeInstalls } = useRuntimeInstalls();
+  const activeInstall = findRuntimeInstall(runtimeInstalls, isEnabled ? resolvedAppId : null);
+
   // Installation management hook
   const {
     installingTag: installManagerTag,
@@ -113,6 +118,7 @@ export function useVersions({
     appId: resolvedAppId,
     enabled: isEnabled,
     availableVersions,
+    activeInstall,
     onRefreshVersions: async () => {
       await Promise.all([
         fetchInstalledVersions(),

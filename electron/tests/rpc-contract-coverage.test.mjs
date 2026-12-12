@@ -96,6 +96,7 @@ const BRIDGE_CALLS = {
   repair_version: (api) => api.repair_version('b1', 'llama-cpp'),
   cancel_installation: (api) => api.cancel_installation('ollama'),
   get_installation_progress: (api) => api.get_installation_progress('ollama'),
+  list_runtime_installs: (api) => api.list_runtime_installs(),
   get_version_status: (api) => api.get_version_status('ollama'),
   get_version_info: (api) => api.get_version_info('v1.0.0', 'ollama'),
   get_github_cache_status: (api) => api.get_github_cache_status('ollama'),

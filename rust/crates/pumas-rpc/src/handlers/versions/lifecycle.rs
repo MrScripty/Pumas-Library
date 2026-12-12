@@ -132,6 +132,31 @@ pub async fn get_installation_progress(
     }
 }
 
+/// The runtime installations in progress across every version-managed app,
+/// each with its progress, so a client can show and reopen an install it did
+/// not start or no longer watches.
+pub async fn list_runtime_installs(
+    state: &AppState,
+) -> pumas_library::Result<crate::contract::RuntimeInstallsOutcome> {
+    use crate::contract::{RuntimeInstall, RuntimeInstallsOutcome};
+    let managers: Vec<(String, pumas_app_manager::VersionManager)> = state
+        .version_managers
+        .read()
+        .await
+        .iter()
+        .map(|(app_id, manager)| (app_id.clone(), manager.clone()))
+        .collect();
+    let mut installs = Vec::new();
+    for (app_id, manager) in managers {
+        let Some(tag) = manager.get_installing_tag().await else {
+            continue;
+        };
+        let progress = manager.get_installation_progress().await;
+        installs.extend(RuntimeInstall::new(app_id, tag, progress));
+    }
+    Ok(RuntimeInstallsOutcome::new(installs))
+}
+
 pub async fn validate_installations(
     state: &AppState,
     params: &Value,

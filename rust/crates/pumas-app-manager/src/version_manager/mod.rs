@@ -1092,6 +1092,39 @@ impl VersionManager {
         tracker.get_current_state()
     }
 
+    /// Admit one installation (or repair) at a time.
+    ///
+    /// A start while another holds admission is refused at once, naming what
+    /// is running, rather than queued behind it: a queued request would hold
+    /// its caller for the whole running download and then usually fail
+    /// anyway (the same version is installed by then).
+    async fn admit_installation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(guard) = self.install_lock.clone().try_lock_owned() {
+            return Ok(guard);
+        }
+        if self.torch_shutting_down.load(Ordering::SeqCst) {
+            return Err(PumasError::InstallationFailed {
+                message: "Version manager is shutting down".into(),
+            });
+        }
+        let app = self.app_id;
+        let message = match self.get_installing_tag().await {
+            // A cancelled attempt keeps admission until it has unwound.
+            Some(tag) if self.cancel_flag.load(Ordering::SeqCst) => format!(
+                "{app} {tag} is stopping after a cancel request. Try again when it has stopped."
+            ),
+            Some(tag) => format!(
+                "{app} {tag} is already being installed or repaired, and {app} runs one at a \
+                 time. Try again when it finishes."
+            ),
+            None => format!(
+                "Another {app} installation or removal is in progress. Try again when it \
+                 finishes."
+            ),
+        };
+        Err(PumasError::InstallationFailed { message })
+    }
+
     /// Cancel the current installation.
     pub async fn cancel_installation(&self) -> Result<bool> {
         // Keep the tag lock until both the control transition and progress
@@ -1255,8 +1288,7 @@ impl VersionManager {
             }
         }
 
-        // Acquire install lock
-        let install_guard = self.install_lock.clone().lock_owned().await;
+        let install_guard = self.admit_installation().await?;
         if self.torch_shutting_down.load(Ordering::SeqCst) {
             return Err(PumasError::InstallationFailed {
                 message: "Version manager is shutting down".into(),
@@ -1562,7 +1594,7 @@ impl VersionManager {
                 tag: tag.to_owned(),
             });
         }
-        let install_guard = self.install_lock.clone().lock_owned().await;
+        let install_guard = self.admit_installation().await?;
         if self.torch_shutting_down.load(Ordering::SeqCst) {
             return Err(PumasError::InstallationFailed {
                 message: "Version manager is shutting down".into(),
@@ -6419,6 +6451,53 @@ mod tests {
             .unwrap();
         assert!(!manager.is_installing().await);
         assert!(manager.get_installation_progress().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_second_install_is_refused_at_once_with_what_is_running() {
+        let (manager, _root) = create_torch_test_manager().await;
+        let running = manager.install_lock.clone().lock_owned().await;
+
+        // Admission is held before the running install names its tag.
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a second install is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("Another torch installation or removal is in progress")),
+            "{error}"
+        );
+
+        *manager.installing_tag.lock().await = Some("v2.9.0".into());
+        for tag in ["v2.9.0", "v2.9.1"] {
+            let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version(tag))
+                .await
+                .expect("a second install is refused, not queued")
+                .unwrap_err();
+            assert!(
+                matches!(&error, PumasError::InstallationFailed { message }
+                    if message.contains("torch v2.9.0 is already being installed")),
+                "{error}"
+            );
+        }
+
+        // A cancelled attempt still unwinding is named as such.
+        manager.cancel_flag.store(true, Ordering::SeqCst);
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a start during cancellation is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("torch v2.9.0 is stopping after a cancel request")),
+            "{error}"
+        );
+        manager.cancel_flag.store(false, Ordering::SeqCst);
+
+        *manager.installing_tag.lock().await = None;
+        drop(running);
+        assert!(manager.install_lock.try_lock().is_ok());
     }
 
     async fn register_test_version(manager: &VersionManager, tag: &str) {

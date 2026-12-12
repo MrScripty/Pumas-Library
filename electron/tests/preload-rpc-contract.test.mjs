@@ -161,6 +161,25 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
   }
 });
 
+test('runtime installs decode the backend list and reject malformed ones', async () => {
+  const harness = loadCompiledPreload();
+  const valid = { success: true, installs: [{ app_id: 'torch', tag: '2.11.0', progress: null }] };
+  harness.respondWith(valid);
+  assert.deepEqual(toPlainValue(await harness.api.list_runtime_installs()), valid);
+  assert.equal(harness.invocations.at(-1)?.[1], 'list_runtime_installs');
+  for (const invalid of [
+    { ...valid, installs: [{ app_id: 'torch', progress: null }] },
+    { ...valid, installs: [{ app_id: 7, tag: '2.11.0', progress: null }] },
+    { ...valid, installs: 'none' },
+    { ...valid, success: false },
+  ]) {
+    harness.respondWith(invalid);
+    await assert.rejects(harness.api.list_runtime_installs(), {
+      name: 'DesktopContractError', status: 'invalid',
+    });
+  }
+});
+
 test('model run options send the model id and reject malformed verdicts', async () => {
   const harness = loadCompiledPreload();
   const valid = {

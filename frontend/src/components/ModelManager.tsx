@@ -48,6 +48,7 @@ import { modelsAPI } from '../api/models';
 import { categoryIcon } from './calm/kinds';
 import { formatGb } from './calm/format';
 import type { LibraryFilter } from './calm/navigation';
+import type { RuntimeInstallView } from './RuntimeInstallRow';
 
 export type ModelWorkspaceMode = 'library' | 'discover';
 
@@ -73,6 +74,12 @@ export interface ModelManagerProps {
   /** Active version tag for link health check */
   activeVersion?: string | null;
   onChooseExistingLibrary?: () => Promise<void> | void;
+  /** Runtime installations in progress, listed with the downloads. */
+  runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Opens a runtime's version manager, where its install's progress is. */
+  onOpenRuntimeInstall?: (appId: string) => void;
+  /** Why the runtime install list could not be read again, if it could not. */
+  runtimeInstallsError?: string | null;
 }
 
 interface ModelWorkspaceProps extends ModelManagerProps {
@@ -143,6 +150,9 @@ export function ModelManager({
   onModelsImported,
   activeVersion,
   onChooseExistingLibrary,
+  runtimeInstalls = [],
+  onOpenRuntimeInstall,
+  runtimeInstallsError = null,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
@@ -233,7 +243,12 @@ export function ModelManager({
   );
   const visibleModels = filteredGroups.flatMap((group) => group.models);
   const runningCount = visibleModels.filter((model) => serving.loadedById.has(model.id) || serving.loadingIds.has(model.id)).length;
-  const downloadCount = visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length;
+  const downloadCount =
+    visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length +
+    runtimeInstalls.length;
+  // Runtime installs do not depend on the library: the Downloads view lists
+  // them while the library loads or a search matches no model.
+  const listsRuntimeInstalls = filter === 'downloads' && runtimeInstalls.length > 0;
 
   const filteredRemoteResults = useMemo(
     () => sortAndFilterRemoteResults(remoteResults, selectedKind),
@@ -349,8 +364,8 @@ export function ModelManager({
           Library integrity warning: {integrityIssueCount} model{integrityIssueCount === 1 ? ' has' : 's have'} duplicate artifact records for the same repository. Reconciliation keeps one visible entry and marks the issue.
         </p>
       )}
-      {(libraryLoadStatus === 'ready' || localModelGroups.length > 0) && (
-        searchQuery.trim() && visibleModels.length === 0 && totalModels > 0 ? (
+      {(libraryLoadStatus === 'ready' || localModelGroups.length > 0 || listsRuntimeInstalls) && (
+        searchQuery.trim() && visibleModels.length === 0 && totalModels > 0 && !listsRuntimeInstalls ? (
           <p className="note">
             No models match “{searchQuery}”.{' '}
             <button type="button" className="btn quiet" onClick={() => { setRemoteQuery(searchQuery); onShowDiscover(); }}>
@@ -391,6 +406,9 @@ export function ModelManager({
             engineInfo={engineInfo}
             onChooseExistingLibrary={onChooseExistingLibrary ? chooseExistingLibrary : undefined}
             isChoosingExistingLibrary={isChoosingExistingLibrary}
+            runtimeInstalls={runtimeInstalls}
+            onOpenRuntimeInstall={onOpenRuntimeInstall}
+            runtimeInstallsError={runtimeInstallsError}
           />
         )
       )}

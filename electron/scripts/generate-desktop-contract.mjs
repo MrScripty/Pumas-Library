@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { resolve, join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -323,7 +324,7 @@ async function renameInto(source, target) {
       return await rename(source, target);
     } catch (error) {
       if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
-      await new Promise(done => setTimeout(done, 100 * (attempt + 1)));
+      await delay(100 * (attempt + 1));
     }
   }
 }

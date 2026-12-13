@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, URL } from 'node:url';
-import { mkdtemp, mkdir, symlink, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, symlink, rm, writeFile, readFile, readdir, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { build } from 'esbuild';
-import { schemaType, generate, mergeOwnedContracts } from './generate-desktop-contract.mjs';
+import {
+  schemaType, generate, mergeOwnedContracts, ensureGenerated, inputFingerprint, generationInputs,
+  inputsRecordName, checkDeterministic, writeGenerated,
+} from './generate-desktop-contract.mjs';
 
 /** Bundle generated decoders with their validators and import the module. */
 async function importGeneratedContract(files) {
@@ -147,4 +150,160 @@ test('Electron-owned declarations merge with the backend export under one owner 
   assert.deepEqual(Object.keys(merged.schemas).sort(), ['Backend', 'Owned']);
   assert.throws(() => mergeOwnedContracts(contract({Same:{type:'string'}}), [contract({Same:{type:'string'}})]), /more than one owner/);
   assert.throws(() => mergeOwnedContracts(contract({}), [{...contract({}), format:'other'}]), /format/);
+});
+
+const toyContract = {format:'pumas-desktop-contract-1', dialect:'http://json-schema.org/draft-07/schema#', schemas:{Text:{type:'string', minLength:1}}};
+
+/** A throwaway repository holding one file for every generation input. */
+async function inputRepository() {
+  const repository = await mkdtemp(join(tmpdir(), 'pumas-contract-inputs-'));
+  for (const input of generationInputs) {
+    const file = /\.[a-z]+$/.test(input) ? join(repository, input) : join(repository, input, 'input.txt');
+    await mkdir(dirname(file), {recursive:true});
+    await writeFile(file, `${input}\n`);
+  }
+  const vcs = args => {
+    const result = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], {cwd:repository, encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+  };
+  vcs(['init', '-q']);
+  vcs(['add', '.']);
+  vcs(['commit', '-q', '-m', 'inputs']);
+  return {repository, vcs};
+}
+
+test('ensure exports only when the recorded inputs differ from the checkout', async () => {
+  const {repository, vcs} = await inputRepository();
+  const directory = join(repository, 'generated');
+  let exports = 0;
+  const load = async () => { exports += 1; return toyContract; };
+  try {
+    // The output directory sits inside the repository, as it does for real, and is ignored.
+    await writeFile(join(repository, '.gitignore'), '/generated/\n');
+    vcs(['add', '.gitignore']);
+    vcs(['commit', '-q', '-m', 'ignore output']);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    assert.equal(exports, 1);
+    const record = JSON.parse(await readFile(join(directory, inputsRecordName), 'utf8'));
+    assert.equal(record.inputs, inputFingerprint(repository));
+    assert.deepEqual(Object.keys(record.outputs).sort(), ['desktop-contract.d.ts', 'desktop-contract.js', 'desktop-contract.validators.js']);
+
+    // An uncommitted edit to an input is a new identity; once exported, it is current.
+    await appendFile(join(repository, 'rust', 'input.txt'), 'edit\n');
+    const edited = inputFingerprint(repository);
+    assert.notEqual(edited, null);
+    assert.notEqual(edited, record.inputs);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    assert.equal(exports, 2);
+
+    // So is each further edit, and an untracked file among the inputs.
+    await appendFile(join(repository, 'rust', 'input.txt'), 'again\n');
+    assert.notEqual(inputFingerprint(repository), edited);
+    const before = inputFingerprint(repository);
+    await writeFile(join(repository, 'rust', 'new.rs'), 'fn added() {}\n');
+    assert.notEqual(inputFingerprint(repository), before);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(exports, 3);
+
+    // Committing the edits gives the identity of the clean commit.
+    vcs(['add', '.']);
+    vcs(['commit', '-q', '-m', 'edit']);
+    assert.notEqual(inputFingerprint(repository), record.inputs);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    assert.equal(exports, 4);
+
+    // Changed, missing or extra output files are regenerated, and extras removed.
+    await appendFile(join(directory, 'desktop-contract.js'), '// edited\n');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    await rm(join(directory, 'desktop-contract.d.ts'));
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    await writeFile(join(directory, 'renamed-output.js'), 'stale\n');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.deepEqual((await readdir(directory)).sort(), [...Object.keys(record.outputs), inputsRecordName].sort());
+    assert.equal(exports, 7);
+
+    // Where the contract must have been generated earlier, a stale copy is an error.
+    await appendFile(join(directory, 'desktop-contract.js'), '// edited\n');
+    await assert.rejects(ensureGenerated({repository, directory, load, requireCurrent:true}), /not the contract generated for this checkout/);
+    assert.equal(exports, 7);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load, requireCurrent:true}), 'current');
+  } finally { await rm(repository, {recursive:true, force:true}); }
+});
+
+test('interrupted writes, links and nested repositories never leave stale output current', async () => {
+  const {repository} = await inputRepository();
+  const directory = join(repository, 'generated');
+  let exports = 0;
+  const load = async () => { exports += 1; return toyContract; };
+  try {
+    // A temporary file left by an interrupted writer is removed by the next write.
+    await ensureGenerated({repository, directory, load});
+    await writeFile(join(directory, 'desktop-contract.js.123.tmp'), 'partial');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    // Writes stage beside the directory and leave nothing behind there.
+    assert.deepEqual((await readdir(repository)).filter(name => name.startsWith('generated.staging-')), []);
+    assert.equal(exports, 2);
+
+    // An untracked file reached through a symbolic link is identified by the
+    // bytes it resolves to, so editing the link target is a new input.
+    const outside = await mkdtemp(join(tmpdir(), 'pumas-contract-link-'));
+    try {
+      await writeFile(join(outside, 'linked.schema.json'), '{}');
+      let linked = true;
+      try {
+        await symlink(join(outside, 'linked.schema.json'), join(repository, 'electron', 'contracts', 'linked.schema.json'));
+      } catch (error) {
+        if (error.code !== 'EPERM') throw error;
+        linked = false; // Windows without symbolic link privilege.
+      }
+      if (linked) {
+        const before = inputFingerprint(repository);
+        assert.notEqual(before, null);
+        await writeFile(join(outside, 'linked.schema.json'), '{"edited":true}');
+        assert.notEqual(inputFingerprint(repository), before);
+        await rm(join(repository, 'electron', 'contracts', 'linked.schema.json'));
+      }
+    } finally { await rm(outside, {recursive:true, force:true}); }
+
+    // Git does not report the contents of an untracked nested repository, so
+    // its identity is unknown and every run exports instead of trusting a
+    // record that edits inside it would not change.
+    await mkdir(join(repository, 'rust', 'nested'));
+    spawnSync('git', ['init', '-q'], {cwd:join(repository, 'rust', 'nested')});
+    await writeFile(join(repository, 'rust', 'nested', 'lib.rs'), 'fn main() {}\n');
+    assert.equal(inputFingerprint(repository), null);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+  } finally { await rm(repository, {recursive:true, force:true}); }
+});
+
+test('without a repository the contract is always exported again', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'pumas-contract-plain-'));
+  let exports = 0;
+  const load = async () => { exports += 1; return toyContract; };
+  try {
+    assert.equal(inputFingerprint(directory), null);
+    await ensureGenerated({repository:directory, directory, load});
+    await ensureGenerated({repository:directory, directory, load});
+    assert.equal(exports, 2);
+  } finally { await rm(directory, {recursive:true, force:true}); }
+});
+
+test('the determinism check rejects files that claim to be current but differ', async () => {
+  const {repository} = await inputRepository();
+  const directory = join(repository, 'generated');
+  try {
+    await checkDeterministic(toyContract, {repository, directory});
+    await assert.rejects(checkDeterministic(toyContract, {repository, directory, requireCurrent:true}), /not the contract generated/);
+    const files = await generate(toyContract);
+    await writeGenerated(directory, {...files, 'desktop-contract.js':`${files['desktop-contract.js']}// stale\n`}, inputFingerprint(repository));
+    await assert.rejects(checkDeterministic(toyContract, {repository, directory}), /claims to be current/);
+    await writeGenerated(directory, files, inputFingerprint(repository));
+    await checkDeterministic(toyContract, {repository, directory, requireCurrent:true});
+  } finally { await rm(repository, {recursive:true, force:true}); }
 });

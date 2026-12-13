@@ -377,13 +377,51 @@ test('pushes to main run every gate a pull request runs', () => {
   }
 });
 
-test('the desktop contract has one tracked copy, checked against a fresh export', () => {
-  const generated = path.join(root, 'packages/desktop-contract/generated');
-  assert.deepEqual(fs.readdirSync(generated).sort(), ['desktop-contract.d.ts', 'desktop-contract.js', 'desktop-contract.validators.js']);
+test('the desktop contract is generated once per run and never committed', () => {
+  // Build output: ignored, untracked, and with no per-consumer copies.
+  assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\/packages\/desktop-contract\/generated\/$/m);
+  const tracked = spawnSync('git', ['ls-files', '--', 'packages/desktop-contract/generated'], { cwd: root, encoding: 'utf8' });
+  if (tracked.status === 0) assert.equal(tracked.stdout, '', 'the generated desktop contract is committed');
   for (const consumer of ['electron', 'frontend']) {
     assert.ok(!fs.existsSync(path.join(root, consumer, 'src/generated')), `${consumer} keeps its own generated contract copy`);
   }
-  assert.match(job('build-frontend'), /^      - run: pnpm --dir electron check:desktop-contract$/m);
+
+  // A job that must use the contract generated earlier fails instead of
+  // silently exporting it again when its copy is not current.
+  const requireCurrent = /^    env:\n(?:      .*\n)*      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'$/m;
+
+  // build-frontend generates it before its first consumer, checks determinism
+  // and hands the files to the packaging jobs.
+  const frontend = job('build-frontend');
+  assert.match(frontend, requireCurrent);
+  const generate = frontend.indexOf('        run: pnpm --dir electron generate:desktop-contract\n');
+  assert.ok(generate > frontend.indexOf('      - run: pnpm install --frozen-lockfile\n'));
+  assert.ok(generate < frontend.indexOf('      - run: pnpm --dir frontend lint\n'));
+  assert.match(frontend, /^      - run: pnpm --dir electron check:desktop-contract$/m);
+  const artifact = 'generated-desktop-contract';
+  // release-candidate collects installers with the pattern desktop-*.
+  assert.ok(!artifact.startsWith('desktop-'));
+  assert.match(frontend, new RegExp(`uses: actions/upload-artifact@[0-9a-f]{40}(?: # \\S+)?\\n        if: ${escapedVersionTagGuard}\\n        with:\\n          name: ${artifact}\\n          path: packages/desktop-contract/generated/\\n          if-no-files-found: error`));
+
+  // Every other job that runs a frontend or Electron script downloads those
+  // exact files before its first such script, so no packaging host compiles
+  // the exporter, and it requires them to be current.
+  const download = new RegExp(`uses: actions/download-artifact@[0-9a-f]{40}(?: # \\S+)?\\n        with:\\n          name: ${artifact}\\n          path: packages/desktop-contract/generated\\n`);
+  // Any line, including inside a multi-line run block, that runs a frontend or
+  // Electron script directly, through npm workspaces or through the launcher.
+  const consumerScript = /pnpm (?:--dir|--filter) \.?\/?(?:frontend|electron)\b|npm run -w (?:frontend|electron)\b|launcher\.(?:sh|ps1)\b/;
+  const consumers = [...workflow.matchAll(/^  ([a-z][a-z0-9-]+):\n/gm)].map(match => match[1])
+    .filter(name => name !== 'build-frontend' && consumerScript.test(job(name)));
+  assert.deepEqual(consumers.sort(), ['build-electron', 'build-electron-no-inference', 'verify-launcher', 'windows-no-inference', 'windows-release']);
+  for (const name of consumers) {
+    const body = job(name);
+    assert.match(body, /^    needs: \[[^\]]*\bbuild-frontend\b[^\]]*\]$/m, name);
+    assert.match(body, new RegExp(`^    if: ${escapedVersionTagGuard}$`, 'm'), `${name} runs only where the artifact is uploaded`);
+    assert.match(body, requireCurrent, `${name} must not export the contract again`);
+    const downloaded = body.search(download);
+    assert.notEqual(downloaded, -1, `${name} downloads the generated desktop contract`);
+    assert.ok(downloaded < body.search(consumerScript), `${name} downloads before its first frontend or Electron script`);
+  }
 });
 
 test('only the draft-release workflow writes, and only to a draft of a successful tag build', () => {

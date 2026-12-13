@@ -41,16 +41,30 @@ export interface Engine {
 const ACTIVE_LOAD_STATES = new Set(['requested', 'loading', 'loaded', 'unloading']);
 const RUNNING_STATES = new Set(['running', 'external']);
 
+const OLLAMA_ICON = './ollama-icon.svg';
+const LLAMA_CPP_ICON = './llama-cpp-icon.svg';
+
 /** Shipped icons; another engine uses `./{appId}-icon.svg` and falls back to a monogram. */
 const SHIPPED_ICONS: Record<string, string> = {
-  ollama: './ollama-icon.png',
+  ollama: OLLAMA_ICON,
   torch: './torch-icon.svg',
-  'llama-cpp': './llama-cpp-icon.svg',
+  'llama-cpp': LLAMA_CPP_ICON,
   'onnx-runtime': './onnx-runtime-icon.svg',
 };
 
+/**
+ * Shipped single-colour marks. They are drawn in the theme's text colour
+ * through a CSS mask, because an `<img>` cannot inherit `currentColor` and a
+ * black mark would vanish on the dark theme.
+ */
+const MONOCHROME_ICONS: ReadonlySet<string> = new Set([OLLAMA_ICON, LLAMA_CPP_ICON]);
+
 export function engineIconSrc(appId: string): string {
   return SHIPPED_ICONS[appId] ?? `./${appId}-icon.svg`;
+}
+
+export function isMonochromeIcon(src: string): boolean {
+  return MONOCHROME_ICONS.has(src);
 }
 
 /** Validates the subset of a `get_plugins` answer the shell reads. */

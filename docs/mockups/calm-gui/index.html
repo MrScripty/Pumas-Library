@@ -548,7 +548,7 @@ const PLUGINS = [
       { name: 'Long context', where: 'split', ctx: 32768, managed: true },
       { name: 'Embeddings', where: 'gpu', ctx: 2048, managed: true, note: 'mean pooling, large batch' },
     ] },
-  { id: 'ollama', name: 'Ollama', icon: 'ollama-icon.png', glyph: 'O', state: 'stopped',
+  { id: 'ollama', name: 'Ollama', icon: 'ollama-icon.svg', glyph: 'O', state: 'stopped',
     formats: ['gguf'], kinds: ['text', 'vision', 'embedding'],
     version: '0.12.6', latest: '0.12.6', endpoint: 'http://127.0.0.1:11434',
     mode: 'Separate server, starts when you run a model',

@@ -207,13 +207,17 @@ impl VolumeRegistry {
                 OwnerStatus::Live(owner.to_path_buf())
             }
             // Its registry may be lost while its models still link to the
-            // volume: its payload records say so.
-            Ok(_) if other.knows_volume(&marker.volume_id) => OwnerStatus::Unknown(
-                "it does not register the volume, but its records still name archived models \
-                 on it (its volume registry may have been lost)"
-                    .into(),
-            ),
-            Ok(_) => OwnerStatus::Gone,
+            // volume: its payload records say so. Unreadable records prove
+            // nothing either way.
+            Ok(_) => match other.records_name_volume(&marker.volume_id) {
+                Ok(false) => OwnerStatus::Gone,
+                Ok(true) => OwnerStatus::Unknown(
+                    "it does not register the volume, but its records still name archived \
+                     models on it (its volume registry may have been lost)"
+                        .into(),
+                ),
+                Err(why) => OwnerStatus::Unknown(why),
+            },
             Err(error) => {
                 OwnerStatus::Unknown(format!("its volume records cannot be read: {error}"))
             }
@@ -482,6 +486,33 @@ impl VolumeRegistry {
     }
 
     /// Whether this library's payload records name `volume_id`.
+    /// Whether this library's payload records name `volume_id`; an error
+    /// when they cannot all be read.
+    fn records_name_volume(&self, volume_id: &str) -> std::result::Result<bool, String> {
+        let dir = self.state_dir().join(super::PAYLOADS_DIR);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("{} cannot be read: {error}", dir.display())),
+        };
+        for entry in entries {
+            let path = entry
+                .map_err(|error| format!("{} cannot be read: {error}", dir.display()))?
+                .path();
+            let value = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| {
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .map_err(|error| error.to_string())
+                })
+                .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+            if value.get("volume_id").and_then(|id| id.as_str()) == Some(volume_id) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn knows_volume(&self, volume_id: &str) -> bool {
         let Ok(entries) = std::fs::read_dir(self.state_dir().join(super::PAYLOADS_DIR)) else {
             return false;

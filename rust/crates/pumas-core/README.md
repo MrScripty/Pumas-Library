@@ -521,12 +521,11 @@ keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
 finds it again by its filesystem UUID. `move_model_to_volume(model_id,
 volume_id)` moves a model's weight files there (`"primary"` moves them to the
-primary volume)
-in the background: copy, read back and hash, switch each file with one rename
-under the library lock, then remove the old copy. Each moved file is a
-symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`; payload
-walkers count such a *placed payload* as present even while its volume is
-offline, and reconciliation, duplicate cleanup and broken-link cleanup never
+primary volume) in the background: copy, read back and hash, switch each file
+with one rename under the library lock, then remove the old copy. Each moved
+file is a symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`;
+payload walkers count such a *placed payload* as present even while its volume
+is offline, and reconciliation, duplicate cleanup and broken-link cleanup never
 remove it. `list_library_volumes` reports volumes, placements, moves and
 `issues` (cleanup waiting for a volume, unreadable journals, placed bytes
 nothing links to). A move stopped part way is finished or undone by recovery

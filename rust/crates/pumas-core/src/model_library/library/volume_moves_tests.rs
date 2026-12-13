@@ -1,7 +1,6 @@
 //! Library volumes with two isolated roots: a model moved to a volume and
-//! back, refusals,
-//! interrupted moves at every phase, and an absent volume. Model files are
-//! small fakes. Set `PUMAS_TEST_CROSS_DEVICE_DIR` to a directory on another
+//! back, refusals, interrupted moves at every phase, and an absent volume.
+//! Model files are small fakes. Set `PUMAS_TEST_CROSS_DEVICE_DIR` to a directory on another
 //! filesystem than the temp directory to run the real cross-device case.
 #![cfg(unix)]
 

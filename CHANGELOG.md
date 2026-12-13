@@ -29,11 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   can still be deleted; its copy there is removed when the volume is connected
   again. Files on an additional volume are removed only when no model links to
   them, and leftovers are listed under Library volumes with their path and
-  size. If the volume registry is
-  lost, adding the folder again restores the volume under its own ID. A copied
-  library sees the original's volume offline and cannot take it over while
-  the original still uses it; when the original cannot be checked, adding the
-  folder is refused with the reason and can be confirmed as a take-over.
+  size. If the volume registry is lost, adding the folder again restores the
+  volume under its own ID. A copied library sees the original's volume offline
+  and cannot take it over while the original still uses it; when the original
+  cannot be checked, adding the folder is refused with the reason and can be
+  confirmed as a take-over.
   Additive RPC methods: `list_library_volumes`, `register_library_volume`,
   `unregister_library_volume`, `move_model_to_volume` and
   `cancel_model_move`; a volume's `kind` is `primary` or `additional`.

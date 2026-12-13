@@ -4,8 +4,8 @@
  * started in Find models shows in the library at once.
  */
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { CloudDownload, Folder, FolderOpen, Layers, Search, Database, KeyRound, Download } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CloudDownload, Folder, Layers, Search, Database, KeyRound, Download, Wrench } from 'lucide-react';
 import type { ModelCategory, ModelInfo, RemoteModelInfo, RemoteSearchSource } from '../types/apps';
 import type { RouterProfileSyncStatus, ServedModelStatus, ServingEndpointStatus } from '../types/api-serving';
 import type { ServingControlObservation } from '../hooks/useServingStatus';
@@ -28,13 +28,10 @@ import { RemoteModelsList } from './RemoteModelsList';
 import { S3ModelImportDialog } from './S3ModelImportDialog';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelConversionDialog, formatConversionDirection } from './ModelConversionDialog';
-import { LinkHealthStatus } from './LinkHealthStatus';
-import { LibraryVolumesPanel } from './LibraryVolumesPanel';
-import { MigrationReportsPanel } from './MigrationReportsPanel';
-import { LibraryCompanionBackfillPanel } from './LibraryCompanionBackfillPanel';
-import { SourceLookupPanel } from './SourceLookupPanel';
-import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
-import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
+import { LibraryMaintenanceView } from './LibraryMaintenanceView';
+import { LibraryFilterMenu, type LibraryFilterGroup } from './LibraryFilterMenu';
+import { LibraryImportMenu } from './LibraryImportMenu';
+import { Tooltip } from './ui';
 import { HuggingFaceAuthDialog } from './HuggingFaceAuthDialog';
 import { NetworkStatusBanner } from './NetworkStatusBanner';
 import {
@@ -51,7 +48,7 @@ import { formatGb } from './calm/format';
 import type { LibraryFilter } from './calm/navigation';
 import type { RuntimeInstallView } from './RuntimeInstallRow';
 
-export type ModelWorkspaceMode = 'library' | 'discover';
+export type ModelWorkspaceMode = 'library' | 'maintenance' | 'discover';
 
 export interface ModelManagerProps {
   modelGroups: ModelCategory[];
@@ -90,41 +87,20 @@ interface ModelWorkspaceProps extends ModelManagerProps {
   filter: LibraryFilter;
   onFilterChange: (filter: LibraryFilter) => void;
   onShowDiscover: () => void;
+  /** Opens the library maintenance page. */
+  onShowMaintenance: () => void;
+  /** Returns from library maintenance to the library. */
+  onShowLibrary: () => void;
   engineInfo: (provider: string) => RowEngineInfo;
   renderStopControl?: (model: ModelInfo, served: ServedModelStatus) => ReactNode;
 }
 
-const CHIP_KEY = (filter: LibraryFilter) => (typeof filter === 'object' ? `kind:${filter.kind}` : filter);
-
-function Chip({
-  filter,
-  current,
-  label,
-  count,
-  icon,
-  onSelect,
-}: {
-  filter: LibraryFilter;
-  current: LibraryFilter;
-  label: string;
-  count: number;
-  icon: ReactNode;
-  onSelect: (filter: LibraryFilter) => void;
-}) {
-  const pressed = CHIP_KEY(filter) === CHIP_KEY(current);
-  return (
-    <button
-      type="button"
-      className="chip"
-      aria-pressed={pressed}
-      aria-label={`${label}, ${count}`}
-      onClick={() => onSelect(filter)}
-    >
-      {icon}
-      <span className="w">{label}</span>
-      <span className="n" aria-hidden="true">{count}</span>
-    </button>
-  );
+/** Names a filter no listed option matches, such as a kind no visible model has. */
+function describeLibraryFilter(filter: LibraryFilter): string {
+  if (typeof filter === 'object') {
+    return modelCategoryLabel(filter.kind);
+  }
+  return filter === 'running' ? 'Running' : filter === 'downloads' ? 'Downloading' : 'All';
 }
 
 export function ModelManager({
@@ -133,6 +109,8 @@ export function ModelManager({
   filter,
   onFilterChange,
   onShowDiscover,
+  onShowMaintenance,
+  onShowLibrary,
   engineInfo,
   renderStopControl,
   modelGroups,
@@ -161,9 +139,19 @@ export function ModelManager({
   const [selectedKind, setSelectedKind] = useState('all');
   const [conversionModel, setConversionModel] = useState<ModelInfo | null>(null);
   const libraryRegionRef = useRef<HTMLDivElement>(null);
+  const maintenanceButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Back leaves library maintenance, so focus lands on the control that opened it.
+  const returnFocusToMaintenanceRef = useRef(false);
   const conversionDirection = formatConversionDirection(conversionModel?.primaryFormat);
   const { chooseExistingLibrary, isChoosingExistingLibrary } = useExistingLibraryChooser({ onChooseExistingLibrary });
   const isDownloadMode = mode === 'discover';
+
+  useEffect(() => {
+    if (mode === 'library' && returnFocusToMaintenanceRef.current) {
+      returnFocusToMaintenanceRef.current = false;
+      maintenanceButtonRef.current?.focus();
+    }
+  }, [mode]);
 
   const {
     downloadStatusByRepo,
@@ -250,6 +238,30 @@ export function ModelManager({
   // Runtime installs do not depend on the library: the Downloads view lists
   // them while the library loads or a search matches no model.
   const listsRuntimeInstalls = filter === 'downloads' && runtimeInstalls.length > 0;
+  const filterGroups: LibraryFilterGroup[] = [
+    {
+      label: 'Show',
+      options: [
+        { filter: 'all', label: 'All', count: visibleModels.length, icon: <Layers className="i sm" aria-hidden="true" /> },
+        { filter: 'running', label: 'Running', count: runningCount, icon: <span className="live" aria-hidden="true" /> },
+        ...(downloadCount > 0 || filter === 'downloads'
+          ? [{ filter: 'downloads' as const, label: 'Downloading', count: downloadCount, icon: <Download className="i sm" aria-hidden="true" /> }]
+          : []),
+      ],
+    },
+    {
+      label: 'Kind',
+      options: filteredGroups.map((group) => {
+        const Icon = categoryIcon(group.category);
+        return {
+          filter: { kind: group.category },
+          label: modelCategoryLabel(group.category),
+          count: group.models.length,
+          icon: <Icon className="i sm" aria-hidden="true" />,
+        };
+      }),
+    },
+  ];
 
   const filteredRemoteResults = useMemo(
     () => sortAndFilterRemoteResults(remoteResults, selectedKind),
@@ -284,30 +296,35 @@ export function ModelManager({
           </div>
         </div>
         <div className="end">
-          <button
-            type="button"
-            className="btn"
-            aria-label="Import models"
-            onClick={() => void openImportPicker()}
-            disabled={isPicking}
-          >
-            <FolderOpen className="i sm" aria-hidden="true" />
-            Import
-          </button>
-          <button type="button" className="btn" onClick={() => setShowS3Import(true)}>
-            <Database className="i sm" aria-hidden="true" />
-            Import from S3
-          </button>
+          <LibraryFilterMenu
+            filter={filter}
+            onFilterChange={onFilterChange}
+            groups={filterGroups}
+            describeFilter={describeLibraryFilter}
+          />
+          <LibraryImportMenu
+            onImportFiles={() => void openImportPicker()}
+            onImportFromS3={() => setShowS3Import(true)}
+            isChoosingFiles={isPicking}
+          />
           {onOpenModelsRoot && (
-            <button type="button" className="btn quiet" onClick={onOpenModelsRoot}>
-              <Folder className="i sm" aria-hidden="true" />
-              Open folder
-            </button>
+            <Tooltip content="Open the library folder" position="bottom">
+              <button type="button" className="btn quiet icon" aria-label="Open the library folder" onClick={onOpenModelsRoot}>
+                <Folder className="i sm" aria-hidden="true" />
+              </button>
+            </Tooltip>
           )}
-          <button type="button" className="btn" onClick={onShowDiscover}>
-            <CloudDownload className="i sm" aria-hidden="true" />
-            Find models
-          </button>
+          <Tooltip content="Library maintenance" position="bottom">
+            <button
+              ref={maintenanceButtonRef}
+              type="button"
+              className="btn quiet icon"
+              aria-label="Library maintenance"
+              onClick={onShowMaintenance}
+            >
+              <Wrench className="i sm" aria-hidden="true" />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -320,28 +337,6 @@ export function ModelManager({
           </button>
         </div>
       )}
-
-      <div className="filters" role="toolbar" aria-label="Show">
-        <Chip filter="all" current={filter} label="All" count={visibleModels.length} icon={<Layers className="i sm" aria-hidden="true" />} onSelect={onFilterChange} />
-        <Chip filter="running" current={filter} label="Running" count={runningCount} icon={<span className="live" aria-hidden="true" />} onSelect={onFilterChange} />
-        {(downloadCount > 0 || filter === 'downloads') && (
-          <Chip filter="downloads" current={filter} label="Downloading" count={downloadCount} icon={<Download className="i sm" aria-hidden="true" />} onSelect={onFilterChange} />
-        )}
-        {filteredGroups.map((group) => {
-          const Icon = categoryIcon(group.category);
-          return (
-            <Chip
-              key={group.category}
-              filter={{ kind: group.category }}
-              current={filter}
-              label={modelCategoryLabel(group.category)}
-              count={group.models.length}
-              icon={<Icon className="i sm" aria-hidden="true" />}
-              onSelect={onFilterChange}
-            />
-          );
-        })}
-      </div>
 
       <RetainedDownloadFailures
         downloads={downloadStatusByRepo}
@@ -414,22 +409,18 @@ export function ModelManager({
         )
       )}
 
-      <section className="section" aria-labelledby="library-maintenance" style={{ marginTop: 32 }}>
-        <div className="sec-h">
-          <h2 id="library-maintenance">Library maintenance</h2>
-          <p>Links into engine folders, library volumes, migration reports, model card backfill, source lookups, saved S3 sources and generated files.</p>
-        </div>
-        <div className="panel" style={{ display: 'grid', gap: 12 }}>
-          <LinkHealthStatus activeVersion={activeVersion} />
-          <LibraryVolumesPanel />
-          <MigrationReportsPanel />
-          <LibraryCompanionBackfillPanel />
-          <SourceLookupPanel onChanged={onModelsImported} />
-          <S3SavedSourcesPanel onImported={onModelsImported} />
-          <GeneratedArtifactsPanel />
-        </div>
-      </section>
     </>
+  );
+
+  const maintenanceView = (
+    <LibraryMaintenanceView
+      activeVersion={activeVersion}
+      onModelsImported={onModelsImported}
+      onBack={() => {
+        returnFocusToMaintenanceRef.current = true;
+        onShowLibrary();
+      }}
+    />
   );
 
   const discoverView = (
@@ -542,10 +533,10 @@ export function ModelManager({
         ref={libraryRegionRef}
         className="view"
         role="region"
-        aria-label={isDownloadMode ? 'Find models' : 'Model library'}
+        aria-label={isDownloadMode ? 'Find models' : mode === 'maintenance' ? 'Library maintenance' : 'Model library'}
         tabIndex={-1}
       >
-        {isDownloadMode ? discoverView : libraryView}
+        {isDownloadMode ? discoverView : mode === 'maintenance' ? maintenanceView : libraryView}
       </div>
       {conversionModel && conversionDirection && (
         <ModelConversionDialog

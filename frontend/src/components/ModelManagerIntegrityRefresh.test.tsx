@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LibraryFilter } from './calm/navigation';
 import type { ModelLibraryUpdateNotification } from '../types/api';
 import type { CatalogModel } from '@pumas/desktop-contract';
 import type { DownloadStatus } from '../hooks/modelDownloadState';
@@ -181,14 +183,18 @@ function Harness() {
 
 function HarnessContent() {
   const { modelGroups, libraryLoadStatus } = useModels();
+  const [mode, setMode] = useState<'library' | 'maintenance'>('library');
+  const [filter, setFilter] = useState<LibraryFilter>('all');
 
   return (
     <ModelManager
-      mode="library"
+      mode={mode}
       searchQuery=""
-      filter="all"
-      onFilterChange={vi.fn()}
+      filter={filter}
+      onFilterChange={setFilter}
       onShowDiscover={vi.fn()}
+      onShowMaintenance={() => setMode('maintenance')}
+      onShowLibrary={() => setMode('library')}
       engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
       modelGroups={modelGroups}
       libraryLoadStatus={libraryLoadStatus}
@@ -243,6 +249,40 @@ describe('ModelManager integrity refresh acceptance', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the library header to one row with filter, import and maintenance controls', async () => {
+    vi.useRealTimers();
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+
+    // The rail owns Find models; the header no longer repeats it, and no filter chip shows for "All".
+    expect(screen.queryByRole('button', { name: 'Find models' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('toolbar', { name: 'Show' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Library maintenance' })).not.toBeInTheDocument();
+
+    const filterButton = screen.getByRole('button', { name: 'Filter models' });
+    await userEvent.click(filterButton);
+    const filters = await screen.findByRole('dialog', { name: 'Filter models' });
+    expect(within(filters).getByRole('group', { name: 'Show' })).toBeVisible();
+    expect(within(filters).getByRole('button', { name: 'All, 1' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(within(filters).getByRole('button', { name: 'Language models, 1' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filter models' })).not.toBeInTheDocument());
+    await waitFor(() => expect(filterButton).toHaveFocus());
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filter: Language models' }));
+    expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+
+    const maintenanceButton = screen.getByRole('button', { name: 'Library maintenance' });
+    await userEvent.click(maintenanceButton);
+    const heading = screen.getByRole('heading', { name: 'Library maintenance', level: 1 });
+    expect(heading).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Library maintenance' })).toBeVisible();
+    expect(screen.queryByText('Qwen Test')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Library' }));
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Library maintenance' })).toHaveFocus();
+  });
+
   it('shows picker failure with keyboard retry and disables import while choosing', async () => {
     vi.useRealTimers();
     getModelsMock.mockResolvedValue({ success: true, models: {} });
@@ -256,7 +296,10 @@ describe('ModelManager integrity refresh acceptance', () => {
     pickerState.error = null;
     pickerState.busy = true;
     rerender(<Harness />);
-    expect(screen.getByRole('button', { name: 'Import models' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Import models' }));
+    const importMenu = await screen.findByRole('dialog', { name: 'Import models' });
+    expect(within(importMenu).getByRole('button', { name: 'From files…' })).toBeDisabled();
+    expect(within(importMenu).getByRole('button', { name: 'From S3…' })).toBeEnabled();
     expect(screen.getByText('Choosing model files…')).toHaveAttribute('role', 'status');
     expect(screen.queryByRole('button', { name: 'Retry model selection' })).not.toBeInTheDocument();
   });

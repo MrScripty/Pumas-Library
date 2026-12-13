@@ -1,0 +1,59 @@
+/**
+ * Library maintenance, a page of the library: link health, library volumes,
+ * migration reports, model card backfill, source lookups, saved S3 sources
+ * and generated files. Each panel owns its own backend reads and actions.
+ */
+
+import { useEffect, useRef } from 'react';
+import { ArrowLeft } from 'lucide-react';
+import { LinkHealthStatus } from './LinkHealthStatus';
+import { LibraryVolumesPanel } from './LibraryVolumesPanel';
+import { MigrationReportsPanel } from './MigrationReportsPanel';
+import { LibraryCompanionBackfillPanel } from './LibraryCompanionBackfillPanel';
+import { SourceLookupPanel } from './SourceLookupPanel';
+import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
+import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
+
+interface LibraryMaintenanceViewProps {
+  /** Active version tag for the link health check. */
+  activeVersion?: string | null;
+  onModelsImported?: () => Promise<void> | void;
+  onBack: () => void;
+}
+
+export function LibraryMaintenanceView({ activeVersion, onModelsImported, onBack }: LibraryMaintenanceViewProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // The control that opened this page is gone, so focus starts at its heading.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
+  return (
+    <>
+      <div className="view-head">
+        <div>
+          <button type="button" className="btn quiet back" onClick={onBack}>
+            <ArrowLeft className="i sm" aria-hidden="true" />
+            Library
+          </button>
+          <h1 ref={headingRef} tabIndex={-1}>Library maintenance</h1>
+          <div className="sub">
+            Links into engine folders, library volumes, migration reports, model card backfill, source lookups, saved S3 sources and generated files.
+          </div>
+        </div>
+      </div>
+      <div className="section">
+        <div className="panel" style={{ display: 'grid', gap: 12 }}>
+          <LinkHealthStatus activeVersion={activeVersion} />
+          <LibraryVolumesPanel />
+          <MigrationReportsPanel />
+          <LibraryCompanionBackfillPanel />
+          <SourceLookupPanel onChanged={onModelsImported} />
+          <S3SavedSourcesPanel onImported={onModelsImported} />
+          <GeneratedArtifactsPanel />
+        </div>
+      </div>
+    </>
+  );
+}

@@ -268,6 +268,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The Library header is one row. The filter chips became one **Filter**
+  popover (All, Running, Downloading and each model kind, with counts); the
+  filter in effect shows as a small chip that clears it. **Import** is one
+  menu with **From files…** and **From S3…**. The header's **Find models**
+  button is gone, since the rail already has it. **Library maintenance** moved
+  from the bottom of the list to its own page, opened from the wrench on the
+  Library header. Ollama and llama.cpp show their own marks in the rail, drawn
+  in the theme's text colour.
+
 - Linking a model into an app no longer silently copies the whole file when
   neither a symbolic link nor a hard link works across filesystems: the link
   is refused with the reason. A model archived on another volume is only

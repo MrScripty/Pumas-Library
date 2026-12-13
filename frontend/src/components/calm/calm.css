@@ -177,6 +177,37 @@
 .calm .chip .n { color: var(--text-3); font-size: 12px; }
 .calm .chip .live { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 
+/* Icon-only header buttons: square, named by aria-label and a tooltip. */
+.calm .btn.icon { width: 32px; padding: 0; justify-content: center; }
+.calm .view-head .btn.back { height: 26px; padding: 0 8px; margin: 0 0 6px -8px; color: var(--text-3); }
+.calm .view-head h1[tabindex="-1"]:focus { outline: none; }
+
+/* The filter in effect: one removable chip beside the Filter control. */
+.calm .chip.active-filter { height: 32px; background: var(--shelf-2); border-color: var(--rule); color: var(--text); padding: 0 9px 0 10px; }
+.calm .chip.active-filter:hover { border-color: var(--text-3); }
+
+/* Header popovers (Filter, Import): a quiet floating list under their button. */
+.calm .menu-anchor { position: relative; display: inline-flex; }
+.calm .menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto;
+  padding: 6px; border-radius: 12px; border: 1px solid var(--rule); background: var(--shelf); box-shadow: var(--shadow);
+}
+.calm .menu:focus { outline: none; }
+.calm .menu-group + .menu-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--rule-soft); }
+.calm .menu-h { margin: 4px 10px 4px; color: var(--text-3); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.calm .menu-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+  color: var(--text-2); text-align: left; white-space: nowrap;
+}
+.calm .menu-item:hover:not(:disabled) { background: var(--shelf-2); color: var(--text); }
+.calm .menu-item:disabled { opacity: 0.45; }
+.calm .menu-item .t { flex: 1; }
+.calm .menu-item .n { color: var(--text-3); font-size: 12px; }
+.calm .menu-item .tick { visibility: hidden; }
+.calm .menu-item[aria-pressed="true"] { color: var(--text); background: var(--shelf-2); }
+.calm .menu-item[aria-pressed="true"] .tick { visibility: visible; }
+.calm .menu-item .live { width: 7px; height: 7px; margin: 0 4px; border-radius: 50%; background: var(--ok); }
+
 /* Library rows */
 .calm .lib-group { margin-bottom: 22px; }
 .calm .lib-group-h { display: flex; align-items: baseline; gap: 8px; padding: 0 12px 6px; color: var(--text-2); font-weight: 600; font-size: 13px; margin: 0; }

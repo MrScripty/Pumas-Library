@@ -103,11 +103,13 @@ export default function LibraryOnlyApp() {
       <Rail view={view} engines={[]} showEngines={false} ramTotalBytes={null} vramTotalBytes={null} onNavigate={setView} />
       <main className="main">
         <ModelManager
-          mode={view.kind === 'discover' ? 'discover' : 'library'}
+          mode={view.kind === 'discover' || view.kind === 'maintenance' ? view.kind : 'library'}
           searchQuery={query}
           filter={filter}
           onFilterChange={setFilter}
           onShowDiscover={() => setView({ kind: 'discover' })}
+          onShowMaintenance={() => setView({ kind: 'maintenance' })}
+          onShowLibrary={() => setView({ kind: 'library' })}
           engineInfo={NO_ENGINE}
           modelGroups={modelGroups}
           libraryLoadStatus={libraryLoadStatus}

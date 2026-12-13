@@ -95,8 +95,8 @@ Important launcher-root paths are:
 | --- | --- |
 | `shared-resources/models/` | Canonical model packages |
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
-| `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and archived-payload manifests |
-| `<volume>/.pumas-volume/` | A registered volume's marker, archived payloads and copies in progress |
+| `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
+| `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
 | `launcher-data/metadata/` | Launcher metadata |
@@ -116,13 +116,14 @@ states; earlier disagreements are reported and, on request, repaired by the
 [library consistency check](contracts/library-consistency-v1.md). See the
 [core guide](../rust/crates/pumas-core/README.md#model-categories).
 
-One library can span more than one drive. A model's directory and records
-always stay under `shared-resources/models/`; moving it to a registered volume
-moves its weight files only, each replaced by a symbolic link to its verified
-copy, so its ID, links and runtime routes do not change. Moves are journaled
-and recovered at startup, and a volume that is away leaves its models listed
-as offline, never removed. See
-[ADR 0013](adr/0013-library-volumes-and-archived-payloads.md).
+Library volumes let the library keep model files on more than one drive.
+The primary volume holds `shared-resources/models/`: every model's directory
+and records, and the database. Moving a model to a registered additional
+volume moves its weight files only, each replaced by a symbolic link to its
+verified copy, so its ID, links and runtime routes do not change. Moves are
+journaled and recovered at startup, and a volume that is away leaves its
+models listed as offline, never removed. See
+[ADR 0013](adr/0013-library-volumes.md).
 
 The download store is schema 7. Older supported stores need the explicit,
 one-way offline upgrade in [Opening an older library](library-upgrade.md);

@@ -1,6 +1,6 @@
 //! Library volume methods (ADR 0013): register a directory on another
-//! filesystem, report where models are, and move a model's payload between
-//! volumes. Every method is additive. Refusals are in-band: `success: false`
+//! filesystem as a library volume, report where models' files are, and move
+//! a model's files between volumes. Every method is additive. Refusals are in-band: `success: false`
 //! with `result.outcome: "refused"`, a `code` to decide on and a `reason` to
 //! show.
 
@@ -34,8 +34,8 @@ pub(crate) struct LibraryVolumeIdParams {
     pub(crate) volume_id: String,
 }
 
-/// `move_model_to_volume` request. `volume_id: "primary"` moves the model
-/// back into the library's own volume.
+/// `move_model_to_volume` request. `volume_id: "primary"` moves the model's
+/// files to the primary volume, which holds the library's records.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -133,11 +133,11 @@ pub(crate) fn library_volumes_fixtures(
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
     let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";
     let travel_reason = "/media/travel is not there; the drive may be unplugged or unmounted";
-    let archive = LibraryVolume {
+    let second_drive = LibraryVolume {
         volume_id: volume_id.into(),
-        kind: LibraryVolumeKind::Archive,
-        label: "Archive".into(),
-        root: "/media/archive".into(),
+        kind: LibraryVolumeKind::Additional,
+        label: "Second drive".into(),
+        root: "/media/second-drive".into(),
         state: LibraryVolumeState::Online,
         offline_code: None,
         offline_reason: None,
@@ -152,15 +152,15 @@ pub(crate) fn library_volumes_fixtures(
             LibraryVolume {
                 volume_id: PRIMARY_VOLUME_ID.into(),
                 kind: LibraryVolumeKind::Primary,
-                label: "Library".into(),
+                label: "Main volume".into(),
                 root: "/home/user/pumas/shared-resources/models".into(),
                 total_bytes: Some(3_000_000_000_000),
                 available_bytes: Some(50_000_000_000),
                 model_count: 60,
                 payload_bytes: 0,
-                ..archive.clone()
+                ..second_drive.clone()
             },
-            archive.clone(),
+            second_drive.clone(),
             LibraryVolume {
                 volume_id: travel_id.into(),
                 label: "Travel drive".into(),
@@ -171,12 +171,12 @@ pub(crate) fn library_volumes_fixtures(
                 total_bytes: None,
                 available_bytes: None,
                 payload_bytes: 1_000_000_000,
-                ..archive.clone()
+                ..second_drive.clone()
             },
         ],
         placements: vec![
             ModelPlacement {
-                model_id: "llm/example/archived".into(),
+                model_id: "llm/example/on-second-drive".into(),
                 volume_id: volume_id.into(),
                 state: ModelPlacementState::Online,
                 reason: None,
@@ -212,7 +212,7 @@ pub(crate) fn library_volumes_fixtures(
             path: None,
             bytes: None,
             reason:
-                "the archived copy of llm/example/deleted is removed when Travel drive is connected"
+                "leftover files of llm/example/deleted on Travel drive are removed when that volume is connected"
                     .into(),
         }],
     };
@@ -225,7 +225,9 @@ pub(crate) fn library_volumes_fixtures(
         (
             "register_library_volume_registered",
             serde_json::to_value(RegisterLibraryVolumeOutcome::new(
-                RegisterVolumeOutcome::Registered { volume: archive },
+                RegisterVolumeOutcome::Registered {
+                    volume: second_drive,
+                },
             ))?,
         ),
         (
@@ -233,7 +235,7 @@ pub(crate) fn library_volumes_fixtures(
             serde_json::to_value(RegisterLibraryVolumeOutcome::new(
                 RegisterVolumeOutcome::Refused {
                     code: VolumeRefusalCode::SameVolumeAsPrimary,
-                    reason: "/home/user/archive is on the same filesystem as the library; \
+                    reason: "/home/user/models-2 is on the same filesystem as the library; \
                              a volume must be another filesystem"
                         .into(),
                 },
@@ -244,9 +246,10 @@ pub(crate) fn library_volumes_fixtures(
             serde_json::to_value(UnregisterLibraryVolumeOutcome::new(
                 UnregisterVolumeOutcome::Refused {
                     code: VolumeRefusalCode::VolumeInUse,
-                    reason: "Archive has payload of 1 model(s) (llm/example/archived); \
-                             move them back first"
-                        .into(),
+                    reason:
+                        "Second drive holds files of 1 model(s) (llm/example/on-second-drive); \
+                             move them to Main volume, or delete them, first"
+                            .into(),
                 },
             ))?,
         ),
@@ -260,7 +263,7 @@ pub(crate) fn library_volumes_fixtures(
             "move_model_to_volume_refused",
             serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
                 code: VolumeRefusalCode::InsufficientSpace,
-                reason: "Archive has 1.0 GiB free; the move needs 7.5 GiB".into(),
+                reason: "Second drive has 1.0 GiB free; the move needs 7.5 GiB".into(),
             }))?,
         ),
     ])

@@ -134,7 +134,7 @@ export interface DesktopBridgeModelAPI {
     category: string | null
   ): Promise<SetModelCategoryResponse>;
 
-  /** The library's volumes, where archived models are, and moves (ADR 0013). */
+  /** The library's volumes, models whose files are on other volumes, and moves (ADR 0013). */
   list_library_volumes(): Promise<LibraryVolumesOutcome>;
 
   /** Register a directory on another filesystem as a library volume. */
@@ -147,7 +147,7 @@ export interface DesktopBridgeModelAPI {
   /** Remove a volume registration; refused while a model uses it. */
   unregister_library_volume(volumeId: string): Promise<UnregisterLibraryVolumeOutcome>;
 
-  /** Start moving a model's weights to a volume, or back with `primary`. */
+  /** Start moving a model's weights to a volume (`primary` for the primary volume). */
   move_model_to_volume(modelId: string, volumeId: string): Promise<ModelMoveRequestOutcome>;
 
   /** Cancel a running move before it switches. */

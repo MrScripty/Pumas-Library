@@ -9890,9 +9890,9 @@ mod tests {
         assert!(matches!(
             decode(
                 "register_library_volume",
-                Some(json!({"path": " /media/archive ", "label": "  "}))
+                Some(json!({"path": " /media/second-drive ", "label": "  "}))
             ),
-            RpcCommand::RegisterLibraryVolume { path, label: None, take_over: false } if path == "/media/archive"
+            RpcCommand::RegisterLibraryVolume { path, label: None, take_over: false } if path == "/media/second-drive"
         ));
         assert!(matches!(
             decode(
@@ -9931,7 +9931,7 @@ mod tests {
         let refused =
             serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
                 code: VolumeRefusalCode::InsufficientSpace,
-                reason: "Archive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+                reason: "Second drive has 1.0 GiB free; the move needs 2.0 GiB".into(),
             }))
             .unwrap();
         assert_eq!(
@@ -9941,7 +9941,7 @@ mod tests {
                 "result": {
                     "outcome": "refused",
                     "code": "insufficient_space",
-                    "reason": "Archive has 1.0 GiB free; the move needs 2.0 GiB"
+                    "reason": "Second drive has 1.0 GiB free; the move needs 2.0 GiB"
                 }
             })
         );

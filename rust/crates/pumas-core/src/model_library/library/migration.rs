@@ -1607,7 +1607,7 @@ impl ModelLibrary {
                 target_model_id: planned.target_model_id.clone(),
                 action: "skipped_library_volume".to_string(),
                 error: Some(
-                    "a library volume move holds this model, or its archived files are on an \
+                    "a library volume move holds this model, or its files are on an \
                      offline volume; it is migrated once the move finishes or the volume is connected"
                         .to_string(),
                 ),
@@ -2059,7 +2059,7 @@ fn artifact_directory_findings(
 
     for expected_file in expected_files {
         let expected_path = model_dir.join(expected_file);
-        // An archived file whose volume is offline is not missing.
+        // A placed file whose volume is offline is not missing.
         if !has_expected_partial_download
             && !expected_path.is_file()
             && crate::model_library::volumes::placement::placed_payload(&expected_path).is_none()

@@ -471,7 +471,7 @@ pub(crate) async fn torch_model_roots(library: &ModelLibrary) -> Result<String> 
     let external = serde_json::to_value(crate::models::StorageKind::ExternalReference)
         .map_err(|err| PumasError::Other(format!("storage kind serialization failed: {err}")))?;
     let mut roots = vec![library.library_root().to_path_buf()];
-    // Archived weights resolve through placed links into registered volumes.
+    // Weights on other volumes resolve through placed links into those volumes.
     roots.extend(library.online_volume_payload_roots());
     for record in library.list_models().await? {
         if record.metadata.get("storage_kind") != Some(&external) {

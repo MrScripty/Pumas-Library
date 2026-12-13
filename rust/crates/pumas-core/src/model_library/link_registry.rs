@@ -267,11 +267,11 @@ impl LinkRegistry {
                 .map_err(|error| crate::PumasError::io_with_path(error, inspected))?
             {
                 healthy += 1;
-            } else if symlink && archived_offline(&entry.source) {
-                // The model is archived on a volume that is offline; the
+            } else if symlink && placed_offline(&entry.source) {
+                // The model's files are on a volume that is offline; the
                 // link works again when the volume returns.
                 warnings.push(format!(
-                    "{} points at an archived model whose volume is offline",
+                    "{} points at a model whose library volume is offline",
                     entry.target.display()
                 ));
             } else {
@@ -313,10 +313,10 @@ impl LinkRegistry {
                     entries
                         .into_iter()
                         .filter(|entry| {
-                            // A link into a model archived on an offline
+                            // A link into a model whose files are on an offline
                             // volume dangles but is not broken: it works
                             // again when the volume returns.
-                            if entry.target.is_symlink() && archived_offline(&entry.source) {
+                            if entry.target.is_symlink() && placed_offline(&entry.source) {
                                 return false;
                             }
                             if !entry.target.exists() {
@@ -406,7 +406,7 @@ pub fn create_link_entry(
 
 /// Whether `source` (a library path) is a placed payload whose volume is
 /// unreachable now.
-fn archived_offline(source: &Path) -> bool {
+fn placed_offline(source: &Path) -> bool {
     !source.exists() && crate::model_library::volumes::placement::placed_payload(source).is_some()
 }
 

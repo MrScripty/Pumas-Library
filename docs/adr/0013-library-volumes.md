@@ -1,6 +1,9 @@
-# ADR 0013: Library volumes and archived model payloads
+# ADR 0013: Library volumes
 
 Status: Accepted (2026-12-12). Feature for v0.9.0, additive to every existing API.
+Vocabulary revised on 2026-12-13, before any release: a registered volume is
+`additional`, and a model's files moved there are a *placed payload*.
+Behaviour is unchanged.
 
 Affected boundaries:
 
@@ -15,10 +18,12 @@ Affected boundaries:
 ## Context
 
 The owner's library lives on one ext4 volume, which is almost full. A second
-volume is planned for the models that are used least. The library must span
-both: a person (later, the backend) moves a model to the other volume and back,
-and the model stays listed, searchable and usable by apps and runtimes. The
-other volume may be unmounted at any time.
+drive is planned to give the library more room. The library must be able to
+keep model files on either: a person (later, the backend) moves a model's
+files to the other volume and back, and the model stays listed, searchable and
+usable by apps and runtimes. To a person it is still one library; where a
+model's files are is a storage setting. The other volume may be unmounted at
+any time.
 
 What exists today:
 
@@ -51,12 +56,22 @@ What exists today:
 
 ## Decision
 
+### Vocabulary
+
+- The **primary** volume (`kind: "primary"`, volume ID `"primary"`) holds the
+  library root: every model's directory and records, and the library
+  database. Reports label it "Main volume".
+- An **additional** volume (`kind: "additional"`) is a registered folder on
+  another filesystem that holds model files moved there.
+- A **placed payload** is a model's weight files on an additional volume,
+  reached through a symlink at each file's original path.
+
 ### 1. Placement: the model directory stays; payload files become symlinks
 
 A model's directory, its `metadata.json` and every Pumas record in it stay on
-the primary volume. Archiving moves the payload files only. Each moved file is
-replaced, at the same relative path, by a symlink to its copy on the archive
-volume:
+the primary volume. Moving a model to an additional volume moves its payload
+files only. Each moved file is replaced, at the same relative path, by a
+symlink to its copy on that volume:
 
 ```text
 <library_root>/<model_id>/model.safetensors
@@ -87,7 +102,8 @@ library root. Unregistered targets stay outside.
   consumer would change, and the change could never be complete.
 - **Recall to the fast volume before each use (copy on use).** Rejected as the
   default. The primary volume is the one that is full, and a recall of tens
-  of GB before a load is a hidden cost. A person can still move a model back.
+  of GB before a load is a hidden cost. A person can still move a model's
+  files to the primary volume.
 - **Hard links.** Not possible: hard links cannot cross filesystems.
 
 ### 2. Link mechanisms refuse across devices
@@ -137,7 +153,7 @@ evidence about that library, never assumed:
   (`marker_conflict`), always. A copy of a library can never take over, and
   then remove, the files the original links to;
 - it provably no longer uses the volume (its directory is this library's, or
-  it neither registers the volume nor records archived models on it):
+  it neither registers the volume nor records models placed on it):
   adopted;
 - it cannot be checked (its drive is away, another directory stands at its
   path, its registry is lost but its payload records still name the volume,
@@ -179,9 +195,9 @@ that drive.
 
 ### 4. Moves are journaled: copy, verify, switch, remove
 
-`move_model_to_volume {model_id, volume_id}` (`"primary"` moves a model back)
-starts a background move and returns its status. Before anything is written it
-refuses, with a code and reason, when:
+`move_model_to_volume {model_id, volume_id}` (`"primary"` moves a model's
+files to the primary volume) starts a background move and returns its status.
+Before anything is written it refuses, with a code and reason, when:
 
 - the model is missing, an external reference, an unfinished import, has
   incomplete download state, or has no payload;
@@ -192,50 +208,55 @@ refuses, with a code and reason, when:
   the reason; there is no fixed margin);
 - another move holds the model.
 
+A model's files move between the primary volume and one additional volume.
+A model on one additional volume is moved to another through the primary
+volume (`split_placement` names the step).
+
 A move journal `<library_root>/.pumas-volumes/moves/<move_id>.json` is written
 (atomically, fsynced) before each phase:
 
 1. **Copying.** Each payload file is copied to a staging directory on the
-   target volume: `<volume>/.pumas-volume/staging/<move_id>/` for archiving,
-   `<library_root>/.pumas-volumes/staging/<move_id>/` for moving back. The
-   volume's staging directory is created only after the volume is proven
-   online again (identity and marker), and the copy never creates a directory
-   above it. So a drive unmounted during the move makes the copy fail rather
-   than write onto the mount point's filesystem. While a file is read, its
-   SHA-256 is taken. Each copy is fsynced, its cached pages are dropped (Linux,
-   `POSIX_FADV_DONTNEED`), and it is read back from the drive and hashed. A
-   mismatch fails the move. Moving back also compares against the manifest
-   written when the payload was archived, so archive damage is detected rather
-   than copied home. The source's size, modification time and identity
-   (device, inode and change time, which tools that preserve modification
-   times cannot forge) must be the same before and after.
+   target volume: `<volume>/.pumas-volume/staging/<move_id>/` when moving to
+   an additional volume, `<library_root>/.pumas-volumes/staging/<move_id>/`
+   when moving to the primary volume. The volume's staging directory is
+   created only after the volume is proven online again (identity and marker),
+   and the copy never creates a directory above it. So a drive unmounted
+   during the move makes the copy fail rather than write onto the mount
+   point's filesystem. While a file is read, its SHA-256 is taken. Each copy
+   is fsynced, its cached pages are dropped (Linux, `POSIX_FADV_DONTNEED`),
+   and it is read back from the drive and hashed. A mismatch fails the move.
+   Moving to the primary volume also compares against the manifest written
+   when the payload was placed, so damage on the additional volume is
+   detected rather than copied home. The source's size, modification time and
+   identity (device, inode and change time, which tools that preserve
+   modification times cannot forge) must be the same before and after.
 2. **Verified.** A payload manifest is written. It records the volume, and for
    each file its relative path, size and SHA-256, at
    `<library_root>/.pumas-volumes/payloads/<payload_id>.json`, on the primary
-   volume, so it is readable while the archive is offline. A copy of it is
-   kept inside the payload directory as `.pumas-payload.json`, so an archive
-   can be mapped back to its models without the primary volume. When
-   archiving, the staging directory is then renamed to
-   `.pumas-volume/payloads/<payload_id>/`.
+   volume, so it is readable while the additional volume is offline. A copy of
+   it is kept inside the payload directory as `.pumas-payload.json`, so an
+   additional volume can be mapped back to its models without the primary
+   volume. When moving to an additional volume, the staging directory is then
+   renamed to `.pumas-volume/payloads/<payload_id>/`.
 3. **Switching.** This runs under the library's held mutation lock: the same
    exclusion as deletion and reclassification, with no long-lived claim. The
    model directory must still be the one the move started from, and each
    original unchanged (size, modification time, identity, one link). When
-   archiving, the volume must still be the registered one, online at the
-   planned root, and every verified copy a complete regular file on it. When
-   moving back, every staged copy must still be complete. While the switch
-   waits for the lock, the move reports why. Then each payload file is swapped
-   in one `rename`:
-   - archiving: a new symlink is renamed over the original file, which also
-     removes the source;
-   - moving back: the staged file is renamed over the symlink.
+   moving to an additional volume, the volume must still be the registered
+   one, online at the planned root, and every verified copy a complete regular
+   file on it. When moving to the primary volume, every staged copy must still
+   be complete. While the switch waits for the lock, the move reports why.
+   Then each payload file is swapped in one `rename`:
+   - to an additional volume: a new symlink is renamed over the original file,
+     which also removes the source;
+   - to the primary volume: the staged file is renamed over the symlink.
 
    Every path resolves to complete, verified bytes at every moment.
-4. **Cleaning.** When moving back, the archive payload directory and its
-   manifest are removed, but only when no link anywhere in the library points
-   into that payload. Two model directories can share one payload (a model
-   directory copied with its links), and its bytes are kept while either uses
-   them. The journal is removed last.
+4. **Cleaning.** When moving to the primary volume, the placed payload
+   directory and its manifest are removed, but only when no link anywhere in
+   the library points into that payload. Two model directories can share one
+   payload (a model directory copied with its links), and its bytes are kept
+   while either uses them. The journal is removed last.
 
 The copy holds no library lock, so downloads and other models are not
 blocked. A delete or reclassification of the same model during the copy makes
@@ -244,13 +265,13 @@ the switch refuse (`changed_during_move`), and the staging is discarded.
 **Recovery on start** (and whenever a volume comes back):
 
 - **Copying or Verified.** The source has not been touched. Staging is
-  discarded, and so is a published but unswitched archive payload.
+  discarded, and so is a published but unswitched placed payload.
 - **Switching.** The copy is complete and verified, so the move rolls
   forward:
   - a remaining original file is replaced only if its size still matches the
     manifest;
   - a remaining staged file is renamed in.
-- **Cleaning.** The archive payload is removed.
+- **Cleaning.** The placed payload is removed.
 
 Only a journal stopped while **switching** holds its model: the model is part
 switched until recovery finishes. It is reported as an `interrupted` move, and
@@ -266,7 +287,7 @@ payload.
 
 ### 5. An absent volume is offline, never deleted
 
-With the archive unmounted, the placed links dangle. Then:
+With an additional volume unmounted, the placed links dangle. Then:
 
 - **Listing and search.** The model directory and metadata are on the primary
   volume, so the model stays listed and searchable. `list_library_volumes`
@@ -278,13 +299,13 @@ With the archive unmounted, the placed links dangle. Then:
   - row deletion keys on the model directory, which stays.
 - **Broken links.** "Clean broken links" leaves app links whose chain ends in a
   placed payload; it reports them instead of removing them.
-- **Deletion.** Deleting an archived model removes the archive payload after
-  the model directory, through a journal entry. When the volume is offline,
-  the model is deleted now and its payload is removed when the volume is
-  connected again (`cleanup_pending`), so a drive that died never makes models
-  undeletable.
+- **Deletion.** Deleting a model with a placed payload removes that payload
+  after the model directory, through a journal entry. When the volume is
+  offline, the model is deleted now and its payload is removed when the
+  volume is connected again (`cleanup_pending`), so a drive that died never
+  makes models undeletable.
 - **Relocation.** Reclassification and migration leave a model in place
-  while a move holds it or its archived files are offline (no evidence to
+  while a move holds it or its placed files are offline (no evidence to
   classify by).
 - **Orphan adoption** and interrupted-download discovery skip hidden
   directories, so volume staging is never adopted as a model.
@@ -298,8 +319,8 @@ All methods are new, typed, Full-profile methods. Refusals are in-band:
 `{outcome: "refused", code, reason}`. Callers decide from `code`, never from
 the wording. `list_library_volumes` returns:
 
-- the volumes, primary included, with state, free and total space, and model
-  count;
+- the volumes, primary included, with kind, state, free and total space, and
+  model count;
 - each model placement that is not wholly on the primary volume;
 - current and recent moves, with phase and bytes done;
 - `issues` for a person to act on, each with a code and a reason:
@@ -313,30 +334,37 @@ Move progress is read by polling `list_library_volumes` while a move is active,
 as conversions do. The model-library update stream refreshes the list when a
 switch re-projects the model.
 
-The calm GUI shows:
+The calm GUI presents one library; volumes are a storage setting:
 
-- a model's location on its row: an archive chip, or "Offline" with the
-  reason;
-- **Move to archive** and **Move back** in the model's details, with a
-  progress bar and the refusal reason;
-- a Library volumes section to register and remove volumes and see free space
-  and online state.
+- model rows do not show which volume a model is on. A row is marked only
+  when its storage needs attention: "Offline" when its volume is not
+  connected (with the backend's reason), a move in progress (with progress),
+  or a move that stopped part way;
+- a model's details show "Stored on <volume>" and a "Move to <volume>" action
+  for each other online volume, with a progress bar and the refusal reason
+  (a move between two additional volumes is refused with `split_placement`,
+  which names the primary volume as the first step). No move is offered while
+  a move runs or is stopped part way. A model whose volume is unplugged reads
+  "Offline: <volume> isn't connected";
+- **Library volumes** under Library maintenance registers and removes
+  volumes and shows each one's free space and online state. The primary
+  volume is described as holding the library's records.
 
 The backend owns every decision. The GUI only projects the backend's state and
 codes.
 
-### 7. Archive candidates
+### 7. Choosing models to move
 
 No usage data exists (`last_used` fields are never written), so the backend
-cannot suggest candidates yet. Moves are manual. Suggesting candidates needs
-usage recording first: when a runtime loads a model or an app link is
-resolved. That is left as a follow-up for the owner to decide.
+cannot suggest which models to move yet. Moves are manual. Suggesting
+candidates needs usage recording first: when a runtime loads a model or an app
+link is resolved. That is left as a follow-up for the owner to decide.
 
 ## Consequences
 
-- Archived models keep their ID, row, links and runtime routes. Apps and
-  runtimes reach them through one symlink.
-- Archiving a model whose payload has hard links needs those links removed
+- A model whose files are on an additional volume keeps its ID, row, links and
+  runtime routes. Apps and runtimes reach it through one symlink.
+- Moving a model whose payload has hard links needs those links removed
   first.
 - A model is usable only while its volume is mounted. The offline state says
   so, with the volume's reason.

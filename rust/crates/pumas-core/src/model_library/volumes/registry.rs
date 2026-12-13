@@ -639,6 +639,23 @@ mod tests {
         }
     }
 
+    /// Read-only: set `PUMAS_TEST_READONLY_VOLUME` to a mounted filesystem
+    /// (for example a real archive drive). Nothing is written to it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_mounted_volume_has_a_stable_identity_read_only() {
+        let Some(path) = std::env::var_os("PUMAS_TEST_READONLY_VOLUME").map(PathBuf::from) else {
+            eprintln!("PUMAS_TEST_READONLY_VOLUME is not set; skipping");
+            return;
+        };
+        let identity = stable_identity(&path).expect("a UUID-backed filesystem has a stable identity");
+        assert_ne!(identity & crate::model_library::STABLE_VOLUME, 0);
+        assert_eq!(stable_identity(&path), Some(identity), "the identity is deterministic");
+        assert_eq!(mount_relative(&path), Some(PathBuf::new()), "a mount point is its own mount");
+        let temp = tempfile::tempdir().unwrap();
+        assert_ne!(stable_identity(temp.path()), Some(identity));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn mountinfo_escapes_decode() {

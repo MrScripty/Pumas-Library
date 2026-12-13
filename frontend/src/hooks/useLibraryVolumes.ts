@@ -172,5 +172,5 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
 /** The latest finished move of a model in this session, if any. */
 export function lastModelMove(report: LibraryVolumesReport | null, modelId: string): ModelMoveStatus | null {
   const moves = report?.moves.filter((status) => status.model_id === modelId && !isMoveRunning(status)) ?? [];
-  return moves.length > 0 ? moves[moves.length - 1] : null;
+  return moves.at(-1) ?? null;
 }

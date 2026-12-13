@@ -127,12 +127,6 @@ pub use importer::{
 pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
-pub use volumes::{
-    LibraryVolume, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
-    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
-    ModelPlacementState, RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeOfflineCode,
-    VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
-};
 pub use library::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
     DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,
@@ -175,6 +169,12 @@ pub use task_signature::{
     normalize_task_signature, NormalizedTaskSignature, TaskNormalizationStatus,
 };
 pub use types::*;
+pub use volumes::{
+    LibraryVolume, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection,
+    ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement, ModelPlacementState,
+    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeOfflineCode, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+};
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
 
 /// Model-file extensions recognized by library discovery, import and recovery.

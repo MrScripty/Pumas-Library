@@ -133,7 +133,9 @@ impl JournalStore {
     }
 
     pub(crate) fn manifest_path(&self, payload_id: &str) -> PathBuf {
-        self.state_dir.join(PAYLOADS_DIR).join(format!("{payload_id}.json"))
+        self.state_dir
+            .join(PAYLOADS_DIR)
+            .join(format!("{payload_id}.json"))
     }
 
     /// Staging for copies back to the primary volume.
@@ -450,7 +452,10 @@ mod tests {
 
         let copied = copy_verified(&source, &temp.path().join("a/copy"), None, &control).unwrap();
         assert_eq!(copied.size, 7);
-        assert_eq!(std::fs::read(temp.path().join("a/copy")).unwrap(), b"weights");
+        assert_eq!(
+            std::fs::read(temp.path().join("a/copy")).unwrap(),
+            b"weights"
+        );
         assert_eq!(control.bytes_done.load(Ordering::Acquire), 7);
 
         let wrong = ManifestFile {
@@ -490,8 +495,14 @@ mod tests {
             7,
         );
         store.write(&journal).unwrap();
-        std::fs::write(temp.path().join(LIBRARY_STATE_DIR).join(MOVES_DIR).join("bad.json"), b"{")
-            .unwrap();
+        std::fs::write(
+            temp.path()
+                .join(LIBRARY_STATE_DIR)
+                .join(MOVES_DIR)
+                .join("bad.json"),
+            b"{",
+        )
+        .unwrap();
         assert_eq!(store.list().unwrap(), vec![journal.clone()]);
         assert!(temp
             .path()

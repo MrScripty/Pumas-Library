@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 916ed5261c38034b9ed6cc466f4324c28e80d8afe427cd87dae9cf97360289e1. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 f99b69c47e1c1ac5942c47ec35f7da863581ff73fe9504f988326bbcb4f4465d. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -38,6 +38,7 @@ export type BundleDirectoryParams = { "directory_path": string };
 export type BundleFormat = ("diffusers_directory");
 export type CalculateReleaseSizeParams = { "archive_size"?: number; "requirements"?: ReadonlyArray<string> | null; "tag": string };
 export type CancelInstallationOutcome = { "success": boolean };
+export type CancelModelMoveParams = { "model_id": string };
 export type CapabilitiesResponse = { "capabilities": ReadonlyArray<CapabilityDescriptor>; "context_tokens"?: number | null; "license"?: (ModelLicense) | (null); "max_request_bytes": number; "max_response_bytes": number; "max_stream_event_bytes": number; "modalities": (ModalitySet); "model": string; "profile": string; "supported_contract_versions": ReadonlyArray<number> };
 export type CapabilityAvailability = ({ "state": "available" }) | ({ "detail": string; "reason": AvailabilityReason; "state": "unavailable" });
 export type CapabilityDescriptor = { "availability": CapabilityAvailability; "capability": OperationCapability; "input_formats": ReadonlyArray<InputFormat>; "input_modalities": ReadonlyArray<Modality>; "option_bounds": ReadonlyArray<OptionBound>; "option_choices"?: ReadonlyArray<OptionChoices>; "output_formats": ReadonlyArray<OutputFormat>; "output_modalities": ReadonlyArray<Modality>; "semantic_task": SemanticTask; "streaming": boolean; "voices"?: ReadonlyArray<string> };
@@ -215,6 +216,12 @@ export type LibraryModelMetadataOutcome = { "component_manifest"?: ReadonlyArray
 export type LibraryStatusResponse = { "deep_scan_in_progress": boolean; "deep_scan_progress"?: (DeepScanProgress) | (null); "error"?: string | null; "indexing": boolean; "model_count": number; "pending_lookups"?: number | null; "success": boolean };
 export type LibraryUpgradeConfirmation = { "oldWritersStopped": true; "noDowngradeAccepted": true };
 export type LibraryUpgradeResult = ({ "status": "upgraded" }) | ({ "status": "unavailable" }) | ({ "status": "failed"; "stage": "upgrade" | "open" }) | ({ "status": "ready"; "state": LauncherRootReadyState });
+export type LibraryVolume = { "available_bytes"?: number | null; "kind": LibraryVolumeKind; "label": string; "model_count": number; "offline_code"?: (VolumeOfflineCode) | (null); "offline_reason"?: string | null; "payload_bytes": number; "root": string; "state": LibraryVolumeState; "total_bytes"?: number | null; "volume_id": string };
+export type LibraryVolumeIdParams = { "volume_id": string };
+export type LibraryVolumeKind = "primary" | "archive";
+export type LibraryVolumesOutcome = { "report": LibraryVolumesReport; "success": boolean };
+export type LibraryVolumesReport = { "contract_version": number; "moves": ReadonlyArray<ModelMoveStatus>; "placements": ReadonlyArray<ModelPlacement>; "volumes": ReadonlyArray<LibraryVolume> };
+export type LibraryVolumeState = "online" | "offline";
 export type LimitSource = "setting" | "default";
 export type LinkExclusionsResponse = { "error"?: string | null; "excluded_model_ids": ReadonlyArray<string>; "success": boolean };
 export type LinkHealthOutcome = (LinkHealthResponse);
@@ -271,6 +278,11 @@ export type ModelLookupOutcome = { "contract_version": 1; "requested_model_id": 
 export type ModelLookupParams = { "model_id": string };
 export type ModelLookupResolutionWire = ({ "status": "found" }) | ({ "replacement_model_id": string; "status": "reclassified" }) | ({ "status": "missing" });
 export type ModelMemoryEstimate = { "basis": MemoryEstimateBasis; "bytes": number | null };
+export type ModelMoveDirection = ("to_volume") | ("to_primary");
+export type ModelMoveOutcome = ({ "outcome": "accepted"; "status": ModelMoveStatus }) | ({ "code": VolumeRefusalCode; "outcome": "refused"; "reason": string });
+export type ModelMovePhase = ("copying" | "verifying" | "switching" | "cleaning" | "completed" | "failed" | "cancelled") | ("interrupted");
+export type ModelMoveRequestOutcome = { "result": ModelMoveOutcome; "success": boolean };
+export type ModelMoveStatus = { "bytes_done": number; "bytes_total": number; "direction": ModelMoveDirection; "finished_at"?: string | null; "model_id": string; "move_id": string; "phase": ModelMovePhase; "reason"?: string | null; "reason_code"?: (VolumeRefusalCode) | (null); "started_at": string; "volume_id": string };
 export type ModelOperationReply = (OperationResponse) | (ErrorResponse);
 export type ModelPackageDiagnostic = { "code": string; "message": string; "path"?: string | null };
 export type ModelPackageFactsSummaryResult = { "model_id": string; "status": ModelPackageFactsSummaryStatus; "summary"?: (ResolvedModelPackageFactsSummary) | (null) };
@@ -278,6 +290,8 @@ export type ModelPackageFactsSummarySnapshot = { "cursor": string; "items": Read
 export type ModelPackageFactsSummarySnapshotItem = { "model_id": string; "status": ModelPackageFactsSummaryStatus; "summary"?: (ResolvedModelPackageFactsSummary) | (null) };
 export type ModelPackageFactsSummarySnapshotParams = { "limit"?: number | null; "offset"?: number | null };
 export type ModelPackageFactsSummaryStatus = "cached" | "missing" | "invalid" | "stale_contract" | "stale_fingerprint" | "wrong_selected_artifact" | "error" | "fresh" | "detail_derived" | "regenerated";
+export type ModelPlacement = { "model_id": string; "payload_bytes": number; "placed_files": number; "reason"?: string | null; "state": ModelPlacementState; "volume_id": string };
+export type ModelPlacementState = ("online") | ("offline") | ("moving") | ("interrupted");
 export type ModelRefMigrationDiagnostic = { "code": string; "input"?: string | null; "message": string };
 export type ModelRunOptions = { "estimate": ModelMemoryEstimate; "memory": FreeMemoryObservation; "model_id": string; "providers": ReadonlyArray<ProviderRunOption>; "trained_context_tokens": number | null };
 export type ModelRunOptionsOutcome = { "options": ModelRunOptions; "success": true };
@@ -289,6 +303,7 @@ export type ModelServeErrorSeverity = "non_critical" | "critical";
 export type ModelServeValidationResponse = { "error"?: string | null; "errors": ReadonlyArray<ModelServeError>; "success": boolean; "valid": boolean; "warnings": ReadonlyArray<ModelServeError> };
 export type ModelServingConfig = { "context_size"?: number | null; "cpu_moe_layers"?: number | null; "device_id"?: string | null; "device_mode": RuntimeDeviceMode; "gpu_layers"?: number | null; "keep_loaded"?: boolean; "model_alias"?: string | null; "profile_id": string; "provider": RuntimeProviderId; "tensor_split"?: ReadonlyArray<number> | null };
 export type ModelsOutcome = { "models": { readonly [key: string]: CatalogModel }; "success": true; "unavailable_records": ReadonlyArray<UnavailableCatalogRecord> };
+export type MoveModelToVolumeParams = { "model_id": string; "volume_id": string };
 export type NetworkStatusResponse = { "circuit_breaker_rejections": number; "circuit_states": { readonly [key: string]: string }; "error"?: string | null; "failed_requests": number; "is_offline": boolean; "retries": number; "success": boolean; "success_rate": number; "successful_requests": number; "total_requests": number };
 export type OllamaConnectionParams = { "connection_url"?: string | null };
 export type OllamaCreateModelOutcome = { "error"?: string | null; "model_name"?: string | null; "success": boolean };
@@ -350,6 +365,9 @@ export type RamResources = { "total": number; "usage": number };
 export type RecordedSourceLookup = { "lookup": SourceLookupRecord; "model_id": string };
 export type RecoverDownloadParams = { "modelId": string; "recoveryToken": string };
 export type RefetchModelMetadataOutcome = { "metadata": { readonly [key: string]: DesktopJsonValue }; "model_id": string; "success": true };
+export type RegisterLibraryVolumeOutcome = { "result": RegisterVolumeOutcome; "success": boolean };
+export type RegisterLibraryVolumeParams = { "label"?: string | null; "path": string };
+export type RegisterVolumeOutcome = ({ "outcome": "registered"; "volume": LibraryVolume }) | ({ "code": VolumeRefusalCode; "outcome": "refused"; "reason": string });
 export type ReidentificationItem = { "applied": boolean; "changes": { readonly [key: string]: ReadonlyArray<string | null> }; "identification": SourceIdentification; "lookup"?: (SourceLookupRecord) | (null); "model_id": string; "reasons": ReadonlyArray<string> };
 export type ReidentificationOutcome = { "report": ReidentificationReport; "success": true };
 export type ReidentificationReport = { "dry_run": boolean; "items": ReadonlyArray<ReidentificationItem> };
@@ -543,6 +561,8 @@ export type TrialTorchRuntimeOutcome = { "capabilities": ReadonlyArray<string>; 
 export type TrialTorchRuntimeParams = ({ "profile_id": string; "tag": string }) | ({ "profileId": string; "tag": string });
 export type UnavailableCatalogRecord = { "code"?: string | null; "model_id": string; "reason": string; "recovery"?: (CatalogRecordRecovery) | (null) };
 export type UnavailableModality = { "modality": Modality; "reason": string };
+export type UnregisterLibraryVolumeOutcome = { "result": UnregisterVolumeOutcome; "success": boolean };
+export type UnregisterVolumeOutcome = ({ "outcome": "unregistered"; "volume_id": string }) | ({ "code": VolumeRefusalCode; "outcome": "refused"; "reason": string });
 export type UnserveModelParams = { "request": UnserveModelRequest };
 export type UnserveModelRequest = { "model_alias"?: string | null; "model_id": string; "profile_id"?: string | null; "provider"?: (RuntimeProviderId) | (null) };
 export type UnserveModelResponse = { "error"?: string | null; "snapshot"?: (ServingStatusSnapshot) | (null); "success": boolean; "unloaded": boolean };
@@ -567,6 +587,8 @@ export type VersionRepairPlan = { "download_bytes": number; "packages": Readonly
 export type VersionStatusOutcome = { "status": RuntimeVersionStatus; "success": true };
 export type VersionTagParams = { "version_tag": string };
 export type VideoEncoding = ("mp4") | ("webm");
+export type VolumeOfflineCode = ("root_missing") | ("different_filesystem") | ("marker_missing") | ("marker_mismatch") | ("unreadable");
+export type VolumeRefusalCode = "not_found" | "not_a_directory" | "same_volume_as_primary" | "inside_library" | "already_registered" | "not_writable" | "marker_conflict" | "volume_not_found" | "volume_offline" | "volume_in_use" | "model_not_found" | "not_movable" | "hard_links" | "split_placement" | "already_on_volume" | "insufficient_space" | "move_in_progress" | "changed_during_move" | "verification_failed" | "copy_failed" | "cancelled" | "move_not_found" | "move_finished";
 
 export type DecodeOutcome<T> = { readonly status: 'valid'; readonly value: T } | { readonly status: 'invalid' | 'unsupported' | 'unavailable'; readonly message: string };
 
@@ -579,6 +601,7 @@ export declare function decodeBaseResponse(input: unknown): DecodeOutcome<BaseRe
 export declare function decodeBundleDirectoryParams(input: unknown): DecodeOutcome<BundleDirectoryParams>;
 export declare function decodeCalculateReleaseSizeParams(input: unknown): DecodeOutcome<CalculateReleaseSizeParams>;
 export declare function decodeCancelInstallationOutcome(input: unknown): DecodeOutcome<CancelInstallationOutcome>;
+export declare function decodeCancelModelMoveParams(input: unknown): DecodeOutcome<CancelModelMoveParams>;
 export declare function decodeCatalogSearchOutcome(input: unknown): DecodeOutcome<CatalogSearchOutcome>;
 export declare function decodeCheckLauncherUpdatesParams(input: unknown): DecodeOutcome<CheckLauncherUpdatesParams>;
 export declare function decodeCheckVersionDependenciesOutcome(input: unknown): DecodeOutcome<CheckVersionDependenciesOutcome>;
@@ -656,6 +679,8 @@ export declare function decodeLibraryModelMetadataOutcome(input: unknown): Decod
 export declare function decodeLibraryStatusResponse(input: unknown): DecodeOutcome<LibraryStatusResponse>;
 export declare function decodeLibraryUpgradeConfirmation(input: unknown): DecodeOutcome<LibraryUpgradeConfirmation>;
 export declare function decodeLibraryUpgradeResult(input: unknown): DecodeOutcome<LibraryUpgradeResult>;
+export declare function decodeLibraryVolumeIdParams(input: unknown): DecodeOutcome<LibraryVolumeIdParams>;
+export declare function decodeLibraryVolumesOutcome(input: unknown): DecodeOutcome<LibraryVolumesOutcome>;
 export declare function decodeLinkExclusionsResponse(input: unknown): DecodeOutcome<LinkExclusionsResponse>;
 export declare function decodeLinkHealthOutcome(input: unknown): DecodeOutcome<LinkHealthOutcome>;
 export declare function decodeMigrationDryRunOutcome(input: unknown): DecodeOutcome<MigrationDryRunOutcome>;
@@ -677,6 +702,7 @@ export declare function decodeModelLibraryUpdateNotification(input: unknown): De
 export declare function decodeModelLibraryUpdatesSinceParams(input: unknown): DecodeOutcome<ModelLibraryUpdatesSinceParams>;
 export declare function decodeModelLookupOutcome(input: unknown): DecodeOutcome<ModelLookupOutcome>;
 export declare function decodeModelLookupParams(input: unknown): DecodeOutcome<ModelLookupParams>;
+export declare function decodeModelMoveRequestOutcome(input: unknown): DecodeOutcome<ModelMoveRequestOutcome>;
 export declare function decodeModelOperationReply(input: unknown): DecodeOutcome<ModelOperationReply>;
 export declare function decodeModelPackageFactsSummaryResult(input: unknown): DecodeOutcome<ModelPackageFactsSummaryResult>;
 export declare function decodeModelPackageFactsSummarySnapshot(input: unknown): DecodeOutcome<ModelPackageFactsSummarySnapshot>;
@@ -684,6 +710,7 @@ export declare function decodeModelPackageFactsSummarySnapshotParams(input: unkn
 export declare function decodeModelRunOptionsOutcome(input: unknown): DecodeOutcome<ModelRunOptionsOutcome>;
 export declare function decodeModelServeValidationResponse(input: unknown): DecodeOutcome<ModelServeValidationResponse>;
 export declare function decodeModelsOutcome(input: unknown): DecodeOutcome<ModelsOutcome>;
+export declare function decodeMoveModelToVolumeParams(input: unknown): DecodeOutcome<MoveModelToVolumeParams>;
 export declare function decodeNetworkStatusResponse(input: unknown): DecodeOutcome<NetworkStatusResponse>;
 export declare function decodeOllamaConnectionParams(input: unknown): DecodeOutcome<OllamaConnectionParams>;
 export declare function decodeOllamaCreateModelOutcome(input: unknown): DecodeOutcome<OllamaCreateModelOutcome>;
@@ -702,6 +729,8 @@ export declare function decodePublicError(input: unknown): DecodeOutcome<PublicE
 export declare function decodePumasModelRef(input: unknown): DecodeOutcome<PumasModelRef>;
 export declare function decodeRecoverDownloadParams(input: unknown): DecodeOutcome<RecoverDownloadParams>;
 export declare function decodeRefetchModelMetadataOutcome(input: unknown): DecodeOutcome<RefetchModelMetadataOutcome>;
+export declare function decodeRegisterLibraryVolumeOutcome(input: unknown): DecodeOutcome<RegisterLibraryVolumeOutcome>;
+export declare function decodeRegisterLibraryVolumeParams(input: unknown): DecodeOutcome<RegisterLibraryVolumeParams>;
 export declare function decodeReidentificationOutcome(input: unknown): DecodeOutcome<ReidentificationOutcome>;
 export declare function decodeReidentifyImportedModelsParams(input: unknown): DecodeOutcome<ReidentifyImportedModelsParams>;
 export declare function decodeRelatedModelsOutcome(input: unknown): DecodeOutcome<RelatedModelsOutcome>;
@@ -814,6 +843,7 @@ export declare function decodeTorchVerifiedPackage(input: unknown): DecodeOutcom
 export declare function decodeTorchVerifiedRuntime(input: unknown): DecodeOutcome<TorchVerifiedRuntime>;
 export declare function decodeTrialTorchRuntimeOutcome(input: unknown): DecodeOutcome<TrialTorchRuntimeOutcome>;
 export declare function decodeTrialTorchRuntimeParams(input: unknown): DecodeOutcome<TrialTorchRuntimeParams>;
+export declare function decodeUnregisterLibraryVolumeOutcome(input: unknown): DecodeOutcome<UnregisterLibraryVolumeOutcome>;
 export declare function decodeUnserveModelParams(input: unknown): DecodeOutcome<UnserveModelParams>;
 export declare function decodeUnserveModelResponse(input: unknown): DecodeOutcome<UnserveModelResponse>;
 export declare function decodeUpdateCheckResult(input: unknown): DecodeOutcome<UpdateCheckResult>;

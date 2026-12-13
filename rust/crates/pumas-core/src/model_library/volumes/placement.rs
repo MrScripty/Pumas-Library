@@ -52,10 +52,12 @@ pub(crate) fn parse_placed_target(target: &Path) -> Option<PlacedTarget> {
     }
     // The last occurrence wins, so a volume root that itself contains the
     // marker names (unusual, but legal) still parses.
-    let position = (0..components.len().saturating_sub(3)).rev().find(|&index| {
-        components[index].as_os_str() == VOLUME_STATE_DIR
-            && components[index + 1].as_os_str() == PAYLOADS_DIR
-    })?;
+    let position = (0..components.len().saturating_sub(3))
+        .rev()
+        .find(|&index| {
+            components[index].as_os_str() == VOLUME_STATE_DIR
+                && components[index + 1].as_os_str() == PAYLOADS_DIR
+        })?;
     let payload_id = match components[position + 2] {
         Component::Normal(name) => name.to_str()?.to_string(),
         _ => return None,
@@ -211,7 +213,8 @@ pub(crate) fn scan_model_payload(model_dir: &Path) -> std::io::Result<PayloadSca
         files.push((relative, entry.metadata().map_err(std::io::Error::other)?));
     }
     for (relative, metadata) in files {
-        let in_onnx_dir = onnx_dirs.contains(&relative.parent().map(Path::to_path_buf).unwrap_or_default());
+        let in_onnx_dir =
+            onnx_dirs.contains(&relative.parent().map(Path::to_path_buf).unwrap_or_default());
         if weight_extension(&relative).is_some() || in_onnx_dir {
             scan.entries.push(PayloadEntry::Regular {
                 relative,
@@ -276,7 +279,10 @@ mod tests {
             format!("/a/{VOLUME_STATE_DIR}/staging/{ID}/m.gguf"),
             "/etc/passwd".to_string(),
         ] {
-            assert!(parse_placed_target(Path::new(&rejected)).is_none(), "{rejected}");
+            assert!(
+                parse_placed_target(Path::new(&rejected)).is_none(),
+                "{rejected}"
+            );
         }
     }
 
@@ -296,10 +302,17 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hostname", model.join("c.safetensors")).unwrap();
 
         let scan = scan_model_payload(&model).unwrap();
-        let relatives: Vec<_> = scan.entries.iter().map(|e| e.relative().to_path_buf()).collect();
+        let relatives: Vec<_> = scan
+            .entries
+            .iter()
+            .map(|e| e.relative().to_path_buf())
+            .collect();
         assert_eq!(
             relatives,
-            vec![PathBuf::from("a.safetensors"), PathBuf::from("b.safetensors")]
+            vec![
+                PathBuf::from("a.safetensors"),
+                PathBuf::from("b.safetensors")
+            ]
         );
         assert!(has_placed_payload(&model));
         assert!(exists_or_placed(&model.join("b.safetensors")));
@@ -319,7 +332,11 @@ mod tests {
         std::fs::write(model.join("onnx/model.onnx_data"), b"data").unwrap();
         std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
         let scan = scan_model_payload(&model).unwrap();
-        let relatives: Vec<_> = scan.entries.iter().map(|e| e.relative().to_path_buf()).collect();
+        let relatives: Vec<_> = scan
+            .entries
+            .iter()
+            .map(|e| e.relative().to_path_buf())
+            .collect();
         assert_eq!(
             relatives,
             vec![

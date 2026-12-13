@@ -8,6 +8,7 @@ use super::*;
 use crate::api::RuntimeTasks;
 use crate::model_library::link_registry::create_link_entry;
 use crate::model_library::types::LinkType;
+use crate::model_library::volumes::VolumeOfflineCode;
 use tempfile::TempDir;
 
 const MODEL: &str = "llm/acme/tiny";
@@ -62,7 +63,9 @@ async fn fixture() -> Fixture {
 
 fn weights(name: &str) -> Vec<u8> {
     // Small and distinct per file, which is what verification compares.
-    format!("GGUF fake weights for {name}").repeat(64).into_bytes()
+    format!("GGUF fake weights for {name}")
+        .repeat(64)
+        .into_bytes()
 }
 
 async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> PathBuf {
@@ -114,10 +117,10 @@ async fn wait_for_move(library: &ModelLibrary, model_id: &str) -> ModelMoveStatu
         let entry = lock(&library.volumes.moves).get(model_id).cloned();
         if let Some(entry) = entry {
             let status = entry.snapshot();
-            if status.phase.is_terminal() || status.phase == ModelMovePhase::Interrupted {
-                if status.finished_at.is_some() {
-                    return status;
-                }
+            if (status.phase.is_terminal() || status.phase == ModelMovePhase::Interrupted)
+                && status.finished_at.is_some()
+            {
+                return status;
             }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -125,25 +128,43 @@ async fn wait_for_move(library: &ModelLibrary, model_id: &str) -> ModelMoveStatu
 }
 
 async fn move_and_wait(library: &ModelLibrary, model_id: &str, volume_id: &str) -> ModelMoveStatus {
-    match library.move_model_to_volume(model_id, volume_id).await.unwrap() {
+    match library
+        .move_model_to_volume(model_id, volume_id)
+        .await
+        .unwrap()
+    {
         ModelMoveOutcome::Accepted { .. } => wait_for_move(library, model_id).await,
         ModelMoveOutcome::Refused { code, reason } => panic!("{code:?}: {reason}"),
     }
 }
 
-async fn refused(library: &ModelLibrary, model_id: &str, volume_id: &str) -> (VolumeRefusalCode, String) {
-    match library.move_model_to_volume(model_id, volume_id).await.unwrap() {
+async fn refused(
+    library: &ModelLibrary,
+    model_id: &str,
+    volume_id: &str,
+) -> (VolumeRefusalCode, String) {
+    match library
+        .move_model_to_volume(model_id, volume_id)
+        .await
+        .unwrap()
+    {
         ModelMoveOutcome::Refused { code, reason } => (code, reason),
         ModelMoveOutcome::Accepted { .. } => panic!("the move was accepted"),
     }
 }
 
 fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).unwrap().file_type().is_symlink()
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .file_type()
+        .is_symlink()
 }
 
 fn is_regular(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).unwrap().file_type().is_file()
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .file_type()
+        .is_file()
 }
 
 /// Every payload path reads the complete original bytes: nothing partial
@@ -215,14 +236,21 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
         .map(|record| record.id)
         .collect();
     assert!(ids.contains(&MODEL.to_string()));
-    assert_eq!(fixture.library.get_primary_model_file(MODEL), primary_before);
+    assert_eq!(
+        fixture.library.get_primary_model_file(MODEL),
+        primary_before
+    );
     let report = report(&fixture.library).await;
     let placement = &report.placements[0];
     assert_eq!(placement.model_id, MODEL);
     assert_eq!(placement.volume_id, volume);
     assert_eq!(placement.state, ModelPlacementState::Online);
     assert_eq!(placement.placed_files, 2);
-    let archive_row = report.volumes.iter().find(|v| v.volume_id == volume).unwrap();
+    let archive_row = report
+        .volumes
+        .iter()
+        .find(|v| v.volume_id == volume)
+        .unwrap();
     assert_eq!(archive_row.model_count, 1);
     assert_eq!(archive_row.state, LibraryVolumeState::Online);
     assert_eq!(report.volumes[0].kind, LibraryVolumeKind::Primary);
@@ -231,7 +259,10 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
     let app = fixture.library_root.parent().unwrap().join("app");
     std::fs::create_dir(&app).unwrap();
     std::os::unix::fs::symlink(dir.join("model.gguf"), app.join("model.gguf")).unwrap();
-    assert_eq!(std::fs::read(app.join("model.gguf")).unwrap(), weights("model.gguf"));
+    assert_eq!(
+        std::fs::read(app.join("model.gguf")).unwrap(),
+        weights("model.gguf")
+    );
 
     // A rebuild keeps the row and the placement.
     fixture.library.rebuild_index().await.unwrap();
@@ -243,12 +274,21 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
         assert!(is_regular(&dir.join(name)), "{name} is back");
     }
     assert_complete(&dir, &files);
-    assert_eq!(std::fs::read(app.join("model.gguf")).unwrap(), weights("model.gguf"));
-    assert_eq!(payload_count(&fixture.archive), 0, "the archived copy is removed");
+    assert_eq!(
+        std::fs::read(app.join("model.gguf")).unwrap(),
+        weights("model.gguf")
+    );
+    assert_eq!(
+        payload_count(&fixture.archive),
+        0,
+        "the archived copy is removed"
+    );
     assert_eq!(journal_count(&fixture.library_root), 0);
-    assert!(std::fs::read_dir(state_dir(&fixture.library_root).join(PAYLOADS_DIR_NAME))
-        .map(|entries| entries.count() == 0)
-        .unwrap_or(true));
+    assert!(
+        std::fs::read_dir(state_dir(&fixture.library_root).join(PAYLOADS_DIR_NAME))
+            .map(|entries| entries.count() == 0)
+            .unwrap_or(true)
+    );
     assert!(report_after_return(&fixture.library).await);
 }
 
@@ -265,7 +305,9 @@ async fn moves_refuse_with_codes_and_reasons() {
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
 
     assert_eq!(
-        refused(&fixture.library, "llm/acme/absent", &volume).await.0,
+        refused(&fixture.library, "llm/acme/absent", &volume)
+            .await
+            .0,
         VolumeRefusalCode::ModelNotFound
     );
     assert_eq!(
@@ -316,7 +358,12 @@ async fn moves_refuse_with_codes_and_reasons() {
         refused(&fixture.library, MODEL, &volume).await.0,
         VolumeRefusalCode::AlreadyOnVolume
     );
-    match fixture.library.unregister_library_volume(&volume).await.unwrap() {
+    match fixture
+        .library
+        .unregister_library_volume(&volume)
+        .await
+        .unwrap()
+    {
         UnregisterVolumeOutcome::Refused { code, reason } => {
             assert_eq!(code, VolumeRefusalCode::VolumeInUse);
             assert!(reason.contains(MODEL), "{reason}");
@@ -325,7 +372,11 @@ async fn moves_refuse_with_codes_and_reasons() {
     }
     move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert!(matches!(
-        fixture.library.unregister_library_volume(&volume).await.unwrap(),
+        fixture
+            .library
+            .unregister_library_volume(&volume)
+            .await
+            .unwrap(),
         UnregisterVolumeOutcome::Unregistered { .. }
     ));
     assert!(!fixture
@@ -367,7 +418,11 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert!(!source.exists(), "the placed link dangles");
 
     let report = report(&fixture.library).await;
-    let row = report.volumes.iter().find(|v| v.volume_id == volume).unwrap();
+    let row = report
+        .volumes
+        .iter()
+        .find(|v| v.volume_id == volume)
+        .unwrap();
     assert_eq!(row.state, LibraryVolumeState::Offline);
     assert_eq!(row.offline_code, Some(VolumeOfflineCode::RootMissing));
     assert_eq!(report.placements[0].state, ModelPlacementState::Offline);
@@ -387,7 +442,9 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert!(ids.contains(&MODEL.to_string()));
     // config.json and the archived weight: archived, not empty.
     assert_eq!(count_payload_files_in_model_dir(&dir), 2);
-    let metadata: ModelMetadata = atomic_read_json(&dir.join("metadata.json")).unwrap().unwrap();
+    let metadata: ModelMetadata = atomic_read_json(&dir.join("metadata.json"))
+        .unwrap()
+        .unwrap();
     let projection = download_projection_status(
         &dir,
         &ModelMetadata {
@@ -395,7 +452,10 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
             ..metadata
         },
     );
-    assert!(!projection.incomplete, "an offline archived file is not missing");
+    assert!(
+        !projection.incomplete,
+        "an offline archived file is not missing"
+    );
     assert!(fixture.library.cleanup_duplicate_repo_entries().is_ok());
     assert!(dir.join("metadata.json").exists());
 
@@ -409,26 +469,44 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         .await
         .unwrap();
     assert!(removed.is_empty(), "{removed:?}");
-    let health = fixture.library.link_registry().read().await.health().await.unwrap();
+    let health = fixture
+        .library
+        .link_registry()
+        .read()
+        .await
+        .health()
+        .await
+        .unwrap();
     assert!(health.broken_links.is_empty());
     assert_eq!(health.warnings.len(), 1);
 
     // Deleting it while its volume is away is refused with the reason.
-    let error = fixture.library.delete_model(MODEL, false).await.unwrap_err();
+    let error = fixture
+        .library
+        .delete_model(MODEL, false)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("offline"), "{error}");
     assert!(dir.join("metadata.json").exists());
 
     // A mount point left behind (empty) is a different reason, still offline.
     std::fs::create_dir(&fixture.archive).unwrap();
     let report_now = self::report(&fixture.library).await;
-    let row = report_now.volumes.iter().find(|v| v.volume_id == volume).unwrap();
+    let row = report_now
+        .volumes
+        .iter()
+        .find(|v| v.volume_id == volume)
+        .unwrap();
     assert_eq!(row.offline_code, Some(VolumeOfflineCode::MarkerMissing));
     std::fs::remove_dir(&fixture.archive).unwrap();
 
     // The volume returns: the model is usable again, nothing was lost.
     std::fs::rename(&away, &fixture.archive).unwrap();
     assert_complete(&dir, &["model.gguf"]);
-    assert_eq!(std::fs::read(app.join("model.gguf")).unwrap(), weights("model.gguf"));
+    assert_eq!(
+        std::fs::read(app.join("model.gguf")).unwrap(),
+        weights("model.gguf")
+    );
     let report_back = self::report(&fixture.library).await;
     assert_eq!(report_back.placements[0].state, ModelPlacementState::Online);
 
@@ -476,7 +554,9 @@ async fn a_move_to_a_volume_interrupted_at_any_phase_recovers_on_restart() {
         restart(&mut fixture).await;
         assert_complete(&dir, &files);
         assert_eq!(journal_count(&fixture.library_root), 0, "{point:?}");
-        let volume_state = fixture.archive.join(crate::model_library::volumes::VOLUME_STATE_DIR);
+        let volume_state = fixture
+            .archive
+            .join(crate::model_library::volumes::VOLUME_STATE_DIR);
         assert_eq!(staging_count(&volume_state), 0, "{point:?}");
         if point.0 == JournalPhase::Switching {
             // The copy was verified before the switch began: roll forward.
@@ -519,7 +599,11 @@ async fn a_move_back_interrupted_at_any_phase_recovers_on_restart() {
         restart(&mut fixture).await;
         assert_complete(&dir, &files);
         assert_eq!(journal_count(&fixture.library_root), 0, "{point:?}");
-        assert_eq!(staging_count(&state_dir(&fixture.library_root)), 0, "{point:?}");
+        assert_eq!(
+            staging_count(&state_dir(&fixture.library_root)),
+            0,
+            "{point:?}"
+        );
         if matches!(point.0, JournalPhase::Switching | JournalPhase::Cleaning) {
             for name in files {
                 assert!(is_regular(&dir.join(name)), "{point:?} {name}");
@@ -548,7 +632,11 @@ async fn recovery_waits_for_an_offline_volume_and_finishes_when_it_returns() {
     let away = fixture.archive.with_file_name("archive-away");
     std::fs::rename(&fixture.archive, &away).unwrap();
     restart(&mut fixture).await;
-    assert_eq!(journal_count(&fixture.library_root), 1, "kept while offline");
+    assert_eq!(
+        journal_count(&fixture.library_root),
+        1,
+        "kept while offline"
+    );
     assert!(is_regular(&dir.join("b.gguf")), "the original is kept");
     let report_offline = report(&fixture.library).await;
     let interrupted = report_offline
@@ -558,9 +646,16 @@ async fn recovery_waits_for_an_offline_volume_and_finishes_when_it_returns() {
         .unwrap();
     assert_eq!(interrupted.phase, ModelMovePhase::Interrupted);
     assert!(interrupted.reason.as_deref().unwrap().contains("volume"));
-    assert_eq!(report_offline.placements[0].state, ModelPlacementState::Interrupted);
+    assert_eq!(
+        report_offline.placements[0].state,
+        ModelPlacementState::Interrupted
+    );
     assert!(matches!(
-        fixture.library.move_model_to_volume(MODEL, PRIMARY_VOLUME_ID).await.unwrap(),
+        fixture
+            .library
+            .move_model_to_volume(MODEL, PRIMARY_VOLUME_ID)
+            .await
+            .unwrap(),
         ModelMoveOutcome::Refused {
             code: VolumeRefusalCode::MoveInProgress,
             ..
@@ -582,11 +677,7 @@ async fn a_model_changed_during_the_copy_is_not_switched() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
-    let plan = fixture
-        .library
-        .plan_move(MODEL, &volume)
-        .unwrap()
-        .unwrap();
+    let plan = fixture.library.plan_move(MODEL, &volume).unwrap().unwrap();
     // Rewritten after the plan, before the switch.
     std::fs::write(dir.join("model.gguf"), b"new weights").unwrap();
     let entry = fixture.library.volumes.begin(&plan).unwrap();
@@ -598,7 +689,10 @@ async fn a_model_changed_during_the_copy_is_not_switched() {
         end,
         MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, _)
     ));
-    assert_eq!(std::fs::read(dir.join("model.gguf")).unwrap(), b"new weights");
+    assert_eq!(
+        std::fs::read(dir.join("model.gguf")).unwrap(),
+        b"new weights"
+    );
     assert_eq!(payload_count(&fixture.archive), 0);
     assert_eq!(journal_count(&fixture.library_root), 0);
 }
@@ -608,11 +702,7 @@ async fn a_cancelled_move_leaves_the_model_unchanged() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
-    let plan = fixture
-        .library
-        .plan_move(MODEL, &volume)
-        .unwrap()
-        .unwrap();
+    let plan = fixture.library.plan_move(MODEL, &volume).unwrap().unwrap();
     let entry = fixture.library.volumes.begin(&plan).unwrap();
     assert!(matches!(
         fixture.library.cancel_model_move(MODEL).await.unwrap(),
@@ -628,7 +718,11 @@ async fn a_cancelled_move_leaves_the_model_unchanged() {
     assert_eq!(payload_count(&fixture.archive), 0);
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert_eq!(
-        staging_count(&fixture.archive.join(crate::model_library::volumes::VOLUME_STATE_DIR)),
+        staging_count(
+            &fixture
+                .archive
+                .join(crate::model_library::volumes::VOLUME_STATE_DIR)
+        ),
         0
     );
 }
@@ -646,7 +740,10 @@ async fn a_damaged_archive_is_detected_on_the_way_back() {
 
     let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Failed);
-    assert_eq!(status.reason_code, Some(VolumeRefusalCode::VerificationFailed));
+    assert_eq!(
+        status.reason_code,
+        Some(VolumeRefusalCode::VerificationFailed)
+    );
     assert!(is_link(&dir.join("model.gguf")), "nothing was switched");
     assert_eq!(staging_count(&state_dir(&fixture.library_root)), 0);
 }
@@ -726,7 +823,11 @@ async fn a_real_second_filesystem_archives_and_restores() {
     assert_complete(&dir, &files);
     assert_eq!(payload_count(archive.path()), 0);
     assert!(matches!(
-        fixture.library.unregister_library_volume(&volume).await.unwrap(),
+        fixture
+            .library
+            .unregister_library_volume(&volume)
+            .await
+            .unwrap(),
         UnregisterVolumeOutcome::Unregistered { .. }
     ));
 }

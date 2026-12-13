@@ -844,6 +844,16 @@ pub struct MappingResult {
     pub errors: Vec<(PathBuf, String)>,
 }
 
+/// Whether a link failed because source and target are on different
+/// filesystems (`EXDEV`).
+pub(crate) fn is_cross_device(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let exdev = error.raw_os_error() == Some(libc::EXDEV);
+    #[cfg(not(unix))]
+    let exdev = false;
+    error.kind() == std::io::ErrorKind::CrossesDevices || exdev
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,8 +894,12 @@ mod tests {
         assert!(error.to_string().contains("archived"), "{error}");
         assert_eq!(std::fs::read(&target).unwrap(), b"existing");
 
-        assert!(is_cross_device(&std::io::Error::from_raw_os_error(libc::EXDEV)));
-        assert!(!is_cross_device(&std::io::Error::from_raw_os_error(libc::EEXIST)));
+        assert!(is_cross_device(&std::io::Error::from_raw_os_error(
+            libc::EXDEV
+        )));
+        assert!(!is_cross_device(&std::io::Error::from_raw_os_error(
+            libc::EEXIST
+        )));
     }
 
     fn create_mock_model_record(model_type: &str, subtype: &str, tags: Vec<&str>) -> ModelRecord {
@@ -1071,14 +1085,4 @@ mod tests {
 
         assert!(renamed.to_string_lossy().contains("model_1.gguf"));
     }
-}
-
-/// Whether a link failed because source and target are on different
-/// filesystems (`EXDEV`).
-pub(crate) fn is_cross_device(error: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    let exdev = error.raw_os_error() == Some(libc::EXDEV);
-    #[cfg(not(unix))]
-    let exdev = false;
-    error.kind() == std::io::ErrorKind::CrossesDevices || exdev
 }

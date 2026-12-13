@@ -6818,7 +6818,12 @@ fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
         .min_depth(1)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| crate::model_library::volumes::placement::is_payload_file(entry.path(), entry.file_type()))
+        .filter(|entry| {
+            crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            )
+        })
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy();
             !is_metadata_artifact_filename(&name)
@@ -6831,12 +6836,21 @@ fn payload_size_bytes_in_model_dir(model_dir: &Path) -> u64 {
         .min_depth(1)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| crate::model_library::volumes::placement::is_payload_file(entry.path(), entry.file_type()))
+        .filter(|entry| {
+            crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            )
+        })
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy();
             !is_metadata_artifact_filename(&name)
         })
-        .filter_map(|entry| std::fs::metadata(entry.path()).ok().map(|metadata| metadata.len()))
+        .filter_map(|entry| {
+            std::fs::metadata(entry.path())
+                .ok()
+                .map(|metadata| metadata.len())
+        })
         .sum()
 }
 
@@ -7981,7 +7995,10 @@ fn find_model_file_ranked(
         // its target's size, and while the volume is away by the size its
         // manifest recorded is not known here, so it ranks as empty but is
         // still found.
-        if !crate::model_library::volumes::placement::is_payload_file(entry.path(), entry.file_type()) {
+        if !crate::model_library::volumes::placement::is_payload_file(
+            entry.path(),
+            entry.file_type(),
+        ) {
             continue;
         }
 
@@ -8688,7 +8705,11 @@ fn download_projection_status(
         expected_files
             .iter()
             // An archived file whose volume is away is not missing.
-            .filter(|relative_path| !crate::model_library::volumes::placement::exists_or_placed(&model_dir.join(relative_path)))
+            .filter(|relative_path| {
+                !crate::model_library::volumes::placement::exists_or_placed(
+                    &model_dir.join(relative_path),
+                )
+            })
             .count()
     };
     let has_complete_gguf_outside_partial_selection = metadata.match_source.as_deref()
@@ -8796,7 +8817,8 @@ fn has_pending_download_artifacts(model_dir: &Path) -> bool {
                 return false;
             };
             let complete = path.with_file_name(complete_name);
-            !complete.is_file() && crate::model_library::volumes::placement::placed_payload(&complete).is_none()
+            !complete.is_file()
+                && crate::model_library::volumes::placement::placed_payload(&complete).is_none()
         })
 }
 

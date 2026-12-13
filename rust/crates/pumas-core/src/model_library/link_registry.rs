@@ -404,6 +404,12 @@ pub fn create_link_entry(
     }
 }
 
+/// Whether `source` (a library path) is a placed payload whose volume is
+/// unreachable now.
+fn archived_offline(source: &Path) -> bool {
+    !source.exists() && crate::model_library::volumes::placement::placed_payload(source).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,10 +615,4 @@ mod tests {
         assert_eq!(app1_links.len(), 1);
         assert_eq!(app1_links[0].model_id, "model1");
     }
-}
-
-/// Whether `source` (a library path) is a placed payload whose volume is
-/// unreachable now.
-fn archived_offline(source: &Path) -> bool {
-    !source.exists() && crate::model_library::volumes::placement::placed_payload(source).is_some()
 }

@@ -944,9 +944,15 @@ impl PumasApi {
     }
 
     /// Cancel a running move of a model before its switch.
-    pub async fn cancel_model_move(&self, model_id: &str) -> Result<model_library::ModelMoveOutcome> {
+    pub async fn cancel_model_move(
+        &self,
+        model_id: &str,
+    ) -> Result<model_library::ModelMoveOutcome> {
         self.try_primary()?;
-        self.primary().model_library.cancel_model_move(model_id).await
+        self.primary()
+            .model_library
+            .cancel_model_move(model_id)
+            .await
     }
 
     /// Finish a copied import that is Ready on disk but whose final index

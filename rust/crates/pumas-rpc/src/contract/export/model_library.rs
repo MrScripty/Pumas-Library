@@ -611,7 +611,10 @@ fn request_probes(existing_file: &Path) -> Value {
             "unregister_library_volume",
             serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
         ),
-        typed("unregister_library_volume", serde_json::json!({"volume_id":""})),
+        typed(
+            "unregister_library_volume",
+            serde_json::json!({"volume_id":""}),
+        ),
         typed(
             "move_model_to_volume",
             serde_json::json!({"model_id":"llm/example/model","volume_id":"primary"}),

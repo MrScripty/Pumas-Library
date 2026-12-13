@@ -157,7 +157,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
             <button
               type="button"
               className={BUTTON_CLASS}
-              disabled={requesting || location?.state !== 'online'}
+              disabled={requesting || location.state !== 'online'}
               onClick={() => void request(PRIMARY_VOLUME_ID)}
             >
               Move back to the library

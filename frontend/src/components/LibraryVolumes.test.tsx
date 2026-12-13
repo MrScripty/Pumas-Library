@@ -2,19 +2,27 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryVolumesReport } from '../hooks/useLibraryVolumes';
 
-const listLibraryVolumes = vi.fn();
-const moveModelToVolume = vi.fn();
-const cancelModelMove = vi.fn();
-const registerLibraryVolume = vi.fn();
-const unregisterLibraryVolume = vi.fn();
+const {
+  listLibraryVolumes,
+  moveModelToVolume,
+  cancelModelMove,
+  registerLibraryVolume,
+  unregisterLibraryVolume,
+} = vi.hoisted(() => ({
+  listLibraryVolumes: vi.fn(),
+  moveModelToVolume: vi.fn(),
+  cancelModelMove: vi.fn(),
+  registerLibraryVolume: vi.fn(),
+  unregisterLibraryVolume: vi.fn(),
+}));
 
 vi.mock('../api/models', () => ({
   modelsAPI: {
-    listLibraryVolumes: (...args: unknown[]) => listLibraryVolumes(...args),
-    moveModelToVolume: (...args: unknown[]) => moveModelToVolume(...args),
-    cancelModelMove: (...args: unknown[]) => cancelModelMove(...args),
-    registerLibraryVolume: (...args: unknown[]) => registerLibraryVolume(...args),
-    unregisterLibraryVolume: (...args: unknown[]) => unregisterLibraryVolume(...args),
+    listLibraryVolumes,
+    moveModelToVolume,
+    cancelModelMove,
+    registerLibraryVolume,
+    unregisterLibraryVolume,
   },
 }));
 
@@ -47,7 +55,7 @@ function report(overrides: Partial<LibraryVolumesReport> = {}): LibraryVolumesRe
     placements: [],
     moves: [],
     ...overrides,
-  } as LibraryVolumesReport;
+  };
 }
 
 const offlineArchive = (base: LibraryVolumesReport): LibraryVolumesReport => ({
@@ -64,14 +72,14 @@ const offlineArchive = (base: LibraryVolumesReport): LibraryVolumesReport => ({
     reason: '/media/archive is not there; the drive may be unplugged or unmounted',
     placed_files: 1, payload_bytes: 1024 ** 3,
   }],
-} as LibraryVolumesReport);
+});
 
 const moving = (percent: number): LibraryVolumesReport => report({
   moves: [{
     move_id: 'm1', model_id: MODEL, volume_id: ARCHIVE, direction: 'to_volume', phase: 'copying',
     bytes_total: 100, bytes_done: percent, started_at: '2026-12-12T10:00:00Z',
   }],
-} as Partial<LibraryVolumesReport>);
+});
 
 function respond(value: LibraryVolumesReport) {
   listLibraryVolumes.mockResolvedValue({ success: true, report: value });
@@ -93,9 +101,9 @@ describe('modelLocation', () => {
     expect(modelLocation(moving(42), MODEL)).toMatchObject({
       state: 'moving', volumeLabel: 'Archive', move: { direction: 'to_volume', percent: 42 },
     });
-    expect(modelLocation(offlineArchive(report()), MODEL)).toMatchObject({
-      state: 'offline', volumeLabel: 'Archive', reason: expect.stringContaining('unplugged'),
-    });
+    const offline = modelLocation(offlineArchive(report()), MODEL);
+    expect(offline).toMatchObject({ state: 'offline', volumeLabel: 'Archive' });
+    expect(offline?.reason).toContain('unplugged');
   });
 });
 
@@ -144,7 +152,7 @@ describe('ModelStorageControl', () => {
       .mockResolvedValueOnce({ success: true, report: moving(60) })
       .mockResolvedValue({ success: true, report: report({ placements: [{
         model_id: MODEL, volume_id: ARCHIVE, state: 'online', placed_files: 1, payload_bytes: 100,
-      }] } as Partial<LibraryVolumesReport>) });
+      }] }) });
     render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
 
     expect(await screen.findByRole('progressbar', { name: 'Moving Test Model' })).toHaveAttribute('aria-valuenow', '10');
@@ -172,7 +180,7 @@ describe('library rows', () => {
   it('marks an archived model with its volume', async () => {
     respond(report({ placements: [{
       model_id: MODEL, volume_id: ARCHIVE, state: 'online', placed_files: 1, payload_bytes: 1,
-    }] } as Partial<LibraryVolumesReport>));
+    }] }));
     renderList();
     expect(await screen.findByLabelText('Stored on Archive')).toBeInTheDocument();
   });

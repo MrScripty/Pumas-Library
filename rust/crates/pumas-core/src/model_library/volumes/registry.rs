@@ -49,8 +49,13 @@ struct VolumeMarker {
 /// Where a registered volume is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VolumeResolution {
-    Online { root: PathBuf },
-    Offline { code: VolumeOfflineCode, reason: String },
+    Online {
+        root: PathBuf,
+    },
+    Offline {
+        code: VolumeOfflineCode,
+        reason: String,
+    },
 }
 
 impl VolumeResolution {
@@ -135,7 +140,10 @@ impl VolumeRegistry {
         let metadata = match std::fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return refuse(VolumeRefusalCode::NotFound, format!("{shown} does not exist"));
+                return refuse(
+                    VolumeRefusalCode::NotFound,
+                    format!("{shown} does not exist"),
+                );
             }
             Err(error) => {
                 return refuse(
@@ -421,7 +429,10 @@ fn check_root(volume: &RegisteredVolume, root: &Path) -> VolumeResolution {
         ),
         Err(error) => offline(
             VolumeOfflineCode::Unreadable,
-            format!("the volume marker in {} cannot be read: {error}", root.display()),
+            format!(
+                "the volume marker in {} cannot be read: {error}",
+                root.display()
+            ),
         ),
     }
 }
@@ -526,8 +537,7 @@ fn discover_by_identity(volume: &RegisteredVolume) -> Option<PathBuf> {
     let relative = volume.mount_relative.as_ref()?;
     mount_points().into_iter().find_map(|point| {
         let candidate = point.join(relative);
-        (candidate != volume.root && stable_identity(&point) == Some(identity))
-            .then_some(candidate)
+        (candidate != volume.root && stable_identity(&point) == Some(identity)).then_some(candidate)
     })
 }
 
@@ -549,9 +559,15 @@ mod tests {
         let archive = temp.path().join("archive");
         std::fs::create_dir_all(&archive).unwrap();
 
-        let volume = registry.register(&archive, Some("Old models")).unwrap().unwrap();
+        let volume = registry
+            .register(&archive, Some("Old models"))
+            .unwrap()
+            .unwrap();
         assert_eq!(volume.label, "Old models");
-        assert!(archive.join(VOLUME_STATE_DIR).join(MARKER_FILENAME).is_file());
+        assert!(archive
+            .join(VOLUME_STATE_DIR)
+            .join(MARKER_FILENAME)
+            .is_file());
         assert_eq!(registry.load().unwrap(), vec![volume.clone()]);
         assert_eq!(
             registry.resolve(&volume),
@@ -562,10 +578,19 @@ mod tests {
 
         let code = |path: &Path| registry.register(path, None).unwrap().unwrap_err().code;
         assert_eq!(code(&archive), VolumeRefusalCode::AlreadyRegistered);
-        assert_eq!(code(&temp.path().join("absent")), VolumeRefusalCode::NotFound);
-        assert_eq!(code(&library.join("..").join("library")), VolumeRefusalCode::InsideLibrary);
+        assert_eq!(
+            code(&temp.path().join("absent")),
+            VolumeRefusalCode::NotFound
+        );
+        assert_eq!(
+            code(&library.join("..").join("library")),
+            VolumeRefusalCode::InsideLibrary
+        );
         std::fs::write(temp.path().join("file"), b"x").unwrap();
-        assert_eq!(code(&temp.path().join("file")), VolumeRefusalCode::NotADirectory);
+        assert_eq!(
+            code(&temp.path().join("file")),
+            VolumeRefusalCode::NotADirectory
+        );
 
         // Another library's marker is never adopted.
         let foreign = temp.path().join("foreign");
@@ -648,10 +673,19 @@ mod tests {
             eprintln!("PUMAS_TEST_READONLY_VOLUME is not set; skipping");
             return;
         };
-        let identity = stable_identity(&path).expect("a UUID-backed filesystem has a stable identity");
+        let identity =
+            stable_identity(&path).expect("a UUID-backed filesystem has a stable identity");
         assert_ne!(identity & crate::model_library::STABLE_VOLUME, 0);
-        assert_eq!(stable_identity(&path), Some(identity), "the identity is deterministic");
-        assert_eq!(mount_relative(&path), Some(PathBuf::new()), "a mount point is its own mount");
+        assert_eq!(
+            stable_identity(&path),
+            Some(identity),
+            "the identity is deterministic"
+        );
+        assert_eq!(
+            mount_relative(&path),
+            Some(PathBuf::new()),
+            "a mount point is its own mount"
+        );
         let temp = tempfile::tempdir().unwrap();
         assert_ne!(stable_identity(temp.path()), Some(identity));
     }

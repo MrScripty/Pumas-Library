@@ -121,8 +121,8 @@ pub(crate) fn library_volumes_fixtures(
 ) -> Result<Vec<(&'static str, serde_json::Value)>, serde_json::Error> {
     use pumas_library::model_library::{
         LibraryVolume, LibraryVolumeKind, LibraryVolumeState, ModelMoveDirection, ModelMovePhase,
-        ModelMoveStatus, ModelPlacement, ModelPlacementState, VolumeOfflineCode,
-        VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+        ModelMoveStatus, ModelPlacement, ModelPlacementState, VolumeOfflineCode, VolumeRefusalCode,
+        LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
     let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";

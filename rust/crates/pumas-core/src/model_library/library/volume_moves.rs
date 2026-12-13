@@ -232,7 +232,10 @@ fn bytes_text(bytes: u64) -> String {
     }
 }
 
-fn refusal<T>(code: VolumeRefusalCode, reason: impl Into<String>) -> Result<std::result::Result<T, VolumeRefusal>> {
+fn refusal<T>(
+    code: VolumeRefusalCode,
+    reason: impl Into<String>,
+) -> Result<std::result::Result<T, VolumeRefusal>> {
     Ok(Err(VolumeRefusal::new(code, reason)))
 }
 
@@ -275,7 +278,7 @@ impl ModelLibrary {
             .store(true, Ordering::Release);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_volume_crash_point(&self, point: Option<(JournalPhase, usize)>) {
         *lock(&self.volumes.crash_point) = point;
     }
@@ -429,8 +432,10 @@ impl ModelLibrary {
         }
         let registry = self.volumes.registry();
         let registered = registry.load()?;
-        let resolutions: Vec<VolumeResolution> =
-            registered.iter().map(|volume| registry.resolve(volume)).collect();
+        let resolutions: Vec<VolumeResolution> = registered
+            .iter()
+            .map(|volume| registry.resolve(volume))
+            .collect();
         let journals = self.volumes.journals.list()?;
         let moves = lock(&self.volumes.moves).clone();
 
@@ -477,13 +482,9 @@ impl ModelLibrary {
             volumes.push(registry.describe(volume, resolution, count, bytes));
         }
 
-        let mut statuses: Vec<ModelMoveStatus> =
-            moves.values().map(MoveEntry::snapshot).collect();
+        let mut statuses: Vec<ModelMoveStatus> = moves.values().map(MoveEntry::snapshot).collect();
         for journal in &journals {
-            if moves
-                .get(&journal.model_id)
-                .is_some_and(MoveEntry::running)
-            {
+            if moves.get(&journal.model_id).is_some_and(MoveEntry::running) {
                 continue;
             }
             let Some(direction) = journal.kind.direction() else {
@@ -575,7 +576,9 @@ impl ModelLibrary {
             .map(|(relative, target)| {
                 manifest
                     .as_ref()
-                    .and_then(|manifest| manifest.file(&target.relative).or(manifest.file(relative)))
+                    .and_then(|manifest| {
+                        manifest.file(&target.relative).or(manifest.file(relative))
+                    })
                     .map(|file| file.size)
                     .or_else(|| std::fs::metadata(target.path()).ok().map(|m| m.len()))
                     .unwrap_or(0)
@@ -1014,10 +1017,9 @@ impl ModelLibrary {
         match plan.journal.kind {
             JournalKind::ToVolume => self.execute_move_out(plan, entry),
             JournalKind::ToPrimary => self.execute_move_back(plan, entry),
-            JournalKind::DeletePayload => MoveEnd::Failed(
-                VolumeRefusalCode::NotMovable,
-                "not a move".to_string(),
-            ),
+            JournalKind::DeletePayload => {
+                MoveEnd::Failed(VolumeRefusalCode::NotMovable, "not a move".to_string())
+            }
         }
     }
 
@@ -1207,11 +1209,15 @@ impl ModelLibrary {
         &self,
         plan: &MovePlan,
         entry: &MoveEntry,
-    ) -> std::result::Result<crate::model_library::mutation_authority::LibraryMutationGuard, MoveEnd> {
-        let authority = self.mutation_authority().map_err(|error| {
-            MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string())
-        })?;
-        let targets = [(plan.journal.model_id.clone(), plan.model_dir().to_path_buf())];
+    ) -> std::result::Result<crate::model_library::mutation_authority::LibraryMutationGuard, MoveEnd>
+    {
+        let authority = self
+            .mutation_authority()
+            .map_err(|error| MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string()))?;
+        let targets = [(
+            plan.journal.model_id.clone(),
+            plan.model_dir().to_path_buf(),
+        )];
         loop {
             if entry.control.cancelled() {
                 return Err(MoveEnd::Cancelled);
@@ -1250,7 +1256,9 @@ impl ModelLibrary {
             CopyError::Mismatch(reason) => {
                 MoveEnd::Failed(VolumeRefusalCode::VerificationFailed, reason)
             }
-            CopyError::Io(error) => MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string()),
+            CopyError::Io(error) => {
+                MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string())
+            }
         }
     }
 
@@ -1293,9 +1301,12 @@ impl ModelLibrary {
 
     fn clean_moved_back(&self, journal: &MoveJournal) -> Result<()> {
         let registry = self.volumes.registry();
-        let root = registry
-            .find(&journal.volume_id)?
-            .and_then(|volume| registry.resolve(&volume).online_root().map(Path::to_path_buf));
+        let root = registry.find(&journal.volume_id)?.and_then(|volume| {
+            registry
+                .resolve(&volume)
+                .online_root()
+                .map(Path::to_path_buf)
+        });
         remove_dir_if_present(&self.volumes.journals.primary_staging(&journal.move_id))?;
         let Some(root) = root else {
             return Err(PumasError::Other(
@@ -1356,9 +1367,12 @@ impl ModelLibrary {
     /// that is offline; the journal then stays.
     fn recover_journal(&self, journal: &MoveJournal) -> Result<bool> {
         let registry = self.volumes.registry();
-        let root = registry
-            .find(&journal.volume_id)?
-            .and_then(|volume| registry.resolve(&volume).online_root().map(Path::to_path_buf));
+        let root = registry.find(&journal.volume_id)?.and_then(|volume| {
+            registry
+                .resolve(&volume)
+                .online_root()
+                .map(Path::to_path_buf)
+        });
         // The volume may be mounted somewhere new since the journal was written.
         let mut journal = journal.clone();
         if let Some(root) = &root {
@@ -1392,8 +1406,9 @@ impl ModelLibrary {
                 self.after_switch(&journal.model_id);
                 self.finish_cleaning(&journal, root.is_some())
             }
-            (JournalKind::ToPrimary, JournalPhase::Cleaning)
-            | (JournalKind::DeletePayload, _) => self.finish_cleaning(&journal, root.is_some()),
+            (JournalKind::ToPrimary, JournalPhase::Cleaning) | (JournalKind::DeletePayload, _) => {
+                self.finish_cleaning(&journal, root.is_some())
+            }
         }
     }
 
@@ -1477,7 +1492,9 @@ impl ModelLibrary {
         for file in &journal.files {
             let staged = staging.join(&file.relative);
             let path = journal.model_dir.join(&file.relative);
-            let staged_size = std::fs::metadata(&staged).map(|metadata| metadata.len()).ok();
+            let staged_size = std::fs::metadata(&staged)
+                .map(|metadata| metadata.len())
+                .ok();
             if staged_size == Some(file.size) {
                 std::fs::rename(&staged, &path)
                     .map_err(|error| PumasError::io_with_path(error, &path))?;
@@ -1504,7 +1521,11 @@ impl ModelLibrary {
     fn follow_moved_volumes(&self) -> Result<()> {
         let registry = self.volumes.registry();
         for volume in registry.load()? {
-            let Some(root) = registry.resolve(&volume).online_root().map(Path::to_path_buf) else {
+            let Some(root) = registry
+                .resolve(&volume)
+                .online_root()
+                .map(Path::to_path_buf)
+            else {
                 continue;
             };
             if root == volume.root {
@@ -1547,12 +1568,9 @@ impl ModelLibrary {
         model_dir: &Path,
     ) -> Result<Vec<MoveJournal>> {
         if self.volumes.running_move(model_id).is_some()
-            || self
-                .volumes
-                .journals
-                .list()?
-                .iter()
-                .any(|journal| journal.model_id == model_id && journal.kind != JournalKind::DeletePayload)
+            || self.volumes.journals.list()?.iter().any(|journal| {
+                journal.model_id == model_id && journal.kind != JournalKind::DeletePayload
+            })
         {
             return Err(PumasError::Validation {
                 field: "library_volumes".into(),
@@ -1659,7 +1677,10 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
 /// to switch unchanged.
 fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     let model_dir = plan.model_dir();
-    if let Some(identity) = plan.model_dir_identity.filter(|identity| *identity != (0, 0)) {
+    if let Some(identity) = plan
+        .model_dir_identity
+        .filter(|identity| *identity != (0, 0))
+    {
         if directory_identity(model_dir) != Some(identity) {
             return Err(format!(
                 "{} was deleted, renamed or replaced while it was copied",
@@ -1671,8 +1692,12 @@ fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     }
     for file in &plan.files {
         let path = model_dir.join(&file.relative);
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|_| format!("{} disappeared while it was copied", file.relative.display()))?;
+        let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
+            format!(
+                "{} disappeared while it was copied",
+                file.relative.display()
+            )
+        })?;
         let unchanged = match &file.link_target {
             Some(target) => {
                 metadata.file_type().is_symlink()

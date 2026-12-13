@@ -8049,8 +8049,8 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "refresh_model_index" => empty().map(|()| RpcCommand::RefreshModelIndex),
         "check_library_consistency" => empty().map(|()| RpcCommand::CheckLibraryConsistency),
         "list_library_volumes" => empty().map(|()| RpcCommand::ListLibraryVolumes),
-        "register_library_volume" => parse_params::<RegisterLibraryVolumeParams>(params)
-            .and_then(|params| {
+        "register_library_volume" => {
+            parse_params::<RegisterLibraryVolumeParams>(params).and_then(|params| {
                 let path = validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)?;
                 let label = params
                     .label
@@ -8058,25 +8058,29 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                     .map(|label| validate_bounded_non_empty("label", label, MAX_IDENTIFIER_BYTES))
                     .transpose()?;
                 Ok(RpcCommand::RegisterLibraryVolume { path, label })
-            }),
-        "unregister_library_volume" => parse_params::<LibraryVolumeIdParams>(params).and_then(
-            |params| {
+            })
+        }
+        "unregister_library_volume" => {
+            parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
                     .map(|volume_id| RpcCommand::UnregisterLibraryVolume { volume_id })
-            },
-        ),
-        "move_model_to_volume" => parse_params::<MoveModelToVolumeParams>(params).and_then(
-            |params| {
+            })
+        }
+        "move_model_to_volume" => {
+            parse_params::<MoveModelToVolumeParams>(params).and_then(|params| {
                 let model_id =
                     validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
-                let volume_id =
-                    validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)?;
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
                 Ok(RpcCommand::MoveModelToVolume {
                     model_id,
                     volume_id,
                 })
-            },
-        ),
+            })
+        }
         "cancel_model_move" => parse_params::<CancelModelMoveParams>(params).and_then(|params| {
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
@@ -9908,7 +9912,10 @@ mod tests {
             ("register_library_volume", json!({"path": "/a", "extra": 1})),
             ("unregister_library_volume", json!({"volume_id": ""})),
             ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
-            ("move_model_to_volume", json!({"model_id": " ", "volume_id": "v"})),
+            (
+                "move_model_to_volume",
+                json!({"model_id": " ", "volume_id": "v"}),
+            ),
             ("cancel_model_move", json!({})),
         ] {
             let error = admission_error(&request(method, Some(params)));
@@ -9916,11 +9923,12 @@ mod tests {
         }
 
         use pumas_library::model_library::{ModelMoveOutcome, VolumeRefusalCode};
-        let refused = serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
-            code: VolumeRefusalCode::InsufficientSpace,
-            reason: "Archive has 1.0 GiB free; the move needs 2.0 GiB".into(),
-        }))
-        .unwrap();
+        let refused =
+            serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
+                code: VolumeRefusalCode::InsufficientSpace,
+                reason: "Archive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+            }))
+            .unwrap();
         assert_eq!(
             refused,
             json!({

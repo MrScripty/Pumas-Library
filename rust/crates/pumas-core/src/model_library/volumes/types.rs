@@ -202,16 +202,26 @@ pub struct LibraryVolumesReport {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum RegisterVolumeOutcome {
-    Registered { volume: LibraryVolume },
-    Refused { code: VolumeRefusalCode, reason: String },
+    Registered {
+        volume: LibraryVolume,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum UnregisterVolumeOutcome {
-    Unregistered { volume_id: String },
-    Refused { code: VolumeRefusalCode, reason: String },
+    Unregistered {
+        volume_id: String,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +231,10 @@ pub enum ModelMoveOutcome {
     /// For `move_model_to_volume`: the move started. For `cancel_model_move`:
     /// cancellation was requested; `status` shows the move as it stands.
     Accepted { status: ModelMoveStatus },
-    Refused { code: VolumeRefusalCode, reason: String },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
 }
 
 impl From<VolumeRefusal> for RegisterVolumeOutcome {

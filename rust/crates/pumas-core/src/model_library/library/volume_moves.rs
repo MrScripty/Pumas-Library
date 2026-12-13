@@ -1053,7 +1053,8 @@ impl ModelLibrary {
             return Ok(VolumeRefusal::new(
                 VolumeRefusalCode::VolumeInUse,
                 format!(
-                    "{} holds files of {} model(s) ({}); move them to another volume, or delete them, first",
+                    "{} holds files of {} model(s) ({}); move them to {PRIMARY_VOLUME_LABEL}, or delete \
+                     them, first",
                     volume.label,
                     users.len(),
                     shown.join(", ")
@@ -1299,7 +1300,7 @@ impl ModelLibrary {
         {
             return refusal(
                 VolumeRefusalCode::SplitPlacement,
-                format!("{model_id} has files in more than one placed payload"),
+                format!("{model_id} has files in more than one copy on other volumes"),
             );
         }
         let registered = registry.load()?;
@@ -1898,7 +1899,7 @@ impl ModelLibrary {
         remove_dir_if_present(&self.volumes.journals.primary_staging(&journal.move_id))?;
         let Some(root) = root else {
             return Err(PumasError::Other(
-                "the volume holding the placed copy is offline".into(),
+                "the volume holding the copy is offline".into(),
             ));
         };
         if library_references_payload(&self.library_root, &journal.payload_id) {
@@ -2062,7 +2063,7 @@ impl ModelLibrary {
                 .map(|metadata| metadata.len());
             if copy_size != Some(file.size) {
                 return Err(PumasError::Other(format!(
-                    "the placed copy {} is missing or incomplete; the original was kept",
+                    "the copy {} on its volume is missing or incomplete; the original was kept",
                     copy.display()
                 )));
             }
@@ -2107,7 +2108,7 @@ impl ModelLibrary {
         Ok(())
     }
 
-    /// Complete a switch back to the library: every staged, verified copy
+    /// Complete a switch to the primary volume: every staged, verified copy
     /// replaces its link.
     fn roll_forward_back(&self, journal: &MoveJournal) -> Result<()> {
         let staging = self.volumes.journals.primary_staging(&journal.move_id);
@@ -2130,7 +2131,7 @@ impl ModelLibrary {
             if !in_place {
                 return Err(PumasError::Other(format!(
                     "neither the staged copy nor the switched file of {} is complete; \
-                     the placed copy is kept",
+                     the copy on the other volume is kept",
                     path.display()
                 )));
             }

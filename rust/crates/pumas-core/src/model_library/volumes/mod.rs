@@ -20,7 +20,8 @@ mod types;
 pub use types::*;
 
 /// Pumas-private state under the library root (registrations, journals,
-/// manifests, staging for moves back). Hidden, so library walkers skip it.
+/// manifests, staging for moves to the primary volume). Hidden, so library
+/// walkers skip it.
 pub(crate) const LIBRARY_STATE_DIR: &str = ".pumas-volumes";
 /// Pumas-private directory at the root of a registered volume.
 pub(crate) const VOLUME_STATE_DIR: &str = ".pumas-volume";

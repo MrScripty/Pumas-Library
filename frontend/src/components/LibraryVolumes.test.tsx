@@ -75,6 +75,28 @@ const offlineSecond = (base: LibraryVolumesReport): LibraryVolumesReport => ({
   }],
 });
 
+const THIRD = '0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e';
+const STOPPED = 'the move stopped part way and will finish when its volume is back: Second drive is offline';
+
+const withThirdDrive = (base: LibraryVolumesReport): LibraryVolumesReport => ({
+  ...base,
+  volumes: [...base.volumes, {
+    volume_id: THIRD, kind: 'additional', label: 'Third drive', root: '/media/third-drive',
+    state: 'online', total_bytes: 1e12, available_bytes: 9e11, model_count: 0, payload_bytes: 0,
+  }],
+});
+
+const interrupted = (): LibraryVolumesReport => report({
+  placements: [{
+    model_id: MODEL, volume_id: SECOND, state: 'interrupted', reason: STOPPED,
+    placed_files: 1, payload_bytes: 100,
+  }],
+  moves: [{
+    move_id: 'm1', model_id: MODEL, volume_id: SECOND, direction: 'to_volume', phase: 'interrupted',
+    bytes_total: 100, bytes_done: 100, reason: STOPPED, started_at: '2026-12-12T10:00:00Z',
+  }],
+});
+
 const moving = (percent: number): LibraryVolumesReport => report({
   moves: [{
     move_id: 'm1', model_id: MODEL, volume_id: SECOND, direction: 'to_volume', phase: 'copying',
@@ -120,6 +142,7 @@ describe('offlineHeadline', () => {
   it('says the drive is not connected only for the codes that mean so', () => {
     expect(offlineHeadline('Second drive', 'root_missing')).toBe("Offline: Second drive isn't connected");
     expect(offlineHeadline('Second drive', 'different_filesystem')).toBe("Offline: Second drive isn't connected");
+    expect(offlineHeadline('Second drive', 'marker_missing')).toBe("Offline: Second drive isn't connected");
     expect(offlineHeadline('Second drive', 'marker_mismatch')).toBe(
       "Offline: Second drive can't be used right now",
     );
@@ -162,6 +185,37 @@ describe('ModelStorageControl', () => {
     render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
 
     expect(await screen.findByText('No other library volume is connected.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Move to/ })).toBeNull();
+  });
+
+  it('offers every other online volume and shows the backend refusing a move between two of them', async () => {
+    respond(withThirdDrive(report({ placements: [{
+      model_id: MODEL, volume_id: SECOND, state: 'online', placed_files: 1, payload_bytes: 100,
+    }] })));
+    moveModelToVolume.mockResolvedValue({
+      success: false,
+      result: {
+        outcome: 'refused',
+        code: 'split_placement',
+        reason: `${MODEL} already has files on another volume; move it to Main volume first`,
+      },
+    });
+    render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
+
+    expect(await screen.findByText('Stored on Second drive')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Move to Main volume' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Move to Second drive' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Third drive' }));
+    await waitFor(() => expect(moveModelToVolume).toHaveBeenCalledWith(MODEL, THIRD));
+    expect(await screen.findByRole('alert')).toHaveTextContent('move it to Main volume first');
+  });
+
+  it('offers no move while a move is stopped part way and says why', async () => {
+    respond(interrupted());
+    render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
+
+    expect(await screen.findByText('A move to or from Second drive stopped part way')).toBeVisible();
+    expect(screen.getByText(/will finish when its volume is back/)).toBeVisible();
     expect(screen.queryByRole('button', { name: /^Move to/ })).toBeNull();
   });
 
@@ -244,6 +298,14 @@ describe('library rows', () => {
     ).toBeInTheDocument();
   });
 
+  it('marks a model whose move stopped part way with the reason', async () => {
+    respond(interrupted());
+    renderList();
+    expect(
+      await screen.findByLabelText(/^Move interrupted: Second drive\. .*will finish when its volume is back/),
+    ).toBeInTheDocument();
+  });
+
   it('shows a moving model with progress', async () => {
     respond(moving(25));
     renderList();
@@ -265,7 +327,7 @@ describe('LibraryVolumesPanel', () => {
     expect(await screen.findByRole('heading', { name: 'Library volumes' })).toBeVisible();
     expect(screen.getByText('Second drive')).toBeVisible();
     expect(screen.getByText("holds the library's records")).toBeVisible();
-    expect(screen.getByText(/Offline: Second drive isn't connected/)).toHaveTextContent(/unplugged or unmounted/);
+    expect(screen.getByText(/^Offline: not connected/)).toHaveTextContent(/unplugged or unmounted/);
     expect(screen.queryByRole('button', { name: 'Remove Main volume' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Folder on another drive'), { target: { value: '/home/me/x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
@@ -308,13 +370,13 @@ describe('LibraryVolumesPanel', () => {
       result: {
         outcome: 'refused',
         code: 'volume_in_use',
-        reason: 'Second drive holds files of 1 model(s); move them to another volume, or delete them, first',
+        reason: 'Second drive holds files of 1 model(s); move them to Main volume, or delete them, first',
       },
     });
     render(<LibraryVolumesPanel />);
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Second drive' }));
     await waitFor(() => expect(unregisterLibraryVolume).toHaveBeenCalledWith(SECOND));
-    expect(await screen.findByRole('alert')).toHaveTextContent('move them to another volume');
+    expect(await screen.findByRole('alert')).toHaveTextContent('move them to Main volume');
   });
 
   it('lists what the backend reports for a person to act on', async () => {

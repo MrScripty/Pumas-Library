@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
-  offlineHeadline,
+  offlineState,
   refreshLibraryVolumes,
   useLibraryVolumes,
   type LibraryVolume,
@@ -113,7 +113,7 @@ export function LibraryVolumesPanel() {
                 <span>{spaceText(volume)}</span>
               ) : (
                 <span className="text-[hsl(var(--accent-warning))]">
-                  {offlineHeadline(volume.label, volume.offline_code)}
+                  {offlineState(volume.offline_code)}
                   {volume.offline_reason && (
                     <span className="ml-1 text-[hsl(var(--text-muted))]">({volume.offline_reason})</span>
                   )}

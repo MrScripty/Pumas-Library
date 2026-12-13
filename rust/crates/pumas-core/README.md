@@ -520,7 +520,8 @@ keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 `register_library_volume(path, label)` records a directory on another
 filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
 finds it again by its filesystem UUID. `move_model_to_volume(model_id,
-volume_id)` moves a model's weight files there (`"primary"` moves them back)
+volume_id)` moves a model's weight files there (`"primary"` moves them to the
+primary volume)
 in the background: copy, read back and hash, switch each file with one rename
 under the library lock, then remove the old copy. Each moved file is a
 symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`; payload

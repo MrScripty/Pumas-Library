@@ -248,7 +248,7 @@ pub(crate) fn library_volumes_fixtures(
                     code: VolumeRefusalCode::VolumeInUse,
                     reason:
                         "Second drive holds files of 1 model(s) (llm/example/on-second-drive); \
-                             move them to another volume, or delete them, first"
+                             move them to Main volume, or delete them, first"
                             .into(),
                 },
             ))?,

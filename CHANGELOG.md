@@ -23,12 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   next start. A volume is found by its filesystem identity, and while it is
   unplugged or unmounted its models stay listed as **Offline** ("Offline:
   <volume> isn't connected") with the reason. They are never deleted or
-  forgotten, and they come back when the volume returns. Moves refuse, with the reason, too little
-  free space, files with other hard links, unfinished downloads and offline
-  volumes. A model whose files are on an offline volume can still be deleted;
-  its copy there is removed when the volume is connected again. Moved
-  files are removed only when no model links to them, and leftovers are listed
-  under Library volumes with their path and size. If the volume registry is
+  forgotten, and they come back when the volume returns. Moves refuse, with
+  the reason, too little free space, files with other hard links, unfinished
+  downloads and offline volumes. A model whose files are on an offline volume
+  can still be deleted; its copy there is removed when the volume is connected
+  again. Files on an additional volume are removed only when no model links to
+  them, and leftovers are listed under Library volumes with their path and
+  size. If the volume registry is
   lost, adding the folder again restores the volume under its own ID. A copied
   library sees the original's volume offline and cannot take it over while
   the original still uses it; when the original cannot be checked, adding the

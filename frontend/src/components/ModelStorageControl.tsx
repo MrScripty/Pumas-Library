@@ -47,10 +47,16 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
   const running = report.moves.find((status) => status.model_id === modelId && isMoveRunning(status)) ?? null;
   const finished = lastModelMove(report, modelId);
   const primaryLabel = primaryVolumeLabel(report);
-  const additionalVolumes = report.volumes.filter((volume) => volume.kind === 'additional');
-  const onlineTargets = additionalVolumes.filter((volume) => volume.state === 'online');
-  const isOnAdditionalVolume =
-    location !== null && location.state !== 'moving' && location.state !== 'interrupted';
+  const hasAdditionalVolumes = report.volumes.some((volume) => volume.kind === 'additional');
+  // A model that is moving or stopped part way offers no move; otherwise every
+  // other online volume is offered and the backend accepts or refuses it.
+  const canOfferMoves = location === null || location.state === 'online' || location.state === 'offline';
+  const currentVolumeId = location?.volumeId ?? PRIMARY_VOLUME_ID;
+  const moveTargets = report.volumes.filter(
+    (volume) => volume.volume_id !== currentVolumeId && volume.state === 'online',
+  );
+  // While the model's own volume is offline its files cannot be read.
+  const filesReadable = location === null || location.state === 'online';
 
   const request = async (volumeId: string) => {
     setRequesting(true);
@@ -135,37 +141,26 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
         </div>
       )}
 
-      {!running && (
+      {!running && canOfferMoves && (
         <div className="flex flex-wrap items-center gap-2">
-          {location === null &&
-            onlineTargets.map((volume) => (
-              <button
-                key={volume.volume_id}
-                type="button"
-                className={BUTTON_CLASS}
-                disabled={requesting}
-                onClick={() => void request(volume.volume_id)}
-              >
-                Move to {volume.label}
-              </button>
-            ))}
-          {location === null && additionalVolumes.length === 0 && (
+          {moveTargets.map((volume) => (
+            <button
+              key={volume.volume_id}
+              type="button"
+              className={BUTTON_CLASS}
+              disabled={requesting || !filesReadable}
+              onClick={() => void request(volume.volume_id)}
+            >
+              Move to {volume.label}
+            </button>
+          ))}
+          {!hasAdditionalVolumes && (
             <span className="text-[hsl(var(--text-muted))]">
               Add a library volume under Library maintenance to move models to another drive.
             </span>
           )}
-          {location === null && additionalVolumes.length > 0 && onlineTargets.length === 0 && (
+          {hasAdditionalVolumes && moveTargets.length === 0 && (
             <span className="text-[hsl(var(--text-muted))]">No other library volume is connected.</span>
-          )}
-          {isOnAdditionalVolume && (
-            <button
-              type="button"
-              className={BUTTON_CLASS}
-              disabled={requesting || location.state !== 'online'}
-              onClick={() => void request(PRIMARY_VOLUME_ID)}
-            >
-              Move to {primaryLabel}
-            </button>
           )}
         </div>
       )}

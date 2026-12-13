@@ -2,8 +2,8 @@
 
 Status: Accepted (2026-12-12). Feature for v0.9.0, additive to every existing API.
 Vocabulary revised on 2026-12-13, before any release: a registered volume is
-`additional` (it was called an archive), and a model's files moved there are a
-*placed payload*. Behaviour is unchanged.
+`additional`, and a model's files moved there are a *placed payload*.
+Behaviour is unchanged.
 
 Affected boundaries:
 
@@ -341,8 +341,10 @@ The calm GUI presents one library; volumes are a storage setting:
   connected (with the backend's reason), a move in progress (with progress),
   or a move that stopped part way;
 - a model's details show "Stored on <volume>" and a "Move to <volume>" action
-  for each other online volume it can move to, with a progress bar and the
-  refusal reason. A model whose volume is unplugged reads
+  for each other online volume, with a progress bar and the refusal reason
+  (a move between two additional volumes is refused with `split_placement`,
+  which names the primary volume as the first step). No move is offered while
+  a move runs or is stopped part way. A model whose volume is unplugged reads
   "Offline: <volume> isn't connected";
 - **Library volumes** under Library maintenance registers and removes
   volumes and shows each one's free space and online state. The primary

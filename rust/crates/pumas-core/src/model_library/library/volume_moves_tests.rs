@@ -1,4 +1,5 @@
-//! Library volumes with two isolated roots: drive and restore, refusals,
+//! Library volumes with two isolated roots: a model moved to a volume and
+//! back, refusals,
 //! interrupted moves at every phase, and an absent volume. Model files are
 //! small fakes. Set `PUMAS_TEST_CROSS_DEVICE_DIR` to a directory on another
 //! filesystem than the temp directory to run the real cross-device case.
@@ -262,6 +263,8 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
     assert_eq!(drive_row.model_count, 1);
     assert_eq!(drive_row.state, LibraryVolumeState::Online);
     assert_eq!(report.volumes[0].kind, LibraryVolumeKind::Primary);
+    assert_eq!(report.volumes[0].label, "Main volume");
+    assert_eq!(drive_row.kind, LibraryVolumeKind::Additional);
 
     // An app linked to the library path reaches the placed bytes.
     let app = fixture.library_root.parent().unwrap().join("app");

@@ -136,17 +136,32 @@ export function primaryVolumeLabel(report: LibraryVolumesReport): string {
   return volumeLabel(report, PRIMARY_VOLUME_ID);
 }
 
-/** Offline codes meaning the volume's drive is not there (unplugged or unmounted). */
-const NOT_CONNECTED_CODES: ReadonlyArray<LibraryVolume['offline_code']> = ['root_missing', 'different_filesystem'];
+/**
+ * Offline codes meaning the volume's drive is not there: unplugged, or
+ * unmounted (its mount point left behind, empty or holding another
+ * filesystem).
+ */
+const NOT_CONNECTED_CODES: ReadonlyArray<LibraryVolume['offline_code']> = [
+  'root_missing',
+  'different_filesystem',
+  'marker_missing',
+];
+
+function isNotConnected(code: LibraryVolume['offline_code'] | null | undefined): boolean {
+  return code == null || NOT_CONNECTED_CODES.includes(code);
+}
 
 /**
- * The short line for a volume that is offline. The backend's reason, which
- * says more, is shown beside it.
+ * The short line for a model whose volume is offline. The backend's reason,
+ * which says more, is shown beside it.
  */
 export function offlineHeadline(label: string, code: LibraryVolume['offline_code'] | null | undefined): string {
-  return code == null || NOT_CONNECTED_CODES.includes(code)
-    ? `Offline: ${label} isn't connected`
-    : `Offline: ${label} can't be used right now`;
+  return isNotConnected(code) ? `Offline: ${label} isn't connected` : `Offline: ${label} can't be used right now`;
+}
+
+/** The state of an offline volume where its name is already shown. */
+export function offlineState(code: LibraryVolume['offline_code'] | null | undefined): string {
+  return isNotConnected(code) ? 'Offline: not connected' : "Offline: can't be used right now";
 }
 
 function percentOf(status: ModelMoveStatus): number {

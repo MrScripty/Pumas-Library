@@ -428,7 +428,7 @@ impl VolumeRegistry {
                                 "{} belongs to the library at {}, which cannot be checked: {why}. \
                                  Connect that library's drive so Pumas can check it. Take the \
                                  volume over only if that library no longer exists: if it does, \
-                                 this library could remove model files its models link to",
+                                 this library could remove files its models link to",
                                 root.display(),
                                 marker.library_root.as_deref().map_or_else(
                                     || "another path".to_string(),

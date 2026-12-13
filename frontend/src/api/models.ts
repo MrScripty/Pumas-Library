@@ -158,7 +158,7 @@ class ModelsAPI {
     return await this.getAPI().unregister_library_volume(volumeId);
   }
 
-  /** `volumeId: 'primary'` moves the model back into the library's own volume. */
+  /** `volumeId: 'primary'` moves the model's files to the primary volume. */
   async moveModelToVolume(modelId: string, volumeId: string) {
     return await this.getAPI().move_model_to_volume(modelId, volumeId);
   }

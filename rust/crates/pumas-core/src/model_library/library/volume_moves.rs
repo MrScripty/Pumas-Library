@@ -575,6 +575,11 @@ impl ModelLibrary {
             .iter()
             .map(|volume| registry.resolve(volume))
             .collect();
+        for (volume, resolution) in registered.iter().zip(&resolutions) {
+            if let Some(root) = resolution.online_root() {
+                registry.refresh_marker(volume, root);
+            }
+        }
         let (journals, unreadable) = self.volumes.journals.list_checked()?;
         let moves = lock(&self.volumes.moves).clone();
 
@@ -646,17 +651,29 @@ impl ModelLibrary {
                 let volume = registered
                     .iter()
                     .find(|volume| volume.volume_id == journal.volume_id);
+                let reason = match volume {
+                    _ if !needs_volume(journal) => format!(
+                        "an unfinished copy of {} in the library is removed by the next recovery",
+                        journal.model_id
+                    ),
+                    Some(volume) => format!(
+                        "leftover archived files of {} are removed when {} is connected",
+                        journal.model_id, volume.label
+                    ),
+                    None => format!(
+                        "leftover archived files of {} are on volume {}, which is not registered; \
+                         the journal is kept, and the files are removed if that volume is added \
+                         again",
+                        journal.model_id, journal.volume_id
+                    ),
+                };
                 issues.push(LibraryVolumeIssue {
                     code: LibraryVolumeIssueCode::CleanupPending,
                     volume_id: Some(journal.volume_id.clone()),
                     model_id: Some(journal.model_id.clone()),
                     path: None,
                     bytes: None,
-                    reason: format!(
-                        "leftover archived files of {} are removed when {} is connected",
-                        journal.model_id,
-                        volume.map_or("its volume", |volume| volume.label.as_str())
-                    ),
+                    reason,
                 });
                 continue;
             }
@@ -734,7 +751,12 @@ impl ModelLibrary {
             };
             for payload in entries(payloads_root(root)) {
                 let id = name(&payload);
-                if referenced.contains(&id) || journaled(&id) {
+                // The index may not list every model directory: confirm with
+                // the links on disk before calling the payload unreferenced.
+                if referenced.contains(&id)
+                    || journaled(&id)
+                    || library_references_payload(&self.library_root, &id)
+                {
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {
@@ -749,8 +771,8 @@ impl ModelLibrary {
                         .map(|manifest| manifest.model_id),
                     bytes: Some(tree_bytes(&payload)),
                     reason: format!(
-                        "archived files on {} that no model of this library links to; remove {} \
-                         if no other copy of this library uses them",
+                        "archived files on {} that no link in this library points to. Pumas keeps \
+                         them; {} can be removed if no other library or backup links to them",
                         volume.label,
                         payload.display()
                     ),

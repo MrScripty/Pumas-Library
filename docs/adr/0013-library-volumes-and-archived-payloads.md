@@ -119,16 +119,22 @@ There are no hard-coded paths. A person registers a directory with
   - holds the marker of a volume this library has no record of. The reason
     says that the folder's `.pumas-volume` holds another library's model
     weights, so nobody deletes it to make the refusal go away;
-- writes the marker `.pumas-volume/volume.json` (volume ID and the owning
-  library's root) into the directory;
+- writes the marker `.pumas-volume/volume.json` into the directory: the
+  volume ID and the owning library, recorded as its root directory's identity
+  (filesystem UUID identity and inode) and, for reasons, its path;
 - records the registration in `<library_root>/.pumas-volumes/volumes.json`
   (kept with a backup): volume ID, label, root path, filesystem UUID and
   stable volume identity, and the root's path relative to its mount point.
 
-Registering a folder whose marker names a volume of this library (in the
-registry or in this library's payload records) **adopts** it under its own
-volume ID instead of refusing. That recovers a lost or restored registry, and a
-library that moved: the links and payload records stay valid.
+Registering a folder whose marker names this library, or a volume this library
+knows (in the registry or in its payload records), **adopts** it under its own
+volume ID instead of refusing. That recovers a lost registry, and a library
+restored from a backup or moved to another drive: the links and payload records
+stay valid. Adoption is refused while the library the marker names still
+exists at its recorded directory and still registers the volume, so a copy of a
+library can never take over, and then remove, the files the original links to.
+A library reached at a new path (a drive remounted elsewhere) is still the
+same directory and keeps its volumes without any step.
 
 A registered volume is **online** when its root exists, its stable identity
 (filesystem UUID) matches the registration, and the marker names the same
@@ -140,10 +146,10 @@ volume ID. Otherwise it is **offline**, with a code and a reason:
 - `marker_missing`
 - `marker_mismatch`
 - `unreadable`
-- `library_mismatch`: the marker names another library root. That is a copy
-  of this library, or this library before it moved. Only one library owns a
+- `library_mismatch`: the marker names another library. That is a copy of
+  this library, or the library this one replaced. Only one library owns a
   volume, so a copied library never removes payloads the original uses.
-  Registering the folder again in the library that should own it adopts it
+  Registering the folder again in a library that replaced the owner adopts it
   there.
 
 When the root path is gone but `/proc/self/mountinfo` shows a mount whose

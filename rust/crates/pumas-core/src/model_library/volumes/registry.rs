@@ -63,10 +63,37 @@ struct RegistryFile {
 #[derive(Debug, Serialize, Deserialize)]
 struct VolumeMarker {
     volume_id: String,
-    /// The library that owns the volume. Another library (a copy, or this
-    /// one before it moved) sees the volume offline until it adopts it.
+    /// Where the owning library was when it last wrote the marker (shown in
+    /// reasons; ownership is decided by `library_identity` where known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     library_root: Option<PathBuf>,
+    /// The owning library's root directory by filesystem and inode. A copy
+    /// of the library has another inode; a remount at a new path keeps both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library_identity: Option<LibraryIdentity>,
+}
+
+/// A library root directory: its filesystem's stable (UUID-derived) identity
+/// and its inode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct LibraryIdentity {
+    volume: u64,
+    inode: u64,
+}
+
+#[cfg(unix)]
+fn library_identity(root: &Path) -> Option<LibraryIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(root).ok()?.ino();
+    Some(LibraryIdentity {
+        volume: stable_identity(root)?,
+        inode,
+    })
+}
+
+#[cfg(not(unix))]
+fn library_identity(_root: &Path) -> Option<LibraryIdentity> {
+    None
 }
 
 /// Where a registered volume is now.
@@ -93,6 +120,7 @@ impl VolumeResolution {
 #[derive(Debug, Clone)]
 pub(crate) struct VolumeRegistry {
     library_root: PathBuf,
+    identity: Option<LibraryIdentity>,
     /// Tests run both roots on one filesystem; production never does.
     allow_same_filesystem: bool,
 }
@@ -101,7 +129,61 @@ impl VolumeRegistry {
     pub(crate) fn new(library_root: &Path, allow_same_filesystem: bool) -> Self {
         Self {
             library_root: library_root.to_path_buf(),
+            identity: library_identity(library_root),
             allow_same_filesystem,
+        }
+    }
+
+    /// Whether this library owns the volume `marker` belongs to. A marker
+    /// written before owners were recorded belongs to whoever holds it.
+    fn owns(&self, marker: &VolumeMarker) -> bool {
+        match (marker.library_identity, self.identity) {
+            (Some(owner), Some(here)) => owner == here,
+            _ => marker
+                .library_root
+                .as_deref()
+                .is_none_or(|owner| owner == self.library_root),
+        }
+    }
+
+    /// The other library that owns `marker`'s volume and still uses it: its
+    /// root exists, is the recorded directory, and still registers the volume.
+    fn live_owner(&self, marker: &VolumeMarker) -> Option<PathBuf> {
+        let owner = marker.library_root.as_deref()?;
+        if owner == self.library_root || !owner.is_dir() {
+            return None;
+        }
+        if marker
+            .library_identity
+            .is_some_and(|identity| library_identity(owner) != Some(identity))
+        {
+            return None;
+        }
+        let registers = VolumeRegistry::new(owner, self.allow_same_filesystem)
+            .load()
+            .ok()?
+            .iter()
+            .any(|volume| volume.volume_id == marker.volume_id);
+        registers.then(|| owner.to_path_buf())
+    }
+
+    /// Bring an online volume's marker up to date: record this library's
+    /// identity where an older marker has none, and its current root path.
+    pub(crate) fn refresh_marker(&self, volume: &RegisteredVolume, root: &Path) {
+        let Ok(Some(marker)) = read_marker(&marker_path(root)) else {
+            return;
+        };
+        if marker.volume_id != volume.volume_id || !self.owns(&marker) {
+            return;
+        }
+        let current = marker.library_identity == self.identity
+            && marker.library_root.as_deref() == Some(self.library_root.as_path());
+        if current {
+            return;
+        }
+        let _guard = lock_registry();
+        if let Err(error) = write_marker(root, &volume.volume_id, self) {
+            tracing::warn!(%error, root = %root.display(), "Could not update a library volume marker");
         }
     }
 
@@ -227,7 +309,10 @@ impl VolumeRegistry {
             let existing = volumes
                 .iter()
                 .position(|volume| volume.volume_id == marker.volume_id);
-            let owned_here = marker.library_root.as_deref() == Some(self.library_root.as_path());
+            // A marker that records no owner is treated as this library's
+            // only when this library knows the volume.
+            let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
+            let owned_here = recorded_owner && self.owns(&marker);
             if let (Some(index), true) = (existing, owned_here) {
                 return refuse(
                     VolumeRefusalCode::AlreadyRegistered,
@@ -238,7 +323,24 @@ impl VolumeRegistry {
                     ),
                 );
             }
-            if existing.is_none() && !self.knows_volume(&marker.volume_id) {
+            if !owned_here {
+                if let Some(owner) = self.live_owner(&marker) {
+                    // A copy of the library, or the original still in use:
+                    // taking the volume here would let this library remove
+                    // archived files the other one links to.
+                    return refuse(
+                        VolumeRefusalCode::MarkerConflict,
+                        format!(
+                            "{} belongs to the library at {}, which still uses it. Use that \
+                             library, or remove the volume there first; a second library must \
+                             not take over a volume another library's models link to",
+                            root.display(),
+                            owner.display()
+                        ),
+                    );
+                }
+            }
+            if existing.is_none() && !owned_here && !self.knows_volume(&marker.volume_id) {
                 return refuse(
                     VolumeRefusalCode::MarkerConflict,
                     format!(
@@ -252,8 +354,9 @@ impl VolumeRegistry {
                 );
             }
             // A volume of this library: its registration was lost, or the
-            // library was copied or moved. Adopt it under its own ID, so the
-            // links into it and the payload records stay valid.
+            // library moved or was restored and the library that owned it is
+            // gone. Adopt it under its own ID, so the links into it and the
+            // payload records stay valid.
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -267,7 +370,7 @@ impl VolumeRegistry {
             );
         }
         let volume_id = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = write_marker(&root, &volume_id, &self.library_root) {
+        if let Err(error) = write_marker(&root, &volume_id, self) {
             return refuse(
                 VolumeRefusalCode::NotWritable,
                 format!("{} is not writable: {error}", root.display()),
@@ -314,7 +417,7 @@ impl VolumeRegistry {
         volume_id: &str,
         label: Option<&str>,
     ) -> Result<std::result::Result<RegisteredVolume, VolumeRefusal>> {
-        if let Err(error) = write_marker(root, volume_id, &self.library_root) {
+        if let Err(error) = write_marker(root, volume_id, self) {
             return Ok(Err(VolumeRefusal::new(
                 VolumeRefusalCode::NotWritable,
                 format!("{} is not writable: {error}", root.display()),
@@ -400,14 +503,12 @@ impl VolumeRegistry {
 
     /// Where `volume` is reachable now, or why it is not.
     pub(crate) fn resolve(&self, volume: &RegisteredVolume) -> VolumeResolution {
-        let at_registered = check_root(volume, &volume.root, &self.library_root);
+        let at_registered = check_root(volume, &volume.root, self);
         if at_registered.online_root().is_some() {
             return at_registered;
         }
         if let Some(root) = discover_by_identity(volume) {
-            if let found @ VolumeResolution::Online { .. } =
-                check_root(volume, &root, &self.library_root)
-            {
+            if let found @ VolumeResolution::Online { .. } = check_root(volume, &root, self) {
                 return found;
             }
         }
@@ -471,14 +572,15 @@ fn read_marker(path: &Path) -> std::io::Result<Option<VolumeMarker>> {
     }
 }
 
-fn write_marker(root: &Path, volume_id: &str, library_root: &Path) -> Result<()> {
+fn write_marker(root: &Path, volume_id: &str, owner: &VolumeRegistry) -> Result<()> {
     let state = root.join(VOLUME_STATE_DIR);
     std::fs::create_dir_all(&state).map_err(|error| PumasError::io_with_path(error, &state))?;
     atomic_write_json(
         &state.join(MARKER_FILENAME),
         &VolumeMarker {
             volume_id: volume_id.to_string(),
-            library_root: Some(library_root.to_path_buf()),
+            library_root: Some(owner.library_root.clone()),
+            library_identity: owner.identity,
         },
         false,
     )?;
@@ -497,7 +599,11 @@ fn volume_label(label: Option<&str>, root: &Path) -> String {
         .unwrap_or_else(|| root.display().to_string())
 }
 
-fn check_root(volume: &RegisteredVolume, root: &Path, library_root: &Path) -> VolumeResolution {
+fn check_root(
+    volume: &RegisteredVolume,
+    root: &Path,
+    registry: &VolumeRegistry,
+) -> VolumeResolution {
     let offline = |code, reason: String| VolumeResolution::Offline { code, reason };
     match std::fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -535,18 +641,22 @@ fn check_root(volume: &RegisteredVolume, root: &Path, library_root: &Path) -> Vo
         }
     }
     match read_marker(&marker_path(root)) {
-        Ok(Some(VolumeMarker {
-            volume_id,
-            library_root: Some(owner),
-        })) if volume_id == volume.volume_id && owner != library_root => offline(
-            VolumeOfflineCode::LibraryMismatch,
-            format!(
-                "{} belongs to the library at {}. If this library is a copy, use the original; \
-                 if this library moved here or was restored, add the folder again to adopt it",
-                root.display(),
-                owner.display()
-            ),
-        ),
+        Ok(Some(marker)) if marker.volume_id == volume.volume_id && !registry.owns(&marker) => {
+            offline(
+                VolumeOfflineCode::LibraryMismatch,
+                format!(
+                    "{} belongs to the library at {}. If this library is a copy, use the \
+                     original. If this library replaced that one (restored from a backup, or \
+                     moved to another drive), add the folder again here; that is refused while \
+                     the other library still uses it",
+                    root.display(),
+                    marker.library_root.as_deref().map_or_else(
+                        || "another path".to_string(),
+                        |owner| owner.display().to_string()
+                    )
+                ),
+            )
+        }
         Ok(Some(marker)) if marker.volume_id == volume.volume_id => VolumeResolution::Online {
             root: root.to_path_buf(),
         },
@@ -769,7 +879,7 @@ mod tests {
         write_marker(
             &foreign_dir(&foreign),
             "someone-else",
-            Path::new("/elsewhere/library"),
+            &VolumeRegistry::new(Path::new("/elsewhere/library"), true),
         )
         .unwrap();
         let refused = registry.register(&foreign, None).unwrap().unwrap_err();
@@ -835,12 +945,7 @@ mod tests {
         ));
 
         // The volume returns: the same marker brings it back online.
-        write_marker(
-            &foreign_dir(&archive),
-            &volume.volume_id,
-            &registry.library_root,
-        )
-        .unwrap();
+        write_marker(&foreign_dir(&archive), &volume.volume_id, &registry).unwrap();
         assert!(registry.resolve(&volume).online_root().is_some());
     }
 
@@ -886,6 +991,20 @@ mod tests {
             }
             online => panic!("a copied library must not use the volume: {online:?}"),
         }
+        // While the original still uses the volume, the copy cannot take it:
+        // it could then remove archived files the original links to.
+        let refused = copy.register(&archive, None).unwrap().unwrap_err();
+        assert_eq!(refused.code, VolumeRefusalCode::MarkerConflict);
+        assert!(
+            refused.reason.contains("still uses it"),
+            "{}",
+            refused.reason
+        );
+        assert!(registry.resolve(&adopted).online_root().is_some());
+
+        // Once the original library is gone, the copy that replaced it adopts
+        // the volume, and the original's leftover registry cannot use it.
+        std::fs::remove_file(registry.registry_path()).unwrap();
         let taken = copy.register(&archive, None).unwrap().unwrap();
         assert_eq!(taken.volume_id, volume.volume_id);
         assert!(copy.resolve(&taken).online_root().is_some());
@@ -896,6 +1015,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// The owner is the library root directory itself, not its path: the same
+    /// library reached by another path (a remount at a new mount point) still
+    /// owns its volume. A marker naming this library is adopted even with no
+    /// other record of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_reached_by_another_path_still_owns_its_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, library) = registry(temp.path());
+        if registry.identity.is_none() {
+            eprintln!("the temp filesystem has no stable identity; skipping");
+            return;
+        }
+        let archive = temp.path().join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        let volume = registry.register(&archive, None).unwrap().unwrap();
+        let elsewhere = temp.path().join("remounted");
+        std::os::unix::fs::symlink(&library, &elsewhere).unwrap();
+        let remounted = VolumeRegistry::new(&elsewhere, true);
+        assert!(remounted.resolve(&volume).online_root().is_some());
+
+        // No registry and no payload record: the marker still names this
+        // library, so registering adopts rather than calling it foreign.
+        std::fs::remove_file(registry.registry_path()).unwrap();
+        let adopted = registry.register(&archive, None).unwrap().unwrap();
+        assert_eq!(adopted.volume_id, volume.volume_id);
     }
 
     #[test]

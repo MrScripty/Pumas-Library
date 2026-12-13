@@ -80,6 +80,8 @@ pub(crate) use torch_runtime::*;
 pub(crate) use version_repair::*;
 mod model_library;
 pub(crate) use model_library::*;
+mod library_volumes;
+pub(crate) use library_volumes::*;
 
 const MAX_METHOD_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 4 * 1024;
@@ -601,6 +603,23 @@ pub(crate) enum RpcCommand {
     RepairLibraryConsistency {
         dry_run: bool,
     },
+    /// Volumes, where each model's payload is, and moves (ADR 0013).
+    ListLibraryVolumes,
+    RegisterLibraryVolume {
+        path: String,
+        label: Option<String>,
+        take_over: bool,
+    },
+    UnregisterLibraryVolume {
+        volume_id: String,
+    },
+    MoveModelToVolume {
+        model_id: String,
+        volume_id: String,
+    },
+    CancelModelMove {
+        model_id: String,
+    },
     IntentQueryModels {
         requirement: ModelRequirement,
     },
@@ -762,6 +781,11 @@ impl RpcCommand {
             Self::RefreshModelIndex => "refresh_model_index",
             Self::CheckLibraryConsistency => "check_library_consistency",
             Self::RepairLibraryConsistency { .. } => "repair_library_consistency",
+            Self::ListLibraryVolumes => "list_library_volumes",
+            Self::RegisterLibraryVolume { .. } => "register_library_volume",
+            Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
+            Self::MoveModelToVolume { .. } => "move_model_to_volume",
+            Self::CancelModelMove { .. } => "cancel_model_move",
             Self::IntentQueryModels { .. } => "intent_query_models",
             Self::IntentGetModel { .. } => "intent_get_model",
             Self::IntentGetModelStatus { .. } => "intent_get_model_status",
@@ -909,6 +933,10 @@ pub(crate) enum RpcOutcome {
     LibraryModelMetadata(Box<LibraryModelMetadataOutcome>),
     ModelIndexRefresh(ModelIndexRefreshOutcome),
     LibraryConsistency(Box<pumas_library::model_library::LibraryConsistencyReport>),
+    LibraryVolumes(Box<LibraryVolumesOutcome>),
+    RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
+    UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
     IntentGetModelStatus(Box<ObservedModelState>),
@@ -1047,6 +1075,10 @@ impl RpcOutcome {
             Self::LibraryModelMetadata(value) => serde_json::to_value(value),
             Self::ModelIndexRefresh(value) => serde_json::to_value(value),
             Self::LibraryConsistency(value) => serde_json::to_value(value),
+            Self::LibraryVolumes(value) => serde_json::to_value(value),
+            Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
             Self::IntentGetModelStatus(value) => serde_json::to_value(value),
@@ -8017,6 +8049,47 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }),
         "refresh_model_index" => empty().map(|()| RpcCommand::RefreshModelIndex),
         "check_library_consistency" => empty().map(|()| RpcCommand::CheckLibraryConsistency),
+        "list_library_volumes" => empty().map(|()| RpcCommand::ListLibraryVolumes),
+        "register_library_volume" => {
+            parse_params::<RegisterLibraryVolumeParams>(params).and_then(|params| {
+                let path = validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)?;
+                let label = params
+                    .label
+                    .filter(|label| !label.trim().is_empty())
+                    .map(|label| validate_bounded_non_empty("label", label, MAX_IDENTIFIER_BYTES))
+                    .transpose()?;
+                Ok(RpcCommand::RegisterLibraryVolume {
+                    path,
+                    label,
+                    take_over: params.take_over,
+                })
+            })
+        }
+        "unregister_library_volume" => {
+            parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
+                validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
+                    .map(|volume_id| RpcCommand::UnregisterLibraryVolume { volume_id })
+            })
+        }
+        "move_model_to_volume" => {
+            parse_params::<MoveModelToVolumeParams>(params).and_then(|params| {
+                let model_id =
+                    validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
+                Ok(RpcCommand::MoveModelToVolume {
+                    model_id,
+                    volume_id,
+                })
+            })
+        }
+        "cancel_model_move" => parse_params::<CancelModelMoveParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::CancelModelMove { model_id })
+        }),
         "repair_library_consistency" => parse_params::<RepairLibraryConsistencyParams>(params)
             .and_then(|params| {
                 // A repair moves models and changes their IDs: it is never
@@ -9801,6 +9874,77 @@ mod tests {
             assert!(DownloadListOutcome::new(vec![progress(Some(invalid))]).is_err());
             assert!(project_download_notification(&notification(progress(Some(invalid)))).is_err());
         }
+    }
+
+    #[test]
+    fn library_volume_commands_decode_exactly_and_refusals_stay_in_band() {
+        let decode = |method: &str, params: Option<Value>| {
+            AdmittedRpcRequest::decode(&request(method, params))
+                .unwrap()
+                .command
+        };
+        assert!(matches!(
+            decode("list_library_volumes", None),
+            RpcCommand::ListLibraryVolumes
+        ));
+        assert!(matches!(
+            decode(
+                "register_library_volume",
+                Some(json!({"path": " /media/archive ", "label": "  "}))
+            ),
+            RpcCommand::RegisterLibraryVolume { path, label: None, take_over: false } if path == "/media/archive"
+        ));
+        assert!(matches!(
+            decode(
+                "move_model_to_volume",
+                Some(json!({"model_id": "llm/a/b", "volume_id": "primary"}))
+            ),
+            RpcCommand::MoveModelToVolume { model_id, volume_id }
+                if model_id == "llm/a/b" && volume_id == "primary"
+        ));
+        assert!(matches!(
+            decode("cancel_model_move", Some(json!({"model_id": "llm/a/b"}))),
+            RpcCommand::CancelModelMove { .. }
+        ));
+        assert!(matches!(
+            decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
+            RpcCommand::UnregisterLibraryVolume { .. }
+        ));
+        for (method, params) in [
+            ("list_library_volumes", json!({"unexpected": true})),
+            ("register_library_volume", json!({})),
+            ("register_library_volume", json!({"path": "  "})),
+            ("register_library_volume", json!({"path": "/a", "extra": 1})),
+            ("unregister_library_volume", json!({"volume_id": ""})),
+            ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
+            (
+                "move_model_to_volume",
+                json!({"model_id": " ", "volume_id": "v"}),
+            ),
+            ("cancel_model_move", json!({})),
+        ] {
+            let error = admission_error(&request(method, Some(params)));
+            assert_invalid_params(&error.error);
+        }
+
+        use pumas_library::model_library::{ModelMoveOutcome, VolumeRefusalCode};
+        let refused =
+            serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
+                code: VolumeRefusalCode::InsufficientSpace,
+                reason: "Archive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+            }))
+            .unwrap();
+        assert_eq!(
+            refused,
+            json!({
+                "success": false,
+                "result": {
+                    "outcome": "refused",
+                    "code": "insufficient_space",
+                    "reason": "Archive has 1.0 GiB free; the move needs 2.0 GiB"
+                }
+            })
+        );
     }
 
     #[test]

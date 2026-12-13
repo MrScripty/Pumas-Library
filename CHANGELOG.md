@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Library volumes: one library can span more than one drive (ADR 0013).
+  Register a folder on another filesystem under **Library maintenance →
+  Library volumes**, then use **Move to …** in a model's details to move its
+  weight files there, and **Move back to the library** to return them. The
+  model keeps its ID, records, links and runtime routes: each moved file is
+  replaced by a symbolic link to its verified copy, so apps and runtimes reach
+  the archived model through the paths they already use. Moves copy,
+  re-read and hash the copy, switch each file with one rename under the
+  library lock, then remove the old copy; a move stopped part way is finished
+  or undone at the next start. A volume is found by its filesystem identity,
+  and while it is unplugged or unmounted its models stay listed as
+  **Offline** with the reason. They are never deleted or forgotten, and they
+  come back when the volume returns. Moves refuse, with the reason, too little
+  free space, files with other hard links, unfinished downloads and offline
+  volumes. A model whose files are on an offline volume can still be deleted;
+  its archived copy is removed when the volume is connected again. Archived
+  bytes are removed only when no model links to them, and leftovers are listed
+  under Library volumes with their path and size. If the volume registry is
+  lost, adding the folder again restores the volume under its own ID. A copied
+  library sees the original's volume offline and cannot take it over while
+  the original still uses it; when the original cannot be checked, adding the
+  folder is refused with the reason and can be confirmed as a take-over.
+  Additive RPC methods: `list_library_volumes`, `register_library_volume`,
+  `unregister_library_volume`, `move_model_to_volume` and
+  `cancel_model_move`.
+
 - llama.cpp expert offload for mixture-of-experts models. When a GGUF whose
   own header declares experts (`<arch>.expert_count`) does not fit in the free
   GPU memory, a GPU or hybrid llama.cpp launch now keeps every layer on the GPU
@@ -241,6 +267,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   operations to see only its own changes.
 
 ### Changed
+
+- Linking a model into an app no longer silently copies the whole file when
+  neither a symbolic link nor a hard link works across filesystems: the link
+  is refused with the reason. A model archived on another volume is only
+  linked by symbolic link.
 
 - A runtime install or repair started while another of the same runtime runs
   is now refused at once, with a reason naming what runs (or that it is

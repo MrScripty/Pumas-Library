@@ -896,6 +896,9 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
     for (key, value) in model_library::fixtures(root.path(), &runtime)? {
         fixtures[key] = value;
     }
+    for (key, value) in super::library_volumes_fixtures()? {
+        fixtures[key] = value;
+    }
     Ok(fixtures)
 }
 
@@ -1092,6 +1095,15 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         GetRelatedModelsParams,
         RelatedModelsOutcome,
         SetModelCategoryParams,
+        // Library volumes (ADR 0013).
+        RegisterLibraryVolumeParams,
+        LibraryVolumeIdParams,
+        MoveModelToVolumeParams,
+        CancelModelMoveParams,
+        LibraryVolumesOutcome,
+        RegisterLibraryVolumeOutcome,
+        UnregisterLibraryVolumeOutcome,
+        ModelMoveRequestOutcome,
         ResolvedModelPackageFacts,
         ModelPackageFactsSummaryResult,
         ModelPackageFactsSummarySnapshotParams,

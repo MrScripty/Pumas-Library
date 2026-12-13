@@ -459,6 +459,33 @@ test('mutation response decoding preserves producer confirmations and rejects co
   }
 });
 
+test('library volume replies decode exactly, refusals in band', () => {
+  for (const [key, decode] of [
+    ['library_volumes_report', contract.decodeLibraryVolumesOutcome],
+    ['register_library_volume_registered', contract.decodeRegisterLibraryVolumeOutcome],
+    ['register_library_volume_refused', contract.decodeRegisterLibraryVolumeOutcome],
+    ['unregister_library_volume_refused', contract.decodeUnregisterLibraryVolumeOutcome],
+    ['move_model_to_volume_accepted', contract.decodeModelMoveRequestOutcome],
+    ['move_model_to_volume_refused', contract.decodeModelMoveRequestOutcome],
+  ]) {
+    const value = fixtures[key];
+    assert.ok(value, key);
+    assert.equal(decode(value).status, 'valid', key);
+    assert.deepEqual(JSON.parse(JSON.stringify(decode(value).value)), value);
+    for (const patch of [{ success: null }, { result: null }]) {
+      assert.equal(decode({ ...value, ...patch }).status, 'invalid', `${key} ${JSON.stringify(patch)}`);
+    }
+  }
+  const refused = fixtures.move_model_to_volume_refused;
+  assert.equal(refused.success, false);
+  assert.equal(refused.result.code, 'insufficient_space');
+  assert.ok(refused.result.reason.length > 0);
+  const report = fixtures.library_volumes_report.report;
+  assert.equal(contract.decodeLibraryVolumesOutcome({
+    success: true, report: { ...report, volumes: [{ ...report.volumes[0], state: 'missing' }] },
+  }).status, 'invalid');
+});
+
 test('notes mutation decoding agrees with actual Rust request admission', () => {
   const probes = fixtures.update_model_notes_request_probes;
   assert.ok(Array.isArray(probes) && probes.length > 0);
@@ -1074,6 +1101,10 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     backfill_library_companion_files: contract.decodeBackfillLibraryCompanionFilesParams,
     delete_model_migration_report: contract.decodeDeleteModelMigrationReportParams,
     prune_model_migration_reports: contract.decodePruneModelMigrationReportsParams,
+    register_library_volume: contract.decodeRegisterLibraryVolumeParams,
+    unregister_library_volume: contract.decodeLibraryVolumeIdParams,
+    move_model_to_volume: contract.decodeMoveModelToVolumeParams,
+    cancel_model_move: contract.decodeCancelModelMoveParams,
   };
   const probes = fixtures.model_library_request_probes;
   assert.ok(Array.isArray(probes) && probes.length > 0);

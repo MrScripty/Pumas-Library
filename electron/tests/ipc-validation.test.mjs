@@ -341,6 +341,22 @@ test('mutating model and credential requests use the Rust-exported request contr
     }
   }
 
+  // Library volumes: exact, closed requests; blank identities never reach the backend.
+  assert.deepEqual(plain(validateApiCallPayload('move_model_to_volume', { model_id: 'llm/org/model', volume_id: 'primary' }).params),
+    { model_id: 'llm/org/model', volume_id: 'primary' });
+  for (const [method, params] of [
+    ['list_library_volumes', { extra: true }],
+    ['register_library_volume', {}],
+    ['register_library_volume', { path: ' ' }],
+    ['register_library_volume', { path: '/a', extra: 1 }],
+    ['unregister_library_volume', { volume_id: '' }],
+    ['move_model_to_volume', { model_id: 'llm/org/model' }],
+    ['move_model_to_volume', { model_id: ' ', volume_id: 'v' }],
+    ['cancel_model_move', {}],
+  ]) {
+    assert.throws(() => validateApiCallPayload(method, params), new RegExp(`Invalid API params for method: ${method}`));
+  }
+
   const spec = { path: '/models/a.gguf', family: 'llama', official_name: 'A', tags: ['chat'], security_acknowledged: true };
   assert.deepEqual(plain(validateApiCallPayload('import_batch', { imports: [{ ...spec, repo_id: undefined }] }).params),
     { imports: [spec] });

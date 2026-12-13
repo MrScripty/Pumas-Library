@@ -886,6 +886,10 @@ fn is_internal_library_artifact_path(library_root: &Path, path: &Path) -> bool {
     if first == "migration-reports" {
         return true;
     }
+    // Volume registrations, move journals, payload manifests and staging.
+    if first == crate::model_library::volumes::LIBRARY_STATE_DIR {
+        return true;
+    }
 
     if components.next().is_some() {
         return false;

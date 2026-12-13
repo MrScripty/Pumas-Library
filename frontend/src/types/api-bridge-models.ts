@@ -1,5 +1,6 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
+import type { LibraryVolumesOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -132,6 +133,25 @@ export interface DesktopBridgeModelAPI {
     modelId: string,
     category: string | null
   ): Promise<SetModelCategoryResponse>;
+
+  /** The library's volumes, where archived models are, and moves (ADR 0013). */
+  list_library_volumes(): Promise<LibraryVolumesOutcome>;
+
+  /** Register a directory on another filesystem as a library volume. */
+  register_library_volume(
+    path: string,
+    label?: string | null,
+    takeOver?: boolean
+  ): Promise<RegisterLibraryVolumeOutcome>;
+
+  /** Remove a volume registration; refused while a model uses it. */
+  unregister_library_volume(volumeId: string): Promise<UnregisterLibraryVolumeOutcome>;
+
+  /** Start moving a model's weights to a volume, or back with `primary`. */
+  move_model_to_volume(modelId: string, volumeId: string): Promise<ModelMoveRequestOutcome>;
+
+  /** Cancel a running move before it switches. */
+  cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
 
   /**
    * Get metadata for a library model (both stored and embedded)

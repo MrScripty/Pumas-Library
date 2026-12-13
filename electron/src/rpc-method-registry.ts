@@ -53,6 +53,14 @@ import {
   decodeEmptyParams,
   decodeFileTypeValidationResponse,
   decodeFinishRetainedImportOutcome,
+  decodeLibraryVolumesOutcome,
+  decodeRegisterLibraryVolumeParams,
+  decodeRegisterLibraryVolumeOutcome,
+  decodeLibraryVolumeIdParams,
+  decodeUnregisterLibraryVolumeOutcome,
+  decodeMoveModelToVolumeParams,
+  decodeCancelModelMoveParams,
+  decodeModelMoveRequestOutcome,
   decodeGeneratedArtifactsReply,
   decodeGetAvailableVersionsParams,
   decodeGetBackendSetupParams,
@@ -348,6 +356,13 @@ export const RPC_METHOD_CONTRACTS = {
   ),
   delete_model_with_cascade: contract(nonBlank(decodeModelIdParams, 'model_id'), decodeDeleteModelResponse),
   finish_retained_import: contract(nonBlank(decodeModelIdParams, 'model_id'), decodeFinishRetainedImportOutcome),
+
+  // Library volumes (ADR 0013)
+  list_library_volumes: contract(decodeEmptyParams, decodeLibraryVolumesOutcome),
+  register_library_volume: contract(decodeRegisterLibraryVolumeParams, decodeRegisterLibraryVolumeOutcome),
+  unregister_library_volume: contract(decodeLibraryVolumeIdParams, decodeUnregisterLibraryVolumeOutcome),
+  move_model_to_volume: contract(decodeMoveModelToVolumeParams, decodeModelMoveRequestOutcome),
+  cancel_model_move: contract(decodeCancelModelMoveParams, decodeModelMoveRequestOutcome),
 
   // Links
   get_link_health: contract(decodeGetLinkHealthParams, decodeLinkHealthOutcome),

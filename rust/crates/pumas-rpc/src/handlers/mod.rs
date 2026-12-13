@@ -1180,6 +1180,47 @@ async fn dispatch_admitted_command(
         RpcCommand::RefreshModelIndex => models::refresh_model_index(state)
             .await
             .map(RpcOutcome::ModelIndexRefresh),
+        RpcCommand::ListLibraryVolumes => state
+            .api
+            .list_library_volumes()
+            .await
+            .map(crate::contract::LibraryVolumesOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::LibraryVolumes),
+        RpcCommand::RegisterLibraryVolume {
+            path,
+            label,
+            take_over,
+        } => state
+            .api
+            .register_library_volume(std::path::Path::new(&path), label, take_over)
+            .await
+            .map(crate::contract::RegisterLibraryVolumeOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::UnregisterLibraryVolume { volume_id } => state
+            .api
+            .unregister_library_volume(&volume_id)
+            .await
+            .map(crate::contract::UnregisterLibraryVolumeOutcome::new)
+            .map(RpcOutcome::UnregisterLibraryVolume),
+        RpcCommand::MoveModelToVolume {
+            model_id,
+            volume_id,
+        } => state
+            .api
+            .move_model_to_volume(&model_id, &volume_id)
+            .await
+            .map(crate::contract::ModelMoveRequestOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::ModelMove),
+        RpcCommand::CancelModelMove { model_id } => state
+            .api
+            .cancel_model_move(&model_id)
+            .await
+            .map(crate::contract::ModelMoveRequestOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::ModelMove),
         RpcCommand::CheckLibraryConsistency => state
             .api
             .check_library_consistency()

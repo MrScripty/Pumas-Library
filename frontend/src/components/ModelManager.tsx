@@ -29,6 +29,7 @@ import { S3ModelImportDialog } from './S3ModelImportDialog';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelConversionDialog, formatConversionDirection } from './ModelConversionDialog';
 import { LinkHealthStatus } from './LinkHealthStatus';
+import { LibraryVolumesPanel } from './LibraryVolumesPanel';
 import { MigrationReportsPanel } from './MigrationReportsPanel';
 import { LibraryCompanionBackfillPanel } from './LibraryCompanionBackfillPanel';
 import { SourceLookupPanel } from './SourceLookupPanel';
@@ -416,10 +417,11 @@ export function ModelManager({
       <section className="section" aria-labelledby="library-maintenance" style={{ marginTop: 32 }}>
         <div className="sec-h">
           <h2 id="library-maintenance">Library maintenance</h2>
-          <p>Links into engine folders, migration reports, model card backfill, source lookups, saved S3 sources and generated files.</p>
+          <p>Links into engine folders, library volumes, migration reports, model card backfill, source lookups, saved S3 sources and generated files.</p>
         </div>
         <div className="panel" style={{ display: 'grid', gap: 12 }}>
           <LinkHealthStatus activeVersion={activeVersion} />
+          <LibraryVolumesPanel />
           <MigrationReportsPanel />
           <LibraryCompanionBackfillPanel />
           <SourceLookupPanel onChanged={onModelsImported} />

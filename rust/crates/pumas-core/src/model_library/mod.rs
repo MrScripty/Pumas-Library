@@ -69,6 +69,7 @@ mod task_signature;
 pub mod test_support;
 mod types;
 pub mod voices;
+pub mod volumes;
 mod watcher;
 
 pub(crate) use artifact_identity::versioned_architecture_family_from_text;
@@ -168,6 +169,13 @@ pub use task_signature::{
     normalize_task_signature, NormalizedTaskSignature, TaskNormalizationStatus,
 };
 pub use types::*;
+pub use volumes::{
+    LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
+    ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
+    UnregisterVolumeOutcome, VolumeOfflineCode, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+};
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
 
 /// Model-file extensions recognized by library discovery, import and recovery.

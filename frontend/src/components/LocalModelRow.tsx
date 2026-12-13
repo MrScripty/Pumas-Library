@@ -6,6 +6,7 @@ import {
   Download,
   FlaskConical,
   Gpu,
+  HardDrive,
   Info,
   Link2,
   Pause,
@@ -25,6 +26,7 @@ import { hueStyle } from './calm/EngineGlyph';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
 import { formatDownloadedBytes } from '../utils/formatters';
+import type { ModelLocationView } from '../hooks/useLibraryVolumes';
 import type { ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
@@ -50,6 +52,8 @@ interface LocalModelRowProps {
   engineInfo: (provider: string) => RowEngineInfo;
   /** Rendered in place of the run button while the model is loaded. */
   stopControl?: ReactNode;
+  /** Where the model's files are when not plainly in the library (ADR 0013). */
+  location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
@@ -155,6 +159,55 @@ export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): stri
   return formatDownloadedBytes(model.downloadedBytes, withSpeed ? model.downloadSpeed : undefined);
 }
 
+/**
+ * A model on another library volume: moving (with progress), offline or
+ * stopped part way (with the backend's reason), or simply stored there.
+ */
+function LocationStatus({ model, location }: { model: ModelInfo; location: ModelLocationView }) {
+  if (location.state === 'moving' && location.move) {
+    const percent = location.move.percent;
+    const label = location.move.direction === 'to_primary'
+      ? `Moving back from ${location.volumeLabel}, ${percent}%`
+      : `Moving to ${location.volumeLabel}, ${percent}%`;
+    return (
+      <div className="prog">
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} move`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={label}
+        >
+          <div className="fill" style={{ width: `${percent}%` }} />
+        </div>
+        <span>{`${percent}%`}</span>
+      </div>
+    );
+  }
+  if (location.state === 'offline' || location.state === 'interrupted') {
+    const text = location.state === 'offline' ? 'Offline' : 'Move interrupted';
+    const reason = location.reason ?? `${location.volumeLabel} is not available.`;
+    return (
+      <Tooltip content={`${location.volumeLabel}: ${reason}`}>
+        <span className="warn" aria-label={`${text}: ${location.volumeLabel}. ${reason}`}>
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <span className="txt" aria-hidden="true">{text}</span>
+        </span>
+      </Tooltip>
+    );
+  }
+  return (
+    <Tooltip content={`Stored on ${location.volumeLabel}`}>
+      <span className="note location" aria-label={`Stored on ${location.volumeLabel}`}>
+        <HardDrive className="i xs" aria-hidden="true" />
+        <span className="txt" aria-hidden="true">{location.volumeLabel}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
 function RowStatus({
   model,
   rowState,
@@ -162,6 +215,7 @@ function RowStatus({
   isLoading,
   isServingUnavailable,
   engineInfo,
+  location,
 }: {
   model: ModelInfo;
   rowState: LocalModelRowState;
@@ -169,6 +223,7 @@ function RowStatus({
   isLoading: boolean;
   isServingUnavailable: boolean;
   engineInfo: (provider: string) => RowEngineInfo;
+  location: ModelLocationView | null;
 }) {
   if (model.provenance === 'activity') {
     return <span className="note">Download activity · {model.downloadStatus}</span>;
@@ -241,6 +296,9 @@ function RowStatus({
       </Tooltip>
     );
   }
+  if (location && location.state !== 'online') {
+    return <LocationStatus model={model} location={location} />;
+  }
   if (servedStatus) {
     const engine = engineInfo(servedStatus.provider);
     const memory = servedStatus.memory_bytes ? formatGb(servedStatus.memory_bytes) : null;
@@ -282,7 +340,7 @@ function RowStatus({
       </span>
     );
   }
-  return null;
+  return location ? <LocationStatus model={model} location={location} /> : null;
 }
 
 /**
@@ -305,6 +363,7 @@ export function LocalModelRow({
   starredModels,
   engineInfo,
   stopControl,
+  location = null,
   onCancelDownload,
   onDeleteModel,
   onConvertModel,
@@ -391,6 +450,7 @@ export function LocalModelRow({
           isLoading={isLoading}
           isServingUnavailable={isServingUnavailable}
           engineInfo={engineInfo}
+          location={location}
         />
       </span>
       {isReadOnly ? (

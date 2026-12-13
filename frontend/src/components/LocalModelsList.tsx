@@ -14,6 +14,7 @@ import { LocalModelRow, type RowEngineInfo } from './LocalModelRow';
 import { LocalModelsEmptyState } from './LocalModelsEmptyState';
 import { RuntimeInstallRow, type RuntimeInstallView } from './RuntimeInstallRow';
 import { ModelMetadataModal } from './ModelMetadataModal';
+import { modelLocation, useLibraryVolumes } from '../hooks/useLibraryVolumes';
 import type { LibraryFilter } from './calm/navigation';
 
 const EMPTY_SERVED: ServedModelStatus[] = [];
@@ -142,6 +143,7 @@ export function LocalModelsList({
     [routerProfiles, servedModels, servingControlObservation]
   );
   const [metadataModal, setMetadataModal] = useState<{ modelId: string; modelName: string } | null>(null);
+  const volumes = useLibraryVolumes();
   const groups = useMemo(
     () => groupLibrary(modelGroups, filter, starredModels, serving),
     [filter, modelGroups, serving, starredModels]
@@ -236,6 +238,7 @@ export function LocalModelsList({
                   starredModels={starredModels}
                   engineInfo={engineInfo}
                   stopControl={served && renderStopControl ? renderStopControl(model, served) : undefined}
+                  location={modelLocation(volumes.report, model.id)}
                   onCancelDownload={onCancelDownload}
                   onDeleteModel={onDeleteModel}
                   onConvertModel={onConvertModel}

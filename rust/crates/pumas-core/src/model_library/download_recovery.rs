@@ -624,20 +624,20 @@ impl RecoveryRoot {
         let model_metadata = self
             .root
             .symlink_metadata(&model_relative)
-            .map_err(|error| self.destination_error(&error))?;
+            .map_err(|error| self.destination_error(&model_relative, &error))?;
         if !model_metadata.is_dir() || model_metadata.is_symlink() {
             return Err(DestinationNotManaged);
         }
         let canonical = self
             .root
             .canonicalize(&model_relative)
-            .map_err(|error| self.destination_error(&error))?;
+            .map_err(|error| self.destination_error(&model_relative, &error))?;
         if canonical != model_relative {
             return Err(DestinationNotManaged);
         }
         self.require_current().map_err(|_| LibraryNotConfirmed)?;
         let creation_anchor = CreationAnchor::capture(&self.root, &model_relative)
-            .map_err(|error| self.destination_error(&error))?;
+            .map_err(|error| self.destination_error(&model_relative, &error))?;
         Ok(DownloadRecoveryDestination {
             authority: self.clone(),
             creation_anchor: Arc::new(creation_anchor),
@@ -659,14 +659,35 @@ impl RecoveryRoot {
     /// Why the model folder could not be used: the library itself changed,
     /// the folder is missing, a link or the wrong kind of file, or the
     /// filesystem could not answer (for example, a permission error).
-    fn destination_error(&self, error: &io::Error) -> DownloadRecoveryUnavailable {
+    fn destination_error(
+        &self,
+        model_relative: &Path,
+        error: &io::Error,
+    ) -> DownloadRecoveryUnavailable {
         if self.require_current().is_err() {
             DownloadRecoveryUnavailable::LibraryNotConfirmed
-        } else if error.kind() == io::ErrorKind::NotFound || is_link_or_kind_refusal(error) {
+        } else if error.kind() == io::ErrorKind::NotFound
+            || is_link_or_kind_refusal(error)
+            || self.has_linked_ancestor(model_relative)
+        {
             DownloadRecoveryUnavailable::DestinationNotManaged
         } else {
             DownloadRecoveryUnavailable::DestinationUnreadable
         }
+    }
+
+    /// Whether the model folder or a folder above it (inside the library) is
+    /// a link. Resolving through such a link is refused as an escape, which
+    /// would otherwise read as a permission error.
+    fn has_linked_ancestor(&self, model_relative: &Path) -> bool {
+        model_relative
+            .ancestors()
+            .filter(|prefix| !prefix.as_os_str().is_empty())
+            .any(|prefix| {
+                self.root
+                    .symlink_metadata(prefix)
+                    .is_ok_and(|metadata| metadata.is_symlink())
+            })
     }
 
     /// Why the download's files could not be checked: the library itself
@@ -1594,6 +1615,13 @@ impl DownloadRecoveryDestination {
         Arc::strong_count(&self.authority)
     }
 
+    /// Why the download's files cannot be written, or `None` when they can.
+    pub(crate) fn preflight_reason(&self, files: &[String]) -> Option<DownloadRecoveryUnavailable> {
+        self.preflight(files)
+            .err()
+            .map(|error| self.authority.file_error(&error))
+    }
+
     pub(crate) fn preflight(&self, files: &[String]) -> io::Result<()> {
         self.authority.require_current()?;
         self.require_directory_chain(&self.model_relative, false)?;
@@ -2038,8 +2066,9 @@ pub enum DownloadRecoveryAssessment {
 /// what is wrong and what they can do, and whether the library offers to
 /// remove the partial model. Removal is offered only when the model folder
 /// is a plain folder at its place in the library, so removing it deletes
-/// that folder and nothing it links to. New reasons may be added; the
-/// desktop contract is generated from this list at build time.
+/// that folder and nothing it links to. Consumers match it exhaustively on
+/// purpose: a new reason must be classified by every projection (the
+/// desktop contract is generated from this list at build time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadRecoveryUnavailable {
     /// The model does not record the repository it was downloaded from.
@@ -2061,7 +2090,7 @@ pub enum DownloadRecoveryUnavailable {
 
 impl DownloadRecoveryUnavailable {
     /// Every reason, in a stable order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: &'static [Self] = &[
         Self::SourceNotRecorded,
         Self::FilesNotRecorded,
         Self::RevisionNotRecognized,
@@ -2121,7 +2150,7 @@ impl DownloadRecoveryUnavailable {
             }
             Self::DestinationNotManaged => {
                 "The model folder is missing, is a link, or is not where the library \
-                 expects it, so Pumas will not resume or remove it. Put the folder back \
+                 expects it, so Pumas will not resume it. Put the folder back \
                  in its place in the library, then refresh the library."
             }
             Self::DestinationUnsafe => {
@@ -2158,7 +2187,9 @@ pub(crate) enum RecoveryDownloadAdmission {
     },
     ContextMismatch,
     BoundFilesUnavailable,
-    CapabilityUnavailable,
+    /// The destination failed its admission preflight: for this reason when
+    /// the filesystem answered, or `None` when the check itself could not run.
+    CapabilityUnavailable(Option<DownloadRecoveryUnavailable>),
 }
 
 #[derive(Clone)]
@@ -2330,11 +2361,16 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
     }
 
     // Confirm the model folder first: every later reason offers removal,
-    // which is only safe for a plain folder at its place in the library.
-    let Some(authority) = RecoveryRoot::open(library_root)? else {
-        return Ok(Unavailable(
-            DownloadRecoveryUnavailable::LibraryNotConfirmed,
-        ));
+    // which is only safe for a plain folder at its place in the library. A
+    // library whose identity marker cannot be read is unconfirmed: the row
+    // stays listed with that reason instead of failing the whole record.
+    let authority = match RecoveryRoot::open(library_root) {
+        Ok(Some(authority)) => authority,
+        Ok(None) | Err(_) => {
+            return Ok(Unavailable(
+                DownloadRecoveryUnavailable::LibraryNotConfirmed,
+            ));
+        }
     };
     let authority = Arc::new(authority);
     let destination = match authority.assess_destination(record) {
@@ -2373,8 +2409,8 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         return Ok(Unavailable(DownloadRecoveryUnavailable::FilesNotRecorded));
     }
 
-    if let Err(error) = destination.preflight(&files) {
-        return Ok(Unavailable(authority.file_error(&error)));
+    if let Some(reason) = destination.preflight_reason(&files) {
+        return Ok(Unavailable(reason));
     }
 
     Ok(RecoverySnapshotOutcome::Available(Box::new(
@@ -4000,7 +4036,10 @@ mod tests {
     #[test]
     fn recovery_unavailable_reasons_offer_removal_only_for_managed_folders() {
         use DownloadRecoveryUnavailable::*;
-        let codes = DownloadRecoveryUnavailable::ALL.map(DownloadRecoveryUnavailable::code);
+        let codes = DownloadRecoveryUnavailable::ALL
+            .iter()
+            .map(|reason| reason.code())
+            .collect::<Vec<_>>();
         assert_eq!(
             codes
                 .iter()
@@ -4009,7 +4048,8 @@ mod tests {
             DownloadRecoveryUnavailable::ALL.len()
         );
         let removable = DownloadRecoveryUnavailable::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|reason| reason.offers_removal())
             .collect::<Vec<_>>();
         assert_eq!(
@@ -4050,7 +4090,10 @@ mod tests {
 
         std::fs::write(
             root.join(super::LIBRARY_ID_MARKER),
-            format!("{{\"library_id\":\"{}\"}}", uuid::Uuid::new_v4()),
+            format!(
+                "{{\"schema_version\":1,\"library_id\":\"{}\"}}",
+                uuid::Uuid::new_v4()
+            ),
         )
         .unwrap();
         assert_eq!(
@@ -4065,7 +4108,10 @@ mod tests {
             .unwrap();
         std::fs::write(
             root.join(super::LIBRARY_ID_MARKER),
-            format!("{{\"library_id\":\"{}\"}}", uuid::Uuid::new_v4()),
+            format!(
+                "{{\"schema_version\":1,\"library_id\":\"{}\"}}",
+                uuid::Uuid::new_v4()
+            ),
         )
         .unwrap();
         let error = destination.preflight(&["weights.gguf".into()]).unwrap_err();
@@ -4073,6 +4119,17 @@ mod tests {
             destination.authority.file_error(&error),
             DownloadRecoveryUnavailable::LibraryNotConfirmed
         );
+
+        // An unreadable marker keeps the row listed with a reason instead of
+        // failing the record.
+        std::fs::write(root.join(super::LIBRARY_ID_MARKER), b"not a marker").unwrap();
+        assert!(RecoveryRoot::open(&root).is_err());
+        assert!(matches!(
+            assess_download_recovery(&root, &record).unwrap(),
+            DownloadRecoveryAssessment::Unavailable(
+                DownloadRecoveryUnavailable::LibraryNotConfirmed
+            )
+        ));
     }
 
     /// A model folder linked elsewhere is not managed, and a download whose
@@ -4100,6 +4157,17 @@ mod tests {
         symlink(&target, root.join("llm/acme/model")).unwrap();
         let mut linked = nested.clone();
         linked.metadata["repo_id"] = Value::Null;
+        assert_eq!(
+            unavailable_reason(&root, &linked),
+            DownloadRecoveryUnavailable::DestinationNotManaged
+        );
+
+        // A folder above the model that links out of the library is not
+        // managed either, rather than unreadable.
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("model")).unwrap();
+        std::fs::remove_dir_all(root.join("llm/acme")).unwrap();
+        symlink(&elsewhere, root.join("llm/acme")).unwrap();
         assert_eq!(
             unavailable_reason(&root, &linked),
             DownloadRecoveryUnavailable::DestinationNotManaged

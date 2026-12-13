@@ -378,15 +378,31 @@ async fn ticket_recovery_reports_why_a_download_became_unresumable() {
     let metadata_before = std::fs::read(destination.join("metadata.json")).unwrap();
     drop(grant);
 
-    let action = api
-        .resume_partial_download_with_ticket(
-            &DownloadRecoveryModelId::parse(model_id).unwrap(),
-            &DownloadRecoveryToken::parse(ticket.token()).unwrap(),
-        )
-        .await
-        .unwrap();
+    // Background library work can briefly hold the root; a busy refusal
+    // writes nothing, so ask again until the ticket itself is judged.
+    let action = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let action = api
+                .resume_partial_download_with_ticket(
+                    &DownloadRecoveryModelId::parse(model_id).unwrap(),
+                    &DownloadRecoveryToken::parse(ticket.token()).unwrap(),
+                )
+                .await
+                .unwrap();
+            if action.reason_code.as_deref() != Some("download_root_busy") {
+                break action;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the download root must become free");
     assert_eq!(action.action, "none");
-    assert_eq!(action.reason_code.as_deref(), Some("recovery_unavailable"));
+    assert_eq!(
+        action.reason_code.as_deref(),
+        Some("recovery_unavailable"),
+        "{action:?}"
+    );
     assert_eq!(
         action.message.as_deref(),
         Some(DownloadRecoveryUnavailable::DestinationUnsafe.message())

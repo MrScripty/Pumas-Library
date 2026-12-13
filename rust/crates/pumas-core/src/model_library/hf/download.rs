@@ -6246,21 +6246,26 @@ impl HuggingFaceClient {
         let destination = verified.destination.clone();
         let bound_files = verified.files.clone();
         let protected_context = context.clone();
-        if self
+        match self
             .run_download_invocation(move |task_context| async move {
                 let task_context = task_context.inherit_root_grant(&protected_context);
                 drop(protected_context);
                 recovery_filesystem_operation(
                     &task_context,
                     "recovery admission preflight",
-                    move || destination.preflight(&bound_files),
+                    move || Ok(destination.preflight_reason(&bound_files)),
                 )
                 .await
             })
             .await
-            .is_err()
         {
-            return Ok(RecoveryDownloadAdmission::CapabilityUnavailable);
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(Some(
+                    reason,
+                )));
+            }
+            Err(_) => return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(None)),
         }
 
         let metadata_client = self.clone_for_invocation();

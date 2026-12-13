@@ -220,10 +220,15 @@ pub(crate) fn keep_recorded_artifact_identity(
             .filter(|files| !files.is_empty())
             .map(|files| files.iter().map(String::as_str).collect())
     }
+    // A record without a revision predates pinning and was downloaded from
+    // `main`, which is also the revision its recovery resumes under.
+    let recorded_revision = recorded
+        .upstream_revision
+        .as_deref()
+        .unwrap_or(DEFAULT_REVISION);
     let same_source = recorded.repo_id.is_some()
         && recorded.repo_id == metadata.repo_id
-        && recorded.upstream_revision.is_some()
-        && recorded.upstream_revision == metadata.upstream_revision;
+        && metadata.upstream_revision.as_deref() == Some(recorded_revision);
     let recorded_files = file_set(recorded.selected_artifact_files.as_ref());
     let same_files = recorded_files.is_some()
         && recorded_files == file_set(metadata.selected_artifact_files.as_ref());
@@ -804,6 +809,27 @@ mod tests {
             other_version.selected_artifact_id.as_deref(),
             Some(recorded_id.as_str())
         );
+
+        // A record from before pinning has no revision; it was downloaded
+        // from `main` and resumes there, keeping its identity too.
+        let main = DownloadRevision::legacy_main();
+        let mut legacy = ModelMetadata {
+            repo_id: Some(original.repo_id.clone()),
+            ..Default::default()
+        };
+        apply_download_artifact_metadata_at_revision(
+            &mut legacy,
+            &original,
+            Some(&evidence),
+            &main,
+        );
+        legacy.upstream_revision = None;
+        let mut resumed = legacy.clone();
+        apply_download_artifact_metadata_at_revision(&mut resumed, &recovery, None, &main);
+        keep_recorded_artifact_identity(&mut resumed, &legacy);
+        assert_eq!(resumed.selected_artifact_id, legacy.selected_artifact_id);
+        assert_eq!(resumed.selected_artifact_quant.as_deref(), Some("q4_k"));
+        assert_eq!(resumed.upstream_revision.as_deref(), Some("main"));
 
         let mut other_repo = rederive(&recovery, &revision);
         other_repo.repo_id = Some("Owner/Other-GGUF".to_string());

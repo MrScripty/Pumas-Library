@@ -1201,7 +1201,12 @@ impl PumasApi {
                     .await
                 {
                     Ok(Some(model_dir)) => model_dir,
-                    Ok(None) => return Ok(partial_download_unavailable("recovery_unavailable")),
+                    // Missing, linked, or not at its place in the library.
+                    Ok(None) => {
+                        return Ok(recovery_unavailable_action(Some(
+                            model_library::DownloadRecoveryUnavailable::DestinationNotManaged,
+                        )))
+                    }
                     Err(error) => return Ok(partial_download_error(&error)),
                 };
                 let context = match client.protect_download_mutation(&context).await {
@@ -1247,11 +1252,7 @@ impl PumasApi {
                         return Ok(partial_download_unavailable("model_not_partial"));
                     }
                     model_library::DownloadRecoveryVerification::Unavailable(reason) => {
-                        // The reason code stays the contract's; the message
-                        // says what is wrong and what the user can do.
-                        let mut action = partial_download_unavailable("recovery_unavailable");
-                        action.message = Some(reason.message().to_string());
-                        return Ok(action);
+                        return Ok(recovery_unavailable_action(Some(reason)));
                     }
                     model_library::DownloadRecoveryVerification::Stale => {
                         return Ok(partial_download_unavailable("recovery_context_stale"));
@@ -1315,8 +1316,8 @@ impl PumasApi {
                     | model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {
                         Ok(partial_download_unavailable("recovery_context_stale"))
                     }
-                    model_library::RecoveryDownloadAdmission::CapabilityUnavailable => {
-                        Ok(partial_download_unavailable("recovery_unavailable"))
+                    model_library::RecoveryDownloadAdmission::CapabilityUnavailable(reason) => {
+                        Ok(recovery_unavailable_action(reason))
                     }
                 }
             })
@@ -2095,6 +2096,18 @@ fn partial_download_unavailable(reason_code: &str) -> models::PartialDownloadAct
         reason_code: Some(reason_code.to_string()),
         message: Some("The partial download recovery context is unavailable.".to_string()),
     }
+}
+
+/// A refused recovery: the reason code stays the contract's, and the message
+/// says what is wrong and what the user can do when the library knows why.
+fn recovery_unavailable_action(
+    reason: Option<model_library::DownloadRecoveryUnavailable>,
+) -> models::PartialDownloadAction {
+    let mut action = partial_download_unavailable("recovery_unavailable");
+    if let Some(reason) = reason {
+        action.message = Some(reason.message().to_string());
+    }
+    action
 }
 
 fn partial_download_error(error: &PumasError) -> models::PartialDownloadAction {

@@ -4624,7 +4624,8 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
             )
             .then(|| {
                 DownloadRecoveryUnavailable::ALL
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .find(|reason| action.message.as_deref() == Some(reason.message()))
             })
             .flatten();
@@ -10672,12 +10673,12 @@ mod tests {
     }
 
     /// A partial download pinned to a commit whose tracked download record
-    /// is gone (the owner's Inkling row) gets a ticket bound to that commit.
+    /// is gone gets a ticket bound to that commit.
     #[test]
     fn model_catalog_offers_recovery_for_a_pinned_partial_without_a_tracked_download() {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().join("library");
-        let id = "vlm/atomicchat/inkling__q4_k__revision_8da1bfa3";
+        let id = "vlm/acme/example__q4_k__revision_8da1bfa3";
         let model_dir = root.join(id);
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
@@ -10690,14 +10691,14 @@ mod tests {
                 "download_has_part_files": false,
                 "download_missing_expected_files": 1,
                 "download_progress": null,
-                "repo_id": "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+                "repo_id": "Acme/Example-Chat-GGUF",
                 "upstream_revision": "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c",
                 "expected_files": [
-                    "LICENSE", "README.md", "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf"
+                    "LICENSE", "README.md", "Example-Chat-Q4_K.gguf"
                 ],
-                "selected_artifact_id": "inkling__q4_k__revision_8da1bfa3",
+                "selected_artifact_id": "example__q4_k__revision_8da1bfa3",
                 "selected_artifact_files": [
-                    "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf", "LICENSE", "README.md"
+                    "Example-Chat-Q4_K.gguf", "LICENSE", "README.md"
                 ],
                 "selected_artifact_quant": "q4_k",
                 "files": null,
@@ -10718,10 +10719,7 @@ mod tests {
         assert_eq!(artifact["state"], "partial", "{value}");
         assert_eq!(artifact["reasons"], json!(["expected_files_missing"]));
         assert!(artifact.get("recoveryUnavailable").is_none());
-        assert_eq!(
-            artifact["recovery"]["repoId"],
-            "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
-        );
+        assert_eq!(artifact["recovery"]["repoId"], "Acme/Example-Chat-GGUF");
         assert!(DownloadRecoveryToken::parse(
             artifact["recovery"]["recoveryToken"].as_str().unwrap()
         )

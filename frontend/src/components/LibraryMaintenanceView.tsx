@@ -37,7 +37,8 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
     <>
       <div className="view-head">
         <div>
-          <button type="button" className="btn quiet back" onClick={onBack}>
+          {/* The rail also has a "Library"; this one goes back to where the list was. */}
+          <button type="button" className="btn quiet back" aria-label="Back to Library" onClick={onBack}>
             <ArrowLeft className="i sm" aria-hidden="true" />
             Library
           </button>
@@ -48,6 +49,8 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
         </div>
       </div>
       <div className="section">
+        {/* The panels carry their own h3 headings; this keeps the outline h1 > h2 > h3. */}
+        <h2 className="sr-only">Maintenance tools</h2>
         <div className="panel" style={{ display: 'grid', gap: 12 }}>
           <LinkHealthStatus activeVersion={activeVersion} />
           <LibraryVolumesPanel />

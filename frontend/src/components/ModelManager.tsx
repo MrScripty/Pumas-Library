@@ -148,16 +148,22 @@ export function ModelManager({
 
   // The list's scroll position while maintenance shows, restored on the way back.
   const libraryScrollTopRef = useRef(0);
+  const previousModeRef = useRef(mode);
 
   useEffect(() => {
     const region = libraryRegionRef.current;
+    const previousMode = previousModeRef.current;
+    previousModeRef.current = mode;
     if (mode === 'maintenance' && region) {
       // The page shares the library's scroll region; it opens at its top.
       region.scrollTop = 0;
     }
+    // Every way back to the list (Back, the rail, a search) returns to where it was.
+    if (mode === 'library' && previousMode === 'maintenance' && region) {
+      region.scrollTop = libraryScrollTopRef.current;
+    }
     if (mode === 'library' && returnFocusToMaintenanceRef.current) {
       returnFocusToMaintenanceRef.current = false;
-      if (region) region.scrollTop = libraryScrollTopRef.current;
       // The wrench was on screen at that position when it opened the page.
       maintenanceButtonRef.current?.focus({ preventScroll: true });
     }

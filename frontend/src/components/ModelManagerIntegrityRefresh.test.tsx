@@ -171,6 +171,8 @@ function makeRecord(id: string, hasIntegrityIssue: boolean): CatalogModel {
   };
 }
 
+const harnessInitialFilter: { value: LibraryFilter } = { value: 'all' };
+
 function Harness() {
   getElectronAPIMock.mockReturnValue({
     get_launcher_root_bootstrap: () => ({ status: 'ready', selectionAction: 'select-library', libraryScopeId }),
@@ -184,9 +186,12 @@ function Harness() {
 function HarnessContent() {
   const { modelGroups, libraryLoadStatus } = useModels();
   const [mode, setMode] = useState<'library' | 'maintenance'>('library');
-  const [filter, setFilter] = useState<LibraryFilter>('all');
+  const [filter, setFilter] = useState<LibraryFilter>(harnessInitialFilter.value);
 
   return (
+    <>
+    {/* Stands in for the rail's Library, a way back that is not the page's Back. */}
+    <button type="button" onClick={() => setMode('library')}>Rail library</button>
     <ModelManager
       mode={mode}
       searchQuery=""
@@ -205,6 +210,7 @@ function HarnessContent() {
       selectedAppId="ollama"
       onChooseExistingLibrary={vi.fn()}
     />
+    </>
   );
 }
 
@@ -242,6 +248,7 @@ describe('ModelManager integrity refresh acceptance', () => {
     isApiAvailableMock.mockReturnValue(true);
     localStorage.clear();
     getElectronAPIMock.mockReturnValue(null);
+    harnessInitialFilter.value = 'all';
   });
 
   afterEach(() => {
@@ -283,11 +290,40 @@ describe('ModelManager integrity refresh acceptance', () => {
     expect(screen.getByRole('region', { name: 'Library maintenance' })).toBeVisible();
     // The list stays mounted but hidden, so a maintenance run keeps refreshing it.
     expect(screen.getByText('Qwen Test')).not.toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Library' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
     expect(heading).not.toBeVisible();
     expect(await screen.findByText('Qwen Test')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Library maintenance' })).toHaveFocus();
     expect(heading).toBe(hiddenHeading);
+  });
+
+  it('returns the list to its scroll position however the user leaves maintenance', async () => {
+    vi.useRealTimers();
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+    const region = screen.getByRole('region', { name: 'Model library' });
+    // jsdom has no layout, so give the region a scroll position it keeps.
+    let scrollTop = 0;
+    Object.defineProperty(region, 'scrollTop', { get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+
+    scrollTop = 240;
+    await userEvent.click(screen.getByRole('button', { name: 'Library maintenance' }));
+    expect(scrollTop).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Rail library' }));
+    expect(screen.getByText('Qwen Test')).toBeVisible();
+    expect(scrollTop).toBe(240);
+  });
+
+  it('keeps Downloading in the filter menu while it is the filter, even with no downloads', async () => {
+    vi.useRealTimers();
+    harnessInitialFilter.value = 'downloads';
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(screen.getByRole('button', { name: 'Clear filter: Downloading' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Filter models' }));
+    const filters = await screen.findByRole('dialog', { name: 'Filter models' });
+    expect(within(filters).getByRole('button', { name: 'Downloading, 0' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('shows picker failure with keyboard retry and disables import while choosing', async () => {

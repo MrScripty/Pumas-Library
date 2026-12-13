@@ -12,6 +12,7 @@ import { useModelExecutionFacts } from '../hooks/useModelExecutionFacts';
 import type { BundleComponentManifestEntry, InferenceParamSchema } from '../types/api';
 import { getStoredNotes, type MetadataSource } from './ModelMetadataFieldConfig';
 import { ModelCategoryControl } from './ModelCategoryControl';
+import { ModelStorageControl } from './ModelStorageControl';
 import { ModelMetadataModalContent } from './ModelMetadataModalContent';
 import { ModelMetadataModalFrame } from './ModelMetadataModalFrame';
 
@@ -310,6 +311,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
             <div className="text-center py-8 text-[hsl(var(--accent-error))]">{error}</div>
           ) : (
             <>
+            <ModelStorageControl modelId={modelId} modelName={modelName} />
             {typeof storedMetadata?.['model_type'] === 'string' && (
               <ModelCategoryControl
                 modelId={modelId}

@@ -460,8 +460,9 @@ fn llama_cpp_router_models_dir(launcher_root: &Path) -> PathBuf {
 }
 
 /// The roots the Torch sidecar may load model files from, joined for
-/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root plus the directory of
-/// every external-reference model the library knows about at launch.
+/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root, the payload root of
+/// every online registered library volume, plus the directory of every
+/// external-reference model the library knows about at launch.
 ///
 /// The set is read once per launch. A model imported by external reference
 /// while Torch runs is refused (with that reason) until the Torch profile is
@@ -470,6 +471,8 @@ pub(crate) async fn torch_model_roots(library: &ModelLibrary) -> Result<String> 
     let external = serde_json::to_value(crate::models::StorageKind::ExternalReference)
         .map_err(|err| PumasError::Other(format!("storage kind serialization failed: {err}")))?;
     let mut roots = vec![library.library_root().to_path_buf()];
+    // Archived weights resolve through placed links into registered volumes.
+    roots.extend(library.online_volume_payload_roots());
     for record in library.list_models().await? {
         if record.metadata.get("storage_kind") != Some(&external) {
             continue;

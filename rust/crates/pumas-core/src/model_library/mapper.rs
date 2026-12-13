@@ -418,26 +418,53 @@ impl ModelMapper {
         Ok(())
     }
 
-    /// Create a symlink, falling back to hardlink or copy.
+    /// Create a symlink, falling back to a hard link or a copy.
+    ///
+    /// Hard links cannot cross filesystems, and a model archived on another
+    /// volume (a placed payload) must stay one file there, so both refuse
+    /// with a reason instead of silently copying the whole file.
     fn create_symlink_or_copy(source: &Path, target: &Path) -> Result<LinkType> {
         // Try symlink first
         #[cfg(unix)]
-        {
-            if std::os::unix::fs::symlink(source, target).is_ok() {
-                return Ok(LinkType::Symlink);
-            }
-        }
+        let symlink_error = match std::os::unix::fs::symlink(source, target) {
+            Ok(()) => return Ok(LinkType::Symlink),
+            Err(error) => error,
+        };
 
         #[cfg(windows)]
-        {
-            if std::os::windows::fs::symlink_file(source, target).is_ok() {
-                return Ok(LinkType::Symlink);
-            }
+        let symlink_error = match std::os::windows::fs::symlink_file(source, target) {
+            Ok(()) => return Ok(LinkType::Symlink),
+            Err(error) => error,
+        };
+
+        #[cfg(not(any(unix, windows)))]
+        let symlink_error = std::io::Error::from(std::io::ErrorKind::Unsupported);
+
+        if crate::model_library::volumes::placement::placed_payload(source).is_some() {
+            return Err(PumasError::SymlinkFailed {
+                src: source.to_path_buf(),
+                dest: target.to_path_buf(),
+                reason: format!(
+                    "the model is archived on another volume and can only be linked by a \
+                     symbolic link, which failed ({symlink_error}); it is not copied"
+                ),
+            });
         }
 
         // Try hardlink (only works on same filesystem)
-        if std::fs::hard_link(source, target).is_ok() {
-            return Ok(LinkType::Hardlink);
+        match std::fs::hard_link(source, target) {
+            Ok(()) => return Ok(LinkType::Hardlink),
+            Err(error) if is_cross_device(&error) => {
+                return Err(PumasError::SymlinkFailed {
+                    src: source.to_path_buf(),
+                    dest: target.to_path_buf(),
+                    reason: format!(
+                        "a symbolic link failed ({symlink_error}) and a hard link cannot cross \
+                         filesystems; the model is not copied silently"
+                    ),
+                });
+            }
+            Err(_) => {}
         }
 
         // Fall back to copy
@@ -569,7 +596,12 @@ impl ModelMapper {
             .into_iter()
             .filter_map(|e| e.ok())
         {
-            if !entry.file_type().is_file() {
+            // An archived weight is a placed link; apps link to its
+            // library path, which resolves through to the volume.
+            if !crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            ) {
                 continue;
             }
 
@@ -832,6 +864,30 @@ mod tests {
         (temp_dir, library, mapper)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn archived_sources_and_cross_device_links_refuse_instead_of_copying() {
+        let temp = TempDir::new().unwrap();
+        let payload = temp.path().join(format!(
+            "archive/.pumas-volume/payloads/{}/model.gguf",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+        std::fs::write(&payload, b"weights").unwrap();
+        let source = temp.path().join("model.gguf");
+        std::os::unix::fs::symlink(&payload, &source).unwrap();
+        // The symlink fails because the target exists; an archived source is
+        // never hard linked or copied.
+        let target = temp.path().join("app-model.gguf");
+        std::fs::write(&target, b"existing").unwrap();
+        let error = ModelMapper::create_symlink_or_copy(&source, &target).unwrap_err();
+        assert!(error.to_string().contains("archived"), "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+
+        assert!(is_cross_device(&std::io::Error::from_raw_os_error(libc::EXDEV)));
+        assert!(!is_cross_device(&std::io::Error::from_raw_os_error(libc::EEXIST)));
+    }
+
     fn create_mock_model_record(model_type: &str, subtype: &str, tags: Vec<&str>) -> ModelRecord {
         let metadata = serde_json::json!({
             "subtype": subtype,
@@ -1015,4 +1071,14 @@ mod tests {
 
         assert!(renamed.to_string_lossy().contains("model_1.gguf"));
     }
+}
+
+/// Whether a link failed because source and target are on different
+/// filesystems (`EXDEV`).
+pub(crate) fn is_cross_device(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let exdev = error.raw_os_error() == Some(libc::EXDEV);
+    #[cfg(not(unix))]
+    let exdev = false;
+    error.kind() == std::io::ErrorKind::CrossesDevices || exdev
 }

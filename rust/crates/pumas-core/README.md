@@ -515,6 +515,21 @@ and removes the directories it empties. `set_model_category(model_id,
 Some(category))` records a person's choice, which every later re-detection
 keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 
+### Library volumes
+
+`register_library_volume(path, label)` records a directory on another
+filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
+finds it again by its filesystem UUID. `move_model_to_volume(model_id,
+volume_id)` moves a model's weight files there (`"primary"` moves them back)
+in the background: copy, read back and hash, switch each file with one rename
+under the library lock, then remove the old copy. Each archived file is a
+symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`; payload
+walkers count such a *placed payload* as present even while its volume is
+offline, and reconciliation, duplicate cleanup and broken-link cleanup never
+remove it. `list_library_volumes` reports volumes, placements and moves; a
+move stopped part way is finished or undone by recovery at startup or when
+its volume returns. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
+
 ### Files, index and downloads
 
 Import, resumable download, finalization, repair, migration, and deletion must

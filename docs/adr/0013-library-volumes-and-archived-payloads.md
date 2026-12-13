@@ -1,0 +1,275 @@
+# ADR 0013: Library volumes and archived model payloads
+
+Status: Accepted (2026-12-12). Feature for v0.9.0, additive to every existing API.
+
+Affected boundaries:
+
+- `pumas-core`: `model_library::volumes` (new), `ModelLibrary` payload walkers,
+  duplicate cleanup and deletion, the link registry's broken-link cleanup, the
+  mapper's link fallback, and the Torch and ONNX model-root containment;
+- `pumas-rpc`: the additive methods `list_library_volumes`,
+  `register_library_volume`, `unregister_library_volume`,
+  `move_model_to_volume` and `cancel_model_move`;
+- the desktop contract, Electron allowlist and the calm GUI library view.
+
+## Context
+
+The owner's library lives on one ext4 volume, which is almost full. A second
+volume is planned for the models that are used least. The library must span
+both: a person (later, the backend) moves a model to the other volume and back,
+and the model stays listed, searchable and usable by apps and runtimes. The
+other volume may be unmounted at any time.
+
+What exists today:
+
+- **One root.** The library root is `<launcher root>/shared-resources/models`
+  (`api/builder.rs`), canonicalized once. A model's directory is
+  `library_root.join(model_id)` almost everywhere, and `get_model_id`
+  canonicalizes and strips the root. The index stores that absolute path.
+  There is no setting for further roots, locations or volumes.
+- **Volume identity.** Persisted custody names a file's volume by its
+  filesystem UUID on Linux (`download_recovery/volume_identity.rs`,
+  abf2e5ca), because device numbers change across reboots on this machine.
+- **Links into apps.** The mapper (`model_library/mapper.rs`) links each
+  payload file into an app as a symlink to its library path. Only when the
+  symlink fails does it try a hard link, and when that fails, for any reason,
+  it silently copies the whole file. The link registry records each link's
+  absolute library source.
+- **Held mutation.** Deletion, reclassification and imports run under the
+  library's mutation authority: an exclusive lock on the library root and
+  no-follow directory handles. A model directory that is a symlink is refused
+  by every held mutation, is not discovered by `model_dirs()`, and its index
+  row is pruned on the next rebuild.
+- **Walkers skip symlinks.** Every payload walker uses `walkdir` without
+  following links and keeps `file_type().is_file()`: primary-file lookup,
+  payload counting, package facts, classification and the mapper.
+- **Reconciliation.** Rows are deleted when the model directory is missing.
+  Duplicate cleanup deletes a duplicate whose payload count is zero or whose
+  download looks incomplete. "Clean broken links" removes app links whose
+  chain does not resolve.
+- **No usage data.** Nothing records when a model was last used.
+
+## Decision
+
+### 1. Placement: the model directory stays; payload files become symlinks
+
+A model's directory, its `metadata.json` and every Pumas record in it stay on
+the primary volume. Archiving moves the payload files only. Each moved file is
+replaced, at the same relative path, by a symlink to its copy on the archive
+volume:
+
+```text
+<library_root>/<model_id>/model.safetensors
+  -> <volume_root>/.pumas-volume/payloads/<payload_id>/model.safetensors
+```
+
+The ID, the index row, the receipt binding (which names the model directory,
+not its files), the link registry and every app link stay the same. An app's
+link points at the library path, which now resolves through one more link.
+Runtimes that open library paths follow the chain.
+
+A symlink in a model directory is a *placed payload* exactly when its target is
+absolute, has no `.`/`..` components and runs through
+`.pumas-volume/payloads/<payload_id>/`. The test is lexical, so it holds while
+the volume is unmounted. Payload walkers count placed payloads as payload
+files. Any other symlink keeps being skipped, as before. When a runtime needs a
+containment root (Torch's `PUMAS_TORCH_MODEL_ROOTS`, the ONNX host's model
+root), the payload directory of each online registered volume is added to the
+library root. Unregistered targets stay outside.
+
+**Alternatives considered:**
+
+- **Symlink the whole model directory.** Rejected. Discovery does not descend
+  into it, `get_model_id` loses the ID, the next rebuild prunes the row and
+  held mutations refuse it.
+- **Record a location per model and resolve paths through it.** Rejected for
+  now. Hundreds of call sites join `library_root` and `model_id`. Every
+  consumer would change, and the change could never be complete.
+- **Recall to the fast volume before each use (copy on use).** Rejected as the
+  default. The primary volume is the one that is full, and a recall of tens
+  of GB before a load is a hidden cost. A person can still move a model back.
+- **Hard links.** Not possible: hard links cannot cross filesystems.
+
+### 2. Link mechanisms refuse across devices
+
+The mapper still prefers symlinks, which work across volumes. When it falls
+back to a hard link and that fails because source and target are on different
+filesystems (`EXDEV`), it refuses that link with a reason. It no longer copies
+the whole file without saying so. Other failures keep the existing copy
+fallback.
+
+A model whose payload files have more than one hard link is not moved. The
+refusal (`hard_links`) names the files. Replacing such a file with a symlink
+would leave the bytes on the primary volume, held by the other link.
+
+### 3. Volumes are registered, then discovered by filesystem UUID
+
+There are no hard-coded paths. A person registers a directory with
+`register_library_volume {path, label}`. The backend:
+
+- refuses the directory with a reason when it:
+  - does not exist or is not a directory;
+  - is on the primary volume's filesystem;
+  - is inside the library;
+  - is already registered;
+  - is not writable;
+  - holds another library's marker;
+- writes the marker `.pumas-volume/volume.json` (volume ID) into the
+  directory;
+- records the registration in `<library_root>/.pumas-volumes/volumes.json`:
+  volume ID, label, root path, filesystem UUID and stable volume identity, and
+  the root's path relative to its mount point.
+
+A registered volume is **online** when its root exists, its stable identity
+(filesystem UUID) matches the registration, and the marker names the same
+volume ID. Otherwise it is **offline**, with a code and a reason:
+
+- `root_missing`
+- `different_filesystem`: the mount-point directory is there, but the volume
+  is not mounted on it, so it would have written to the root filesystem;
+- `marker_missing`
+- `marker_mismatch`
+- `unreadable`
+
+When the root path is gone but `/proc/self/mountinfo` shows a mount whose
+filesystem UUID matches, the volume is found at its new path. The placed
+payload links of that volume are re-pointed there, one atomic link
+replacement at a time. Unregistering refuses while any model has payload on
+the volume.
+
+### 4. Moves are journaled: copy, verify, switch, remove
+
+`move_model_to_volume {model_id, volume_id}` (`"primary"` moves a model back)
+starts a background move and returns its status. Before anything is written it
+refuses, with a code and reason, when:
+
+- the model is missing, an external reference, an unfinished import, has
+  incomplete download state, or has no payload;
+- payload files have extra hard links;
+- the payload is split across volumes, or already on the target;
+- the target volume is offline;
+- the target has less free space than the bytes to copy (both numbers are in
+  the reason; there is no fixed margin);
+- another move holds the model.
+
+A move journal `<library_root>/.pumas-volumes/moves/<move_id>.json` is written
+(atomically, fsynced) before each phase:
+
+1. **Copying.** Each payload file is copied to a staging directory on the
+   target volume: `<volume>/.pumas-volume/staging/<move_id>/` for archiving,
+   `<library_root>/.pumas-volumes/staging/<move_id>/` for moving back. While a
+   file is read, its SHA-256 is taken. Each copy is fsynced, then read back
+   and hashed. A mismatch fails the move. Moving back also compares against
+   the manifest written when the payload was archived, so archive damage is
+   detected rather than copied home. The source's size and modification time
+   must be the same before and after.
+2. **Verified.** A payload manifest is written. It records the volume, and for
+   each file its relative path, size and SHA-256, at
+   `<library_root>/.pumas-volumes/payloads/<payload_id>.json`, on the primary
+   volume, so it is readable while the archive is offline. When archiving, the
+   staging directory is then renamed to
+   `.pumas-volume/payloads/<payload_id>/`.
+3. **Switching.** This runs under the library's held mutation lock: the same
+   exclusion as deletion and reclassification, with no long-lived claim. The
+   model directory must still be the one the move started from. Then each
+   payload file is swapped in one `rename`:
+   - archiving: a new symlink is renamed over the original file, which also
+     removes the source;
+   - moving back: the staged file is renamed over the symlink.
+
+   Every path resolves to complete, verified bytes at every moment.
+4. **Cleaning.** When moving back, the archive payload directory and its
+   manifest are removed. The journal is removed last.
+
+The copy holds no library lock, so downloads and other models are not
+blocked. A delete or reclassification of the same model during the copy makes
+the switch refuse (`changed_during_move`), and the staging is discarded.
+
+**Recovery on start** (and whenever a volume comes back):
+
+- **Copying or Verified.** The source has not been touched. Staging is
+  discarded, and so is a published but unswitched archive payload.
+- **Switching.** The copy is complete and verified, so the move rolls
+  forward:
+  - a remaining original file is replaced only if its size still matches the
+    manifest;
+  - a remaining staged file is renamed in.
+- **Cleaning.** The archive payload is removed.
+
+A step that needs an offline volume waits. Its journal stays, the move is
+reported as `interrupted` with the reason, and recovery retries when the
+volume is online. No partially written file is ever reachable through a model
+path: staging is private, and links are made only to a published, verified
+payload.
+
+### 5. An absent volume is offline, never deleted
+
+With the archive unmounted, the placed links dangle. Then:
+
+- **Listing and search.** The model directory and metadata are on the primary
+  volume, so the model stays listed and searchable. `list_library_volumes`
+  reports the volume offline, with its reason, and the model's placement as
+  `offline`.
+- **Reconciliation.** It never treats a dangling placed link as missing:
+  - expected-file checks count a placed payload as present;
+  - duplicate cleanup never removes a model that holds placed payloads;
+  - row deletion keys on the model directory, which stays.
+- **Broken links.** "Clean broken links" leaves app links whose chain ends in a
+  placed payload; it reports them instead of removing them.
+- **Deletion.** Deleting a model whose payload is on an offline volume is
+  refused (`volume_offline`). Deleting it while the volume is online removes
+  the archive payload after the model directory, through a journal entry that
+  recovery finishes.
+- **Package facts.** Package facts read while the volume is offline may come
+  back degraded (files unreadable). They refresh when the volume returns,
+  because the fingerprint changes.
+
+### 6. RPC and GUI
+
+All methods are new, typed, Full-profile methods. Refusals are in-band:
+`{outcome: "refused", code, reason}`. Callers decide from `code`, never from
+the wording. `list_library_volumes` returns:
+
+- the volumes, primary included, with state, free and total space, and model
+  count;
+- each model placement that is not wholly on the primary volume;
+- current and recent moves, with phase and bytes done.
+
+Move progress is read by polling `list_library_volumes` while a move is active,
+as conversions do. The model-library update stream refreshes the list when a
+switch re-projects the model.
+
+The calm GUI shows:
+
+- a model's location on its row: an archive chip, or "Offline" with the
+  reason;
+- **Move to archive** and **Move back** in the model's details, with a
+  progress bar and the refusal reason;
+- a Library volumes section to register and remove volumes and see free space
+  and online state.
+
+The backend owns every decision. The GUI only projects the backend's state and
+codes.
+
+### 7. Archive candidates
+
+No usage data exists (`last_used` fields are never written), so the backend
+cannot suggest candidates yet. Moves are manual. Suggesting candidates needs
+usage recording first: when a runtime loads a model or an app link is
+resolved. That is left as a follow-up for the owner to decide.
+
+## Consequences
+
+- Archived models keep their ID, row, links and runtime routes. Apps and
+  runtimes reach them through one symlink.
+- Archiving a model whose payload has hard links needs those links removed
+  first.
+- A model is usable only while its volume is mounted. The offline state says
+  so, with the volume's reason.
+- Payload walkers have one rule for placed payloads, and runtime containment
+  admits registered volumes, so an unregistered symlink is still refused.
+- Moves cost one full copy and two full reads of the payload, which is the
+  price of verifying before the source is removed.
+- Windows and macOS: on those platforms volume identity falls back to the
+  path. The design does not depend on Linux beyond that, but only Linux is
+  qualified.

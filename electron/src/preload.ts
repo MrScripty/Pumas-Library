@@ -637,6 +637,22 @@ const electronAPI = {
     apiCall('finish_retained_import',
       requireDecoded(decodeModelIdParams({ model_id: modelId }), 'finish_retained_import request')),
 
+  // Library volumes (ADR 0013)
+  list_library_volumes: () => apiCall('list_library_volumes'),
+  register_library_volume: (path: string, label?: string | null) =>
+    apiCall('register_library_volume', { path, label: label ?? undefined }),
+  unregister_library_volume: (volumeId: string) =>
+    apiCall('unregister_library_volume', { volume_id: volumeId }),
+  move_model_to_volume: async (modelId: string, volumeId: string) => {
+    const result = await apiCall('move_model_to_volume', { model_id: modelId, volume_id: volumeId });
+    if (result.result.outcome === 'accepted' && result.result.status.model_id !== modelId) {
+      throw new DesktopContractError('move_model_to_volume', { status: 'invalid', message: 'Response model identity does not match the request.' });
+    }
+    return result;
+  },
+  cancel_model_move: (modelId: string) =>
+    apiCall('cancel_model_move', { model_id: modelId }),
+
   set_model_link_exclusion: (modelId: string, appId: string, excluded: boolean) =>
     apiCall('set_model_link_exclusion', { model_id: modelId, app_id: appId, excluded }),
   get_link_exclusions: (appId: string) =>

@@ -246,6 +246,7 @@ impl LinkRegistry {
         let entries = self.get_all().await;
         let mut healthy = 0;
         let mut broken = Vec::new();
+        let mut warnings = Vec::new();
         for entry in &entries {
             let symlink = match fs::symlink_metadata(&entry.target).await {
                 Ok(metadata) => metadata.file_type().is_symlink(),
@@ -266,6 +267,13 @@ impl LinkRegistry {
                 .map_err(|error| crate::PumasError::io_with_path(error, inspected))?
             {
                 healthy += 1;
+            } else if symlink && archived_offline(&entry.source) {
+                // The model is archived on a volume that is offline; the
+                // link works again when the volume returns.
+                warnings.push(format!(
+                    "{} points at an archived model whose volume is offline",
+                    entry.target.display()
+                ));
             } else {
                 crate::platform::capability_fs::check_missing_path(inspected)
                     .map_err(|error| crate::PumasError::io_with_path(error, inspected))?;
@@ -285,7 +293,7 @@ impl LinkRegistry {
             healthy_links: healthy,
             broken_links: broken,
             orphaned_links: Vec::new(),
-            warnings: Vec::new(),
+            warnings,
             errors: Vec::new(),
         })
     }
@@ -305,6 +313,12 @@ impl LinkRegistry {
                     entries
                         .into_iter()
                         .filter(|entry| {
+                            // A link into a model archived on an offline
+                            // volume dangles but is not broken: it works
+                            // again when the volume returns.
+                            if entry.target.is_symlink() && archived_offline(&entry.source) {
+                                return false;
+                            }
                             if !entry.target.exists() {
                                 return true;
                             }
@@ -595,4 +609,10 @@ mod tests {
         assert_eq!(app1_links.len(), 1);
         assert_eq!(app1_links[0].model_id, "model1");
     }
+}
+
+/// Whether `source` (a library path) is a placed payload whose volume is
+/// unreachable now.
+fn archived_offline(source: &Path) -> bool {
+    !source.exists() && crate::model_library::volumes::placement::placed_payload(source).is_some()
 }

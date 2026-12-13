@@ -1,0 +1,149 @@
+/**
+ * The drives one library spans (ADR 0013): the library's own volume and the
+ * folders on other drives registered to hold archived models. The backend
+ * finds each by its filesystem, reports it offline with a reason when it is
+ * away, and refuses registrations and removals with reasons.
+ */
+import { useState } from 'react';
+import { HardDrive } from 'lucide-react';
+import { modelsAPI } from '../api/models';
+import { refreshLibraryVolumes, useLibraryVolumes, type LibraryVolume } from '../hooks/useLibraryVolumes';
+import { formatGb } from './calm/format';
+
+const BUTTON_CLASS =
+  'rounded border border-[hsl(var(--border-default))] px-2 py-1 text-xs text-[hsl(var(--text-primary))] disabled:opacity-50';
+const INPUT_CLASS =
+  'rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
+
+function describe(cause: unknown, fallback: string): string {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
+function spaceText(volume: LibraryVolume): string {
+  if (volume.available_bytes == null || volume.total_bytes == null) return '';
+  return `${formatGb(volume.available_bytes)} free of ${formatGb(volume.total_bytes)}`;
+}
+
+export function LibraryVolumesPanel() {
+  const { report, error } = useLibraryVolumes();
+  const [path, setPath] = useState('');
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  const register = async () => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const outcome = await modelsAPI.registerLibraryVolume(path.trim(), label.trim() || null);
+      if (outcome.result.outcome === 'refused') {
+        setRefusal(outcome.result.reason);
+      } else {
+        setPath('');
+        setLabel('');
+      }
+    } catch (cause) {
+      setRefusal(describe(cause, 'The volume could not be added.'));
+    } finally {
+      setBusy(false);
+      await refreshLibraryVolumes();
+    }
+  };
+
+  const remove = async (volume: LibraryVolume) => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const outcome = await modelsAPI.unregisterLibraryVolume(volume.volume_id);
+      if (outcome.result.outcome === 'refused') setRefusal(outcome.result.reason);
+    } catch (cause) {
+      setRefusal(describe(cause, 'The volume could not be removed.'));
+    } finally {
+      setBusy(false);
+      await refreshLibraryVolumes();
+    }
+  };
+
+  return (
+    <section aria-labelledby="library-volumes-heading" className="flex flex-col gap-2 text-sm">
+      <h3 id="library-volumes-heading" className="flex items-center gap-2 font-medium text-[hsl(var(--text-primary))]">
+        <HardDrive className="i sm" aria-hidden="true" />
+        Library volumes
+      </h3>
+      <p className="text-xs text-[hsl(var(--text-muted))]">
+        Folders on other drives that hold archived models. Archived models stay listed and usable while their drive
+        is connected; open a model&apos;s details to move it.
+      </p>
+      {error && !report && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">Volumes could not be read: {error}</p>
+      )}
+      {report && (
+        <ul className="flex flex-col gap-1" aria-label="Library volumes">
+          {report.volumes.map((volume) => (
+            <li key={volume.volume_id} className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
+              <span className="text-[hsl(var(--text-muted))]">{volume.root}</span>
+              {volume.state === 'online' ? (
+                <span>{spaceText(volume)}</span>
+              ) : (
+                <span className="text-[hsl(var(--accent-warning))]">
+                  Offline: {volume.offline_reason ?? 'not available'}
+                </span>
+              )}
+              {volume.kind === 'archive' && (
+                <>
+                  <span>
+                    {volume.model_count === 1 ? '1 model' : `${volume.model_count} models`}
+                  </span>
+                  <button
+                    type="button"
+                    className={BUTTON_CLASS}
+                    aria-label={`Remove ${volume.label}`}
+                    disabled={busy}
+                    onClick={() => void remove(volume)}
+                  >
+                    Remove
+                  </button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void register();
+        }}
+      >
+        <label className="flex items-center gap-1 text-xs">
+          <span>Folder on another drive</span>
+          <input
+            className={INPUT_CLASS}
+            value={path}
+            placeholder="/media/you/ModelArchive"
+            onChange={(event) => setPath(event.target.value)}
+          />
+        </label>
+        <label className="flex items-center gap-1 text-xs">
+          <span>Name</span>
+          <input
+            className={INPUT_CLASS}
+            value={label}
+            placeholder="Archive"
+            onChange={(event) => setLabel(event.target.value)}
+          />
+        </label>
+        <button type="submit" className={BUTTON_CLASS} disabled={busy || path.trim() === ''}>
+          Add volume
+        </button>
+      </form>
+      {refusal && (
+        <p role="alert" className="text-xs text-[hsl(var(--accent-error))]">
+          {refusal}
+        </p>
+      )}
+    </section>
+  );
+}

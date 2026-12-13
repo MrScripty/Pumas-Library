@@ -69,6 +69,7 @@ mod task_signature;
 pub mod test_support;
 mod types;
 pub mod voices;
+pub mod volumes;
 mod watcher;
 
 pub(crate) use artifact_identity::versioned_architecture_family_from_text;
@@ -126,6 +127,12 @@ pub use importer::{
 pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
+pub use volumes::{
+    LibraryVolume, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
+    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+    ModelPlacementState, RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeOfflineCode,
+    VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+};
 pub use library::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
     DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,

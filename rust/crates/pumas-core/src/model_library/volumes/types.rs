@@ -1,0 +1,252 @@
+//! Report and outcome types for library volumes. Fields and enum values are
+//! only ever added. Refusals are decided from `code`, never from the wording
+//! of `reason`, which is for people.
+
+use serde::{Deserialize, Serialize};
+
+/// Whether a volume is the library root's own or a registered one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum LibraryVolumeKind {
+    Primary,
+    Archive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum LibraryVolumeState {
+    Online,
+    Offline,
+}
+
+/// Why a registered volume cannot be used now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum VolumeOfflineCode {
+    /// The registered directory does not exist (drive missing or unmounted).
+    RootMissing,
+    /// The directory exists but holds a different filesystem, as when an
+    /// unmounted mount point is left behind on the root filesystem.
+    DifferentFilesystem,
+    /// The directory is there but carries no volume marker.
+    MarkerMissing,
+    /// The marker names another volume.
+    MarkerMismatch,
+    /// The directory or its marker could not be read.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct LibraryVolume {
+    pub volume_id: String,
+    pub kind: LibraryVolumeKind,
+    pub label: String,
+    /// Where the volume is reached now (or was last registered).
+    pub root: String,
+    pub state: LibraryVolumeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_code: Option<VolumeOfflineCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    /// Models with payload on this volume. For the primary volume: models
+    /// whose payload is wholly local.
+    pub model_count: u32,
+    /// Recorded bytes of archived payload (archive volumes only).
+    pub payload_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ModelPlacementState {
+    /// Every placed file resolves.
+    Online,
+    /// The volume is offline; the model is listed but cannot be used.
+    Offline,
+    /// A move of this model is running.
+    Moving,
+    /// A move stopped part way and waits for recovery (see `reason`).
+    Interrupted,
+}
+
+/// A model whose payload is not wholly on the primary volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ModelPlacement {
+    pub model_id: String,
+    pub volume_id: String,
+    pub state: ModelPlacementState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub placed_files: u32,
+    pub payload_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ModelMoveDirection {
+    /// From the primary volume to a registered volume.
+    ToVolume,
+    /// From a registered volume back to the primary volume.
+    ToPrimary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ModelMovePhase {
+    Copying,
+    Verifying,
+    Switching,
+    Cleaning,
+    Completed,
+    Failed,
+    Cancelled,
+    /// Stopped part way (process exit or an offline volume); recovery
+    /// finishes or undoes it when the volumes it needs are online.
+    Interrupted,
+}
+
+impl ModelMovePhase {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Why a volume operation was refused or a move failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum VolumeRefusalCode {
+    NotFound,
+    NotADirectory,
+    SameVolumeAsPrimary,
+    InsideLibrary,
+    AlreadyRegistered,
+    NotWritable,
+    MarkerConflict,
+    VolumeNotFound,
+    VolumeOffline,
+    VolumeInUse,
+    ModelNotFound,
+    NotMovable,
+    HardLinks,
+    SplitPlacement,
+    AlreadyOnVolume,
+    InsufficientSpace,
+    MoveInProgress,
+    ChangedDuringMove,
+    VerificationFailed,
+    CopyFailed,
+    Cancelled,
+    MoveNotFound,
+    MoveFinished,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct VolumeRefusal {
+    pub code: VolumeRefusalCode,
+    pub reason: String,
+}
+
+impl VolumeRefusal {
+    pub fn new(code: VolumeRefusalCode, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ModelMoveStatus {
+    pub move_id: String,
+    pub model_id: String,
+    /// The registered volume the move goes to or comes from.
+    pub volume_id: String,
+    pub direction: ModelMoveDirection,
+    pub phase: ModelMovePhase,
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<VolumeRefusalCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct LibraryVolumesReport {
+    pub contract_version: u32,
+    pub volumes: Vec<LibraryVolume>,
+    pub placements: Vec<ModelPlacement>,
+    /// Running, interrupted, and this session's finished moves (latest per model).
+    pub moves: Vec<ModelMoveStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum RegisterVolumeOutcome {
+    Registered { volume: LibraryVolume },
+    Refused { code: VolumeRefusalCode, reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum UnregisterVolumeOutcome {
+    Unregistered { volume_id: String },
+    Refused { code: VolumeRefusalCode, reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ModelMoveOutcome {
+    /// For `move_model_to_volume`: the move started. For `cancel_model_move`:
+    /// cancellation was requested; `status` shows the move as it stands.
+    Accepted { status: ModelMoveStatus },
+    Refused { code: VolumeRefusalCode, reason: String },
+}
+
+impl From<VolumeRefusal> for RegisterVolumeOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
+}
+
+impl From<VolumeRefusal> for UnregisterVolumeOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
+}
+
+impl From<VolumeRefusal> for ModelMoveOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
+}

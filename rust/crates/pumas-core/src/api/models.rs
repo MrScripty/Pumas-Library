@@ -896,6 +896,59 @@ impl PumasApi {
         Ok(report)
     }
 
+    /// The library's volumes (primary and registered), which models have
+    /// payload on a registered volume, and moves between them. A report also
+    /// lets waiting recovery of interrupted moves run when a volume returns.
+    pub async fn list_library_volumes(&self) -> Result<model_library::LibraryVolumesReport> {
+        self.try_primary()?;
+        self.primary().model_library.list_library_volumes().await
+    }
+
+    /// Register a directory on another filesystem as a library volume.
+    pub async fn register_library_volume(
+        &self,
+        path: &std::path::Path,
+        label: Option<String>,
+    ) -> Result<model_library::RegisterVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .register_library_volume(path, label)
+            .await
+    }
+
+    /// Remove a volume registration; refused while any model uses it.
+    pub async fn unregister_library_volume(
+        &self,
+        volume_id: &str,
+    ) -> Result<model_library::UnregisterVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .unregister_library_volume(volume_id)
+            .await
+    }
+
+    /// Start moving a model's weights to a registered volume, or back with
+    /// [`model_library::PRIMARY_VOLUME_ID`].
+    pub async fn move_model_to_volume(
+        &self,
+        model_id: &str,
+        volume_id: &str,
+    ) -> Result<model_library::ModelMoveOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .move_model_to_volume(model_id, volume_id)
+            .await
+    }
+
+    /// Cancel a running move of a model before its switch.
+    pub async fn cancel_model_move(&self, model_id: &str) -> Result<model_library::ModelMoveOutcome> {
+        self.try_primary()?;
+        self.primary().model_library.cancel_model_move(model_id).await
+    }
+
     /// Finish a copied import that is Ready on disk but whose final index
     /// commit was never acknowledged, after re-verifying its confirmed receipt
     /// and rehashing its payload. Refuses, with the reason, anything else.

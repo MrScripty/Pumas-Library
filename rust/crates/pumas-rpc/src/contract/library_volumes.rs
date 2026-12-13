@@ -1,0 +1,251 @@
+//! Library volume methods (ADR 0013): register a directory on another
+//! filesystem, report where models are, and move a model's payload between
+//! volumes. Every method is additive. Refusals are in-band: `success: false`
+//! with `result.outcome: "refused"`, a `code` to decide on and a `reason` to
+//! show.
+
+use pumas_library::model_library::{
+    LibraryVolumesReport, ModelMoveOutcome, RegisterVolumeOutcome, UnregisterVolumeOutcome,
+};
+use serde::{Deserialize, Serialize};
+
+/// `register_library_volume` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct RegisterLibraryVolumeParams {
+    /// A directory on another filesystem than the library.
+    pub(crate) path: String,
+    /// Shown instead of the directory name.
+    #[serde(default)]
+    pub(crate) label: Option<String>,
+}
+
+/// `unregister_library_volume` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LibraryVolumeIdParams {
+    pub(crate) volume_id: String,
+}
+
+/// `move_model_to_volume` request. `volume_id: "primary"` moves the model
+/// back into the library's own volume.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct MoveModelToVolumeParams {
+    pub(crate) model_id: String,
+    pub(crate) volume_id: String,
+}
+
+/// `cancel_model_move` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CancelModelMoveParams {
+    pub(crate) model_id: String,
+}
+
+/// `list_library_volumes` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LibraryVolumesOutcome {
+    success: bool,
+    report: LibraryVolumesReport,
+}
+
+impl LibraryVolumesOutcome {
+    pub(crate) fn new(report: LibraryVolumesReport) -> Self {
+        Self {
+            success: true,
+            report,
+        }
+    }
+}
+
+/// `register_library_volume` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct RegisterLibraryVolumeOutcome {
+    success: bool,
+    result: RegisterVolumeOutcome,
+}
+
+impl RegisterLibraryVolumeOutcome {
+    pub(crate) fn new(result: RegisterVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, RegisterVolumeOutcome::Registered { .. }),
+            result,
+        }
+    }
+}
+
+/// `unregister_library_volume` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct UnregisterLibraryVolumeOutcome {
+    success: bool,
+    result: UnregisterVolumeOutcome,
+}
+
+impl UnregisterLibraryVolumeOutcome {
+    pub(crate) fn new(result: UnregisterVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, UnregisterVolumeOutcome::Unregistered { .. }),
+            result,
+        }
+    }
+}
+
+/// `move_model_to_volume` and `cancel_model_move` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelMoveRequestOutcome {
+    success: bool,
+    result: ModelMoveOutcome,
+}
+
+impl ModelMoveRequestOutcome {
+    pub(crate) fn new(result: ModelMoveOutcome) -> Self {
+        Self {
+            success: matches!(result, ModelMoveOutcome::Accepted { .. }),
+            result,
+        }
+    }
+}
+
+/// Canonical replies the desktop decoders must accept exactly.
+#[cfg(feature = "export-contract")]
+pub(crate) fn library_volumes_fixtures(
+) -> Result<Vec<(&'static str, serde_json::Value)>, serde_json::Error> {
+    use pumas_library::model_library::{
+        LibraryVolume, LibraryVolumeKind, LibraryVolumeState, ModelMoveDirection, ModelMovePhase,
+        ModelMoveStatus, ModelPlacement, ModelPlacementState, VolumeOfflineCode,
+        VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+    };
+    let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
+    let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";
+    let travel_reason = "/media/travel is not there; the drive may be unplugged or unmounted";
+    let archive = LibraryVolume {
+        volume_id: volume_id.into(),
+        kind: LibraryVolumeKind::Archive,
+        label: "Archive".into(),
+        root: "/media/archive".into(),
+        state: LibraryVolumeState::Online,
+        offline_code: None,
+        offline_reason: None,
+        total_bytes: Some(267_000_000_000),
+        available_bytes: Some(200_000_000_000),
+        model_count: 1,
+        payload_bytes: 4_000_000_000,
+    };
+    let report = LibraryVolumesReport {
+        contract_version: LIBRARY_VOLUMES_CONTRACT_VERSION,
+        volumes: vec![
+            LibraryVolume {
+                volume_id: PRIMARY_VOLUME_ID.into(),
+                kind: LibraryVolumeKind::Primary,
+                label: "Library".into(),
+                root: "/home/user/pumas/shared-resources/models".into(),
+                total_bytes: Some(3_000_000_000_000),
+                available_bytes: Some(50_000_000_000),
+                model_count: 60,
+                payload_bytes: 0,
+                ..archive.clone()
+            },
+            archive.clone(),
+            LibraryVolume {
+                volume_id: travel_id.into(),
+                label: "Travel drive".into(),
+                root: "/media/travel".into(),
+                state: LibraryVolumeState::Offline,
+                offline_code: Some(VolumeOfflineCode::RootMissing),
+                offline_reason: Some(travel_reason.into()),
+                total_bytes: None,
+                available_bytes: None,
+                payload_bytes: 1_000_000_000,
+                ..archive.clone()
+            },
+        ],
+        placements: vec![
+            ModelPlacement {
+                model_id: "llm/example/archived".into(),
+                volume_id: volume_id.into(),
+                state: ModelPlacementState::Online,
+                reason: None,
+                placed_files: 1,
+                payload_bytes: 4_000_000_000,
+            },
+            ModelPlacement {
+                model_id: "llm/example/travelling".into(),
+                volume_id: travel_id.into(),
+                state: ModelPlacementState::Offline,
+                reason: Some(travel_reason.into()),
+                placed_files: 2,
+                payload_bytes: 1_000_000_000,
+            },
+        ],
+        moves: vec![ModelMoveStatus {
+            move_id: "9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a".into(),
+            model_id: "llm/example/moving".into(),
+            volume_id: volume_id.into(),
+            direction: ModelMoveDirection::ToVolume,
+            phase: ModelMovePhase::Copying,
+            bytes_total: 8_000_000_000,
+            bytes_done: 2_000_000_000,
+            reason_code: None,
+            reason: None,
+            started_at: "2026-12-12T10:00:00+00:00".into(),
+            finished_at: None,
+        }],
+    };
+    let status = report.moves[0].clone();
+    Ok(vec![
+        (
+            "library_volumes_report",
+            serde_json::to_value(LibraryVolumesOutcome::new(report))?,
+        ),
+        (
+            "register_library_volume_registered",
+            serde_json::to_value(RegisterLibraryVolumeOutcome::new(
+                RegisterVolumeOutcome::Registered { volume: archive },
+            ))?,
+        ),
+        (
+            "register_library_volume_refused",
+            serde_json::to_value(RegisterLibraryVolumeOutcome::new(
+                RegisterVolumeOutcome::Refused {
+                    code: VolumeRefusalCode::SameVolumeAsPrimary,
+                    reason: "/home/user/archive is on the same filesystem as the library; \
+                             a volume must be another filesystem"
+                        .into(),
+                },
+            ))?,
+        ),
+        (
+            "unregister_library_volume_refused",
+            serde_json::to_value(UnregisterLibraryVolumeOutcome::new(
+                UnregisterVolumeOutcome::Refused {
+                    code: VolumeRefusalCode::VolumeInUse,
+                    reason: "Archive has payload of 1 model(s) (llm/example/archived); \
+                             move them back first"
+                        .into(),
+                },
+            ))?,
+        ),
+        (
+            "move_model_to_volume_accepted",
+            serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Accepted {
+                status,
+            }))?,
+        ),
+        (
+            "move_model_to_volume_refused",
+            serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
+                code: VolumeRefusalCode::InsufficientSpace,
+                reason: "Archive has 1.0 GiB free; the move needs 7.5 GiB".into(),
+            }))?,
+        ),
+    ])
+}

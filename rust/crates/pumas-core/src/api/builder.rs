@@ -579,6 +579,11 @@ impl PumasApiBuilder {
             mutation_root,
             download_persistence.clone(),
         )?;
+        // Finish or undo library volume moves a previous run left part way.
+        // A failure is reported and retried later; it never blocks startup.
+        if let Err(error) = model_library.recover_volume_moves().await {
+            tracing::warn!(%error, "Library volume move recovery did not finish");
+        }
 
         // Initialize HuggingFace client (if enabled)
         let mut hf_client = if self.enable_hf_client {

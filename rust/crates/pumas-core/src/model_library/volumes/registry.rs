@@ -1,0 +1,649 @@
+//! Volume registration, identity and online state.
+//!
+//! Registrations live in `<library root>/.pumas-volumes/volumes.json` on the
+//! primary volume. Each registered directory carries a marker,
+//! `.pumas-volume/volume.json`, naming its volume ID. A volume is online only
+//! when its directory exists, holds the expected filesystem (by stable,
+//! UUID-derived identity where the platform has one) and carries the marker:
+//! an unmounted mount point left on the root filesystem is never written to.
+
+use super::types::{
+    LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
+    VolumeRefusalCode,
+};
+use super::{LIBRARY_STATE_DIR, MARKER_FILENAME, REGISTRY_FILENAME, VOLUME_STATE_DIR};
+use crate::error::{PumasError, Result};
+use crate::metadata::{atomic_read_json, atomic_write_json};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const REGISTRY_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RegisteredVolume {
+    pub volume_id: String,
+    pub label: String,
+    /// The canonical directory as last seen.
+    pub root: PathBuf,
+    /// Stable (filesystem-UUID-derived) identity, when the platform has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_identity: Option<u64>,
+    /// `root` relative to its mount point, used to find the volume again
+    /// when it is mounted somewhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_relative: Option<PathBuf>,
+    pub registered_at: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RegistryFile {
+    version: u32,
+    volumes: Vec<RegisteredVolume>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct VolumeMarker {
+    volume_id: String,
+}
+
+/// Where a registered volume is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VolumeResolution {
+    Online { root: PathBuf },
+    Offline { code: VolumeOfflineCode, reason: String },
+}
+
+impl VolumeResolution {
+    pub(crate) fn online_root(&self) -> Option<&Path> {
+        match self {
+            Self::Online { root } => Some(root),
+            Self::Offline { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct VolumeRegistry {
+    library_root: PathBuf,
+    /// Tests run both roots on one filesystem; production never does.
+    allow_same_filesystem: bool,
+}
+
+impl VolumeRegistry {
+    pub(crate) fn new(library_root: &Path, allow_same_filesystem: bool) -> Self {
+        Self {
+            library_root: library_root.to_path_buf(),
+            allow_same_filesystem,
+        }
+    }
+
+    pub(crate) fn state_dir(&self) -> PathBuf {
+        self.library_root.join(LIBRARY_STATE_DIR)
+    }
+
+    fn registry_path(&self) -> PathBuf {
+        self.state_dir().join(REGISTRY_FILENAME)
+    }
+
+    pub(crate) fn load(&self) -> Result<Vec<RegisteredVolume>> {
+        let path = self.registry_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let file: RegistryFile = atomic_read_json(&path)?.unwrap_or_default();
+        if file.version != REGISTRY_VERSION {
+            return Err(PumasError::Validation {
+                field: "library_volumes".into(),
+                message: format!(
+                    "{} has version {}, this Pumas reads version {REGISTRY_VERSION}",
+                    path.display(),
+                    file.version
+                ),
+            });
+        }
+        Ok(file.volumes)
+    }
+
+    fn save(&self, volumes: &[RegisteredVolume]) -> Result<()> {
+        std::fs::create_dir_all(self.state_dir())
+            .map_err(|error| PumasError::io_with_path(error, self.state_dir()))?;
+        atomic_write_json(
+            &self.registry_path(),
+            &RegistryFile {
+                version: REGISTRY_VERSION,
+                volumes: volumes.to_vec(),
+            },
+            false,
+        )
+    }
+
+    pub(crate) fn find(&self, volume_id: &str) -> Result<Option<RegisteredVolume>> {
+        Ok(self
+            .load()?
+            .into_iter()
+            .find(|volume| volume.volume_id == volume_id))
+    }
+
+    /// Register `path` as a library volume, or refuse with a reason.
+    pub(crate) fn register(
+        &self,
+        path: &Path,
+        label: Option<&str>,
+    ) -> Result<std::result::Result<RegisteredVolume, VolumeRefusal>> {
+        let refuse = |code, reason: String| Ok(Err(VolumeRefusal::new(code, reason)));
+        let shown = path.display();
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return refuse(VolumeRefusalCode::NotFound, format!("{shown} does not exist"));
+            }
+            Err(error) => {
+                return refuse(
+                    VolumeRefusalCode::NotFound,
+                    format!("{shown} cannot be read: {error}"),
+                );
+            }
+        };
+        if !metadata.is_dir() {
+            return refuse(
+                VolumeRefusalCode::NotADirectory,
+                format!("{shown} is not a directory"),
+            );
+        }
+        let root = path
+            .canonicalize()
+            .map_err(|error| PumasError::io_with_path(error, path))?;
+        if root.starts_with(&self.library_root) || self.library_root.starts_with(&root) {
+            return refuse(
+                VolumeRefusalCode::InsideLibrary,
+                format!(
+                    "{} overlaps the library at {}; choose a directory outside it",
+                    root.display(),
+                    self.library_root.display()
+                ),
+            );
+        }
+        if !self.allow_same_filesystem && same_filesystem(&root, &self.library_root)? {
+            return refuse(
+                VolumeRefusalCode::SameVolumeAsPrimary,
+                format!(
+                    "{} is on the same filesystem as the library; a volume must be another filesystem",
+                    root.display()
+                ),
+            );
+        }
+        let mut volumes = self.load()?;
+        if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
+            return refuse(
+                VolumeRefusalCode::AlreadyRegistered,
+                format!(
+                    "{} is already registered as \"{}\"",
+                    root.display(),
+                    existing.label
+                ),
+            );
+        }
+        let marker_path = marker_path(&root);
+        match read_marker(&marker_path) {
+            Ok(Some(marker)) => {
+                return refuse(
+                    VolumeRefusalCode::MarkerConflict,
+                    format!(
+                        "{} already belongs to library volume {} that this library does not know; \
+                         remove {} only if no library uses it",
+                        root.display(),
+                        marker.volume_id,
+                        root.join(VOLUME_STATE_DIR).display()
+                    ),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return refuse(
+                    VolumeRefusalCode::NotWritable,
+                    format!("{} cannot be read: {error}", marker_path.display()),
+                );
+            }
+        }
+        let volume_id = uuid::Uuid::new_v4().to_string();
+        if let Err(error) = write_marker(&root, &volume_id) {
+            return refuse(
+                VolumeRefusalCode::NotWritable,
+                format!("{} is not writable: {error}", root.display()),
+            );
+        }
+        let label = label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                root.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| root.display().to_string());
+        let volume = RegisteredVolume {
+            volume_id,
+            label,
+            volume_identity: stable_identity(&root),
+            mount_relative: mount_relative(&root),
+            root,
+            registered_at: chrono::Utc::now().to_rfc3339(),
+        };
+        volumes.push(volume.clone());
+        if let Err(error) = self.save(&volumes) {
+            // Leave no marker for a registration that was not recorded.
+            let _ = std::fs::remove_file(&marker_path);
+            let _ = std::fs::remove_dir(volume.root.join(VOLUME_STATE_DIR));
+            return Err(error);
+        }
+        Ok(Ok(volume))
+    }
+
+    /// Remove a registration and its marker. The caller has proven that no
+    /// model uses the volume.
+    pub(crate) fn unregister(&self, volume_id: &str) -> Result<Option<RegisteredVolume>> {
+        let mut volumes = self.load()?;
+        let Some(position) = volumes
+            .iter()
+            .position(|volume| volume.volume_id == volume_id)
+        else {
+            return Ok(None);
+        };
+        let volume = volumes.remove(position);
+        self.save(&volumes)?;
+        if let VolumeResolution::Online { root } = self.resolve(&volume) {
+            // Only Pumas's own, now empty, directories are removed.
+            let state = root.join(VOLUME_STATE_DIR);
+            let _ = std::fs::remove_file(state.join(MARKER_FILENAME));
+            for empty in [
+                state.join(super::PAYLOADS_DIR),
+                state.join(super::STAGING_DIR),
+                state.clone(),
+            ] {
+                let _ = std::fs::remove_dir(empty);
+            }
+        }
+        Ok(Some(volume))
+    }
+
+    /// Record that a volume was found at another root.
+    pub(crate) fn update_root(&self, volume_id: &str, root: &Path) -> Result<()> {
+        let mut volumes = self.load()?;
+        if let Some(volume) = volumes
+            .iter_mut()
+            .find(|volume| volume.volume_id == volume_id)
+        {
+            volume.root = root.to_path_buf();
+            self.save(&volumes)?;
+        }
+        Ok(())
+    }
+
+    /// Where `volume` is reachable now, or why it is not.
+    pub(crate) fn resolve(&self, volume: &RegisteredVolume) -> VolumeResolution {
+        let at_registered = check_root(volume, &volume.root);
+        if at_registered.online_root().is_some() {
+            return at_registered;
+        }
+        if let Some(root) = discover_by_identity(volume) {
+            if let found @ VolumeResolution::Online { .. } = check_root(volume, &root) {
+                return found;
+            }
+        }
+        at_registered
+    }
+
+    /// The report row for a registered volume.
+    pub(crate) fn describe(
+        &self,
+        volume: &RegisteredVolume,
+        resolution: &VolumeResolution,
+        model_count: u32,
+        payload_bytes: u64,
+    ) -> LibraryVolume {
+        let (state, root, offline_code, offline_reason) = match resolution {
+            VolumeResolution::Online { root } => {
+                (LibraryVolumeState::Online, root.clone(), None, None)
+            }
+            VolumeResolution::Offline { code, reason } => (
+                LibraryVolumeState::Offline,
+                volume.root.clone(),
+                Some(*code),
+                Some(reason.clone()),
+            ),
+        };
+        let (total_bytes, available_bytes) = match state {
+            LibraryVolumeState::Online => space(&root),
+            LibraryVolumeState::Offline => (None, None),
+        };
+        LibraryVolume {
+            volume_id: volume.volume_id.clone(),
+            kind: LibraryVolumeKind::Archive,
+            label: volume.label.clone(),
+            root: crate::platform::platform_display_path(&root),
+            state,
+            offline_code,
+            offline_reason,
+            total_bytes,
+            available_bytes,
+            model_count,
+            payload_bytes,
+        }
+    }
+}
+
+pub(crate) fn space(root: &Path) -> (Option<u64>, Option<u64>) {
+    (fs2::total_space(root).ok(), fs2::available_space(root).ok())
+}
+
+fn marker_path(root: &Path) -> PathBuf {
+    root.join(VOLUME_STATE_DIR).join(MARKER_FILENAME)
+}
+
+fn read_marker(path: &Path) -> std::io::Result<Option<VolumeMarker>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(std::io::Error::other),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_marker(root: &Path, volume_id: &str) -> Result<()> {
+    let state = root.join(VOLUME_STATE_DIR);
+    std::fs::create_dir_all(&state).map_err(|error| PumasError::io_with_path(error, &state))?;
+    atomic_write_json(
+        &state.join(MARKER_FILENAME),
+        &VolumeMarker {
+            volume_id: volume_id.to_string(),
+        },
+        false,
+    )
+}
+
+fn check_root(volume: &RegisteredVolume, root: &Path) -> VolumeResolution {
+    let offline = |code, reason: String| VolumeResolution::Offline { code, reason };
+    match std::fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return offline(
+                VolumeOfflineCode::RootMissing,
+                format!("{} is not a directory", root.display()),
+            )
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return offline(
+                VolumeOfflineCode::RootMissing,
+                format!(
+                    "{} is not there; the drive may be unplugged or unmounted",
+                    root.display()
+                ),
+            )
+        }
+        Err(error) => {
+            return offline(
+                VolumeOfflineCode::Unreadable,
+                format!("{} cannot be read: {error}", root.display()),
+            )
+        }
+    }
+    if let (Some(expected), Some(actual)) = (volume.volume_identity, stable_identity(root)) {
+        if expected != actual {
+            return offline(
+                VolumeOfflineCode::DifferentFilesystem,
+                format!(
+                    "{} holds a different filesystem than the registered volume; it is probably not mounted",
+                    root.display()
+                ),
+            );
+        }
+    }
+    match read_marker(&marker_path(root)) {
+        Ok(Some(marker)) if marker.volume_id == volume.volume_id => VolumeResolution::Online {
+            root: root.to_path_buf(),
+        },
+        Ok(Some(marker)) => offline(
+            VolumeOfflineCode::MarkerMismatch,
+            format!(
+                "{} is marked as volume {}, not {}",
+                root.display(),
+                marker.volume_id,
+                volume.volume_id
+            ),
+        ),
+        Ok(None) => offline(
+            VolumeOfflineCode::MarkerMissing,
+            format!(
+                "{} has no Pumas volume marker; it is probably not the registered volume",
+                root.display()
+            ),
+        ),
+        Err(error) => offline(
+            VolumeOfflineCode::Unreadable,
+            format!("the volume marker in {} cannot be read: {error}", root.display()),
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn device(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|metadata| metadata.dev())
+}
+
+/// The UUID-derived identity of `path`'s filesystem, or `None` when the
+/// filesystem has no stable identity (its device number may change).
+#[cfg(unix)]
+fn stable_identity(path: &Path) -> Option<u64> {
+    let volume = crate::model_library::stable_volume(device(path)?);
+    (volume & crate::model_library::STABLE_VOLUME != 0).then_some(volume)
+}
+
+#[cfg(not(unix))]
+fn stable_identity(_path: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
+    let left_device = device(left).ok_or_else(|| PumasError::FileNotFound(left.to_path_buf()))?;
+    let right_device =
+        device(right).ok_or_else(|| PumasError::FileNotFound(right.to_path_buf()))?;
+    Ok(left_device == right_device)
+}
+
+#[cfg(not(unix))]
+fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
+    Ok(left.components().next() == right.components().next())
+}
+
+/// Mount points from `/proc/self/mountinfo` (Linux), longest first.
+#[cfg(target_os = "linux")]
+fn mount_points() -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else {
+        return Vec::new();
+    };
+    let mut points: Vec<PathBuf> = text
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .map(|field| PathBuf::from(unescape_mountinfo(field)))
+        .collect();
+    points.sort_by_key(|point| std::cmp::Reverse(point.as_os_str().len()));
+    points.dedup();
+    points
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_points() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// mountinfo escapes space, tab, newline and backslash as `\ooo`.
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 4 <= bytes.len() {
+            let digits = &bytes[index + 1..index + 4];
+            let octal = std::str::from_utf8(digits)
+                .ok()
+                .filter(|digits| digits.bytes().all(|digit| (b'0'..=b'7').contains(&digit)));
+            if let Some(value) = octal.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+                out.push(value);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn mount_relative(root: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let root_device = device(root)?;
+        mount_points()
+            .into_iter()
+            .filter(|point| root.starts_with(point))
+            .find(|point| device(point) == Some(root_device))
+            .and_then(|point| root.strip_prefix(point).ok().map(Path::to_path_buf))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// Find a volume by its stable identity when it is mounted somewhere else.
+fn discover_by_identity(volume: &RegisteredVolume) -> Option<PathBuf> {
+    let identity = volume.volume_identity?;
+    let relative = volume.mount_relative.as_ref()?;
+    mount_points().into_iter().find_map(|point| {
+        let candidate = point.join(relative);
+        (candidate != volume.root && stable_identity(&point) == Some(identity))
+            .then_some(candidate)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry(temp: &Path) -> (VolumeRegistry, PathBuf) {
+        let library = temp.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let library = library.canonicalize().unwrap();
+        (VolumeRegistry::new(&library, true), library)
+    }
+
+    #[test]
+    fn registration_marks_the_directory_and_refuses_with_reasons() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, library) = registry(temp.path());
+        let archive = temp.path().join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+
+        let volume = registry.register(&archive, Some("Old models")).unwrap().unwrap();
+        assert_eq!(volume.label, "Old models");
+        assert!(archive.join(VOLUME_STATE_DIR).join(MARKER_FILENAME).is_file());
+        assert_eq!(registry.load().unwrap(), vec![volume.clone()]);
+        assert_eq!(
+            registry.resolve(&volume),
+            VolumeResolution::Online {
+                root: archive.canonicalize().unwrap()
+            }
+        );
+
+        let code = |path: &Path| registry.register(path, None).unwrap().unwrap_err().code;
+        assert_eq!(code(&archive), VolumeRefusalCode::AlreadyRegistered);
+        assert_eq!(code(&temp.path().join("absent")), VolumeRefusalCode::NotFound);
+        assert_eq!(code(&library.join("..").join("library")), VolumeRefusalCode::InsideLibrary);
+        std::fs::write(temp.path().join("file"), b"x").unwrap();
+        assert_eq!(code(&temp.path().join("file")), VolumeRefusalCode::NotADirectory);
+
+        // Another library's marker is never adopted.
+        let foreign = temp.path().join("foreign");
+        write_marker(&foreign_dir(&foreign), "someone-else").unwrap();
+        assert_eq!(code(&foreign), VolumeRefusalCode::MarkerConflict);
+
+        // Production refuses the primary's own filesystem.
+        let strict = VolumeRegistry::new(&library, false);
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(
+            strict.register(&other, None).unwrap().unwrap_err().code,
+            VolumeRefusalCode::SameVolumeAsPrimary
+        );
+    }
+
+    fn foreign_dir(path: &Path) -> PathBuf {
+        std::fs::create_dir_all(path).unwrap();
+        path.to_path_buf()
+    }
+
+    #[test]
+    fn an_unmounted_volume_is_offline_with_a_reason_and_never_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(temp.path());
+        let archive = temp.path().join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        let volume = registry.register(&archive, None).unwrap().unwrap();
+
+        // Unmounted: the mount point directory is left behind, empty.
+        std::fs::remove_dir_all(&archive).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+        assert!(matches!(
+            registry.resolve(&volume),
+            VolumeResolution::Offline {
+                code: VolumeOfflineCode::MarkerMissing,
+                ..
+            }
+        ));
+
+        std::fs::remove_dir_all(&archive).unwrap();
+        assert!(matches!(
+            registry.resolve(&volume),
+            VolumeResolution::Offline {
+                code: VolumeOfflineCode::RootMissing,
+                ..
+            }
+        ));
+
+        // The volume returns: the same marker brings it back online.
+        write_marker(&foreign_dir(&archive), &volume.volume_id).unwrap();
+        assert!(registry.resolve(&volume).online_root().is_some());
+    }
+
+    #[test]
+    fn a_different_filesystem_at_the_root_is_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(temp.path());
+        let archive = temp.path().join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        let mut volume = registry.register(&archive, None).unwrap().unwrap();
+        volume.volume_identity = Some(crate::model_library::STABLE_VOLUME | 1);
+        if stable_identity(&archive).is_some() {
+            assert!(matches!(
+                registry.resolve(&volume),
+                VolumeResolution::Offline {
+                    code: VolumeOfflineCode::DifferentFilesystem,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mountinfo_escapes_decode() {
+        assert_eq!(unescape_mountinfo("/media/a\\040b"), "/media/a b");
+        assert_eq!(unescape_mountinfo("/plain"), "/plain");
+        assert!(!mount_points().is_empty());
+    }
+}

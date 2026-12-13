@@ -95,6 +95,16 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
             non_blank_identifier(&mut properties["app_id"]);
         }
         "AppIdParams" => non_blank_identifier(&mut properties["app_id"]),
+        "RegisterLibraryVolumeParams" => {
+            non_blank_identifier(&mut properties["path"]);
+            properties["label"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
+        }
+        "LibraryVolumeIdParams" => non_blank_identifier(&mut properties["volume_id"]),
+        "MoveModelToVolumeParams" => {
+            non_blank_identifier(&mut properties["model_id"]);
+            non_blank_identifier(&mut properties["volume_id"]);
+        }
+        "CancelModelMoveParams" => non_blank_identifier(&mut properties["model_id"]),
         "PruneModelMigrationReportsParams" => {
             // The handler refuses a negative count after parsing an i64.
             properties["keep_latest"] =
@@ -585,6 +595,40 @@ fn request_probes(existing_file: &Path) -> Value {
             "prune_model_migration_reports",
             serde_json::json!({"keep_latest":"3"}),
         ),
+    ]);
+    probes.extend([
+        typed(
+            "register_library_volume",
+            serde_json::json!({"path":"/media/archive","label":"Archive"}),
+        ),
+        typed(
+            "register_library_volume",
+            serde_json::json!({"path":"/media/archive"}),
+        ),
+        typed("register_library_volume", serde_json::json!({"path":" "})),
+        typed("register_library_volume", serde_json::json!({})),
+        typed(
+            "unregister_library_volume",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
+        ),
+        typed("unregister_library_volume", serde_json::json!({"volume_id":""})),
+        typed(
+            "move_model_to_volume",
+            serde_json::json!({"model_id":"llm/example/model","volume_id":"primary"}),
+        ),
+        typed(
+            "move_model_to_volume",
+            serde_json::json!({"model_id":"llm/example/model"}),
+        ),
+        typed(
+            "move_model_to_volume",
+            serde_json::json!({"model_id":"llm/example/model","volume_id":"\u{3000}"}),
+        ),
+        typed(
+            "cancel_model_move",
+            serde_json::json!({"model_id":"llm/example/model"}),
+        ),
+        typed("cancel_model_move", serde_json::json!({"model_id":" "})),
     ]);
     Value::Array(probes)
 }

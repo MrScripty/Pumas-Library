@@ -135,17 +135,26 @@ impl FakeGitHub {
                 "browser_download_url": format!("{}/download/{tag}/nightly-tag.txt", self.base),
             })]
         } else {
-            ["ubuntu-x64.tar.gz", "ubuntu-cuda-12.8-x64.tar.gz"]
-                .iter()
-                .map(|platform| {
-                    let name = format!("llama-{tag}-bin-{platform}");
-                    serde_json::json!({
-                        "name": name,
-                        "size": 1000,
-                        "browser_download_url": format!("{}/download/{tag}/{name}", self.base),
-                    })
+            // A build for each platform upstream publishes, so listings for
+            // this host install on every CI runner.
+            [
+                "ubuntu-x64.tar.gz",
+                "ubuntu-cuda-12.8-x64.tar.gz",
+                "win-cpu-x64.zip",
+                "win-cuda-12.4-x64.zip",
+                "macos-arm64.tar.gz",
+                "macos-x64.tar.gz",
+            ]
+            .iter()
+            .map(|platform| {
+                let name = format!("llama-{tag}-bin-{platform}");
+                serde_json::json!({
+                    "name": name,
+                    "size": 1000,
+                    "browser_download_url": format!("{}/download/{tag}/{name}", self.base),
                 })
-                .collect()
+            })
+            .collect()
         };
         serde_json::json!({
             "tag_name": tag,
@@ -235,6 +244,16 @@ use serde_json::Value;
 
 fn tags(releases: &[GitHubRelease]) -> Vec<&str> {
     releases.iter().map(|r| r.tag_name.as_str()).collect()
+}
+
+/// The variant a listing for this host gives a build's plain archive:
+/// upstream's macOS arm64 build runs on Metal, every other one on the CPU.
+fn host_default_variant() -> &'static str {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "metal"
+    } else {
+        "cpu"
+    }
 }
 
 fn find<'a>(releases: &'a [GitHubRelease], tag: &str) -> &'a GitHubRelease {
@@ -896,7 +915,11 @@ async fn a_build_release_is_fetched_again_on_the_recheck_schedule() {
     age_tag_memo(&client, true);
     github.take_requests();
     let releases = client.get_releases(REPO, true).await.unwrap();
-    assert_eq!(find(&releases, "b12774").assets.len(), 3);
+    let refetched = &find(&releases, "b12774").assets;
+    assert_eq!(refetched.len(), build["assets"].as_array().unwrap().len());
+    assert!(refetched
+        .iter()
+        .any(|asset| asset.name == "llama-b12774-bin-ubuntu-vulkan-x64.tar.gz"));
     let requests = github.take_requests();
     // Fetched again by its tag; the pointer is not followed again.
     assert!(
@@ -937,7 +960,8 @@ async fn with_nothing_cached_a_refused_listing_lists_what_it_found_with_the_reas
     assert!(failure.rate_limited);
     assert_eq!(failure.cached_at, None);
     let listed = tags(&listing.releases);
-    assert!(listed.contains(&"b13146+cpu"), "{listed:?}");
+    let b13146 = format!("b13146+{}", host_default_variant());
+    assert!(listed.contains(&b13146.as_str()), "{listed:?}");
     // A stable release whose build could not be looked up is listed with
     // the reason.
     let v111 = listing
@@ -1075,11 +1099,10 @@ async fn a_llama_cpp_listing_of_the_old_schema_installs_as_it_did_while_it_is_se
         .unwrap();
 
     assert!(listing.refresh_pending);
-    let v111 = listing
-        .releases
-        .iter()
-        .find(|release| release.tag_name == "v1.1.1+cpu")
-        .unwrap_or_else(|| panic!("{:?}", tags(&listing.releases)));
+    let v111 = find(
+        &listing.releases,
+        &format!("v1.1.1+{}", host_default_variant()),
+    );
     assert_eq!(v111.unavailable_reason, None);
     assert_eq!(v111.asset_release(), "b12977");
 }

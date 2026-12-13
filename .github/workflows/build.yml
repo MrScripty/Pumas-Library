@@ -727,8 +727,6 @@ jobs:
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
       - name: Build release backend
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
-      - name: Test release workspace
-        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
       - name: Verify backend startup from isolated staging
         shell: bash
         run: |
@@ -739,6 +737,35 @@ jobs:
           name: rpc-${{ matrix.os }}
           path: electron/resources/bin/
           if-no-files-found: error
+
+  # The ci-test profile shares no build output with the LTO release build, so
+  # the two cold compiles run side by side instead of back to back. In one job
+  # they took 73 to over 120 minutes on macOS, while the tests themselves run
+  # in about three.
+  rust-release-tests:
+    name: Rust release tests (${{ matrix.os }})
+    needs: lint-workflows
+    if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: release-tests
+      - name: Test release workspace
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
 
   build-electron:
     name: Desktop package (${{ matrix.platform }})
@@ -1166,7 +1193,7 @@ jobs:
 
   release-candidate:
     name: Assemble release candidate
-    needs: [dependency-audit, release-attribution, rust-quality, headless, headless-rpc, headless-inference, torch-quality, build-electron, build-electron-no-inference, windows-release, windows-no-inference, verify-launcher]
+    needs: [dependency-audit, release-attribution, rust-quality, headless, headless-rpc, headless-inference, torch-quality, rust-release-tests, build-electron, build-electron-no-inference, windows-release, windows-no-inference, verify-launcher]
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -3882,24 +3882,48 @@ enum CatalogArtifactState {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct CatalogRecoveryUnavailable {
-    reason_code: CatalogRecoveryUnavailableReason,
+    /// The library's own stable code (`DownloadRecoveryUnavailable::code`).
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "CatalogRecoveryUnavailableReason")
+    )]
+    reason_code: &'static str,
     /// What is wrong and what the user can do, for display.
     message: String,
     /// The actions the library offers for this partial download.
     actions: Vec<CatalogPartialAction>,
 }
 
+/// The wire vocabulary of `reasonCode`, for the exported schema. A test
+/// keeps it equal to the library's `DownloadRecoveryUnavailable::ALL` codes.
+/// Its values are only described, never built, outside that test.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[allow(dead_code)]
 enum CatalogRecoveryUnavailableReason {
     SourceNotRecorded,
     FilesNotRecorded,
     RevisionNotRecognized,
     LibraryNotConfirmed,
+    LibraryUnreadable,
     DestinationNotManaged,
     DestinationUnsafe,
     DestinationUnreadable,
+}
+
+#[cfg(test)]
+impl CatalogRecoveryUnavailableReason {
+    const ALL: [Self; 8] = [
+        Self::SourceNotRecorded,
+        Self::FilesNotRecorded,
+        Self::RevisionNotRecognized,
+        Self::LibraryNotConfirmed,
+        Self::LibraryUnreadable,
+        Self::DestinationNotManaged,
+        Self::DestinationUnsafe,
+        Self::DestinationUnreadable,
+    ];
 }
 
 /// An action the library offers for a partial download.
@@ -3913,31 +3937,8 @@ enum CatalogPartialAction {
 
 impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
     fn from(reason: DownloadRecoveryUnavailable) -> Self {
-        let reason_code = match reason {
-            DownloadRecoveryUnavailable::SourceNotRecorded => {
-                CatalogRecoveryUnavailableReason::SourceNotRecorded
-            }
-            DownloadRecoveryUnavailable::FilesNotRecorded => {
-                CatalogRecoveryUnavailableReason::FilesNotRecorded
-            }
-            DownloadRecoveryUnavailable::RevisionNotRecognized => {
-                CatalogRecoveryUnavailableReason::RevisionNotRecognized
-            }
-            DownloadRecoveryUnavailable::LibraryNotConfirmed => {
-                CatalogRecoveryUnavailableReason::LibraryNotConfirmed
-            }
-            DownloadRecoveryUnavailable::DestinationNotManaged => {
-                CatalogRecoveryUnavailableReason::DestinationNotManaged
-            }
-            DownloadRecoveryUnavailable::DestinationUnsafe => {
-                CatalogRecoveryUnavailableReason::DestinationUnsafe
-            }
-            DownloadRecoveryUnavailable::DestinationUnreadable => {
-                CatalogRecoveryUnavailableReason::DestinationUnreadable
-            }
-        };
         Self {
-            reason_code,
+            reason_code: reason.code(),
             message: reason.message().to_string(),
             // Removal is offered only for a plain folder at its place in the
             // library; a transient or unreadable state offers nothing.
@@ -9555,6 +9556,34 @@ mod tests {
             ..action
         };
         assert!(PartialDownloadOutcome::try_from(tracked).is_err());
+    }
+
+    /// The wire reason codes are exactly the library's, with its messages and
+    /// removal offers.
+    #[test]
+    fn catalog_recovery_reasons_match_the_library_vocabulary() {
+        let schema = CatalogRecoveryUnavailableReason::ALL
+            .iter()
+            .map(|reason| serde_json::to_value(reason).unwrap())
+            .collect::<Vec<_>>();
+        let library = DownloadRecoveryUnavailable::ALL
+            .iter()
+            .map(|reason| json!(reason.code()))
+            .collect::<Vec<_>>();
+        assert_eq!(schema, library);
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
+            let value = serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap();
+            assert_eq!(value["reasonCode"], reason.code());
+            assert_eq!(value["message"], reason.message());
+            assert_eq!(
+                value["actions"],
+                if reason.offers_removal() {
+                    json!(["remove"])
+                } else {
+                    json!([])
+                }
+            );
+        }
     }
 
     /// A ticket refused because its download cannot be resumed carries the

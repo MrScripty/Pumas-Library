@@ -311,6 +311,131 @@ async fn ticket_recovery_refuses_busy_before_index_or_download_mutation() {
     api.shutdown_downloads().await.unwrap();
 }
 
+/// Every partial download the library offers to remove is removed through
+/// the public delete, and removing one whose files are links leaves the link
+/// targets alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_downloads_offered_for_removal_are_removed_by_the_api() {
+    use crate::model_library::{
+        assess_download_recovery, DownloadDestinationRoot, DownloadRecoveryAssessment,
+        DownloadRecoveryUnavailable,
+    };
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new().unwrap();
+    let _registry = RegistryTestGuard::new(temp.path());
+    let api = PumasApi::builder(temp.path())
+        .auto_create_dirs(true)
+        .with_process_manager(false)
+        .build()
+        .await
+        .unwrap();
+    let library = api.model_library();
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(outside.join("shards")).unwrap();
+    std::fs::write(outside.join("kept.gguf"), b"outside").unwrap();
+
+    let removable = DownloadRecoveryUnavailable::ALL
+        .iter()
+        .copied()
+        .filter(|reason| reason.offers_removal())
+        .collect::<Vec<_>>();
+    assert_eq!(removable.len(), 4);
+    let root = DownloadDestinationRoot::open(library.library_root()).unwrap();
+    for expected in removable {
+        let name = expected.code().replace('_', "-");
+        let model_id = format!("llm/acme/{name}");
+        let model_dir = library.library_root().join(&model_id);
+        // Seed while background library work cannot act on the folder.
+        let grant = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match root.try_acquire_execution_grant() {
+                    Ok(grant) => break grant,
+                    Err(PumasError::DownloadRootBusy) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await
+                    }
+                    Err(error) => panic!("root acquisition failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the download root must become free");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
+        // The partial file shows the download is unfinished; for an unsafe
+        // destination it is a link to a file outside the library.
+        if expected == DownloadRecoveryUnavailable::DestinationUnsafe {
+            symlink(
+                outside.join("kept.gguf"),
+                model_dir.join("weights.gguf.part"),
+            )
+            .unwrap();
+            symlink(outside.join("shards"), model_dir.join("shards")).unwrap();
+        } else {
+            std::fs::write(model_dir.join("weights.gguf.part"), b"partial").unwrap();
+        }
+        let files = vec!["LICENSE".to_string(), "weights.gguf".to_string()];
+        let metadata = ModelMetadata {
+            model_id: Some(model_id.clone()),
+            family: Some("acme".into()),
+            model_type: Some("llm".into()),
+            official_name: Some(name.clone()),
+            cleaned_name: Some(name.clone()),
+            repo_id: (expected != DownloadRecoveryUnavailable::SourceNotRecorded)
+                .then(|| "acme/model".to_string()),
+            upstream_revision: Some(
+                if expected == DownloadRecoveryUnavailable::RevisionNotRecognized {
+                    "v1.0"
+                } else {
+                    "main"
+                }
+                .to_string(),
+            ),
+            // A stub written before the download listed its files.
+            expected_files: (expected != DownloadRecoveryUnavailable::FilesNotRecorded)
+                .then(|| files.clone()),
+            selected_artifact_files: (expected != DownloadRecoveryUnavailable::FilesNotRecorded)
+                .then_some(files),
+            match_source: Some("download_partial".into()),
+            ..Default::default()
+        };
+        library.save_metadata(&model_dir, &metadata).await.unwrap();
+        drop(grant);
+        library.index_model_dir(&model_dir).await.unwrap();
+
+        let record = api.get_model(&model_id).await.unwrap().unwrap();
+        match assess_download_recovery(library.library_root(), &record).unwrap() {
+            DownloadRecoveryAssessment::Unavailable(reason) => assert_eq!(reason, expected),
+            _ => panic!("{model_id} should report {}", expected.code()),
+        }
+
+        // Background library work can briefly hold the root; ask again.
+        let deleted = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match api.delete_model_with_cascade(&model_id).await {
+                    Err(PumasError::DownloadRootBusy) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                    }
+                    other => break other,
+                }
+            }
+        })
+        .await
+        .expect("the download root must become free")
+        .unwrap_or_else(|error| panic!("{model_id}: {error:?}"));
+        assert!(deleted.success, "{model_id}: {:?}", deleted.error);
+        assert!(!model_dir.exists(), "{model_id}");
+        assert!(api.get_model(&model_id).await.unwrap().is_none());
+    }
+    assert_eq!(
+        std::fs::read(outside.join("kept.gguf")).unwrap(),
+        b"outside"
+    );
+    assert!(outside.join("shards").is_dir());
+    api.shutdown_downloads().await.unwrap();
+}
+
 // Starts the HuggingFace client, which only `hf-client` builds compile in.
 /// A ticket whose download became unresumable after it was issued is refused
 /// with the library's reason, before anything is written.
@@ -375,7 +500,6 @@ async fn ticket_recovery_reports_why_a_download_became_unresumable() {
     // The partial file is replaced by a directory after the ticket was read.
     std::fs::remove_file(destination.join("weights.gguf.part")).unwrap();
     std::fs::create_dir(destination.join("weights.gguf.part")).unwrap();
-    let metadata_before = std::fs::read(destination.join("metadata.json")).unwrap();
     drop(grant);
 
     // Background library work can briefly hold the root; a busy refusal
@@ -408,9 +532,15 @@ async fn ticket_recovery_reports_why_a_download_became_unresumable() {
         Some(DownloadRecoveryUnavailable::DestinationUnsafe.message())
     );
     assert!(action.download_id.is_none());
+    // Resume re-indexes the folder before it judges the ticket, which may
+    // re-save the record; the download facts it carries stay the same.
+    let after = library.load_metadata(&destination).unwrap().unwrap();
+    assert_eq!(after.repo_id, metadata.repo_id);
+    assert_eq!(after.upstream_revision, metadata.upstream_revision);
+    assert_eq!(after.selected_artifact_id, metadata.selected_artifact_id);
     assert_eq!(
-        std::fs::read(destination.join("metadata.json")).unwrap(),
-        metadata_before
+        after.selected_artifact_files,
+        metadata.selected_artifact_files
     );
     assert!(destination.join("weights.gguf.part").is_dir());
     assert!(api.list_hf_downloads().await.unwrap().is_empty());

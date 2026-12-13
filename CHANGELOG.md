@@ -366,11 +366,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   commit and files, as it already did for downloads from `main`; it never
   switches to a newer upstream version. A resumed download keeps the artifact
   identity (such as its quantization) that its folder recorded, for `main`
-  downloads too, instead of being renamed to a file group.
+  downloads too, instead of being renamed to a file group, and keeps the
+  recorded model card, release date, download URL, task tag and Hugging Face
+  evidence of the same repository and version.
 - A partial download that cannot be resumed says why, with a reason code and
   a message from the library: no recorded repository or files, an unknown
-  source version, an unconfirmed library folder, a missing, linked or moved
-  model folder, linked files, or a folder Pumas cannot read. When the folder
+  source version, an unconfirmed or unreadable library folder, a missing,
+  linked or moved model folder, linked files, or a folder Pumas cannot read. When the folder
   is a plain folder in the library, the row keeps its remove action in view;
   otherwise it says what to fix and offers no removal. `get_models` reports
   this additively as `artifact.recoveryUnavailable` (`reasonCode`, `message`,

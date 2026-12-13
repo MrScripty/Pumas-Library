@@ -5,7 +5,8 @@
 
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::{
-    apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity, DownloadRevision,
+    apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity,
+    keep_recorded_download_facts, recorded_source_matches, DownloadRevision,
 };
 use crate::model_library::external_assets::{
     build_diffusers_bundle_metadata, build_external_diffusers_metadata,
@@ -802,7 +803,7 @@ impl ModelImporter {
                     message: "Downloaded directory has no library model identity".into(),
                 })?;
 
-        let spec = InPlaceImportSpec {
+        let mut spec = InPlaceImportSpec {
             model_dir: info.dest_dir.clone(),
             official_name: info.download_request.official_name.clone(),
             family: info.download_request.family.clone(),
@@ -820,6 +821,8 @@ impl ModelImporter {
             license_status: info.download_request.license_status.clone(),
             source_unavailable: None,
         };
+        self.keep_recorded_facts_on_finalize(&mut spec, revision)
+            .await;
         let result = self
             .import_in_place_effects(&spec, InPlaceImportMode::FinalizeDownload, revision)
             .await?;
@@ -905,6 +908,57 @@ impl ModelImporter {
                 "Could not read the transferring record in {} to keep its artifact identity: {error}",
                 model_dir.display()
             ),
+        }
+    }
+
+    /// A finalized download keeps the source facts its folder recorded when
+    /// its own request does not carry them (see
+    /// [`keep_recorded_download_facts`]); recovery rebuilds its request
+    /// without them. They are filled in before classification, so the
+    /// finalized record is classified from the same facts as the original.
+    async fn keep_recorded_facts_on_finalize(
+        &self,
+        spec: &mut InPlaceImportSpec,
+        revision: &DownloadRevision,
+    ) {
+        let Some(repo_id) = spec.repo_id.clone() else {
+            return;
+        };
+        let recorded = match load_model_metadata_or_default(
+            self.library.clone(),
+            spec.model_dir.clone(),
+        )
+        .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(
+                        "Could not read the transferring record in {} to keep its source facts: {error}",
+                        spec.model_dir.display()
+                    );
+                return;
+            }
+        };
+        if !recorded_source_matches(&recorded, &repo_id, revision.as_str()) {
+            return;
+        }
+        fn keep<T: Clone>(value: &mut Option<T>, recorded: &Option<T>) {
+            if value.is_none() {
+                value.clone_from(recorded);
+            }
+        }
+        keep(&mut spec.pipeline_tag, &recorded.pipeline_tag);
+        keep(
+            &mut spec.huggingface_evidence,
+            &recorded.huggingface_evidence,
+        );
+        keep(&mut spec.release_date, &recorded.release_date);
+        keep(&mut spec.download_url, &recorded.download_url);
+        if spec.model_card_json.is_none() {
+            spec.model_card_json = recorded
+                .model_card
+                .as_ref()
+                .and_then(|card| serde_json::to_string(card).ok());
         }
     }
 
@@ -1007,6 +1061,7 @@ impl ModelImporter {
         metadata.download_url = info.download_request.download_url.clone();
         metadata.model_card =
             parse_model_card_json(info.download_request.model_card_json.as_deref());
+        keep_recorded_download_facts(&mut metadata, &recorded);
         metadata.size_bytes = info.total_bytes;
         metadata.match_source = Some("download_partial".to_string());
         metadata.match_method = Some("repo_id".to_string());
@@ -3771,7 +3826,7 @@ mod tests {
     /// list; the transferring record keeps the identity the folder was
     /// downloaded under instead of being renamed to a file group.
     #[tokio::test]
-    async fn a_recovered_download_stub_keeps_the_recorded_artifact_identity() {
+    async fn a_recovered_download_stub_keeps_the_recorded_artifact_identity_and_facts() {
         let (_temp_dir, library) = setup().await;
         let importer = ModelImporter::new(library.clone());
         let model_dir = library.build_model_path("vlm", "acme", "example-gguf");
@@ -3813,6 +3868,12 @@ mod tests {
             }),
             &revision,
         );
+        recorded.model_card = Some(std::collections::HashMap::from([(
+            "license".to_string(),
+            serde_json::json!("apache-2.0"),
+        )]));
+        recorded.release_date = Some("2026-09-05".to_string());
+        recorded.download_url = Some("https://huggingface.co/Acme/Example-GGUF".to_string());
         library.save_metadata(&model_dir, &recorded).await.unwrap();
 
         let info = AuxFilesCompleteInfo {
@@ -3844,6 +3905,11 @@ mod tests {
             Some(revision.as_str())
         );
         assert_eq!(metadata.selected_artifact_files, Some(files));
+        // The recovery request carries no card, date or URL; the recorded
+        // ones stay.
+        assert_eq!(metadata.model_card, recorded.model_card);
+        assert_eq!(metadata.release_date, recorded.release_date);
+        assert_eq!(metadata.download_url, recorded.download_url);
     }
 
     #[tokio::test]
@@ -4804,6 +4870,68 @@ mod tests {
             persisted.pipeline_tag.as_deref(),
             Some("zero-shot-object-detection")
         );
+    }
+
+    /// Recovery finalizes with a request rebuilt from the recorded files
+    /// only; the source facts the folder recorded for that same repository
+    /// and revision stay on the finalized record.
+    #[tokio::test]
+    async fn a_recovered_download_finalizes_with_its_recorded_source_facts() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("vision", "idea-research", "grounding-dino-base");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("detector.onnx"), b"not-a-real-model").unwrap();
+        let card = std::collections::HashMap::from([(
+            "license".to_string(),
+            serde_json::json!("apache-2.0"),
+        )]);
+        let recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some("IDEA-Research/grounding-dino-base".to_string()),
+            upstream_revision: Some("main".to_string()),
+            pipeline_tag: Some("zero-shot-object-detection".to_string()),
+            release_date: Some("2026-09-05".to_string()),
+            download_url: Some(
+                "https://huggingface.co/IDEA-Research/grounding-dino-base".to_string(),
+            ),
+            model_card: Some(card.clone()),
+            ..Default::default()
+        };
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = DownloadCompletionInfo {
+            download_id: "dl-grounding-dino".to_string(),
+            dest_dir: model_dir.clone(),
+            filename: "detector.onnx".to_string(),
+            filenames: vec!["detector.onnx".to_string()],
+            download_request: crate::model_library::DownloadRequest {
+                repo_id: "IDEA-Research/grounding-dino-base".to_string(),
+                family: "idea-research".to_string(),
+                official_name: "grounding-dino-base".to_string(),
+                model_type: Some("vision".to_string()),
+                quant: None,
+                filename: None,
+                filenames: Some(vec!["detector.onnx".to_string()]),
+                pipeline_tag: None,
+                bundle_format: None,
+                pipeline_class: None,
+                release_date: None,
+                download_url: None,
+                model_card_json: None,
+                license_status: None,
+            },
+            known_sha256: None,
+            huggingface_evidence: None,
+        };
+
+        let result = importer.finalize_downloaded_directory(&info).await.unwrap();
+        assert!(result.success);
+        let persisted = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(persisted.model_card, Some(card));
+        assert_eq!(persisted.release_date, recorded.release_date);
+        assert_eq!(persisted.download_url, recorded.download_url);
+        assert_eq!(persisted.pipeline_tag, recorded.pipeline_tag);
     }
 
     #[tokio::test]

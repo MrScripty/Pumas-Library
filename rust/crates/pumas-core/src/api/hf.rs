@@ -1200,13 +1200,8 @@ impl PumasApi {
                     )
                     .await
                 {
-                    Ok(Some(model_dir)) => model_dir,
-                    // Missing, linked, or not at its place in the library.
-                    Ok(None) => {
-                        return Ok(recovery_unavailable_action(Some(
-                            model_library::DownloadRecoveryUnavailable::DestinationNotManaged,
-                        )))
-                    }
+                    Ok(Ok(model_dir)) => model_dir,
+                    Ok(Err(reason)) => return Ok(recovery_unavailable_action(reason)),
                     Err(error) => return Ok(partial_download_error(&error)),
                 };
                 let context = match client.protect_download_mutation(&context).await {
@@ -1252,7 +1247,7 @@ impl PumasApi {
                         return Ok(partial_download_unavailable("model_not_partial"));
                     }
                     model_library::DownloadRecoveryVerification::Unavailable(reason) => {
-                        return Ok(recovery_unavailable_action(Some(reason)));
+                        return Ok(recovery_unavailable_action(reason));
                     }
                     model_library::DownloadRecoveryVerification::Stale => {
                         return Ok(partial_download_unavailable("recovery_context_stale"));
@@ -2099,14 +2094,12 @@ fn partial_download_unavailable(reason_code: &str) -> models::PartialDownloadAct
 }
 
 /// A refused recovery: the reason code stays the contract's, and the message
-/// says what is wrong and what the user can do when the library knows why.
+/// says what is wrong and what the user can do.
 fn recovery_unavailable_action(
-    reason: Option<model_library::DownloadRecoveryUnavailable>,
+    reason: model_library::DownloadRecoveryUnavailable,
 ) -> models::PartialDownloadAction {
     let mut action = partial_download_unavailable("recovery_unavailable");
-    if let Some(reason) = reason {
-        action.message = Some(reason.message().to_string());
-    }
+    action.message = Some(reason.message().to_string());
     action
 }
 

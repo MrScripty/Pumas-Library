@@ -3028,11 +3028,16 @@ impl HuggingFaceClient {
         &self,
         library_root: std::path::PathBuf,
         record: crate::index::ModelRecord,
-    ) -> Result<Option<std::path::PathBuf>> {
+    ) -> Result<
+        std::result::Result<std::path::PathBuf, crate::model_library::DownloadRecoveryUnavailable>,
+    > {
         self.run_download_invocation(move |context| async move {
             context
                 .run_fallible_blocking_named("inspect recovery model directory", move || {
-                    crate::model_library::canonical_managed_model_dir(&library_root, &record)
+                    Ok::<_, PumasError>(crate::model_library::canonical_managed_model_dir(
+                        &library_root,
+                        &record,
+                    ))
                 })
                 .await
                 .map_err(|error| error.into_pumas_error("Recovery inspection owner failed"))?
@@ -6261,11 +6266,11 @@ impl HuggingFaceClient {
         {
             Ok(None) => {}
             Ok(Some(reason)) => {
-                return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(Some(
-                    reason,
-                )));
+                return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(reason));
             }
-            Err(_) => return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(None)),
+            // The check itself could not run (for example, the download root
+            // is busy); its error carries the transient reason.
+            Err(error) => return Err(error),
         }
 
         let metadata_client = self.clone_for_invocation();

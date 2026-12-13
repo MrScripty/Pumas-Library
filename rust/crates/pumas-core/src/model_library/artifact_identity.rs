@@ -220,22 +220,71 @@ pub(crate) fn keep_recorded_artifact_identity(
             .filter(|files| !files.is_empty())
             .map(|files| files.iter().map(String::as_str).collect())
     }
-    // A record without a revision predates pinning and was downloaded from
-    // `main`, which is also the revision its recovery resumes under.
-    let recorded_revision = recorded
-        .upstream_revision
-        .as_deref()
-        .unwrap_or(DEFAULT_REVISION);
-    let same_source = recorded.repo_id.is_some()
-        && recorded.repo_id == metadata.repo_id
-        && metadata.upstream_revision.as_deref() == Some(recorded_revision);
-    let recorded_files = file_set(recorded.selected_artifact_files.as_ref());
+    let same_source = match (&metadata.repo_id, &metadata.upstream_revision) {
+        (Some(repo_id), Some(revision)) => recorded_source_matches(recorded, repo_id, revision),
+        _ => false,
+    };
+    // A record that predates `selected_artifact_files` names its files only
+    // in `expected_files`.
+    let recorded_files = file_set(
+        recorded
+            .selected_artifact_files
+            .as_ref()
+            .or(recorded.expected_files.as_ref()),
+    );
     let same_files = recorded_files.is_some()
         && recorded_files == file_set(metadata.selected_artifact_files.as_ref());
     if same_source && same_files && recorded.selected_artifact_id.is_some() {
         metadata.selected_artifact_id = recorded.selected_artifact_id.clone();
         metadata.selected_artifact_quant = recorded.selected_artifact_quant.clone();
     }
+}
+
+/// Whether a model folder's record names the repository and revision a
+/// download is fetching. A record without a revision predates pinning and
+/// was downloaded from `main`, which is also the revision its recovery
+/// resumes under.
+pub(crate) fn recorded_source_matches(
+    recorded: &ModelMetadata,
+    repo_id: &str,
+    revision: &str,
+) -> bool {
+    recorded.repo_id.as_deref() == Some(repo_id)
+        && recorded
+            .upstream_revision
+            .as_deref()
+            .unwrap_or(DEFAULT_REVISION)
+            == revision
+}
+
+/// Keep the source facts a model folder already records when a download of
+/// the same repository and revision does not carry them.
+///
+/// Recovery rebuilds its request from the recorded repository and files
+/// only, so it has no card, date, URL, task tag or Hugging Face evidence. A
+/// fact the download does carry replaces the recorded one.
+pub(crate) fn keep_recorded_download_facts(metadata: &mut ModelMetadata, recorded: &ModelMetadata) {
+    let same_source = match (&metadata.repo_id, &metadata.upstream_revision) {
+        (Some(repo_id), Some(revision)) => recorded_source_matches(recorded, repo_id, revision),
+        _ => false,
+    };
+    if !same_source {
+        return;
+    }
+    fn keep<T: Clone>(value: &mut Option<T>, recorded: &Option<T>) {
+        if value.is_none() {
+            value.clone_from(recorded);
+        }
+    }
+    keep(&mut metadata.model_card, &recorded.model_card);
+    keep(&mut metadata.release_date, &recorded.release_date);
+    keep(&mut metadata.download_url, &recorded.download_url);
+    keep(&mut metadata.pipeline_tag, &recorded.pipeline_tag);
+    keep(
+        &mut metadata.huggingface_evidence,
+        &recorded.huggingface_evidence,
+    );
+    keep(&mut metadata.config_model_type, &recorded.config_model_type);
 }
 
 /// Infer the architecture-family token to use for artifact paths.
@@ -838,5 +887,63 @@ mod tests {
             other_repo.selected_artifact_id.as_deref(),
             Some(recorded_id.as_str())
         );
+
+        // A record that names its files only in `expected_files` keeps its
+        // identity as well.
+        let mut older = recorded.clone();
+        older.expected_files = older.selected_artifact_files.take();
+        let mut resumed_older = rederive(&recovery, &revision);
+        keep_recorded_artifact_identity(&mut resumed_older, &older);
+        assert_eq!(
+            resumed_older.selected_artifact_id.as_deref(),
+            Some(recorded_id.as_str())
+        );
+    }
+
+    #[test]
+    fn a_recovered_download_keeps_the_recorded_source_facts() {
+        let revision = DownloadRevision::from_commit(&"8".repeat(40)).unwrap();
+        let card = std::collections::HashMap::from([(
+            "license".to_string(),
+            serde_json::json!("apache-2.0"),
+        )]);
+        let recorded = ModelMetadata {
+            repo_id: Some("Owner/Example-GGUF".to_string()),
+            upstream_revision: Some(revision.as_str().to_string()),
+            model_card: Some(card.clone()),
+            release_date: Some("2026-09-05".to_string()),
+            download_url: Some("https://huggingface.co/Owner/Example-GGUF".to_string()),
+            pipeline_tag: Some("text-generation".to_string()),
+            huggingface_evidence: Some(HuggingFaceEvidence::default()),
+            config_model_type: Some("llama".to_string()),
+            ..Default::default()
+        };
+        let recovered = || ModelMetadata {
+            repo_id: recorded.repo_id.clone(),
+            upstream_revision: recorded.upstream_revision.clone(),
+            ..Default::default()
+        };
+
+        let mut kept = recovered();
+        keep_recorded_download_facts(&mut kept, &recorded);
+        assert_eq!(kept.model_card, Some(card));
+        assert_eq!(kept.release_date, recorded.release_date);
+        assert_eq!(kept.download_url, recorded.download_url);
+        assert_eq!(kept.pipeline_tag, recorded.pipeline_tag);
+        assert!(kept.huggingface_evidence.is_some());
+        assert_eq!(kept.config_model_type, recorded.config_model_type);
+
+        // A fact the download carries replaces the recorded one.
+        let mut fresh = recovered();
+        fresh.pipeline_tag = Some("image-text-to-text".to_string());
+        keep_recorded_download_facts(&mut fresh, &recorded);
+        assert_eq!(fresh.pipeline_tag.as_deref(), Some("image-text-to-text"));
+
+        // Another revision is another source and keeps nothing.
+        let mut other = recovered();
+        other.upstream_revision = Some("9".repeat(40));
+        keep_recorded_download_facts(&mut other, &recorded);
+        assert!(other.model_card.is_none());
+        assert!(other.release_date.is_none());
     }
 }

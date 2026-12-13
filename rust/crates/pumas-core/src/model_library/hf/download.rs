@@ -6265,9 +6265,12 @@ impl HuggingFaceClient {
 
         let metadata_client = self.clone_for_invocation();
         let repo_id = verified.repo_id.clone();
+        let revision = verified.revision.clone();
         let tree = context
             .run_fallible_async_named("load recovery repository files", move || async move {
-                metadata_client.get_repo_files(&repo_id).await
+                metadata_client
+                    .get_repo_files_at_revision(&repo_id, &revision)
+                    .await
             })
             .await
             .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))??;
@@ -6321,7 +6324,7 @@ impl HuggingFaceClient {
                     let state = downloads
                         .get(&download_id)
                         .expect("recovery context was resolved from this map");
-                    if state.revision != DownloadRevision::legacy_main() {
+                    if state.revision != verified.revision {
                         return Ok(RecoveryDownloadAdmission::ContextMismatch);
                     }
                     let task = self.download_tasks.snapshot(&download_id);
@@ -6348,7 +6351,7 @@ impl HuggingFaceClient {
             .prepare_download_task(
                 launch_plan.download_id().to_string(),
                 verified.repo_id.clone(),
-                DownloadRevision::legacy_main(),
+                verified.revision.clone(),
                 files.clone(),
                 DownloadDestination::Recovery(verified.destination.clone()),
                 cancel_flag.clone(),
@@ -6365,7 +6368,7 @@ impl HuggingFaceClient {
                 destination: verified.destination.identity(),
                 selection: super::acquisition_source::manifest_for_download(
                     &verified.repo_id,
-                    &DownloadRevision::legacy_main(),
+                    &verified.revision,
                     &files,
                 )?,
             };
@@ -6719,7 +6722,7 @@ impl HuggingFaceClient {
                         DownloadState {
                             download_id: download_id.clone(),
                             repo_id: verified.repo_id.clone(),
-                            revision: DownloadRevision::legacy_main(),
+                            revision: verified.revision.clone(),
                             status: DownloadStatus::Queued,
                             progress: 0.0,
                             downloaded_bytes: 0,
@@ -9943,6 +9946,15 @@ mod tests {
         repo_id: &str,
         files: &[&str],
     ) -> VerifiedDownloadRecovery {
+        verified_recovery_at(library_root, repo_id, files, None)
+    }
+
+    fn verified_recovery_at(
+        library_root: &Path,
+        repo_id: &str,
+        files: &[&str],
+        upstream_revision: Option<&str>,
+    ) -> VerifiedDownloadRecovery {
         let model_dir = library_root.join("llm/acme/model");
         std::fs::create_dir_all(&model_dir).unwrap();
         let model_dir = std::fs::canonicalize(model_dir).unwrap();
@@ -9960,6 +9972,7 @@ mod tests {
                 "download_incomplete": true,
                 "repo_id": repo_id,
                 "selected_artifact_files": files,
+                "upstream_revision": upstream_revision,
             }),
             updated_at: "2026-09-03T00:00:00Z".to_string(),
         };
@@ -12132,6 +12145,59 @@ mod tests {
         assert!(state.recovery_destination().is_some());
         assert!(state.task_registered);
         assert!(client.download_tasks.contains(&download_id));
+        drop(downloads);
+
+        assert!(client.cancel_download(&download_id).await.unwrap());
+        drop(destination_guard);
+    }
+
+    /// A partial download pinned to a commit, whose tracked download record
+    /// is gone, restarts in its folder under that same commit, never `main`.
+    #[tokio::test]
+    async fn pinned_recovery_admission_resumes_under_the_recorded_commit() {
+        const COMMIT: &str = "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c";
+        let temp = TempDir::new().unwrap();
+        let library_root = temp.path().join("library");
+        let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
+        // Nothing may reach the real Hub: any uncached tree fetch fails here.
+        client.set_test_download_base_url("http://127.0.0.1:9".to_string());
+        std::fs::create_dir_all(&library_root).unwrap();
+        client
+            .configure_download_destination_root(&library_root)
+            .unwrap();
+        let verified =
+            verified_recovery_at(&library_root, "acme/model", &["weights.gguf"], Some(COMMIT));
+        let pinned = DownloadRevision::from_commit(COMMIT).unwrap();
+        assert_eq!(verified.revision, pinned);
+        // Only the pinned tree is known; a `main` lookup would fail.
+        cache_repo_tree(
+            &client,
+            &format!("acme/model@{COMMIT}"),
+            vec![LfsFileInfo {
+                filename: "weights.gguf".to_string(),
+                size: 4,
+                sha256: "a".repeat(64),
+            }],
+            Vec::new(),
+        );
+        let destination_lock = client
+            .destination_lock(&verified.destination.identity())
+            .await;
+        let destination_guard = destination_lock.lock().await;
+
+        let download_id = match client
+            .admit_recovery_download(&verified, Some("llm".to_string()))
+            .await
+            .unwrap()
+        {
+            RecoveryDownloadAdmission::Recovered { download_id } => download_id,
+            _ => panic!("pinned recovery must be admitted"),
+        };
+        let downloads = client.downloads.read().await;
+        let state = downloads.get(&download_id).unwrap();
+        assert_eq!(state.revision, pinned);
+        assert_eq!(state.status, DownloadStatus::Queued);
+        assert!(state.recovery_destination().is_some());
         drop(downloads);
 
         assert!(client.cancel_download(&download_id).await.unwrap());

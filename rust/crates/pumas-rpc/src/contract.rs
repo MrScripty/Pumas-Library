@@ -15,8 +15,9 @@ use pumas_library::{
         QuantOption,
     },
     model_library::{
-        issue_download_recovery_ticket, DownloadLocationReport, DownloadRecoveryModelId,
-        DownloadRecoveryTicket, DownloadRecoveryToken, DownloadResolutionRequest,
+        assess_download_recovery, DownloadLocationReport, DownloadRecoveryAssessment,
+        DownloadRecoveryModelId, DownloadRecoveryTicket, DownloadRecoveryToken,
+        DownloadRecoveryUnavailable, DownloadResolutionRequest,
     },
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
@@ -3859,7 +3860,100 @@ enum CatalogArtifactState {
             schemars(with = "CatalogRecoveryIdentity")
         )]
         recovery: Option<CatalogRecoveryIdentity>,
+        /// Present exactly when `recovery` is absent: why this partial
+        /// download cannot be resumed and what the user can do instead.
+        #[serde(
+            rename = "recoveryUnavailable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "export-contract",
+            schemars(with = "CatalogRecoveryUnavailable")
+        )]
+        recovery_unavailable: Option<CatalogRecoveryUnavailable>,
     },
+}
+
+/// Why a partial download has no recovery ticket, with what can be done.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct CatalogRecoveryUnavailable {
+    reason_code: CatalogRecoveryUnavailableReason,
+    /// What is wrong and what the user can do, for display.
+    message: String,
+    /// The actions the library offers for this partial download.
+    actions: Vec<CatalogPartialAction>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+enum CatalogRecoveryUnavailableReason {
+    SourceNotRecorded,
+    FilesNotRecorded,
+    RevisionNotRecognized,
+    LibraryNotConfirmed,
+    DestinationNotManaged,
+    DestinationUnsafe,
+}
+
+/// An action the library offers for a partial download.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+enum CatalogPartialAction {
+    /// Delete the partial model with `delete_model`.
+    Remove,
+}
+
+impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
+    fn from(reason: DownloadRecoveryUnavailable) -> Self {
+        let reason_code = match reason {
+            DownloadRecoveryUnavailable::SourceNotRecorded => {
+                CatalogRecoveryUnavailableReason::SourceNotRecorded
+            }
+            DownloadRecoveryUnavailable::FilesNotRecorded => {
+                CatalogRecoveryUnavailableReason::FilesNotRecorded
+            }
+            DownloadRecoveryUnavailable::RevisionNotRecognized => {
+                CatalogRecoveryUnavailableReason::RevisionNotRecognized
+            }
+            DownloadRecoveryUnavailable::LibraryNotConfirmed => {
+                CatalogRecoveryUnavailableReason::LibraryNotConfirmed
+            }
+            DownloadRecoveryUnavailable::DestinationNotManaged => {
+                CatalogRecoveryUnavailableReason::DestinationNotManaged
+            }
+            DownloadRecoveryUnavailable::DestinationUnsafe => {
+                CatalogRecoveryUnavailableReason::DestinationUnsafe
+            }
+        };
+        Self {
+            reason_code,
+            message: reason.message().to_string(),
+            // Removing a partial model is always possible; no reason above
+            // leaves a way to resume or restart it in place.
+            actions: vec![CatalogPartialAction::Remove],
+        }
+    }
+}
+
+/// The recovery half of a catalog row's artifact state.
+enum CatalogRecovery {
+    NotPartial,
+    Available(CatalogRecoveryIdentity),
+    Unavailable(CatalogRecoveryUnavailable),
+}
+
+impl From<DownloadRecoveryAssessment> for CatalogRecovery {
+    fn from(assessment: DownloadRecoveryAssessment) -> Self {
+        match assessment {
+            DownloadRecoveryAssessment::NotPartial => Self::NotPartial,
+            DownloadRecoveryAssessment::Available(ticket) => Self::Available(ticket.into()),
+            DownloadRecoveryAssessment::Unavailable(reason) => Self::Unavailable(reason.into()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3913,7 +4007,7 @@ enum CatalogIntegrityState {
 impl CatalogModel {
     fn from_record(
         record: ModelRecord,
-        recovery: Option<DownloadRecoveryTicket>,
+        recovery: DownloadRecoveryAssessment,
     ) -> Result<Self, PumasError> {
         let model_id = required_record_text(&record.id, "id")?;
         if model_id != record.id {
@@ -3954,11 +4048,8 @@ impl CatalogModel {
                 invalid_catalog_record(&model_id, "related availability is not boolean")
             })?,
         };
-        let artifact = catalog_artifact_state(
-            metadata,
-            &model_id,
-            recovery.map(CatalogRecoveryIdentity::from),
-        )?;
+        let artifact =
+            catalog_artifact_state(metadata, &model_id, CatalogRecovery::from(recovery))?;
         let integrity = catalog_integrity_state(metadata, &model_id)?;
         let input_modalities = catalog_modalities(metadata, "input_modalities", &model_id)?;
         let output_modalities = catalog_modalities(metadata, "output_modalities", &model_id)?;
@@ -4145,7 +4236,7 @@ fn dependency_count(metadata: &Map<String, Value>, model_id: &str) -> Result<u32
 fn catalog_artifact_state(
     metadata: &Map<String, Value>,
     model_id: &str,
-    recovery: Option<CatalogRecoveryIdentity>,
+    recovery: CatalogRecovery,
 ) -> Result<CatalogArtifactState, PumasError> {
     let incomplete = required_metadata_bool(metadata, "download_incomplete", model_id)?;
     let has_part_files = required_metadata_bool(metadata, "download_has_part_files", model_id)?;
@@ -4173,10 +4264,21 @@ fn catalog_artifact_state(
                 "partial artifact has no partial reason",
             ));
         }
+        let (recovery, recovery_unavailable) = match recovery {
+            CatalogRecovery::Available(identity) => (Some(identity), None),
+            CatalogRecovery::Unavailable(unavailable) => (None, Some(unavailable)),
+            CatalogRecovery::NotPartial => {
+                return Err(invalid_catalog_record(
+                    model_id,
+                    "partial artifact has no recovery assessment",
+                ));
+            }
+        };
         Ok(CatalogArtifactState::Partial {
             download_progress_fraction: progress,
             reasons,
             recovery,
+            recovery_unavailable,
         })
     } else {
         Ok(CatalogArtifactState::Complete)
@@ -4279,7 +4381,7 @@ impl ModelsOutcome {
         for record in records {
             let model_id = record.id.clone();
             let diagnosis = recorded_diagnosis(&record.metadata);
-            let projected = issue_download_recovery_ticket(library_root, &record)
+            let projected = assess_download_recovery(library_root, &record)
                 .and_then(|recovery| CatalogModel::from_record(record, recovery))
                 .and_then(|catalog_model| {
                     if catalog_model.id != model_id {
@@ -10421,7 +10523,7 @@ mod tests {
     }
 
     #[test]
-    fn model_catalog_keeps_filesystem_ineligible_partial_rows_without_recovery() {
+    fn model_catalog_explains_partial_rows_it_cannot_resume() {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().join("library");
         let outside = temp.path().join("outside/llm/acme/model");
@@ -10451,7 +10553,12 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "destination_not_managed",
+                    "message": DownloadRecoveryUnavailable::DestinationNotManaged.message(),
+                    "actions": ["remove"]
+                }
             })
         );
 
@@ -10480,9 +10587,71 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "source_not_recorded",
+                    "message": DownloadRecoveryUnavailable::SourceNotRecorded.message(),
+                    "actions": ["remove"]
+                }
             })
         );
+    }
+
+    /// A partial download pinned to a commit whose tracked download record
+    /// is gone (the owner's Inkling row) gets a ticket bound to that commit.
+    #[test]
+    fn model_catalog_offers_recovery_for_a_pinned_partial_without_a_tracked_download() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let id = "vlm/atomicchat/inkling__q4_k__revision_8da1bfa3";
+        let model_dir = root.join(id);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
+        std::fs::write(model_dir.join("README.md"), b"readme").unwrap();
+        let mut record = catalog_record(
+            id,
+            json!({
+                "dependency_bindings": [],
+                "download_incomplete": true,
+                "download_has_part_files": false,
+                "download_missing_expected_files": 1,
+                "download_progress": null,
+                "repo_id": "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+                "upstream_revision": "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c",
+                "expected_files": [
+                    "LICENSE", "README.md", "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf"
+                ],
+                "selected_artifact_id": "inkling__q4_k__revision_8da1bfa3",
+                "selected_artifact_files": [
+                    "Inkling-2-Mini-Uncensored-AD-Q4_K.gguf", "LICENSE", "README.md"
+                ],
+                "selected_artifact_quant": "q4_k",
+                "files": null,
+                "import_state": null,
+                "validation_state": null
+            }),
+        );
+        record.path = std::fs::canonicalize(&model_dir)
+            .unwrap()
+            .display()
+            .to_string();
+        let value = RpcOutcome::Models(Box::new(
+            ModelsOutcome::from_records(vec![record], &root).unwrap(),
+        ))
+        .into_value()
+        .unwrap();
+        let artifact = &value["models"][id]["artifact"];
+        assert_eq!(artifact["state"], "partial", "{value}");
+        assert_eq!(artifact["reasons"], json!(["expected_files_missing"]));
+        assert!(artifact.get("recoveryUnavailable").is_none());
+        assert_eq!(
+            artifact["recovery"]["repoId"],
+            "AtomicChat/Inkling-2-Mini-Uncensored-GGUF"
+        );
+        assert!(DownloadRecoveryToken::parse(
+            artifact["recovery"]["recoveryToken"].as_str().unwrap()
+        )
+        .is_some());
     }
 
     #[test]

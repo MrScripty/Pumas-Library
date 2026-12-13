@@ -517,14 +517,16 @@ export function LocalModelRow({
                 </Act>
               )}
               {onDeleteModel && !isLoaded && (
+                // When the backend offers removal as the way out of a partial
+                // download it cannot resume, the action stays in view.
                 <HoldToDeleteButton
-                  className="act reveal hold"
+                  className={rowState.canRemovePartial ? 'act hold' : 'act reveal hold'}
                   onDelete={() => onDeleteModel(model.id)}
                   disabled={deletionState?.status === 'deleting'}
-                  tooltip="Hold to delete"
+                  tooltip={rowState.canRemovePartial ? 'Hold to remove this partial download' : 'Hold to delete'}
                 />
               )}
-              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && (
+              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && !rowState.recoveryUnavailable && (
                 <Act
                   label={
                     !rowState.canRecoverPartial || !onRecoverPartialDownload

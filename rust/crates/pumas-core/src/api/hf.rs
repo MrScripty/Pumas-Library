@@ -1246,8 +1246,12 @@ impl PumasApi {
                     model_library::DownloadRecoveryVerification::Complete => {
                         return Ok(partial_download_unavailable("model_not_partial"));
                     }
-                    model_library::DownloadRecoveryVerification::Unavailable => {
-                        return Ok(partial_download_unavailable("recovery_unavailable"));
+                    model_library::DownloadRecoveryVerification::Unavailable(reason) => {
+                        // The reason code stays the contract's; the message
+                        // says what is wrong and what the user can do.
+                        let mut action = partial_download_unavailable("recovery_unavailable");
+                        action.message = Some(reason.message().to_string());
+                        return Ok(action);
                     }
                     model_library::DownloadRecoveryVerification::Stale => {
                         return Ok(partial_download_unavailable("recovery_context_stale"));

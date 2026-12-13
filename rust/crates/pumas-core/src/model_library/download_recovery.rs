@@ -12,6 +12,7 @@ pub(crate) use import_permissions::ImportDirectoryPermissions;
 pub(crate) use volume_identity::stable_volume;
 pub(crate) use volume_identity::STABLE_VOLUME;
 
+use super::artifact_identity::DownloadRevision;
 use crate::platform::capability_fs::{open_directory, sync_directory};
 use crate::{ModelRecord, PumasError, Result};
 #[cfg(unix)]
@@ -219,6 +220,8 @@ impl DownloadRecoveryTicket {
 pub(crate) struct VerifiedDownloadRecovery {
     pub(crate) destination: DownloadRecoveryDestination,
     pub(crate) repo_id: String,
+    /// The recorded revision the partial files were fetched from.
+    pub(crate) revision: DownloadRevision,
     pub(crate) files: Vec<String>,
 }
 
@@ -1977,9 +1980,87 @@ pub(super) fn open_directory_chain(root: &Dir, relative: &Path, create: bool) ->
 
 pub(crate) enum DownloadRecoveryVerification {
     Complete,
-    Unavailable,
+    Unavailable(DownloadRecoveryUnavailable),
     Stale,
     Verified(VerifiedDownloadRecovery),
+}
+
+/// What the library knows about resuming one model's download.
+pub enum DownloadRecoveryAssessment {
+    /// The model is not a partial download, so there is nothing to resume.
+    NotPartial,
+    /// The partial download can be resumed with this ticket.
+    Available(DownloadRecoveryTicket),
+    /// The partial download cannot be resumed, for this reason.
+    Unavailable(DownloadRecoveryUnavailable),
+}
+
+/// Why a partial download cannot be resumed.
+///
+/// Each reason has a stable machine code and a message for the user that
+/// says what is wrong and what they can do. Removing the partial model is
+/// always possible; none of these reasons leaves a way to resume in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadRecoveryUnavailable {
+    /// The model does not record the repository it was downloaded from.
+    SourceNotRecorded,
+    /// The model does not record which files the download needs.
+    FilesNotRecorded,
+    /// The recorded source revision is neither `main` nor a full commit.
+    RevisionNotRecognized,
+    /// The library folder could not be confirmed as the same folder.
+    LibraryNotConfirmed,
+    /// The model folder is not a plain folder at its place in the library.
+    DestinationNotManaged,
+    /// A file the download would write is a link or not a regular file.
+    DestinationUnsafe,
+}
+
+impl DownloadRecoveryUnavailable {
+    /// Stable snake_case code for machine consumers.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::SourceNotRecorded => "source_not_recorded",
+            Self::FilesNotRecorded => "files_not_recorded",
+            Self::RevisionNotRecognized => "revision_not_recognized",
+            Self::LibraryNotConfirmed => "library_not_confirmed",
+            Self::DestinationNotManaged => "destination_not_managed",
+            Self::DestinationUnsafe => "destination_unsafe",
+        }
+    }
+
+    /// What is wrong and what the user can do about it.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SourceNotRecorded => {
+                "This download does not record the repository it came from, so it \
+                 cannot be resumed. Remove it and download the model again."
+            }
+            Self::FilesNotRecorded => {
+                "This download does not record which files it needs, so it cannot be \
+                 resumed. Remove it and download the model again."
+            }
+            Self::RevisionNotRecognized => {
+                "This download records a source version Pumas cannot use, so it cannot \
+                 be resumed. Remove it and download the model again."
+            }
+            Self::LibraryNotConfirmed => {
+                "Pumas could not confirm the library folder, so this download cannot be \
+                 resumed right now. Refresh the library and try again, or remove the \
+                 download."
+            }
+            Self::DestinationNotManaged => {
+                "The model folder is a link or is not where the library expects it, so \
+                 Pumas will not write into it. Remove the download and download the \
+                 model again."
+            }
+            Self::DestinationUnsafe => {
+                "Some of this download's files are links or not regular files, so Pumas \
+                 will not write over them. Remove the download and download the model \
+                 again."
+            }
+        }
+    }
 }
 
 /// Atomic result of admitting one producer-verified recovery action.
@@ -2012,6 +2093,7 @@ struct RecoverySnapshot {
     root_identity: FilesystemIdentity,
     destination: DownloadRecoveryDestination,
     repo_id: String,
+    revision: DownloadRevision,
     selected_artifact_id: Option<String>,
     selected_artifact_files: Vec<String>,
     selected_artifact_quant: Option<String>,
@@ -2026,6 +2108,7 @@ impl RecoverySnapshot {
         hasher.update(&self.root_identity.volume.to_be_bytes());
         hasher.update(&self.root_identity.file.to_be_bytes());
         hash_text(&mut hasher, &self.repo_id);
+        hash_optional_text(&mut hasher, self.revision.as_persisted());
         hash_optional_text(&mut hasher, self.selected_artifact_id.as_deref());
         hash_optional_text(&mut hasher, self.selected_artifact_quant.as_deref());
         hasher.update(&(self.selected_artifact_files.len() as u64).to_be_bytes());
@@ -2068,11 +2151,35 @@ fn hash_optional_text(hasher: &mut blake3::Hasher, value: Option<&str>) {
 ///
 /// Filesystem-ineligible partial records remain displayable and return no
 /// ticket. Malformed recovery metadata is rejected when recovery is present.
+/// [`assess_download_recovery`] also says why a partial record has no ticket.
 pub fn issue_download_recovery_ticket(
     library_root: &Path,
     record: &ModelRecord,
 ) -> Result<Option<DownloadRecoveryTicket>> {
-    Ok(recovery_snapshot(library_root, record)?.map(RecoverySnapshot::into_ticket))
+    Ok(match assess_download_recovery(library_root, record)? {
+        DownloadRecoveryAssessment::Available(ticket) => Some(ticket),
+        DownloadRecoveryAssessment::NotPartial | DownloadRecoveryAssessment::Unavailable(_) => None,
+    })
+}
+
+/// Assess whether one core-owned projected model record can be resumed.
+///
+/// A partial record gets either a ticket or the reason it cannot be resumed.
+/// Malformed recovery metadata is an error, as for
+/// [`issue_download_recovery_ticket`].
+pub fn assess_download_recovery(
+    library_root: &Path,
+    record: &ModelRecord,
+) -> Result<DownloadRecoveryAssessment> {
+    Ok(match recovery_snapshot(library_root, record)? {
+        RecoverySnapshotOutcome::NotPartial => DownloadRecoveryAssessment::NotPartial,
+        RecoverySnapshotOutcome::Unavailable(reason) => {
+            DownloadRecoveryAssessment::Unavailable(reason)
+        }
+        RecoverySnapshotOutcome::Available(snapshot) => {
+            DownloadRecoveryAssessment::Available((*snapshot).into_ticket())
+        }
+    })
 }
 
 pub(crate) fn verify_download_recovery_ticket(
@@ -2089,8 +2196,12 @@ pub(crate) fn verify_download_recovery_ticket(
     if !incomplete {
         return Ok(DownloadRecoveryVerification::Complete);
     }
-    let Some(snapshot) = recovery_snapshot(library_root, record)? else {
-        return Ok(DownloadRecoveryVerification::Unavailable);
+    let snapshot = match recovery_snapshot(library_root, record)? {
+        RecoverySnapshotOutcome::Available(snapshot) => *snapshot,
+        RecoverySnapshotOutcome::NotPartial => return Ok(DownloadRecoveryVerification::Complete),
+        RecoverySnapshotOutcome::Unavailable(reason) => {
+            return Ok(DownloadRecoveryVerification::Unavailable(reason));
+        }
     };
     if snapshot.token() != *token {
         return Ok(DownloadRecoveryVerification::Stale);
@@ -2099,15 +2210,34 @@ pub(crate) fn verify_download_recovery_ticket(
         VerifiedDownloadRecovery {
             destination: snapshot.destination,
             repo_id: snapshot.repo_id,
+            revision: snapshot.revision,
             files: snapshot.selected_artifact_files,
         },
     ))
 }
 
-fn recovery_snapshot(
-    library_root: &Path,
-    record: &ModelRecord,
-) -> Result<Option<RecoverySnapshot>> {
+enum RecoverySnapshotOutcome {
+    NotPartial,
+    Unavailable(DownloadRecoveryUnavailable),
+    Available(Box<RecoverySnapshot>),
+}
+
+/// The revision a partial download resumes under: its recorded commit, or
+/// `main` when it records `main` or nothing. Resuming under any other
+/// revision would mix two upstream versions in one folder.
+fn recorded_recovery_revision(
+    metadata: &Map<String, Value>,
+) -> Result<std::result::Result<DownloadRevision, DownloadRecoveryUnavailable>> {
+    Ok(match optional_text(metadata, "upstream_revision")? {
+        None => Ok(DownloadRevision::legacy_main()),
+        Some(revision) if revision == "main" => Ok(DownloadRevision::legacy_main()),
+        Some(revision) => DownloadRevision::from_commit(&revision)
+            .map_err(|_| DownloadRecoveryUnavailable::RevisionNotRecognized),
+    })
+}
+
+fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<RecoverySnapshotOutcome> {
+    use RecoverySnapshotOutcome::Unavailable;
     let metadata = record
         .metadata
         .as_object()
@@ -2117,19 +2247,18 @@ fn recovery_snapshot(
         .and_then(Value::as_bool)
         .ok_or_else(invalid_recovery_metadata)?;
     if !incomplete {
-        return Ok(None);
+        return Ok(RecoverySnapshotOutcome::NotPartial);
     }
 
-    // Tickets currently reconstruct a legacy-main request. Do not issue or
-    // verify that authority for an artifact bound to another revision. Pinned
-    // execution resumes through its persisted download snapshot instead.
-    if optional_text(metadata, "upstream_revision")?.is_some_and(|revision| revision != "main") {
-        return Ok(None);
-    }
+    // A pinned download resumes under its recorded commit, never `main`.
+    let revision = match recorded_recovery_revision(metadata)? {
+        Ok(revision) => revision,
+        Err(reason) => return Ok(Unavailable(reason)),
+    };
 
     let repo_id = optional_text(metadata, "repo_id")?;
     let Some(repo_id) = repo_id else {
-        return Ok(None);
+        return Ok(Unavailable(DownloadRecoveryUnavailable::SourceNotRecorded));
     };
     validate_repo_id(&repo_id)?;
 
@@ -2144,33 +2273,42 @@ fn recovery_snapshot(
     };
 
     if files.is_empty() {
-        return Ok(None);
+        return Ok(Unavailable(DownloadRecoveryUnavailable::FilesNotRecorded));
     }
 
     let Some(authority) = RecoveryRoot::open(library_root)? else {
-        return Ok(None);
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::LibraryNotConfirmed,
+        ));
     };
     let authority = Arc::new(authority);
     let Some(destination) = authority.destination_for(record) else {
-        return Ok(None);
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::DestinationNotManaged,
+        ));
     };
     if destination.preflight(&files).is_err() {
-        return Ok(None);
+        return Ok(Unavailable(DownloadRecoveryUnavailable::DestinationUnsafe));
     }
 
     let Some(canonical_model_dir) = destination.display_path.to_str().map(str::to_string) else {
-        return Ok(None);
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::DestinationNotManaged,
+        ));
     };
-    Ok(Some(RecoverySnapshot {
-        model_id: record.id.clone(),
-        canonical_model_dir,
-        root_identity: authority.root_identity,
-        destination,
-        repo_id,
-        selected_artifact_id,
-        selected_artifact_files: files,
-        selected_artifact_quant,
-    }))
+    Ok(RecoverySnapshotOutcome::Available(Box::new(
+        RecoverySnapshot {
+            model_id: record.id.clone(),
+            canonical_model_dir,
+            root_identity: authority.root_identity,
+            destination,
+            repo_id,
+            revision,
+            selected_artifact_id,
+            selected_artifact_files: files,
+            selected_artifact_quant,
+        },
+    )))
 }
 
 pub(crate) fn canonical_managed_model_dir(
@@ -3412,9 +3550,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        issue_download_recovery_ticket, verify_download_recovery_ticket, DownloadRecoveryModelId,
-        DownloadRecoveryToken, DownloadRecoveryVerification, RecoveryRoot,
+        assess_download_recovery, issue_download_recovery_ticket, verify_download_recovery_ticket,
+        DownloadRecoveryAssessment, DownloadRecoveryModelId, DownloadRecoveryToken,
+        DownloadRecoveryUnavailable, DownloadRecoveryVerification, DownloadRevision, RecoveryRoot,
     };
+    use std::path::Path;
 
     fn partial_record(root: &std::path::Path, files: Vec<&str>) -> ModelRecord {
         let model_dir = root.join("llm/acme/model");
@@ -3617,28 +3757,127 @@ mod tests {
     }
 
     #[test]
-    fn recovery_ticket_refuses_non_main_revision_without_mutation() {
+    fn recovery_ticket_binds_the_recorded_revision_without_mutation() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
         let temp = TempDir::new().unwrap();
         let mut record = partial_record(temp.path(), vec!["weights.gguf"]);
-        let ticket = issue_download_recovery_ticket(temp.path(), &record)
+        let main_ticket = issue_download_recovery_ticket(temp.path(), &record)
             .unwrap()
             .unwrap();
-        let token = DownloadRecoveryToken::parse(ticket.token()).unwrap();
-        for revision in ["0123456789abcdef0123456789abcdef01234567", "release-tag"] {
-            record.metadata["upstream_revision"] = json!(revision);
-            assert!(issue_download_recovery_ticket(temp.path(), &record)
-                .unwrap()
-                .is_none());
-            assert!(matches!(
-                verify_download_recovery_ticket(temp.path(), &record, &token).unwrap(),
-                DownloadRecoveryVerification::Unavailable
-            ));
-        }
-        assert!(!temp.path().join(super::LIBRARY_ID_MARKER).exists());
-        record.metadata["upstream_revision"] = json!("main");
-        assert!(issue_download_recovery_ticket(temp.path(), &record)
+        let main_token = DownloadRecoveryToken::parse(main_ticket.token()).unwrap();
+
+        // A pinned partial resumes under its own commit. A ticket observed
+        // for `main` does not authorize it.
+        record.metadata["upstream_revision"] = json!(COMMIT);
+        let pinned_ticket = issue_download_recovery_ticket(temp.path(), &record)
             .unwrap()
-            .is_some());
+            .unwrap();
+        assert_ne!(pinned_ticket.token(), main_ticket.token());
+        assert!(matches!(
+            verify_download_recovery_ticket(temp.path(), &record, &main_token).unwrap(),
+            DownloadRecoveryVerification::Stale
+        ));
+        let pinned_token = DownloadRecoveryToken::parse(pinned_ticket.token()).unwrap();
+        match verify_download_recovery_ticket(temp.path(), &record, &pinned_token).unwrap() {
+            DownloadRecoveryVerification::Verified(verified) => assert_eq!(
+                verified.revision,
+                DownloadRevision::from_commit(COMMIT).unwrap()
+            ),
+            _ => panic!("pinned recovery must verify under its own commit"),
+        }
+
+        // A revision that is neither `main` nor a full commit says so.
+        record.metadata["upstream_revision"] = json!("release-tag");
+        assert!(matches!(
+            assess_download_recovery(temp.path(), &record).unwrap(),
+            DownloadRecoveryAssessment::Unavailable(
+                DownloadRecoveryUnavailable::RevisionNotRecognized
+            )
+        ));
+        assert!(matches!(
+            verify_download_recovery_ticket(temp.path(), &record, &pinned_token).unwrap(),
+            DownloadRecoveryVerification::Unavailable(
+                DownloadRecoveryUnavailable::RevisionNotRecognized
+            )
+        ));
+        assert!(!temp.path().join(super::LIBRARY_ID_MARKER).exists());
+
+        record.metadata["upstream_revision"] = json!("main");
+        assert_eq!(
+            issue_download_recovery_ticket(temp.path(), &record)
+                .unwrap()
+                .unwrap()
+                .token(),
+            main_ticket.token()
+        );
+    }
+
+    /// Every partial record without a ticket says why, with a stable code.
+    #[test]
+    fn partial_records_without_a_ticket_report_their_reason() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let managed = partial_record(&root, vec!["weights.gguf"]);
+        let reason = |record: &ModelRecord| match assess_download_recovery(&root, record).unwrap() {
+            DownloadRecoveryAssessment::Unavailable(reason) => reason,
+            DownloadRecoveryAssessment::Available(_) => panic!("unexpected ticket"),
+            DownloadRecoveryAssessment::NotPartial => panic!("record is partial"),
+        };
+
+        let mut no_source = managed.clone();
+        no_source.metadata["repo_id"] = Value::Null;
+        assert_eq!(
+            reason(&no_source),
+            DownloadRecoveryUnavailable::SourceNotRecorded
+        );
+
+        let mut no_files = managed.clone();
+        no_files.metadata["selected_artifact_files"] = json!([]);
+        assert_eq!(
+            reason(&no_files),
+            DownloadRecoveryUnavailable::FilesNotRecorded
+        );
+
+        let mut moved = managed.clone();
+        moved.path = root.join("llm/acme/missing").display().to_string();
+        assert_eq!(
+            reason(&moved),
+            DownloadRecoveryUnavailable::DestinationNotManaged
+        );
+
+        std::fs::create_dir_all(Path::new(&managed.path).join("weights.gguf")).unwrap();
+        assert_eq!(
+            reason(&managed),
+            DownloadRecoveryUnavailable::DestinationUnsafe
+        );
+
+        let mut complete = managed.clone();
+        complete.metadata["download_incomplete"] = json!(false);
+        assert!(matches!(
+            assess_download_recovery(&root, &complete).unwrap(),
+            DownloadRecoveryAssessment::NotPartial
+        ));
+
+        let reasons = [
+            DownloadRecoveryUnavailable::SourceNotRecorded,
+            DownloadRecoveryUnavailable::FilesNotRecorded,
+            DownloadRecoveryUnavailable::RevisionNotRecognized,
+            DownloadRecoveryUnavailable::LibraryNotConfirmed,
+            DownloadRecoveryUnavailable::DestinationNotManaged,
+            DownloadRecoveryUnavailable::DestinationUnsafe,
+        ];
+        let codes = reasons.map(DownloadRecoveryUnavailable::code);
+        assert_eq!(
+            codes
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            reasons.len()
+        );
+        for reason in reasons {
+            assert!(reason.message().contains("Remove") || reason.message().contains("remove"));
+        }
     }
 
     #[cfg(unix)]
@@ -3746,7 +3985,7 @@ mod tests {
 
         assert!(matches!(
             verify_download_recovery_ticket(&root, &replacement, &token).unwrap(),
-            DownloadRecoveryVerification::Stale | DownloadRecoveryVerification::Unavailable
+            DownloadRecoveryVerification::Stale | DownloadRecoveryVerification::Unavailable(_)
         ));
         assert_eq!(
             std::fs::read(original_root.join("old-root-sentinel")).unwrap(),

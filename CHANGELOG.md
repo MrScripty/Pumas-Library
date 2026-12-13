@@ -358,6 +358,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A partial download pinned to an upstream commit can be resumed from the
+  Library after its tracked download is gone (for example, after it was
+  cancelled). Before, such a row was stuck on "Resume is unavailable until
+  current recovery information is available." with nothing to do. Resume
+  restarts the download in the model's folder from its recorded repository,
+  commit and files, as it already did for downloads from `main`; it never
+  switches to a newer upstream version. A partial download that cannot be
+  resumed now says why, with a reason code and a message from the library (no
+  recorded repository or files, an unknown source version, an unconfirmed
+  library folder, a linked or moved model folder, or linked files), and keeps
+  its remove action in view. `get_models` reports this additively as
+  `artifact.recoveryUnavailable` (`reasonCode`, `message`, `actions`) on
+  partial rows that have no `artifact.recovery`.
 - The run panel's context length reads correctly for long-context models and
   can be typed. Token counts use M for mebi-token multiples, so a model trained
   on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading and

@@ -606,30 +606,41 @@ impl RecoveryRoot {
         Ok(Some(authority))
     }
 
-    fn destination_for(
+    /// The record's managed model folder, or why recovery cannot use it.
+    fn assess_destination(
         self: &Arc<Self>,
         record: &ModelRecord,
-    ) -> Option<DownloadRecoveryDestination> {
-        if !is_portable_relative_path(&record.id) || self.require_current().is_err() {
-            return None;
+    ) -> std::result::Result<DownloadRecoveryDestination, DownloadRecoveryUnavailable> {
+        use DownloadRecoveryUnavailable::{DestinationNotManaged, LibraryNotConfirmed};
+        if !is_portable_relative_path(&record.id) {
+            return Err(DestinationNotManaged);
         }
+        self.require_current().map_err(|_| LibraryNotConfirmed)?;
         let model_relative = PathBuf::from(&record.id);
         let display_path = self.root_canonical_path.join(&model_relative);
         if Path::new(&record.path) != display_path {
-            return None;
+            return Err(DestinationNotManaged);
         }
-        let model_metadata = self.root.symlink_metadata(&model_relative).ok()?;
+        let model_metadata = self
+            .root
+            .symlink_metadata(&model_relative)
+            .map_err(|error| self.destination_error(&error))?;
         if !model_metadata.is_dir() || model_metadata.is_symlink() {
-            return None;
+            return Err(DestinationNotManaged);
         }
-        if self.root.canonicalize(&model_relative).ok()? != model_relative
-            || self.require_current().is_err()
-        {
-            return None;
+        let canonical = self
+            .root
+            .canonicalize(&model_relative)
+            .map_err(|error| self.destination_error(&error))?;
+        if canonical != model_relative {
+            return Err(DestinationNotManaged);
         }
-        Some(DownloadRecoveryDestination {
+        self.require_current().map_err(|_| LibraryNotConfirmed)?;
+        let creation_anchor = CreationAnchor::capture(&self.root, &model_relative)
+            .map_err(|error| self.destination_error(&error))?;
+        Ok(DownloadRecoveryDestination {
             authority: self.clone(),
-            creation_anchor: Arc::new(CreationAnchor::capture(&self.root, &model_relative).ok()?),
+            creation_anchor: Arc::new(creation_anchor),
             model_relative,
             display_path,
             held: Arc::new(OnceLock::new()),
@@ -643,6 +654,32 @@ impl RecoveryRoot {
             #[cfg(test)]
             cleanup_parent_sync: None,
         })
+    }
+
+    /// Why the model folder could not be used: the library itself changed,
+    /// the folder is missing, a link or the wrong kind of file, or the
+    /// filesystem could not answer (for example, a permission error).
+    fn destination_error(&self, error: &io::Error) -> DownloadRecoveryUnavailable {
+        if self.require_current().is_err() {
+            DownloadRecoveryUnavailable::LibraryNotConfirmed
+        } else if error.kind() == io::ErrorKind::NotFound || is_link_or_kind_refusal(error) {
+            DownloadRecoveryUnavailable::DestinationNotManaged
+        } else {
+            DownloadRecoveryUnavailable::DestinationUnreadable
+        }
+    }
+
+    /// Why the download's files could not be checked: the library itself
+    /// changed, a file is a link or not a regular file, or the filesystem
+    /// could not answer.
+    fn file_error(&self, error: &io::Error) -> DownloadRecoveryUnavailable {
+        if self.require_current().is_err() {
+            DownloadRecoveryUnavailable::LibraryNotConfirmed
+        } else if is_link_or_kind_refusal(error) {
+            DownloadRecoveryUnavailable::DestinationUnsafe
+        } else {
+            DownloadRecoveryUnavailable::DestinationUnreadable
+        }
     }
 
     fn require_current(&self) -> io::Result<()> {
@@ -1997,9 +2034,12 @@ pub enum DownloadRecoveryAssessment {
 
 /// Why a partial download cannot be resumed.
 ///
-/// Each reason has a stable machine code and a message for the user that
-/// says what is wrong and what they can do. Removing the partial model is
-/// always possible; none of these reasons leaves a way to resume in place.
+/// Each reason has a stable machine code, a message for the user that says
+/// what is wrong and what they can do, and whether the library offers to
+/// remove the partial model. Removal is offered only when the model folder
+/// is a plain folder at its place in the library, so removing it deletes
+/// that folder and nothing it links to. New reasons may be added; the
+/// desktop contract is generated from this list at build time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadRecoveryUnavailable {
     /// The model does not record the repository it was downloaded from.
@@ -2010,13 +2050,27 @@ pub enum DownloadRecoveryUnavailable {
     RevisionNotRecognized,
     /// The library folder could not be confirmed as the same folder.
     LibraryNotConfirmed,
-    /// The model folder is not a plain folder at its place in the library.
+    /// The model folder is missing, a link, or not at its place in the library.
     DestinationNotManaged,
     /// A file the download would write is a link or not a regular file.
     DestinationUnsafe,
+    /// The filesystem could not answer for the model folder or its files
+    /// (for example, a permission error).
+    DestinationUnreadable,
 }
 
 impl DownloadRecoveryUnavailable {
+    /// Every reason, in a stable order.
+    pub const ALL: [Self; 7] = [
+        Self::SourceNotRecorded,
+        Self::FilesNotRecorded,
+        Self::RevisionNotRecognized,
+        Self::LibraryNotConfirmed,
+        Self::DestinationNotManaged,
+        Self::DestinationUnsafe,
+        Self::DestinationUnreadable,
+    ];
+
     /// Stable snake_case code for machine consumers.
     pub fn code(self) -> &'static str {
         match self {
@@ -2026,6 +2080,23 @@ impl DownloadRecoveryUnavailable {
             Self::LibraryNotConfirmed => "library_not_confirmed",
             Self::DestinationNotManaged => "destination_not_managed",
             Self::DestinationUnsafe => "destination_unsafe",
+            Self::DestinationUnreadable => "destination_unreadable",
+        }
+    }
+
+    /// Whether the library offers to remove the partial model. Only reasons
+    /// found after the model folder was confirmed as a plain folder at its
+    /// place in the library offer removal; a transient or unreadable state
+    /// does not push the user towards deleting data they may still resume.
+    pub fn offers_removal(self) -> bool {
+        match self {
+            Self::SourceNotRecorded
+            | Self::FilesNotRecorded
+            | Self::RevisionNotRecognized
+            | Self::DestinationUnsafe => true,
+            Self::LibraryNotConfirmed
+            | Self::DestinationNotManaged
+            | Self::DestinationUnreadable => false,
         }
     }
 
@@ -2046,18 +2117,22 @@ impl DownloadRecoveryUnavailable {
             }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
-                 resumed right now. Refresh the library and try again, or remove the \
-                 download."
+                 resumed right now. Refresh the library and try again."
             }
             Self::DestinationNotManaged => {
-                "The model folder is a link or is not where the library expects it, so \
-                 Pumas will not write into it. Remove the download and download the \
-                 model again."
+                "The model folder is missing, is a link, or is not where the library \
+                 expects it, so Pumas will not resume or remove it. Put the folder back \
+                 in its place in the library, then refresh the library."
             }
             Self::DestinationUnsafe => {
                 "Some of this download's files are links or not regular files, so Pumas \
                  will not write over them. Remove the download and download the model \
                  again."
+            }
+            Self::DestinationUnreadable => {
+                "Pumas could not read this download's folder or files, so it cannot be \
+                 resumed right now. Check that the folder can be read and written, then \
+                 refresh the library."
             }
         }
     }
@@ -2108,6 +2183,10 @@ impl RecoverySnapshot {
         hasher.update(&self.root_identity.volume.to_be_bytes());
         hasher.update(&self.root_identity.file.to_be_bytes());
         hash_text(&mut hasher, &self.repo_id);
+        // The revision is bound so a ticket for one upstream version cannot
+        // admit another. Adding it changed every token, `main` ones included;
+        // tokens are never persisted, so an outstanding ticket only reads as
+        // stale and the next catalog read issues a current one.
         hash_optional_text(&mut hasher, self.revision.as_persisted());
         hash_optional_text(&mut hasher, self.selected_artifact_id.as_deref());
         hash_optional_text(&mut hasher, self.selected_artifact_quant.as_deref());
@@ -2250,6 +2329,24 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         return Ok(RecoverySnapshotOutcome::NotPartial);
     }
 
+    // Confirm the model folder first: every later reason offers removal,
+    // which is only safe for a plain folder at its place in the library.
+    let Some(authority) = RecoveryRoot::open(library_root)? else {
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::LibraryNotConfirmed,
+        ));
+    };
+    let authority = Arc::new(authority);
+    let destination = match authority.assess_destination(record) {
+        Ok(destination) => destination,
+        Err(reason) => return Ok(Unavailable(reason)),
+    };
+    let Some(canonical_model_dir) = destination.display_path.to_str().map(str::to_string) else {
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::DestinationNotManaged,
+        ));
+    };
+
     // A pinned download resumes under its recorded commit, never `main`.
     let revision = match recorded_recovery_revision(metadata)? {
         Ok(revision) => revision,
@@ -2276,26 +2373,10 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         return Ok(Unavailable(DownloadRecoveryUnavailable::FilesNotRecorded));
     }
 
-    let Some(authority) = RecoveryRoot::open(library_root)? else {
-        return Ok(Unavailable(
-            DownloadRecoveryUnavailable::LibraryNotConfirmed,
-        ));
-    };
-    let authority = Arc::new(authority);
-    let Some(destination) = authority.destination_for(record) else {
-        return Ok(Unavailable(
-            DownloadRecoveryUnavailable::DestinationNotManaged,
-        ));
-    };
-    if destination.preflight(&files).is_err() {
-        return Ok(Unavailable(DownloadRecoveryUnavailable::DestinationUnsafe));
+    if let Err(error) = destination.preflight(&files) {
+        return Ok(Unavailable(authority.file_error(&error)));
     }
 
-    let Some(canonical_model_dir) = destination.display_path.to_str().map(str::to_string) else {
-        return Ok(Unavailable(
-            DownloadRecoveryUnavailable::DestinationNotManaged,
-        ));
-    };
     Ok(RecoverySnapshotOutcome::Available(Box::new(
         RecoverySnapshot {
             model_id: record.id.clone(),
@@ -2453,11 +2534,41 @@ fn portable_native_path(path: &Path) -> String {
     }
 }
 
+/// The no-follow capability checks refused a path: it is a link, not the
+/// kind of file expected, or outside the held root. Carried inside an
+/// `io::Error` so a refusal can be told apart from an error the filesystem
+/// reported (such as a permission error).
+#[derive(Debug)]
+struct OutsideCapabilityAuthority;
+
+impl std::fmt::Display for OutsideCapabilityAuthority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("download recovery path is outside its verified filesystem authority")
+    }
+}
+
+impl std::error::Error for OutsideCapabilityAuthority {}
+
 fn invalid_capability_path() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "download recovery path is outside its verified filesystem authority",
-    )
+    io::Error::new(io::ErrorKind::PermissionDenied, OutsideCapabilityAuthority)
+}
+
+/// Whether a capability check refused the path as a link or as the wrong
+/// kind of file, rather than the filesystem failing to answer. A no-follow
+/// open of a link fails with `ELOOP` or `ENOTDIR`.
+fn is_link_or_kind_refusal(error: &io::Error) -> bool {
+    if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<OutsideCapabilityAuthority>())
+        || error.kind() == io::ErrorKind::NotADirectory
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -3126,7 +3237,7 @@ mod tests {
             .unwrap()
             .is_some());
         let root = std::sync::Arc::new(super::RecoveryRoot::open(temp.path()).unwrap().unwrap());
-        let destination = root.destination_for(&record).unwrap();
+        let destination = root.assess_destination(&record).unwrap();
         assert!(destination.persisted_identity().is_err());
         assert!(!temp.path().join(super::LIBRARY_ID_MARKER).exists());
         assert!(!temp.path().join(super::LIBRARY_ID_LOCK).exists());
@@ -3514,7 +3625,7 @@ mod tests {
         let root = super::DownloadDestinationRoot::open(&path).unwrap();
         let ordinary = root.resolve(std::path::Path::new(&record.path)).unwrap();
         let recovery = std::sync::Arc::new(super::RecoveryRoot::open(&path).unwrap().unwrap())
-            .destination_for(&record)
+            .assess_destination(&record)
             .unwrap();
         assert_eq!(ordinary.identity(), recovery.identity());
         assert_eq!(ordinary.library_model_id(), record.id);
@@ -3812,6 +3923,14 @@ mod tests {
         );
     }
 
+    fn unavailable_reason(root: &Path, record: &ModelRecord) -> DownloadRecoveryUnavailable {
+        match assess_download_recovery(root, record).unwrap() {
+            DownloadRecoveryAssessment::Unavailable(reason) => reason,
+            DownloadRecoveryAssessment::Available(_) => panic!("unexpected ticket"),
+            DownloadRecoveryAssessment::NotPartial => panic!("record is partial"),
+        }
+    }
+
     /// Every partial record without a ticket says why, with a stable code.
     #[test]
     fn partial_records_without_a_ticket_report_their_reason() {
@@ -3819,36 +3938,52 @@ mod tests {
         let root = temp.path().join("library");
         std::fs::create_dir_all(&root).unwrap();
         let managed = partial_record(&root, vec!["weights.gguf"]);
-        let reason = |record: &ModelRecord| match assess_download_recovery(&root, record).unwrap() {
-            DownloadRecoveryAssessment::Unavailable(reason) => reason,
-            DownloadRecoveryAssessment::Available(_) => panic!("unexpected ticket"),
-            DownloadRecoveryAssessment::NotPartial => panic!("record is partial"),
-        };
 
         let mut no_source = managed.clone();
         no_source.metadata["repo_id"] = Value::Null;
         assert_eq!(
-            reason(&no_source),
+            unavailable_reason(&root, &no_source),
             DownloadRecoveryUnavailable::SourceNotRecorded
         );
 
         let mut no_files = managed.clone();
         no_files.metadata["selected_artifact_files"] = json!([]);
         assert_eq!(
-            reason(&no_files),
+            unavailable_reason(&root, &no_files),
             DownloadRecoveryUnavailable::FilesNotRecorded
         );
 
-        let mut moved = managed.clone();
+        let mut unknown_revision = managed.clone();
+        unknown_revision.metadata["upstream_revision"] = json!("v1.0");
+        assert_eq!(
+            unavailable_reason(&root, &unknown_revision),
+            DownloadRecoveryUnavailable::RevisionNotRecognized
+        );
+
+        // A record whose path is not its place in the library is not managed,
+        // even when it also lacks a source: removal is never offered for it.
+        let mut moved = no_source.clone();
         moved.path = root.join("llm/acme/missing").display().to_string();
         assert_eq!(
-            reason(&moved),
+            unavailable_reason(&root, &moved),
+            DownloadRecoveryUnavailable::DestinationNotManaged
+        );
+
+        let mut missing = managed.clone();
+        missing.id = "llm/acme/gone".to_string();
+        missing.path = std::fs::canonicalize(&root)
+            .unwrap()
+            .join("llm/acme/gone")
+            .display()
+            .to_string();
+        assert_eq!(
+            unavailable_reason(&root, &missing),
             DownloadRecoveryUnavailable::DestinationNotManaged
         );
 
         std::fs::create_dir_all(Path::new(&managed.path).join("weights.gguf")).unwrap();
         assert_eq!(
-            reason(&managed),
+            unavailable_reason(&root, &managed),
             DownloadRecoveryUnavailable::DestinationUnsafe
         );
 
@@ -3858,25 +3993,143 @@ mod tests {
             assess_download_recovery(&root, &complete).unwrap(),
             DownloadRecoveryAssessment::NotPartial
         ));
+    }
 
-        let reasons = [
-            DownloadRecoveryUnavailable::SourceNotRecorded,
-            DownloadRecoveryUnavailable::FilesNotRecorded,
-            DownloadRecoveryUnavailable::RevisionNotRecognized,
-            DownloadRecoveryUnavailable::LibraryNotConfirmed,
-            DownloadRecoveryUnavailable::DestinationNotManaged,
-            DownloadRecoveryUnavailable::DestinationUnsafe,
-        ];
-        let codes = reasons.map(DownloadRecoveryUnavailable::code);
+    /// Codes are unique, removal is offered only once the folder is a plain
+    /// managed folder, and each message tells the user what to do.
+    #[test]
+    fn recovery_unavailable_reasons_offer_removal_only_for_managed_folders() {
+        use DownloadRecoveryUnavailable::*;
+        let codes = DownloadRecoveryUnavailable::ALL.map(DownloadRecoveryUnavailable::code);
         assert_eq!(
             codes
                 .iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            reasons.len()
+            DownloadRecoveryUnavailable::ALL.len()
         );
-        for reason in reasons {
-            assert!(reason.message().contains("Remove") || reason.message().contains("remove"));
+        let removable = DownloadRecoveryUnavailable::ALL
+            .into_iter()
+            .filter(|reason| reason.offers_removal())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            removable,
+            [
+                SourceNotRecorded,
+                FilesNotRecorded,
+                RevisionNotRecognized,
+                DestinationUnsafe
+            ]
+        );
+        for reason in DownloadRecoveryUnavailable::ALL {
+            let message = reason.message();
+            assert_eq!(
+                message.contains("Remove"),
+                reason.offers_removal(),
+                "{message}"
+            );
+            if !reason.offers_removal() {
+                assert!(
+                    message.to_lowercase().contains("refresh the library"),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    /// A library whose identity changed after it was opened is reported as
+    /// unconfirmed, not as a folder problem the user should delete.
+    #[test]
+    fn a_changed_library_identity_reports_library_not_confirmed() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let record = partial_record(&root, vec!["weights.gguf"]);
+        let authority = Arc::new(RecoveryRoot::open(&root).unwrap().unwrap());
+        assert!(authority.assess_destination(&record).is_ok());
+
+        std::fs::write(
+            root.join(super::LIBRARY_ID_MARKER),
+            format!("{{\"library_id\":\"{}\"}}", uuid::Uuid::new_v4()),
+        )
+        .unwrap();
+        assert_eq!(
+            authority.assess_destination(&record).err(),
+            Some(DownloadRecoveryUnavailable::LibraryNotConfirmed)
+        );
+
+        std::fs::remove_file(root.join(super::LIBRARY_ID_MARKER)).unwrap();
+        let destination = Arc::new(RecoveryRoot::open(&root).unwrap().unwrap())
+            .assess_destination(&record)
+            .ok()
+            .unwrap();
+        std::fs::write(
+            root.join(super::LIBRARY_ID_MARKER),
+            format!("{{\"library_id\":\"{}\"}}", uuid::Uuid::new_v4()),
+        )
+        .unwrap();
+        let error = destination.preflight(&["weights.gguf".into()]).unwrap_err();
+        assert_eq!(
+            destination.authority.file_error(&error),
+            DownloadRecoveryUnavailable::LibraryNotConfirmed
+        );
+    }
+
+    /// A model folder linked elsewhere is not managed, and a download whose
+    /// files sit behind a link is unsafe: neither is reported as unreadable.
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_and_files_report_their_reason() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let nested = partial_record(&root, vec!["nested/weights.gguf"]);
+        symlink(&outside, root.join("llm/acme/model/nested")).unwrap();
+        assert_eq!(
+            unavailable_reason(&root, &nested),
+            DownloadRecoveryUnavailable::DestinationUnsafe
+        );
+
+        let target = root.join("llm/acme/target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::remove_dir_all(root.join("llm/acme/model")).unwrap();
+        symlink(&target, root.join("llm/acme/model")).unwrap();
+        let mut linked = nested.clone();
+        linked.metadata["repo_id"] = Value::Null;
+        assert_eq!(
+            unavailable_reason(&root, &linked),
+            DownloadRecoveryUnavailable::DestinationNotManaged
+        );
+    }
+
+    /// A folder the filesystem will not let Pumas read is reported as
+    /// unreadable (fix permissions), not unsafe (remove it).
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_download_files_report_destination_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let record = partial_record(&root, vec!["locked/weights.gguf"]);
+        let locked = Path::new(&record.path).join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A privileged runner reads through any mode; nothing to observe then.
+        let enforced = std::fs::read_dir(&locked).is_err();
+        let reason = assess_download_recovery(&root, &record).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if enforced {
+            assert!(matches!(
+                reason,
+                DownloadRecoveryAssessment::Unavailable(
+                    DownloadRecoveryUnavailable::DestinationUnreadable
+                )
+            ));
         }
     }
 
@@ -4010,7 +4263,7 @@ mod tests {
         let replacement = partial_record(&root, vec!["weights.gguf"]);
         std::fs::write(root.join("replacement-root-sentinel"), b"replacement").unwrap();
 
-        assert!(authority.destination_for(&replacement).is_none());
+        assert!(authority.assess_destination(&replacement).is_err());
         assert_eq!(
             std::fs::read(original_root.join("held-root-sentinel")).unwrap(),
             b"held"

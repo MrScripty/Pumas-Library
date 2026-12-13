@@ -2115,6 +2115,13 @@ fn refine_named(name: &str, schema: &mut Value) {
                 properties["selectedArtifactFiles"]["items"]["pumasUtf8Max"] =
                     MAX_IDENTIFIER_BYTES.into();
             }
+            "CatalogRecoveryUnavailable" => {
+                // The message is one of the library's fixed reason texts.
+                properties["message"]["minLength"] = 1.into();
+                properties["message"]["pumasUtf8Max"] = 1024.into();
+                properties["message"]["pumasCanonicalText"] = true.into();
+                properties["actions"]["uniqueItems"] = true.into();
+            }
             "RecoverDownloadParams" => {
                 properties["recoveryToken"]["pattern"] = "^v1:[0-9a-f]{64}$".into();
                 properties["modelId"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();

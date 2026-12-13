@@ -759,11 +759,38 @@ test('map identity, duplicate consistency and partial progress cannot be weakene
     value => { value.models['llm/example/partial'].artifact.recovery.selectedArtifactId = ' '; },
     value => { value.models['llm/example/partial'].artifact.recovery.selectedArtifactId = 'é'.repeat(2049); },
     value => { value.models['llm/example/partial'].artifact.recovery.repoId = 'owner/..'; },
+    // A partial row carries exactly one of a ticket or the reason it has none.
+    value => { delete value.models['llm/example/partial'].artifact.recovery; },
+    value => {
+      value.models['llm/example/partial'].artifact.recoveryUnavailable =
+        {reasonCode:'source_not_recorded', message:'Remove it.', actions:['remove']};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'source_not_recorded', message:' ', actions:['remove']};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'unknown_reason', message:'Remove it.', actions:[]};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'source_not_recorded', message:'Remove it.', actions:['remove','remove']};
+    },
   ]) {
     const changed = structuredClone(fixtures.models);
     mutate(changed);
     assert.equal(contract.decodeModelsOutcome(changed).status, 'invalid');
   }
+  // The reason alone, in place of the ticket, is a valid partial row.
+  const explained = structuredClone(fixtures.models);
+  delete explained.models['llm/example/partial'].artifact.recovery;
+  explained.models['llm/example/partial'].artifact.recoveryUnavailable =
+    {reasonCode:'library_not_confirmed', message:'Refresh the library and try again.', actions:[]};
+  assert.equal(contract.decodeModelsOutcome(explained).status, 'valid');
 });
 
 test('decoder retains no mutable alias and refuses non-JSON effects', () => {

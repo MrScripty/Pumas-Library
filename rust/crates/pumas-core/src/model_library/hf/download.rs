@@ -10390,7 +10390,7 @@ mod tests {
         DownloadState {
             download_id: download_id.to_string(),
             repo_id: verified.repo_id.clone(),
-            revision: DownloadRevision::legacy_main(),
+            revision: verified.revision.clone(),
             status,
             progress: 0.5,
             downloaded_bytes: 2,
@@ -12198,9 +12198,105 @@ mod tests {
         assert_eq!(state.revision, pinned);
         assert_eq!(state.status, DownloadStatus::Queued);
         assert!(state.recovery_destination().is_some());
+        assert_eq!(
+            state
+                .files
+                .iter()
+                .map(|file| file.filename.as_str())
+                .collect::<Vec<_>>(),
+            ["weights.gguf"]
+        );
         drop(downloads);
 
         assert!(client.cancel_download(&download_id).await.unwrap());
+        drop(destination_guard);
+    }
+
+    /// A paused tracked download for the same pinned commit is resumed by the
+    /// ticket; one tracked under another revision is never adopted.
+    #[tokio::test]
+    async fn pinned_recovery_adopts_only_a_tracked_download_for_its_commit() {
+        const COMMIT: &str = "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c";
+        let temp = TempDir::new().unwrap();
+        let library_root = temp.path().join("library");
+        let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url("http://127.0.0.1:9".to_string());
+        std::fs::create_dir_all(&library_root).unwrap();
+        client
+            .configure_download_destination_root(&library_root)
+            .unwrap();
+        let persistence = Arc::new(DownloadPersistence::new(temp.path()));
+        client.set_persistence(persistence.clone());
+        let verified =
+            verified_recovery_at(&library_root, "acme/model", &["weights.gguf"], Some(COMMIT));
+        let pinned = DownloadRevision::from_commit(COMMIT).unwrap();
+        cache_repo_tree(
+            &client,
+            &format!("acme/model@{COMMIT}"),
+            vec![LfsFileInfo {
+                filename: "weights.gguf".to_string(),
+                size: 4,
+                sha256: "a".repeat(64),
+            }],
+            Vec::new(),
+        );
+        let destination_lock = client
+            .destination_lock(&verified.destination.identity())
+            .await;
+        let destination_guard = destination_lock.lock().await;
+
+        let other_id = "tracked-under-main";
+        let mut other = recovery_test_state(&verified, other_id, DownloadStatus::Paused, false);
+        other.revision = DownloadRevision::legacy_main();
+        other.make_managed_for_test();
+        client
+            .downloads
+            .write()
+            .await
+            .insert(other_id.to_string(), other);
+        assert!(matches!(
+            client
+                .admit_recovery_download(&verified, Some("llm".to_string()))
+                .await
+                .unwrap(),
+            RecoveryDownloadAdmission::ContextMismatch
+        ));
+        {
+            let downloads = client.downloads.read().await;
+            let other = downloads.get(other_id).unwrap();
+            assert_eq!(other.status, DownloadStatus::Paused);
+            assert_eq!(other.revision, DownloadRevision::legacy_main());
+            assert_eq!(downloads.len(), 1);
+        }
+        client.downloads.write().await.remove(other_id);
+
+        let download_id = "tracked-under-commit";
+        let mut state = recovery_test_state(&verified, download_id, DownloadStatus::Paused, false);
+        assert_eq!(state.revision, pinned);
+        state.make_managed_for_test();
+        persist_state_fixture(&persistence, &mut state);
+        client
+            .downloads
+            .write()
+            .await
+            .insert(download_id.to_string(), state);
+        assert!(matches!(
+            client
+                .admit_recovery_download(&verified, Some("llm".to_string()))
+                .await
+                .unwrap(),
+            RecoveryDownloadAdmission::Resumed { download_id: id } if id == download_id
+        ));
+        let downloads = client.downloads.read().await;
+        let state = downloads.get(download_id).unwrap();
+        assert_eq!(state.revision, pinned);
+        assert_eq!(state.status, DownloadStatus::Queued);
+        assert!(state.recovery_destination().is_some());
+        drop(downloads);
+        // A recovery download runs on a held capability and is not persisted.
+        assert!(persistence.load_all().is_empty());
+
+        assert!(client.cancel_download(download_id).await.unwrap());
         drop(destination_guard);
     }
 

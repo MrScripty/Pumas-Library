@@ -16098,6 +16098,74 @@ mod tests {
         );
     }
 
+    /// A partial download the library offers to remove can be removed, and
+    /// removing one whose files are links leaves the link targets alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn partial_downloads_offered_for_removal_can_be_removed() {
+        use crate::model_library::{
+            assess_download_recovery, DownloadRecoveryAssessment, DownloadRecoveryUnavailable,
+        };
+        use std::os::unix::fs::symlink;
+
+        let (temp_dir, library) = setup_library().await;
+        install_test_mutation_authority(&temp_dir, &library);
+        let outside = temp_dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("shards")).unwrap();
+        std::fs::write(outside.join("kept.gguf"), b"outside").unwrap();
+
+        for expected in [
+            DownloadRecoveryUnavailable::SourceNotRecorded,
+            DownloadRecoveryUnavailable::DestinationUnsafe,
+        ] {
+            let name = expected.code().replace('_', "-");
+            let model_id = format!("llm/acme/{name}");
+            let model_dir = library.build_model_path("llm", "acme", &name);
+            std::fs::create_dir_all(&model_dir).unwrap();
+            std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
+            let metadata = ModelMetadata {
+                model_id: Some(model_id.clone()),
+                family: Some("acme".to_string()),
+                model_type: Some("llm".to_string()),
+                official_name: Some(name.clone()),
+                cleaned_name: Some(name.clone()),
+                repo_id: (expected != DownloadRecoveryUnavailable::SourceNotRecorded)
+                    .then(|| "acme/model".to_string()),
+                expected_files: Some(vec!["LICENSE".to_string(), "weights.gguf".to_string()]),
+                selected_artifact_files: Some(vec![
+                    "LICENSE".to_string(),
+                    "weights.gguf".to_string(),
+                ]),
+                ..Default::default()
+            };
+            library.save_metadata(&model_dir, &metadata).await.unwrap();
+            library.index_model_dir(&model_dir).await.unwrap();
+            if expected == DownloadRecoveryUnavailable::DestinationUnsafe {
+                symlink(outside.join("kept.gguf"), model_dir.join("weights.gguf")).unwrap();
+                symlink(outside.join("shards"), model_dir.join("shards")).unwrap();
+            }
+
+            let record = library.get_model(&model_id).await.unwrap().unwrap();
+            assert_eq!(record.metadata["download_incomplete"], true);
+            match assess_download_recovery(library.library_root(), &record).unwrap() {
+                DownloadRecoveryAssessment::Unavailable(reason) => {
+                    assert_eq!(reason, expected);
+                    assert!(reason.offers_removal());
+                }
+                _ => panic!("{model_id} should report {}", expected.code()),
+            }
+
+            library.delete_model(&model_id, false).await.unwrap();
+            assert!(!model_dir.exists());
+            assert!(library.get_model(&model_id).await.unwrap().is_none());
+        }
+        assert_eq!(
+            std::fs::read(outside.join("kept.gguf")).unwrap(),
+            b"outside"
+        );
+        assert!(outside.join("shards").is_dir());
+    }
+
     #[tokio::test]
     async fn test_delete_model_preserves_model_retained_by_local_intent() {
         let (temp_dir, library) = setup_library().await;

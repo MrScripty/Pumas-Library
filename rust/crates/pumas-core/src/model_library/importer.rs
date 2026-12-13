@@ -5,7 +5,7 @@
 
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::{
-    apply_download_artifact_metadata_at_revision, DownloadRevision,
+    apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity, DownloadRevision,
 };
 use crate::model_library::external_assets::{
     build_diffusers_bundle_metadata, build_external_diffusers_metadata,
@@ -606,6 +606,8 @@ impl ModelImporter {
         let mut metadata = build_diffusers_bundle_metadata(&metadata_spec, validation, &model_id);
         if mode == InPlaceImportMode::FinalizeDownload {
             apply_bundle_download_finalization(&mut metadata, spec, revision);
+            self.keep_recorded_identity_on_finalize(model_dir, &mut metadata)
+                .await;
         }
         let metadata = record_stored_companions(
             &self.library,
@@ -887,6 +889,25 @@ impl ModelImporter {
             .await?
     }
 
+    /// A finalized download keeps the artifact identity its folder recorded
+    /// while it was transferring (see [`keep_recorded_artifact_identity`]).
+    /// When that record cannot be read, the identity derived from the
+    /// download request stands, as it did before records were kept.
+    async fn keep_recorded_identity_on_finalize(
+        &self,
+        model_dir: &Path,
+        metadata: &mut ModelMetadata,
+    ) {
+        match load_model_metadata_or_default(self.library.clone(), model_dir.to_path_buf()).await
+        {
+            Ok(recorded) => keep_recorded_artifact_identity(metadata, &recorded),
+            Err(error) => tracing::warn!(
+                "Could not read the transferring record in {} to keep its artifact identity: {error}",
+                model_dir.display()
+            ),
+        }
+    }
+
     pub(crate) async fn upsert_download_metadata_stub_with_capability(
         &self,
         info: &AuxFilesCompleteInfo,
@@ -963,6 +984,7 @@ impl ModelImporter {
 
         let mut metadata =
             load_model_metadata_or_default(self.library.clone(), model_dir.to_path_buf()).await?;
+        let recorded = metadata.clone();
         let now = chrono::Utc::now().to_rfc3339();
         metadata.schema_version = Some(2);
         metadata.model_id = Some(model_id);
@@ -980,6 +1002,7 @@ impl ModelImporter {
             info.huggingface_evidence.as_ref(),
             revision,
         );
+        keep_recorded_artifact_identity(&mut metadata, &recorded);
         metadata.release_date = info.download_request.release_date.clone();
         metadata.download_url = info.download_request.download_url.clone();
         metadata.model_card =
@@ -1664,6 +1687,10 @@ impl ModelImporter {
             revision,
             &resolved_model_type,
         )?;
+        if mode == InPlaceImportMode::FinalizeDownload {
+            self.keep_recorded_identity_on_finalize(model_dir, &mut metadata)
+                .await;
+        }
         let metadata = record_stored_companions(
             &self.library,
             model_dir,
@@ -3738,6 +3765,85 @@ mod tests {
             .as_deref()
             .is_some_and(|id| id.contains("__q4_k_m")));
         assert_eq!(metadata.upstream_revision.as_deref(), Some("main"));
+    }
+
+    /// Recovery restarts a pinned quant download from its recorded file
+    /// list; the transferring record keeps the identity the folder was
+    /// downloaded under instead of being renamed to a file group.
+    #[tokio::test]
+    async fn a_recovered_download_stub_keeps_the_recorded_artifact_identity() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("vlm", "acme", "example-gguf");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let revision = DownloadRevision::from_commit(&"8".repeat(40)).unwrap();
+        let files = vec![
+            "LICENSE".to_string(),
+            "README.md".to_string(),
+            "example-Q4_K.gguf".to_string(),
+        ];
+        let original = crate::model_library::DownloadRequest {
+            repo_id: "Acme/Example-GGUF".to_string(),
+            family: "acme".to_string(),
+            official_name: "Example-GGUF".to_string(),
+            model_type: Some("vlm".to_string()),
+            quant: Some("Q4_K".to_string()),
+            filename: None,
+            filenames: None,
+            pipeline_tag: None,
+            bundle_format: None,
+            pipeline_class: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+        };
+        let mut recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some(original.repo_id.clone()),
+            expected_files: Some(files.clone()),
+            ..Default::default()
+        };
+        apply_download_artifact_metadata_at_revision(
+            &mut recorded,
+            &original,
+            Some(&HuggingFaceEvidence {
+                selected_filenames: Some(files.clone()),
+                ..Default::default()
+            }),
+            &revision,
+        );
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = AuxFilesCompleteInfo {
+            download_id: "dl-recovery".to_string(),
+            dest_dir: model_dir.clone(),
+            filenames: files.clone(),
+            download_request: crate::model_library::DownloadRequest {
+                quant: None,
+                filenames: Some(files.clone()),
+                ..original
+            },
+            total_bytes: Some(1024),
+            huggingface_evidence: None,
+        };
+        importer
+            .upsert_download_metadata_stub_at_revision(&info, &revision)
+            .await
+            .unwrap();
+
+        let metadata = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(metadata.selected_artifact_id, recorded.selected_artifact_id);
+        assert!(metadata
+            .selected_artifact_id
+            .as_deref()
+            .is_some_and(|id| id.contains("__q4_k__")));
+        assert_eq!(metadata.selected_artifact_quant.as_deref(), Some("q4_k"));
+        assert_eq!(
+            metadata.upstream_revision.as_deref(),
+            Some(revision.as_str())
+        );
+        assert_eq!(metadata.selected_artifact_files, Some(files));
     }
 
     #[tokio::test]

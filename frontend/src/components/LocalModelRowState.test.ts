@@ -88,7 +88,7 @@ describe('getLocalModelRowState', () => {
       provenance: 'catalog',
       isDownloading: false,
       isPartialDownload: true,
-      recoveryUnavailable: { reasonCode: 'destination_not_managed', message, actions: ['remove'] },
+      recoveryUnavailable: { reasonCode: 'source_not_recorded', message, actions: ['remove'] },
     });
 
     const rowState = getLocalModelRowState({ ...base, model });
@@ -97,9 +97,42 @@ describe('getLocalModelRowState', () => {
     expect(rowState.canRemovePartial).toBe(true);
     expect(rowState.partialError).toBe(message);
 
-    // A failed resume attempt reports its own error first.
-    const failed = getLocalModelRowState({ ...base, model, downloadErrors: { [model.id]: 'Disk full' } });
-    expect(failed.partialError).toBe('Disk full');
+    // The current backend reason outranks an earlier attempt's error, which
+    // nothing would clear once Resume is gone.
+    const failed = getLocalModelRowState({
+      ...base,
+      model,
+      downloadErrors: { [model.id]: 'The partial download could not be resumed.' },
+    });
+    expect(failed.partialError).toBe(message);
+
+    // A row that can still be resumed shows the last attempt's error.
+    const retryable = getLocalModelRowState({
+      ...base,
+      model: {
+        ...model,
+        recoveryUnavailable: undefined,
+        recovery: {
+          recoveryToken: `v1:${'a'.repeat(64)}`,
+          repoId: 'acme/model',
+          selectedArtifactFiles: ['weights.gguf'],
+        },
+      },
+      downloadErrors: { [model.id]: 'Disk full' },
+    });
+    expect(retryable.canRecoverPartial).toBe(true);
+    expect(retryable.partialError).toBe('Disk full');
+
+    // A reason that offers no action keeps the remove control on hover only.
+    const transient = getLocalModelRowState({
+      ...base,
+      model: {
+        ...model,
+        recoveryUnavailable: { reasonCode: 'library_not_confirmed', message, actions: [] },
+      },
+    });
+    expect(transient.recoveryUnavailable).toBe(true);
+    expect(transient.canRemovePartial).toBe(false);
 
     // Cached rows are display-only and carry no current backend reason.
     const cached = getLocalModelRowState({ ...base, model: { ...model, provenance: 'cached' } });

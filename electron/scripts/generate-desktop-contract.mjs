@@ -62,7 +62,7 @@ function addWireRefinements(ajv) {
   }});
   ajv.addKeyword({keyword:'pumasCatalogRow', type:'object', schemaType:'boolean', code(context) {
     const {data} = context;
-    context.fail(_`${data}.integrity?.state === "duplicate" && (!Array.isArray(${data}.integrity.otherModelIds) || ${data}.integrity.count !== ${data}.integrity.otherModelIds.length + 1 || ${data}.integrity.count < 2 || ${data}.integrity.otherModelIds.includes(${data}.id) || new Set(${data}.integrity.otherModelIds).size !== ${data}.integrity.otherModelIds.length)`);
+    context.fail(_`${data}.integrity?.state === "duplicate" && (!Array.isArray(${data}.integrity.otherModelIds) || ${data}.integrity.count !== ${data}.integrity.otherModelIds.length + 1 || ${data}.integrity.count < 2 || ${data}.integrity.otherModelIds.includes(${data}.id) || new Set(${data}.integrity.otherModelIds).size !== ${data}.integrity.otherModelIds.length) || (${data}.artifact?.state === "partial" && (${data}.artifact.recovery === undefined) === (${data}.artifact.recoveryUnavailable === undefined))`);
   }});
   ajv.addKeyword({keyword:'pumasPartialOutcome', type:'object', schemaType:'boolean', code(context) {
     const {data} = context;

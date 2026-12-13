@@ -128,7 +128,9 @@ function getPartialDownloadState({
       hasRecovery,
     canRemovePartial: Boolean(unavailable?.actions.includes('remove')),
     isRecoveringPartial: Boolean(recoveringPartialModelIds?.has(model.id)),
-    partialError: downloadErrors?.[model.id] ?? unavailable?.message,
+    // The current backend reason outranks an earlier attempt's error: once a row
+    // cannot be resumed there is no Resume to clear that error with.
+    partialError: unavailable?.message ?? downloadErrors?.[model.id],
     recoveryUnavailable: unavailable !== undefined,
   };
 }

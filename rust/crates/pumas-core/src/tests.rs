@@ -312,6 +312,96 @@ async fn ticket_recovery_refuses_busy_before_index_or_download_mutation() {
 }
 
 // Starts the HuggingFace client, which only `hf-client` builds compile in.
+/// A ticket whose download became unresumable after it was issued is refused
+/// with the library's reason, before anything is written.
+#[cfg(feature = "hf-client")]
+#[tokio::test]
+async fn ticket_recovery_reports_why_a_download_became_unresumable() {
+    use crate::model_library::DownloadDestinationRoot;
+    use crate::model_library::{
+        issue_download_recovery_ticket, DownloadRecoveryModelId, DownloadRecoveryToken,
+        DownloadRecoveryUnavailable,
+    };
+
+    let temp = TempDir::new().unwrap();
+    let _registry = RegistryTestGuard::new(temp.path());
+    let api = PumasApi::builder(temp.path())
+        .auto_create_dirs(true)
+        .with_process_manager(false)
+        .build()
+        .await
+        .unwrap();
+    let library = api.model_library();
+    let root = DownloadDestinationRoot::open(library.library_root()).unwrap();
+    // As above: seed the partial files while startup work cannot admit them.
+    let grant = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match root.try_acquire_execution_grant() {
+                Ok(grant) => break grant,
+                Err(PumasError::DownloadRootBusy) => tokio::task::yield_now().await,
+                Err(error) => panic!("empty startup root acquisition failed: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("empty startup must release download mutation custody");
+    let model_id = "llm/acme/model";
+    let destination = library.library_root().join(model_id);
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(destination.join("weights.gguf.part"), b"partial").unwrap();
+    let metadata = ModelMetadata {
+        model_id: Some(model_id.into()),
+        family: Some("acme".into()),
+        model_type: Some("llm".into()),
+        cleaned_name: Some("model".into()),
+        official_name: Some("Model".into()),
+        repo_id: Some("acme/model".into()),
+        upstream_revision: Some("8da1bfa3bfd1a7c5f2533f4b758f2400047d980c".into()),
+        selected_artifact_id: Some("acme/model::Q4_K_M".into()),
+        selected_artifact_quant: Some("Q4_K_M".into()),
+        selected_artifact_files: Some(vec!["weights.gguf".into()]),
+        expected_files: Some(vec!["weights.gguf".into()]),
+        ..Default::default()
+    };
+    library
+        .save_metadata(&destination, &metadata)
+        .await
+        .unwrap();
+    library.index_model_dir(&destination).await.unwrap();
+    let record = api.get_model(model_id).await.unwrap().unwrap();
+    let ticket = issue_download_recovery_ticket(library.library_root(), &record)
+        .unwrap()
+        .unwrap();
+    // The partial file is replaced by a directory after the ticket was read.
+    std::fs::remove_file(destination.join("weights.gguf.part")).unwrap();
+    std::fs::create_dir(destination.join("weights.gguf.part")).unwrap();
+    let metadata_before = std::fs::read(destination.join("metadata.json")).unwrap();
+    drop(grant);
+
+    let action = api
+        .resume_partial_download_with_ticket(
+            &DownloadRecoveryModelId::parse(model_id).unwrap(),
+            &DownloadRecoveryToken::parse(ticket.token()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(action.action, "none");
+    assert_eq!(action.reason_code.as_deref(), Some("recovery_unavailable"));
+    assert_eq!(
+        action.message.as_deref(),
+        Some(DownloadRecoveryUnavailable::DestinationUnsafe.message())
+    );
+    assert!(action.download_id.is_none());
+    assert_eq!(
+        std::fs::read(destination.join("metadata.json")).unwrap(),
+        metadata_before
+    );
+    assert!(destination.join("weights.gguf.part").is_dir());
+    assert!(api.list_hf_downloads().await.unwrap().is_empty());
+    api.shutdown_downloads().await.unwrap();
+}
+
+// Starts the HuggingFace client, which only `hf-client` builds compile in.
 #[cfg(feature = "hf-client")]
 #[tokio::test]
 async fn acquisition_integration_startup_retains_separate_pending_custody() {

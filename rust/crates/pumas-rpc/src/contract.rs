@@ -3870,11 +3870,14 @@ enum CatalogArtifactState {
             feature = "export-contract",
             schemars(with = "CatalogRecoveryUnavailable")
         )]
-        recovery_unavailable: Option<CatalogRecoveryUnavailable>,
+        recovery_unavailable: Option<Box<CatalogRecoveryUnavailable>>,
     },
 }
 
 /// Why a partial download has no recovery ticket, with what can be done.
+/// `reasonCode` and `actions` may gain values; the desktop contract is
+/// generated from this list at build time, and other consumers should treat
+/// an unknown reason as "cannot be resumed" and show `message`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -3896,6 +3899,7 @@ enum CatalogRecoveryUnavailableReason {
     LibraryNotConfirmed,
     DestinationNotManaged,
     DestinationUnsafe,
+    DestinationUnreadable,
 }
 
 /// An action the library offers for a partial download.
@@ -3928,13 +3932,20 @@ impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
             DownloadRecoveryUnavailable::DestinationUnsafe => {
                 CatalogRecoveryUnavailableReason::DestinationUnsafe
             }
+            DownloadRecoveryUnavailable::DestinationUnreadable => {
+                CatalogRecoveryUnavailableReason::DestinationUnreadable
+            }
         };
         Self {
             reason_code,
             message: reason.message().to_string(),
-            // Removing a partial model is always possible; no reason above
-            // leaves a way to resume or restart it in place.
-            actions: vec![CatalogPartialAction::Remove],
+            // Removal is offered only for a plain folder at its place in the
+            // library; a transient or unreadable state offers nothing.
+            actions: reason
+                .offers_removal()
+                .then_some(CatalogPartialAction::Remove)
+                .into_iter()
+                .collect(),
         }
     }
 }
@@ -4266,7 +4277,7 @@ fn catalog_artifact_state(
         }
         let (recovery, recovery_unavailable) = match recovery {
             CatalogRecovery::Available(identity) => (Some(identity), None),
-            CatalogRecovery::Unavailable(unavailable) => (None, Some(unavailable)),
+            CatalogRecovery::Unavailable(unavailable) => (None, Some(Box::new(unavailable))),
             CatalogRecovery::NotPartial => {
                 return Err(invalid_catalog_record(
                     model_id,
@@ -4604,14 +4615,31 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
             return Err(invalid_domain_outcome("partial download outcome"));
         }
 
+        // Free-form detail can carry paths or upstream errors, so only the
+        // library's own recovery reasons pass through to the caller.
+        let error = (!success).then(|| {
+            let reason = matches!(
+                reason_code,
+                Some(PartialDownloadReason::RecoveryUnavailable)
+            )
+            .then(|| {
+                DownloadRecoveryUnavailable::ALL
+                    .into_iter()
+                    .find(|reason| action.message.as_deref() == Some(reason.message()))
+            })
+            .flatten();
+            Cow::Borrowed(reason.map_or(
+                "The partial download could not be resumed.",
+                DownloadRecoveryUnavailable::message,
+            ))
+        });
         Ok(Self {
             success,
             action: action_name,
             download_id,
             status: action.status,
             reason_code,
-            error: (!success)
-                .then_some(Cow::Borrowed("The partial download could not be resumed.")),
+            error,
         })
     }
 }
@@ -9528,6 +9556,49 @@ mod tests {
         assert!(PartialDownloadOutcome::try_from(tracked).is_err());
     }
 
+    /// A ticket refused because its download cannot be resumed carries the
+    /// library's own reason; any other detail stays private.
+    #[test]
+    fn unavailable_recovery_outcome_carries_only_the_library_reason() {
+        let outcome = |reason_code: &str, message: String| {
+            RpcOutcome::PartialDownload(Box::new(
+                PartialDownloadAction {
+                    action: "none".into(),
+                    download_id: None,
+                    status: None,
+                    reason_code: Some(reason_code.into()),
+                    message: Some(message),
+                }
+                .try_into()
+                .unwrap(),
+            ))
+            .into_value()
+            .unwrap()
+        };
+        for reason in DownloadRecoveryUnavailable::ALL {
+            let value = outcome("recovery_unavailable", reason.message().to_string());
+            assert_eq!(value["reason_code"], "recovery_unavailable");
+            assert_eq!(value["error"], reason.message());
+        }
+        let generic = "The partial download could not be resumed.";
+        assert_eq!(
+            outcome(
+                "recovery_unavailable",
+                format!("directory not found: {PRIVATE_PATH}")
+            )["error"],
+            generic
+        );
+        assert_eq!(
+            outcome(
+                "recovery_context_stale",
+                DownloadRecoveryUnavailable::DestinationUnsafe
+                    .message()
+                    .to_string()
+            )["error"],
+            generic
+        );
+    }
+
     #[test]
     fn download_commands_enforce_exact_bounded_params_before_dispatch() {
         let unknown_field = admission_error(&request(
@@ -10557,7 +10628,7 @@ mod tests {
                 "recoveryUnavailable": {
                     "reasonCode": "destination_not_managed",
                     "message": DownloadRecoveryUnavailable::DestinationNotManaged.message(),
-                    "actions": ["remove"]
+                    "actions": []
                 }
             })
         );
@@ -10576,7 +10647,10 @@ mod tests {
                 "selected_artifact_files": ["weights.gguf"]
             }),
         );
-        no_provenance.path = managed_dir.display().to_string();
+        no_provenance.path = std::fs::canonicalize(&managed_dir)
+            .unwrap()
+            .display()
+            .to_string();
         let value = RpcOutcome::Models(Box::new(
             ModelsOutcome::from_records(vec![no_provenance], &root).unwrap(),
         ))

@@ -1187,9 +1187,13 @@ async fn dispatch_admitted_command(
             .map(crate::contract::LibraryVolumesOutcome::new)
             .map(Box::new)
             .map(RpcOutcome::LibraryVolumes),
-        RpcCommand::RegisterLibraryVolume { path, label } => state
+        RpcCommand::RegisterLibraryVolume {
+            path,
+            label,
+            take_over,
+        } => state
             .api
-            .register_library_volume(std::path::Path::new(&path), label)
+            .register_library_volume(std::path::Path::new(&path), label, take_over)
             .await
             .map(crate::contract::RegisterLibraryVolumeOutcome::new)
             .map(Box::new)

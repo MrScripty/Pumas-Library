@@ -130,11 +130,23 @@ Registering a folder whose marker names this library, or a volume this library
 knows (in the registry or in its payload records), **adopts** it under its own
 volume ID instead of refusing. That recovers a lost registry, and a library
 restored from a backup or moved to another drive: the links and payload records
-stay valid. Adoption is refused while the library the marker names still
-exists at its recorded directory and still registers the volume, so a copy of a
-library can never take over, and then remove, the files the original links to.
+stay valid. Taking a volume from the library the marker names is decided by
+evidence about that library, never assumed:
+
+- it exists at its recorded directory and still registers the volume: refused
+  (`marker_conflict`), always. A copy of a library can never take over, and
+  then remove, the files the original links to;
+- it provably no longer uses the volume (its directory is this library's, or
+  it no longer registers the volume): adopted;
+- it cannot be checked (its drive is away, another directory stands at its
+  path, its records cannot be read): refused with `owner_unconfirmed` and the
+  reason. Registering again with `take_over` adopts it; the GUI offers that
+  only after this refusal, saying the other library must be gone.
+
 A library reached at a new path (a drive remounted elsewhere) is still the
-same directory and keeps its volumes without any step.
+same directory and keeps its volumes without any step; reports update the
+path recorded in the marker. A marker is never rewritten to drop a recorded
+identity, and a marker with no owner is claimed only by registering again.
 
 A registered volume is **online** when its root exists, its stable identity
 (filesystem UUID) matches the registration, and the marker names the same

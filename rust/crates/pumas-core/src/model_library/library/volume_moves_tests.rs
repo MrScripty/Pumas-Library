@@ -102,7 +102,7 @@ async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> Pa
 async fn register(fixture: &Fixture) -> String {
     match fixture
         .library
-        .register_library_volume(&fixture.archive, Some("Archive".into()))
+        .register_library_volume(&fixture.archive, Some("Archive".into()), false)
         .await
         .unwrap()
     {

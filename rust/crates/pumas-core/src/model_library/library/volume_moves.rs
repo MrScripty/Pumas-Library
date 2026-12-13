@@ -16,7 +16,8 @@ use crate::model_library::volumes::placement::{
     payload_dir, payloads_root, placed_payload, scan_model_payload, PayloadEntry, PlacedTarget,
 };
 use crate::model_library::volumes::registry::{
-    lock_registry, space, RegisteredVolume, VolumeRegistry, VolumeResolution,
+    library_identity, lock_registry, space, LibraryIdentity, RegisteredVolume, VolumeRegistry,
+    VolumeResolution,
 };
 use crate::model_library::volumes::{
     LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
@@ -51,6 +52,8 @@ pub(crate) struct VolumeService {
     moves: StdMutex<HashMap<String, MoveEntry>>,
     /// Journals whose last recovery failed, and when.
     recovery_failures: StdMutex<HashMap<String, Instant>>,
+    /// The library root's identity, kept once known.
+    library_identity: StdMutex<Option<LibraryIdentity>>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
     /// Runs once under the switch's lock, before the switch is checked.
@@ -103,6 +106,7 @@ impl VolumeService {
             allow_same_filesystem: AtomicBool::new(false),
             moves: StdMutex::new(HashMap::new()),
             recovery_failures: StdMutex::new(HashMap::new()),
+            library_identity: StdMutex::new(None),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
             #[cfg(test)]
@@ -111,9 +115,17 @@ impl VolumeService {
     }
 
     fn registry(&self) -> VolumeRegistry {
-        VolumeRegistry::new(
+        let identity = {
+            let mut cached = lock(&self.library_identity);
+            if cached.is_none() {
+                *cached = library_identity(&self.library_root);
+            }
+            *cached
+        };
+        VolumeRegistry::with_identity(
             &self.library_root,
             self.allow_same_filesystem.load(Ordering::Acquire),
+            identity,
         )
     }
 
@@ -328,6 +340,32 @@ fn library_references_payload(library_root: &Path, payload_id: &str) -> bool {
     false
 }
 
+/// Every payload ID a link in the library points into, in one walk; `None`
+/// when part of the library cannot be read (then every payload counts as
+/// used).
+fn library_payload_references(library_root: &Path) -> Option<HashSet<String>> {
+    let mut referenced = HashSet::new();
+    for entry in WalkDir::new(library_root)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+    {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(%error, "Part of the library could not be read; no archived copy is reported unused");
+                return None;
+            }
+        };
+        if entry.file_type().is_symlink() {
+            if let Some(target) = placed_payload(entry.path()) {
+                referenced.insert(target.payload_id);
+            }
+        }
+    }
+    Some(referenced)
+}
+
 /// Only a journal stopped while switching holds its model: the model is part
 /// switched until recovery finishes it. Every other journal records cleanup
 /// of bytes no model uses, and waits without blocking anything.
@@ -412,21 +450,24 @@ impl ModelLibrary {
         &self,
         path: &Path,
         label: Option<String>,
+        take_over: bool,
     ) -> Result<RegisterVolumeOutcome> {
         let library = self.clone();
         let path = path.to_path_buf();
         self.store_lifetime
             .spawn_blocking(move || {
                 let registry = library.volumes.registry();
-                Ok(match registry.register(&path, label.as_deref())? {
-                    Ok(volume) => {
-                        let resolution = registry.resolve(&volume);
-                        RegisterVolumeOutcome::Registered {
-                            volume: registry.describe(&volume, &resolution, 0, 0),
+                Ok(
+                    match registry.register(&path, label.as_deref(), take_over)? {
+                        Ok(volume) => {
+                            let resolution = registry.resolve(&volume);
+                            RegisterVolumeOutcome::Registered {
+                                volume: registry.describe(&volume, &resolution, 0, 0),
+                            }
                         }
-                    }
-                    Err(refusal) => refusal.into(),
-                })
+                        Err(refusal) => refusal.into(),
+                    },
+                )
             })
             .await
             .map_err(join_error("register library volume"))?
@@ -745,6 +786,8 @@ impl ModelLibrary {
                 .unwrap_or_default()
         };
         let mut issues = Vec::new();
+        // Walked once, and only when some payload is not in the index.
+        let mut on_disk: Option<Option<HashSet<String>>> = None;
         for (volume, resolution) in registered.iter().zip(resolutions) {
             let Some(root) = resolution.online_root() else {
                 continue;
@@ -753,10 +796,14 @@ impl ModelLibrary {
                 let id = name(&payload);
                 // The index may not list every model directory: confirm with
                 // the links on disk before calling the payload unreferenced.
-                if referenced.contains(&id)
-                    || journaled(&id)
-                    || library_references_payload(&self.library_root, &id)
-                {
+                if referenced.contains(&id) || journaled(&id) {
+                    continue;
+                }
+                let linked = on_disk
+                    .get_or_insert_with(|| library_payload_references(&self.library_root))
+                    .as_ref()
+                    .is_none_or(|linked| linked.contains(&id));
+                if linked {
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {

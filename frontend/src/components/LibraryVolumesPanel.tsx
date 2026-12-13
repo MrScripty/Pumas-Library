@@ -40,14 +40,23 @@ export function LibraryVolumesPanel() {
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The backend could not check the library that owns the folder; the person
+  // may take the volume over once they know that library is gone.
+  const [canTakeOver, setCanTakeOver] = useState(false);
 
-  const register = async () => {
+  const register = async (takeOver = false) => {
     setBusy(true);
     setRefusal(null);
+    setCanTakeOver(false);
     try {
-      const outcome = await modelsAPI.registerLibraryVolume(path.trim(), label.trim() || null);
+      const outcome = await modelsAPI.registerLibraryVolume(
+        path.trim(),
+        label.trim() || null,
+        takeOver
+      );
       if (outcome.result.outcome === 'refused') {
         setRefusal(outcome.result.reason);
+        setCanTakeOver(outcome.result.code === 'owner_unconfirmed');
       } else {
         setPath('');
         setLabel('');
@@ -63,6 +72,7 @@ export function LibraryVolumesPanel() {
   const remove = async (volume: LibraryVolume) => {
     setBusy(true);
     setRefusal(null);
+    setCanTakeOver(false);
     try {
       const outcome = await modelsAPI.unregisterLibraryVolume(volume.volume_id);
       if (outcome.result.outcome === 'refused') setRefusal(outcome.result.reason);
@@ -166,6 +176,18 @@ export function LibraryVolumesPanel() {
         <p role="alert" className="text-xs text-[hsl(var(--accent-error))]">
           {refusal}
         </p>
+      )}
+      {canTakeOver && (
+        <button
+          type="button"
+          className={BUTTON_CLASS}
+          disabled={busy}
+          onClick={() => {
+            void register(true);
+          }}
+        >
+          That library is gone: take the volume over
+        </button>
       )}
     </section>
   );

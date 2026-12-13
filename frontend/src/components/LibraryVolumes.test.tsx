@@ -228,8 +228,36 @@ describe('LibraryVolumesPanel', () => {
     expect(screen.getByText(/Offline: .*unplugged or unmounted/)).toBeVisible();
     fireEvent.change(screen.getByLabelText('Folder on another drive'), { target: { value: '/home/me/x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
-    await waitFor(() => expect(registerLibraryVolume).toHaveBeenCalledWith('/home/me/x', null));
+    await waitFor(() => expect(registerLibraryVolume).toHaveBeenCalledWith('/home/me/x', null, false));
     expect(await screen.findByRole('alert')).toHaveTextContent('same filesystem');
+    expect(screen.queryByRole('button', { name: /take the volume over/ })).toBeNull();
+  });
+
+  it('offers a take-over only when the backend cannot check the owning library', async () => {
+    respond(report());
+    registerLibraryVolume.mockResolvedValueOnce({
+      success: false,
+      result: {
+        outcome: 'refused',
+        code: 'owner_unconfirmed',
+        reason: '/media/me/archive belongs to the library at /old/library, which cannot be checked',
+      },
+    });
+    render(<LibraryVolumesPanel />);
+
+    fireEvent.change(await screen.findByLabelText('Folder on another drive'), {
+      target: { value: '/media/me/archive' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add volume' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('cannot be checked');
+    registerLibraryVolume.mockResolvedValueOnce({
+      success: true,
+      result: { outcome: 'registered', volume: report().volumes[0] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /take the volume over/ }));
+    await waitFor(() =>
+      expect(registerLibraryVolume).toHaveBeenLastCalledWith('/media/me/archive', null, true)
+    );
   });
 
   it('removes an unused volume and explains a refusal for one in use', async () => {

@@ -905,15 +905,19 @@ impl PumasApi {
     }
 
     /// Register a directory on another filesystem as a library volume.
+    ///
+    /// `take_over` adopts a volume whose owning library cannot be checked
+    /// (refusal `owner_unconfirmed`); never a volume its owner still uses.
     pub async fn register_library_volume(
         &self,
         path: &std::path::Path,
         label: Option<String>,
+        take_over: bool,
     ) -> Result<model_library::RegisterVolumeOutcome> {
         self.try_primary()?;
         self.primary()
             .model_library
-            .register_library_volume(path, label)
+            .register_library_volume(path, label, take_over)
             .await
     }
 

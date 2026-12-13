@@ -639,8 +639,12 @@ const electronAPI = {
 
   // Library volumes (ADR 0013)
   list_library_volumes: () => apiCall('list_library_volumes'),
-  register_library_volume: (path: string, label?: string | null) =>
-    apiCall('register_library_volume', { path, label: label ?? undefined }),
+  register_library_volume: (path: string, label?: string | null, takeOver?: boolean) =>
+    apiCall('register_library_volume', {
+      path,
+      label: label ?? undefined,
+      take_over: takeOver === true ? true : undefined,
+    }),
   unregister_library_volume: (volumeId: string) =>
     apiCall('unregister_library_volume', { volume_id: volumeId }),
   move_model_to_volume: async (modelId: string, volumeId: string) => {

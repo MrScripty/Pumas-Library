@@ -608,6 +608,7 @@ pub(crate) enum RpcCommand {
     RegisterLibraryVolume {
         path: String,
         label: Option<String>,
+        take_over: bool,
     },
     UnregisterLibraryVolume {
         volume_id: String,
@@ -8057,7 +8058,11 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                     .filter(|label| !label.trim().is_empty())
                     .map(|label| validate_bounded_non_empty("label", label, MAX_IDENTIFIER_BYTES))
                     .transpose()?;
-                Ok(RpcCommand::RegisterLibraryVolume { path, label })
+                Ok(RpcCommand::RegisterLibraryVolume {
+                    path,
+                    label,
+                    take_over: params.take_over,
+                })
             })
         }
         "unregister_library_volume" => {
@@ -9887,7 +9892,7 @@ mod tests {
                 "register_library_volume",
                 Some(json!({"path": " /media/archive ", "label": "  "}))
             ),
-            RpcCommand::RegisterLibraryVolume { path, label: None } if path == "/media/archive"
+            RpcCommand::RegisterLibraryVolume { path, label: None, take_over: false } if path == "/media/archive"
         ));
         assert!(matches!(
             decode(

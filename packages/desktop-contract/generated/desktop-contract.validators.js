@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 65ae4dd41164a390060199b7488b47638c3ef8dd0f03bb91b9b8141f5e385a00. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 dc87cf73689c987ef8474e9f8dc23bdb4cd3e98bf433c77b921890531fa324ba. DO NOT EDIT.
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
   try {
@@ -23236,7 +23236,7 @@ function validate199(data, { instancePath = "", parentData, parentDataProperty, 
 }
 var schema224 = { "additionalProperties": false, "properties": { "bytes_done": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "bytes_total": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "direction": { "$ref": "#/definitions/ModelMoveDirection" }, "finished_at": { "type": ["string", "null"] }, "model_id": { "type": "string" }, "move_id": { "type": "string" }, "phase": { "$ref": "#/definitions/ModelMovePhase" }, "reason": { "type": ["string", "null"] }, "reason_code": { "anyOf": [{ "$ref": "#/definitions/VolumeRefusalCode" }, { "type": "null" }] }, "started_at": { "type": "string" }, "volume_id": { "description": "The registered volume the move goes to or comes from.", "type": "string" } }, "required": ["move_id", "model_id", "volume_id", "direction", "phase", "bytes_total", "bytes_done", "started_at"], "type": "object" };
 var schema226 = { "oneOf": [{ "enum": ["copying", "verifying", "switching", "cleaning", "completed", "failed", "cancelled"], "type": "string" }, { "const": "interrupted", "description": "Stopped part way (process exit or an offline volume); recovery\nfinishes or undoes it when the volumes it needs are online.", "type": "string" }] };
-var schema227 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }] };
+var schema227 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }, { "const": "owner_unconfirmed", "description": "The volume belongs to another library that cannot be checked now\n(its drive is away, or its records cannot be read). Registering again\nwith `take_over` adopts it anyway.", "type": "string" }] };
 function validate201(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -23581,13 +23581,42 @@ function validate201(data, { instancePath = "", parentData, parentDataProperty, 
                                 valid7 = true;
                                 passing2 = 1;
                               }
+                              const _errs37 = errors;
+                              if (typeof data8 !== "string") {
+                                const err14 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                if (vErrors === null) {
+                                  vErrors = [err14];
+                                } else {
+                                  vErrors.push(err14);
+                                }
+                                errors++;
+                              }
+                              if ("owner_unconfirmed" !== data8) {
+                                const err15 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/const", keyword: "const", params: { allowedValue: "owner_unconfirmed" }, message: "must be equal to constant" };
+                                if (vErrors === null) {
+                                  vErrors = [err15];
+                                } else {
+                                  vErrors.push(err15);
+                                }
+                                errors++;
+                              }
+                              var _valid3 = _errs37 === errors;
+                              if (_valid3 && valid7) {
+                                valid7 = false;
+                                passing2 = [passing2, 2];
+                              } else {
+                                if (_valid3) {
+                                  valid7 = true;
+                                  passing2 = 2;
+                                }
+                              }
                             }
                             if (!valid7) {
-                              const err14 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing2 }, message: "must match exactly one schema in oneOf" };
+                              const err16 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing2 }, message: "must match exactly one schema in oneOf" };
                               if (vErrors === null) {
-                                vErrors = [err14];
+                                vErrors = [err16];
                               } else {
-                                vErrors.push(err14);
+                                vErrors.push(err16);
                               }
                               errors++;
                             } else {
@@ -23603,25 +23632,25 @@ function validate201(data, { instancePath = "", parentData, parentDataProperty, 
                             var _valid2 = _errs30 === errors;
                             valid5 = valid5 || _valid2;
                             if (!valid5) {
-                              const _errs37 = errors;
+                              const _errs39 = errors;
                               if (data8 !== null) {
-                                const err15 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                                const err17 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
                                 if (vErrors === null) {
-                                  vErrors = [err15];
+                                  vErrors = [err17];
                                 } else {
-                                  vErrors.push(err15);
+                                  vErrors.push(err17);
                                 }
                                 errors++;
                               }
-                              var _valid2 = _errs37 === errors;
+                              var _valid2 = _errs39 === errors;
                               valid5 = valid5 || _valid2;
                             }
                             if (!valid5) {
-                              const err16 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                              const err18 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
                               if (vErrors === null) {
-                                vErrors = [err16];
+                                vErrors = [err18];
                               } else {
-                                vErrors.push(err16);
+                                vErrors.push(err18);
                               }
                               errors++;
                               validate201.errors = vErrors;
@@ -23642,23 +23671,23 @@ function validate201(data, { instancePath = "", parentData, parentDataProperty, 
                           }
                           if (valid0) {
                             if (data.started_at !== void 0) {
-                              const _errs39 = errors;
+                              const _errs41 = errors;
                               if (typeof data.started_at !== "string") {
                                 validate201.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
-                              var valid0 = _errs39 === errors;
+                              var valid0 = _errs41 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
                               if (data.volume_id !== void 0) {
-                                const _errs41 = errors;
+                                const _errs43 = errors;
                                 if (typeof data.volume_id !== "string") {
                                   validate201.errors = [{ instancePath: instancePath + "/volume_id", schemaPath: "#/properties/volume_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
-                                var valid0 = _errs41 === errors;
+                                var valid0 = _errs43 === errors;
                               } else {
                                 var valid0 = true;
                               }
@@ -34675,7 +34704,7 @@ function validate267(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateModelMoveRequestOutcome = validate268;
-var schema316 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }] };
+var schema316 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }, { "const": "owner_unconfirmed", "description": "The volume belongs to another library that cannot be checked now\n(its drive is away, or its records cannot be read). Registering again\nwith `take_over` adopts it anyway.", "type": "string" }] };
 var schema313 = { "additionalProperties": false, "properties": { "bytes_done": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "bytes_total": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "direction": { "$ref": "#/definitions/ModelMoveDirection" }, "finished_at": { "type": ["string", "null"] }, "model_id": { "type": "string" }, "move_id": { "type": "string" }, "phase": { "$ref": "#/definitions/ModelMovePhase" }, "reason": { "type": ["string", "null"] }, "reason_code": { "anyOf": [{ "$ref": "#/definitions/VolumeRefusalCode" }, { "type": "null" }] }, "started_at": { "type": "string" }, "volume_id": { "description": "The registered volume the move goes to or comes from.", "type": "string" } }, "required": ["move_id", "model_id", "volume_id", "direction", "phase", "bytes_total", "bytes_done", "started_at"], "type": "object" };
 var schema315 = { "oneOf": [{ "enum": ["copying", "verifying", "switching", "cleaning", "completed", "failed", "cancelled"], "type": "string" }, { "const": "interrupted", "description": "Stopped part way (process exit or an offline volume); recovery\nfinishes or undoes it when the volumes it needs are online.", "type": "string" }] };
 function validate270(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -35022,13 +35051,42 @@ function validate270(data, { instancePath = "", parentData, parentDataProperty, 
                                 valid7 = true;
                                 passing2 = 1;
                               }
+                              const _errs37 = errors;
+                              if (typeof data8 !== "string") {
+                                const err14 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                                if (vErrors === null) {
+                                  vErrors = [err14];
+                                } else {
+                                  vErrors.push(err14);
+                                }
+                                errors++;
+                              }
+                              if ("owner_unconfirmed" !== data8) {
+                                const err15 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/const", keyword: "const", params: { allowedValue: "owner_unconfirmed" }, message: "must be equal to constant" };
+                                if (vErrors === null) {
+                                  vErrors = [err15];
+                                } else {
+                                  vErrors.push(err15);
+                                }
+                                errors++;
+                              }
+                              var _valid3 = _errs37 === errors;
+                              if (_valid3 && valid7) {
+                                valid7 = false;
+                                passing2 = [passing2, 2];
+                              } else {
+                                if (_valid3) {
+                                  valid7 = true;
+                                  passing2 = 2;
+                                }
+                              }
                             }
                             if (!valid7) {
-                              const err14 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing2 }, message: "must match exactly one schema in oneOf" };
+                              const err16 = { instancePath: instancePath + "/reason_code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing2 }, message: "must match exactly one schema in oneOf" };
                               if (vErrors === null) {
-                                vErrors = [err14];
+                                vErrors = [err16];
                               } else {
-                                vErrors.push(err14);
+                                vErrors.push(err16);
                               }
                               errors++;
                             } else {
@@ -35044,25 +35102,25 @@ function validate270(data, { instancePath = "", parentData, parentDataProperty, 
                             var _valid2 = _errs30 === errors;
                             valid5 = valid5 || _valid2;
                             if (!valid5) {
-                              const _errs37 = errors;
+                              const _errs39 = errors;
                               if (data8 !== null) {
-                                const err15 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
+                                const err17 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf/1/type", keyword: "type", params: { type: "null" }, message: "must be null" };
                                 if (vErrors === null) {
-                                  vErrors = [err15];
+                                  vErrors = [err17];
                                 } else {
-                                  vErrors.push(err15);
+                                  vErrors.push(err17);
                                 }
                                 errors++;
                               }
-                              var _valid2 = _errs37 === errors;
+                              var _valid2 = _errs39 === errors;
                               valid5 = valid5 || _valid2;
                             }
                             if (!valid5) {
-                              const err16 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
+                              const err18 = { instancePath: instancePath + "/reason_code", schemaPath: "#/properties/reason_code/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" };
                               if (vErrors === null) {
-                                vErrors = [err16];
+                                vErrors = [err18];
                               } else {
-                                vErrors.push(err16);
+                                vErrors.push(err18);
                               }
                               errors++;
                               validate270.errors = vErrors;
@@ -35083,23 +35141,23 @@ function validate270(data, { instancePath = "", parentData, parentDataProperty, 
                           }
                           if (valid0) {
                             if (data.started_at !== void 0) {
-                              const _errs39 = errors;
+                              const _errs41 = errors;
                               if (typeof data.started_at !== "string") {
                                 validate270.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                 return false;
                               }
-                              var valid0 = _errs39 === errors;
+                              var valid0 = _errs41 === errors;
                             } else {
                               var valid0 = true;
                             }
                             if (valid0) {
                               if (data.volume_id !== void 0) {
-                                const _errs41 = errors;
+                                const _errs43 = errors;
                                 if (typeof data.volume_id !== "string") {
                                   validate270.errors = [{ instancePath: instancePath + "/volume_id", schemaPath: "#/properties/volume_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
-                                var valid0 = _errs41 === errors;
+                                var valid0 = _errs43 === errors;
                               } else {
                                 var valid0 = true;
                               }
@@ -35295,13 +35353,42 @@ function validate269(data, { instancePath = "", parentData, parentDataProperty, 
                 valid4 = true;
                 passing1 = 1;
               }
+              const _errs17 = errors;
+              if (typeof data2 !== "string") {
+                const err11 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err11];
+                } else {
+                  vErrors.push(err11);
+                }
+                errors++;
+              }
+              if ("owner_unconfirmed" !== data2) {
+                const err12 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/const", keyword: "const", params: { allowedValue: "owner_unconfirmed" }, message: "must be equal to constant" };
+                if (vErrors === null) {
+                  vErrors = [err12];
+                } else {
+                  vErrors.push(err12);
+                }
+                errors++;
+              }
+              var _valid1 = _errs17 === errors;
+              if (_valid1 && valid4) {
+                valid4 = false;
+                passing1 = [passing1, 2];
+              } else {
+                if (_valid1) {
+                  valid4 = true;
+                  passing1 = 2;
+                }
+              }
             }
             if (!valid4) {
-              const err11 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
+              const err13 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
               if (vErrors === null) {
-                vErrors = [err11];
+                vErrors = [err13];
               } else {
-                vErrors.push(err11);
+                vErrors.push(err13);
               }
               errors++;
             } else {
@@ -35321,42 +35408,42 @@ function validate269(data, { instancePath = "", parentData, parentDataProperty, 
           if (valid2) {
             if (data.outcome !== void 0) {
               let data3 = data.outcome;
-              const _errs17 = errors;
+              const _errs19 = errors;
               if (typeof data3 !== "string") {
-                const err12 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err14 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err12];
+                  vErrors = [err14];
                 } else {
-                  vErrors.push(err12);
+                  vErrors.push(err14);
                 }
                 errors++;
               }
               if ("refused" !== data3) {
-                const err13 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
+                const err15 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
                 if (vErrors === null) {
-                  vErrors = [err13];
+                  vErrors = [err15];
                 } else {
-                  vErrors.push(err13);
+                  vErrors.push(err15);
                 }
                 errors++;
               }
-              var valid2 = _errs17 === errors;
+              var valid2 = _errs19 === errors;
             } else {
               var valid2 = true;
             }
             if (valid2) {
               if (data.reason !== void 0) {
-                const _errs19 = errors;
+                const _errs21 = errors;
                 if (typeof data.reason !== "string") {
-                  const err14 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                  const err16 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                   if (vErrors === null) {
-                    vErrors = [err14];
+                    vErrors = [err16];
                   } else {
-                    vErrors.push(err14);
+                    vErrors.push(err16);
                   }
                   errors++;
                 }
-                var valid2 = _errs19 === errors;
+                var valid2 = _errs21 === errors;
               } else {
                 var valid2 = true;
               }
@@ -35365,11 +35452,11 @@ function validate269(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      const err15 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+      const err17 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
       if (vErrors === null) {
-        vErrors = [err15];
+        vErrors = [err17];
       } else {
-        vErrors.push(err15);
+        vErrors.push(err17);
       }
       errors++;
     }
@@ -35385,11 +35472,11 @@ function validate269(data, { instancePath = "", parentData, parentDataProperty, 
     }
   }
   if (!valid0) {
-    const err16 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+    const err18 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
     if (vErrors === null) {
-      vErrors = [err16];
+      vErrors = [err18];
     } else {
-      vErrors.push(err16);
+      vErrors.push(err18);
     }
     errors++;
     validate269.errors = vErrors;
@@ -47014,7 +47101,7 @@ function validate352(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateRegisterLibraryVolumeOutcome = validate355;
-var schema444 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }] };
+var schema444 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }, { "const": "owner_unconfirmed", "description": "The volume belongs to another library that cannot be checked now\n(its drive is away, or its records cannot be read). Registering again\nwith `take_over` adopts it anyway.", "type": "string" }] };
 var schema440 = { "additionalProperties": false, "properties": { "available_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "kind": { "$ref": "#/definitions/LibraryVolumeKind" }, "label": { "type": "string" }, "model_count": { "description": "Models with payload on this volume. For the primary volume: models\nwhose payload is wholly local.", "maximum": 4294967295, "minimum": 0, "type": "integer" }, "offline_code": { "anyOf": [{ "$ref": "#/definitions/VolumeOfflineCode" }, { "type": "null" }] }, "offline_reason": { "type": ["string", "null"] }, "payload_bytes": { "description": "Recorded bytes of archived payload (archive volumes only).", "maximum": 9007199254740991, "minimum": 0, "type": "integer" }, "root": { "description": "Where the volume is reached now (or was last registered).", "type": "string" }, "state": { "$ref": "#/definitions/LibraryVolumeState" }, "total_bytes": { "maximum": 9007199254740991, "minimum": 0, "type": ["integer", "null"] }, "volume_id": { "type": "string" } }, "required": ["volume_id", "kind", "label", "root", "state", "model_count", "payload_bytes"], "type": "object" };
 var schema441 = { "description": "Whether a volume is the library root's own or a registered one.", "enum": ["primary", "archive"], "type": "string" };
 var schema443 = { "enum": ["online", "offline"], "type": "string" };
@@ -47642,13 +47729,42 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
                 valid4 = true;
                 passing1 = 1;
               }
+              const _errs17 = errors;
+              if (typeof data2 !== "string") {
+                const err11 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err11];
+                } else {
+                  vErrors.push(err11);
+                }
+                errors++;
+              }
+              if ("owner_unconfirmed" !== data2) {
+                const err12 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/const", keyword: "const", params: { allowedValue: "owner_unconfirmed" }, message: "must be equal to constant" };
+                if (vErrors === null) {
+                  vErrors = [err12];
+                } else {
+                  vErrors.push(err12);
+                }
+                errors++;
+              }
+              var _valid1 = _errs17 === errors;
+              if (_valid1 && valid4) {
+                valid4 = false;
+                passing1 = [passing1, 2];
+              } else {
+                if (_valid1) {
+                  valid4 = true;
+                  passing1 = 2;
+                }
+              }
             }
             if (!valid4) {
-              const err11 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
+              const err13 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
               if (vErrors === null) {
-                vErrors = [err11];
+                vErrors = [err13];
               } else {
-                vErrors.push(err11);
+                vErrors.push(err13);
               }
               errors++;
             } else {
@@ -47668,42 +47784,42 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
           if (valid2) {
             if (data.outcome !== void 0) {
               let data3 = data.outcome;
-              const _errs17 = errors;
+              const _errs19 = errors;
               if (typeof data3 !== "string") {
-                const err12 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err14 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err12];
+                  vErrors = [err14];
                 } else {
-                  vErrors.push(err12);
+                  vErrors.push(err14);
                 }
                 errors++;
               }
               if ("refused" !== data3) {
-                const err13 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
+                const err15 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
                 if (vErrors === null) {
-                  vErrors = [err13];
+                  vErrors = [err15];
                 } else {
-                  vErrors.push(err13);
+                  vErrors.push(err15);
                 }
                 errors++;
               }
-              var valid2 = _errs17 === errors;
+              var valid2 = _errs19 === errors;
             } else {
               var valid2 = true;
             }
             if (valid2) {
               if (data.reason !== void 0) {
-                const _errs19 = errors;
+                const _errs21 = errors;
                 if (typeof data.reason !== "string") {
-                  const err14 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                  const err16 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                   if (vErrors === null) {
-                    vErrors = [err14];
+                    vErrors = [err16];
                   } else {
-                    vErrors.push(err14);
+                    vErrors.push(err16);
                   }
                   errors++;
                 }
-                var valid2 = _errs19 === errors;
+                var valid2 = _errs21 === errors;
               } else {
                 var valid2 = true;
               }
@@ -47712,11 +47828,11 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      const err15 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+      const err17 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
       if (vErrors === null) {
-        vErrors = [err15];
+        vErrors = [err17];
       } else {
-        vErrors.push(err15);
+        vErrors.push(err17);
       }
       errors++;
     }
@@ -47732,11 +47848,11 @@ function validate356(data, { instancePath = "", parentData, parentDataProperty, 
     }
   }
   if (!valid0) {
-    const err16 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+    const err18 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
     if (vErrors === null) {
-      vErrors = [err16];
+      vErrors = [err18];
     } else {
-      vErrors.push(err16);
+      vErrors.push(err18);
     }
     errors++;
     validate356.errors = vErrors;
@@ -47806,7 +47922,7 @@ function validate355(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateRegisterLibraryVolumeParams = validate360;
-var schema445 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "description": "`register_library_volume` request.", "properties": { "label": { "default": null, "description": "Shown instead of the directory name.", "pumasUtf8Max": 4096, "type": ["string", "null"] }, "path": { "description": "A directory on another filesystem than the library.", "pattern": "[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]", "pumasUtf8Max": 4096, "type": "string" } }, "required": ["path"], "title": "RegisterLibraryVolumeParams", "type": "object" };
+var schema445 = { "$schema": "http://json-schema.org/draft-07/schema#", "additionalProperties": false, "description": "`register_library_volume` request.", "properties": { "label": { "default": null, "description": "Shown instead of the directory name.", "pumasUtf8Max": 4096, "type": ["string", "null"] }, "path": { "description": "A directory on another filesystem than the library.", "pattern": "[^\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]", "pumasUtf8Max": 4096, "type": "string" }, "take_over": { "default": false, "description": "Adopt a volume whose owning library cannot be checked (after an\n`owner_unconfirmed` refusal). A volume its owner still uses is never\ntaken over.", "type": "boolean" } }, "required": ["path"], "title": "RegisterLibraryVolumeParams", "type": "object" };
 function validate360(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -47819,7 +47935,7 @@ function validate360(data, { instancePath = "", parentData, parentDataProperty, 
       } else {
         const _errs1 = errors;
         for (const key0 in data) {
-          if (!(key0 === "label" || key0 === "path")) {
+          if (!(key0 === "label" || key0 === "path" || key0 === "take_over")) {
             validate360.errors = [{ instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" }];
             return false;
             break;
@@ -47868,6 +47984,18 @@ function validate360(data, { instancePath = "", parentData, parentDataProperty, 
               var valid0 = _errs4 === errors;
             } else {
               var valid0 = true;
+            }
+            if (valid0) {
+              if (data.take_over !== void 0) {
+                const _errs6 = errors;
+                if (typeof data.take_over !== "boolean") {
+                  validate360.errors = [{ instancePath: instancePath + "/take_over", schemaPath: "#/properties/take_over/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                  return false;
+                }
+                var valid0 = _errs6 === errors;
+              } else {
+                var valid0 = true;
+              }
             }
           }
         }
@@ -92951,7 +93079,7 @@ function validate694(data, { instancePath = "", parentData, parentDataProperty, 
   return errors === 0;
 }
 var validateUnregisterLibraryVolumeOutcome = validate695;
-var schema862 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }] };
+var schema862 = { "description": "Why a volume operation was refused or a move failed.", "oneOf": [{ "enum": ["not_found", "not_a_directory", "same_volume_as_primary", "inside_library", "already_registered", "not_writable", "marker_conflict", "volume_not_found", "volume_offline", "volume_in_use", "model_not_found", "not_movable", "hard_links", "split_placement", "already_on_volume", "insufficient_space", "move_in_progress", "changed_during_move", "verification_failed", "copy_failed", "cancelled", "move_not_found", "move_finished"], "type": "string" }, { "const": "not_absolute", "description": "A volume path must be absolute.", "type": "string" }, { "const": "owner_unconfirmed", "description": "The volume belongs to another library that cannot be checked now\n(its drive is away, or its records cannot be read). Registering again\nwith `take_over` adopts it anyway.", "type": "string" }] };
 function validate696(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
@@ -93129,13 +93257,42 @@ function validate696(data, { instancePath = "", parentData, parentDataProperty, 
                 valid4 = true;
                 passing1 = 1;
               }
+              const _errs18 = errors;
+              if (typeof data2 !== "string") {
+                const err12 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err12];
+                } else {
+                  vErrors.push(err12);
+                }
+                errors++;
+              }
+              if ("owner_unconfirmed" !== data2) {
+                const err13 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf/2/const", keyword: "const", params: { allowedValue: "owner_unconfirmed" }, message: "must be equal to constant" };
+                if (vErrors === null) {
+                  vErrors = [err13];
+                } else {
+                  vErrors.push(err13);
+                }
+                errors++;
+              }
+              var _valid1 = _errs18 === errors;
+              if (_valid1 && valid4) {
+                valid4 = false;
+                passing1 = [passing1, 2];
+              } else {
+                if (_valid1) {
+                  valid4 = true;
+                  passing1 = 2;
+                }
+              }
             }
             if (!valid4) {
-              const err12 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
+              const err14 = { instancePath: instancePath + "/code", schemaPath: "#/definitions/VolumeRefusalCode/oneOf", keyword: "oneOf", params: { passingSchemas: passing1 }, message: "must match exactly one schema in oneOf" };
               if (vErrors === null) {
-                vErrors = [err12];
+                vErrors = [err14];
               } else {
-                vErrors.push(err12);
+                vErrors.push(err14);
               }
               errors++;
             } else {
@@ -93155,42 +93312,42 @@ function validate696(data, { instancePath = "", parentData, parentDataProperty, 
           if (valid2) {
             if (data.outcome !== void 0) {
               let data3 = data.outcome;
-              const _errs18 = errors;
+              const _errs20 = errors;
               if (typeof data3 !== "string") {
-                const err13 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                const err15 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                 if (vErrors === null) {
-                  vErrors = [err13];
+                  vErrors = [err15];
                 } else {
-                  vErrors.push(err13);
+                  vErrors.push(err15);
                 }
                 errors++;
               }
               if ("refused" !== data3) {
-                const err14 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
+                const err16 = { instancePath: instancePath + "/outcome", schemaPath: "#/oneOf/1/properties/outcome/const", keyword: "const", params: { allowedValue: "refused" }, message: "must be equal to constant" };
                 if (vErrors === null) {
-                  vErrors = [err14];
+                  vErrors = [err16];
                 } else {
-                  vErrors.push(err14);
+                  vErrors.push(err16);
                 }
                 errors++;
               }
-              var valid2 = _errs18 === errors;
+              var valid2 = _errs20 === errors;
             } else {
               var valid2 = true;
             }
             if (valid2) {
               if (data.reason !== void 0) {
-                const _errs20 = errors;
+                const _errs22 = errors;
                 if (typeof data.reason !== "string") {
-                  const err15 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                  const err17 = { instancePath: instancePath + "/reason", schemaPath: "#/oneOf/1/properties/reason/type", keyword: "type", params: { type: "string" }, message: "must be string" };
                   if (vErrors === null) {
-                    vErrors = [err15];
+                    vErrors = [err17];
                   } else {
-                    vErrors.push(err15);
+                    vErrors.push(err17);
                   }
                   errors++;
                 }
-                var valid2 = _errs20 === errors;
+                var valid2 = _errs22 === errors;
               } else {
                 var valid2 = true;
               }
@@ -93199,11 +93356,11 @@ function validate696(data, { instancePath = "", parentData, parentDataProperty, 
         }
       }
     } else {
-      const err16 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+      const err18 = { instancePath, schemaPath: "#/oneOf/1/type", keyword: "type", params: { type: "object" }, message: "must be object" };
       if (vErrors === null) {
-        vErrors = [err16];
+        vErrors = [err18];
       } else {
-        vErrors.push(err16);
+        vErrors.push(err18);
       }
       errors++;
     }
@@ -93219,11 +93376,11 @@ function validate696(data, { instancePath = "", parentData, parentDataProperty, 
     }
   }
   if (!valid0) {
-    const err17 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
+    const err19 = { instancePath, schemaPath: "#/oneOf", keyword: "oneOf", params: { passingSchemas: passing0 }, message: "must match exactly one schema in oneOf" };
     if (vErrors === null) {
-      vErrors = [err17];
+      vErrors = [err19];
     } else {
-      vErrors.push(err17);
+      vErrors.push(err19);
     }
     errors++;
     validate696.errors = vErrors;

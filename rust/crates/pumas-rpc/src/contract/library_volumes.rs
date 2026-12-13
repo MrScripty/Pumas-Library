@@ -19,6 +19,11 @@ pub(crate) struct RegisterLibraryVolumeParams {
     /// Shown instead of the directory name.
     #[serde(default)]
     pub(crate) label: Option<String>,
+    /// Adopt a volume whose owning library cannot be checked (after an
+    /// `owner_unconfirmed` refusal). A volume its owner still uses is never
+    /// taken over.
+    #[serde(default)]
+    pub(crate) take_over: bool,
 }
 
 /// `unregister_library_volume` request.

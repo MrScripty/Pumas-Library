@@ -150,8 +150,8 @@ class ModelsAPI {
     return await this.getAPI().list_library_volumes();
   }
 
-  async registerLibraryVolume(path: string, label?: string | null) {
-    return await this.getAPI().register_library_volume(path, label);
+  async registerLibraryVolume(path: string, label?: string | null, takeOver?: boolean) {
+    return await this.getAPI().register_library_volume(path, label, takeOver);
   }
 
   async unregisterLibraryVolume(volumeId: string) {

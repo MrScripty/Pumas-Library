@@ -530,7 +530,10 @@ remove it. `list_library_volumes` reports volumes, placements, moves and
 `issues` (cleanup waiting for a volume, unreadable journals, archived bytes
 nothing links to). A move stopped part way is finished or undone by recovery
 at startup or when its volume returns. An archived payload is removed only
-when no link in the library points into it. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
+when no link in the library points into it. A volume belongs to one library;
+`register_library_volume(path, label, take_over)` adopts a volume of a library
+that cannot be checked only with `take_over`, and never one its owner still
+uses. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
 
 ### Files, index and downloads
 

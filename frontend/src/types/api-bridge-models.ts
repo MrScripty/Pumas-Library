@@ -138,7 +138,11 @@ export interface DesktopBridgeModelAPI {
   list_library_volumes(): Promise<LibraryVolumesOutcome>;
 
   /** Register a directory on another filesystem as a library volume. */
-  register_library_volume(path: string, label?: string | null): Promise<RegisterLibraryVolumeOutcome>;
+  register_library_volume(
+    path: string,
+    label?: string | null,
+    takeOver?: boolean
+  ): Promise<RegisterLibraryVolumeOutcome>;
 
   /** Remove a volume registration; refused while a model uses it. */
   unregister_library_volume(volumeId: string): Promise<UnregisterLibraryVolumeOutcome>;

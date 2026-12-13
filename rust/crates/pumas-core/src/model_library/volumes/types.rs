@@ -156,6 +156,10 @@ pub enum VolumeRefusalCode {
     MoveFinished,
     /// A volume path must be absolute.
     NotAbsolute,
+    /// The volume belongs to another library that cannot be checked now
+    /// (its drive is away, or its records cannot be read). Registering again
+    /// with `take_over` adopts it anyway.
+    OwnerUnconfirmed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

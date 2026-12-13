@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 65ae4dd41164a390060199b7488b47638c3ef8dd0f03bb91b9b8141f5e385a00. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 dc87cf73689c987ef8474e9f8dc23bdb4cd3e98bf433c77b921890531fa324ba. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -368,7 +368,7 @@ export type RecordedSourceLookup = { "lookup": SourceLookupRecord; "model_id": s
 export type RecoverDownloadParams = { "modelId": string; "recoveryToken": string };
 export type RefetchModelMetadataOutcome = { "metadata": { readonly [key: string]: DesktopJsonValue }; "model_id": string; "success": true };
 export type RegisterLibraryVolumeOutcome = { "result": RegisterVolumeOutcome; "success": boolean };
-export type RegisterLibraryVolumeParams = { "label"?: string | null; "path": string };
+export type RegisterLibraryVolumeParams = { "label"?: string | null; "path": string; "take_over"?: boolean };
 export type RegisterVolumeOutcome = ({ "outcome": "registered"; "volume": LibraryVolume }) | ({ "code": VolumeRefusalCode; "outcome": "refused"; "reason": string });
 export type ReidentificationItem = { "applied": boolean; "changes": { readonly [key: string]: ReadonlyArray<string | null> }; "identification": SourceIdentification; "lookup"?: (SourceLookupRecord) | (null); "model_id": string; "reasons": ReadonlyArray<string> };
 export type ReidentificationOutcome = { "report": ReidentificationReport; "success": true };
@@ -590,7 +590,7 @@ export type VersionStatusOutcome = { "status": RuntimeVersionStatus; "success": 
 export type VersionTagParams = { "version_tag": string };
 export type VideoEncoding = ("mp4") | ("webm");
 export type VolumeOfflineCode = ("root_missing") | ("different_filesystem") | ("marker_missing") | ("marker_mismatch") | ("unreadable") | ("library_mismatch");
-export type VolumeRefusalCode = ("not_found" | "not_a_directory" | "same_volume_as_primary" | "inside_library" | "already_registered" | "not_writable" | "marker_conflict" | "volume_not_found" | "volume_offline" | "volume_in_use" | "model_not_found" | "not_movable" | "hard_links" | "split_placement" | "already_on_volume" | "insufficient_space" | "move_in_progress" | "changed_during_move" | "verification_failed" | "copy_failed" | "cancelled" | "move_not_found" | "move_finished") | ("not_absolute");
+export type VolumeRefusalCode = ("not_found" | "not_a_directory" | "same_volume_as_primary" | "inside_library" | "already_registered" | "not_writable" | "marker_conflict" | "volume_not_found" | "volume_offline" | "volume_in_use" | "model_not_found" | "not_movable" | "hard_links" | "split_placement" | "already_on_volume" | "insufficient_space" | "move_in_progress" | "changed_during_move" | "verification_failed" | "copy_failed" | "cancelled" | "move_not_found" | "move_finished") | ("not_absolute") | ("owner_unconfirmed");
 
 export type DecodeOutcome<T> = { readonly status: 'valid'; readonly value: T } | { readonly status: 'invalid' | 'unsupported' | 'unavailable'; readonly message: string };
 

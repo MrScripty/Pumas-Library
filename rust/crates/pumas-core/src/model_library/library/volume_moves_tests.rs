@@ -1,6 +1,6 @@
-//! Library volumes with two isolated roots: archive and restore, refusals,
-//! interrupted moves at every phase, and an absent volume. Model files are
-//! small fakes. Set `PUMAS_TEST_CROSS_DEVICE_DIR` to a directory on another
+//! Library volumes with two isolated roots: a model moved to a volume and
+//! back, refusals, interrupted moves at every phase, and an absent volume.
+//! Model files are small fakes. Set `PUMAS_TEST_CROSS_DEVICE_DIR` to a directory on another
 //! filesystem than the temp directory to run the real cross-device case.
 #![cfg(unix)]
 
@@ -17,7 +17,7 @@ struct Fixture {
     _temp: TempDir,
     library_root: PathBuf,
     downloads: PathBuf,
-    archive: PathBuf,
+    drive: PathBuf,
     library: ModelLibrary,
 }
 
@@ -33,26 +33,26 @@ async fn open_library(root: &Path, downloads: &Path) -> ModelLibrary {
     library
 }
 
-async fn fixture_in(archive_parent: Option<&Path>) -> Fixture {
+async fn fixture_in(drive_parent: Option<&Path>) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let downloads = temp.path().join("downloads");
     std::fs::create_dir(&downloads).unwrap();
     let library_root = temp.path().join("library");
     let library = open_library(&library_root, &downloads).await;
-    let archive = match archive_parent {
+    let drive = match drive_parent {
         Some(parent) => parent.to_path_buf(),
         None => {
             library.allow_same_filesystem_volumes_for_tests();
-            let archive = temp.path().join("archive");
-            std::fs::create_dir(&archive).unwrap();
-            archive
+            let drive = temp.path().join("drive");
+            std::fs::create_dir(&drive).unwrap();
+            drive
         }
     };
     Fixture {
         library_root: library.library_root().to_path_buf(),
         _temp: temp,
         downloads,
-        archive,
+        drive,
         library,
     }
 }
@@ -102,7 +102,7 @@ async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> Pa
 async fn register(fixture: &Fixture) -> String {
     match fixture
         .library
-        .register_library_volume(&fixture.archive, Some("Archive".into()), false)
+        .register_library_volume(&fixture.drive, Some("Second drive".into()), false)
         .await
         .unwrap()
     {
@@ -189,8 +189,8 @@ fn journal_count(library_root: &Path) -> usize {
         .unwrap_or(0)
 }
 
-fn payload_count(archive: &Path) -> usize {
-    std::fs::read_dir(payloads_root(archive))
+fn payload_count(drive: &Path) -> usize {
+    std::fs::read_dir(payloads_root(drive))
         .map(|entries| entries.count())
         .unwrap_or(0)
 }
@@ -227,7 +227,7 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
     for name in files {
         assert!(is_link(&dir.join(name)), "{name} is a placed link");
         let target = std::fs::read_link(dir.join(name)).unwrap();
-        assert!(target.starts_with(payloads_root(&fixture.archive.canonicalize().unwrap())));
+        assert!(target.starts_with(payloads_root(&fixture.drive.canonicalize().unwrap())));
     }
     assert!(is_regular(&dir.join("config.json")), "descriptors stay");
     assert!(is_regular(&dir.join("metadata.json")), "records stay");
@@ -254,16 +254,18 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
     assert_eq!(placement.volume_id, volume);
     assert_eq!(placement.state, ModelPlacementState::Online);
     assert_eq!(placement.placed_files, 2);
-    let archive_row = report
+    let drive_row = report
         .volumes
         .iter()
         .find(|v| v.volume_id == volume)
         .unwrap();
-    assert_eq!(archive_row.model_count, 1);
-    assert_eq!(archive_row.state, LibraryVolumeState::Online);
+    assert_eq!(drive_row.model_count, 1);
+    assert_eq!(drive_row.state, LibraryVolumeState::Online);
     assert_eq!(report.volumes[0].kind, LibraryVolumeKind::Primary);
+    assert_eq!(report.volumes[0].label, "Main volume");
+    assert_eq!(drive_row.kind, LibraryVolumeKind::Additional);
 
-    // An app linked to the library path reaches the archived bytes.
+    // An app linked to the library path reaches the placed bytes.
     let app = fixture.library_root.parent().unwrap().join("app");
     std::fs::create_dir(&app).unwrap();
     std::os::unix::fs::symlink(dir.join("model.gguf"), app.join("model.gguf")).unwrap();
@@ -287,9 +289,9 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
         weights("model.gguf")
     );
     assert_eq!(
-        payload_count(&fixture.archive),
+        payload_count(&fixture.drive),
         0,
-        "the archived copy is removed"
+        "the placed copy is removed"
     );
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert!(
@@ -344,18 +346,18 @@ async fn moves_refuse_with_codes_and_reasons() {
     std::fs::remove_file(dir.join(".pumas_download")).unwrap();
 
     // Free space is checked against the bytes to copy, with both numbers.
-    let refusal = insufficient_space(&fixture.archive, u64::MAX, "Archive").unwrap();
+    let refusal = insufficient_space(&fixture.drive, u64::MAX, "Second drive").unwrap();
     assert_eq!(refusal.code, VolumeRefusalCode::InsufficientSpace);
     assert!(refusal.reason.contains("free") && refusal.reason.contains("needs"));
-    assert!(insufficient_space(&fixture.archive, 1, "Archive").is_none());
+    assert!(insufficient_space(&fixture.drive, 1, "Second drive").is_none());
 
     // An offline volume is refused with its reason.
-    let away = fixture.archive.with_file_name("archive-away");
-    std::fs::rename(&fixture.archive, &away).unwrap();
+    let away = fixture.drive.with_file_name("drive-away");
+    std::fs::rename(&fixture.drive, &away).unwrap();
     let (code, reason) = refused(&fixture.library, MODEL, &volume).await;
     assert_eq!(code, VolumeRefusalCode::VolumeOffline);
     assert!(reason.contains("not there"), "{reason}");
-    std::fs::rename(&away, &fixture.archive).unwrap();
+    std::fs::rename(&away, &fixture.drive).unwrap();
 
     // A volume in use cannot be removed; an unused one can.
     assert_eq!(
@@ -388,7 +390,7 @@ async fn moves_refuse_with_codes_and_reasons() {
         UnregisterVolumeOutcome::Unregistered { .. }
     ));
     assert!(!fixture
-        .archive
+        .drive
         .join(crate::model_library::volumes::VOLUME_STATE_DIR)
         .exists());
 }
@@ -402,7 +404,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     let other = "llm/acme/other";
     let other_dir = add_model(&fixture.library, other, &["other.gguf"]).await;
     move_and_wait(&fixture.library, other, &volume).await;
-    assert_eq!(payload_count(&fixture.archive), 2);
+    assert_eq!(payload_count(&fixture.drive), 2);
     let source = dir.join("model.gguf");
 
     // An app link registered against the library path.
@@ -425,8 +427,8 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     }
 
     // Unplug: the directory is gone. Then an unmounted mount point.
-    let away = fixture.archive.with_file_name("archive-unplugged");
-    std::fs::rename(&fixture.archive, &away).unwrap();
+    let away = fixture.drive.with_file_name("drive-unplugged");
+    std::fs::rename(&fixture.drive, &away).unwrap();
     assert!(!source.exists(), "the placed link dangles");
 
     let report = report(&fixture.library).await;
@@ -455,7 +457,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         .map(|record| record.id)
         .collect();
     assert!(ids.contains(&MODEL.to_string()));
-    // config.json and the archived weight: archived, not empty.
+    // config.json and the placed weight: on another volume, not empty.
     assert_eq!(count_payload_files_in_model_dir(&dir), 2);
     let metadata: ModelMetadata = atomic_read_json(&dir.join("metadata.json"))
         .unwrap()
@@ -469,7 +471,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     );
     assert!(
         !projection.incomplete,
-        "an offline archived file is not missing"
+        "an offline placed file is not missing"
     );
     assert!(fixture.library.cleanup_duplicate_repo_entries().is_ok());
     assert!(dir.join("metadata.json").exists());
@@ -495,11 +497,11 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert!(health.broken_links.is_empty());
     assert_eq!(health.warnings.len(), 1);
 
-    // Offline archived files leave no evidence to classify by: the model is
+    // Offline placed files leave no evidence to classify by: the model is
     // not relocated.
     assert!(fixture.library.volume_move_holds(MODEL, &dir));
 
-    // Deleting a model while its volume is away is allowed. Its archived
+    // Deleting a model while its volume is away is allowed. Its placed
     // copy is removed when the volume is connected; until then that waits
     // without holding anything, and the report says so.
     fixture.library.delete_model(other, false).await.unwrap();
@@ -526,7 +528,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert!(dir.join("metadata.json").exists());
 
     // A mount point left behind (empty) is a different reason, still offline.
-    std::fs::create_dir(&fixture.archive).unwrap();
+    std::fs::create_dir(&fixture.drive).unwrap();
     let report_now = self::report(&fixture.library).await;
     let row = report_now
         .volumes
@@ -534,11 +536,11 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         .find(|v| v.volume_id == volume)
         .unwrap();
     assert_eq!(row.offline_code, Some(VolumeOfflineCode::MarkerMissing));
-    std::fs::remove_dir(&fixture.archive).unwrap();
+    std::fs::remove_dir(&fixture.drive).unwrap();
 
     // The volume returns: the model is usable again, nothing was lost, and
-    // the deleted model's archived copy is removed.
-    std::fs::rename(&away, &fixture.archive).unwrap();
+    // the deleted model's placed copy is removed.
+    std::fs::rename(&away, &fixture.drive).unwrap();
     assert_complete(&dir, &["model.gguf"]);
     assert_eq!(
         std::fs::read(app.join("model.gguf")).unwrap(),
@@ -550,14 +552,14 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         ModelPlacementState::Online
     );
     assert!(report_back.issues.is_empty(), "{:?}", report_back.issues);
-    assert_eq!(payload_count(&fixture.archive), 1);
+    assert_eq!(payload_count(&fixture.drive), 1);
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert!(!fixture.library.volume_move_holds(MODEL, &dir));
 
-    // Deleting it now removes the archived copy too.
+    // Deleting it now removes the placed copy too.
     fixture.library.delete_model(MODEL, false).await.unwrap();
     assert!(!dir.exists());
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
     assert_eq!(journal_count(&fixture.library_root), 0);
 }
 
@@ -599,7 +601,7 @@ async fn a_move_to_a_volume_interrupted_at_any_phase_recovers_on_restart() {
         assert_complete(&dir, &files);
         assert_eq!(journal_count(&fixture.library_root), 0, "{point:?}");
         let volume_state = fixture
-            .archive
+            .drive
             .join(crate::model_library::volumes::VOLUME_STATE_DIR);
         assert_eq!(staging_count(&volume_state), 0, "{point:?}");
         if point.0 == JournalPhase::Switching {
@@ -607,13 +609,13 @@ async fn a_move_to_a_volume_interrupted_at_any_phase_recovers_on_restart() {
             for name in files {
                 assert!(is_link(&dir.join(name)), "{point:?} {name}");
             }
-            assert_eq!(payload_count(&fixture.archive), 1);
+            assert_eq!(payload_count(&fixture.drive), 1);
         } else {
             // The source was never touched: the copy is discarded.
             for name in files {
                 assert!(is_regular(&dir.join(name)), "{point:?} {name}");
             }
-            assert_eq!(payload_count(&fixture.archive), 0, "{point:?}");
+            assert_eq!(payload_count(&fixture.drive), 0, "{point:?}");
         }
         // No hidden switch links are left behind.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
@@ -652,12 +654,12 @@ async fn a_move_back_interrupted_at_any_phase_recovers_on_restart() {
             for name in files {
                 assert!(is_regular(&dir.join(name)), "{point:?} {name}");
             }
-            assert_eq!(payload_count(&fixture.archive), 0, "{point:?}");
+            assert_eq!(payload_count(&fixture.drive), 0, "{point:?}");
         } else {
             for name in files {
                 assert!(is_link(&dir.join(name)), "{point:?} {name}");
             }
-            assert_eq!(payload_count(&fixture.archive), 1, "{point:?}");
+            assert_eq!(payload_count(&fixture.drive), 1, "{point:?}");
         }
     }
 }
@@ -673,8 +675,8 @@ async fn recovery_waits_for_an_offline_volume_and_finishes_when_it_returns() {
         .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
     move_and_wait(&fixture.library, MODEL, &volume).await;
 
-    let away = fixture.archive.with_file_name("archive-away");
-    std::fs::rename(&fixture.archive, &away).unwrap();
+    let away = fixture.drive.with_file_name("drive-away");
+    std::fs::rename(&fixture.drive, &away).unwrap();
     restart(&mut fixture).await;
     assert_eq!(
         journal_count(&fixture.library_root),
@@ -706,7 +708,7 @@ async fn recovery_waits_for_an_offline_volume_and_finishes_when_it_returns() {
         }
     ));
 
-    std::fs::rename(&away, &fixture.archive).unwrap();
+    std::fs::rename(&away, &fixture.drive).unwrap();
     let report_back = report(&fixture.library).await;
     assert!(report_back.moves.is_empty(), "{:?}", report_back.moves);
     assert_eq!(journal_count(&fixture.library_root), 0);
@@ -737,7 +739,7 @@ async fn a_model_changed_during_the_copy_is_not_switched() {
         std::fs::read(dir.join("model.gguf")).unwrap(),
         b"new weights"
     );
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
     assert_eq!(journal_count(&fixture.library_root), 0);
 }
 
@@ -759,12 +761,12 @@ async fn a_cancelled_move_leaves_the_model_unchanged() {
     assert!(matches!(end, MoveEnd::Cancelled));
     assert!(is_regular(&dir.join("model.gguf")));
     assert_complete(&dir, &["model.gguf"]);
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert_eq!(
         staging_count(
             &fixture
-                .archive
+                .drive
                 .join(crate::model_library::volumes::VOLUME_STATE_DIR)
         ),
         0
@@ -772,15 +774,15 @@ async fn a_cancelled_move_leaves_the_model_unchanged() {
 }
 
 #[tokio::test]
-async fn a_damaged_archive_is_detected_on_the_way_back() {
+async fn a_damaged_placed_copy_is_detected_on_the_way_back() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     move_and_wait(&fixture.library, MODEL, &volume).await;
-    let archived = std::fs::read_link(dir.join("model.gguf")).unwrap();
-    let mut bytes = std::fs::read(&archived).unwrap();
+    let placed = std::fs::read_link(dir.join("model.gguf")).unwrap();
+    let mut bytes = std::fs::read(&placed).unwrap();
     bytes[0] ^= 0xff;
-    std::fs::write(&archived, bytes).unwrap();
+    std::fs::write(&placed, bytes).unwrap();
 
     let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Failed);
@@ -800,9 +802,9 @@ async fn links_follow_a_volume_found_at_a_new_root() {
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     move_and_wait(&fixture.library, MODEL, &volume).await;
-    let old_root = fixture.archive.canonicalize().unwrap();
-    let new_root = fixture.archive.with_file_name("archive-elsewhere");
-    std::fs::rename(&fixture.archive, &new_root).unwrap();
+    let old_root = fixture.drive.canonicalize().unwrap();
+    let new_root = fixture.drive.with_file_name("drive-elsewhere");
+    std::fs::rename(&fixture.drive, &new_root).unwrap();
     let new_root = new_root.canonicalize().unwrap();
     assert!(!dir.join("model.gguf").exists());
 
@@ -825,9 +827,9 @@ async fn a_volume_unmounted_before_the_copy_is_never_written_to() {
     let dir = add_model(&fixture.library, MODEL, &files).await;
     let plan = fixture.library.plan_move(MODEL, &volume).unwrap().unwrap();
 
-    let away = fixture.archive.with_file_name("archive-unmounted");
-    std::fs::rename(&fixture.archive, &away).unwrap();
-    std::fs::create_dir(&fixture.archive).unwrap();
+    let away = fixture.drive.with_file_name("drive-unmounted");
+    std::fs::rename(&fixture.drive, &away).unwrap();
+    std::fs::create_dir(&fixture.drive).unwrap();
     let entry = fixture.library.volumes.begin(&plan).unwrap();
     let end = fixture.library.execute_move(&plan, &entry);
     entry.set_phase(ModelMovePhase::Failed);
@@ -836,10 +838,7 @@ async fn a_volume_unmounted_before_the_copy_is_never_written_to() {
         "the move must fail as offline"
     );
     assert!(
-        std::fs::read_dir(&fixture.archive)
-            .unwrap()
-            .next()
-            .is_none(),
+        std::fs::read_dir(&fixture.drive).unwrap().next().is_none(),
         "nothing is written to the mount point"
     );
     for name in files {
@@ -848,8 +847,8 @@ async fn a_volume_unmounted_before_the_copy_is_never_written_to() {
     assert_complete(&dir, &files);
 
     // Mounted again: the leftover journal is cleared and moves work.
-    std::fs::remove_dir(&fixture.archive).unwrap();
-    std::fs::rename(&away, &fixture.archive).unwrap();
+    std::fs::remove_dir(&fixture.drive).unwrap();
+    std::fs::rename(&away, &fixture.drive).unwrap();
     self::report(&fixture.library).await;
     assert_eq!(journal_count(&fixture.library_root), 0);
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
@@ -865,13 +864,13 @@ async fn a_volume_lost_before_the_switch_keeps_the_originals() {
     let volume = register(&fixture).await;
     let files = ["a.gguf", "b.gguf"];
     let dir = add_model(&fixture.library, MODEL, &files).await;
-    let (archive, away) = (
-        fixture.archive.clone(),
-        fixture.archive.with_file_name("archive-lost"),
+    let (drive, away) = (
+        fixture.drive.clone(),
+        fixture.drive.with_file_name("drive-lost"),
     );
     fixture.library.set_before_switch(Box::new(move |_| {
-        std::fs::rename(&archive, &away).unwrap();
-        std::fs::create_dir(&archive).unwrap();
+        std::fs::rename(&drive, &away).unwrap();
+        std::fs::create_dir(&drive).unwrap();
     }));
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
@@ -882,15 +881,11 @@ async fn a_volume_lost_before_the_switch_keeps_the_originals() {
     assert_complete(&dir, &files);
     assert_eq!(journal_count(&fixture.library_root), 1, "cleanup waits");
 
-    std::fs::remove_dir(&fixture.archive).unwrap();
-    std::fs::rename(
-        fixture.archive.with_file_name("archive-lost"),
-        &fixture.archive,
-    )
-    .unwrap();
+    std::fs::remove_dir(&fixture.drive).unwrap();
+    std::fs::rename(fixture.drive.with_file_name("drive-lost"), &fixture.drive).unwrap();
     self::report(&fixture.library).await;
     assert_eq!(journal_count(&fixture.library_root), 0);
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
 }
 
 /// A verified copy damaged on the volume before the switch is caught.
@@ -899,9 +894,9 @@ async fn a_copy_damaged_before_the_switch_is_not_switched_to() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
-    let archive = fixture.archive.clone();
+    let drive = fixture.drive.clone();
     fixture.library.set_before_switch(Box::new(move |_| {
-        let payloads = archive
+        let payloads = drive
             .join(crate::model_library::volumes::VOLUME_STATE_DIR)
             .join(crate::model_library::volumes::PAYLOADS_DIR);
         let payload = std::fs::read_dir(payloads)
@@ -920,7 +915,7 @@ async fn a_copy_damaged_before_the_switch_is_not_switched_to() {
     );
     assert!(is_regular(&dir.join("model.gguf")));
     assert_complete(&dir, &["model.gguf"]);
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
 }
 
 /// Unregistering a volume while a model moves to it is refused.
@@ -965,18 +960,18 @@ async fn a_payload_shared_by_two_models_is_kept_until_neither_uses_it() {
     .unwrap();
 
     fixture.library.delete_model(MODEL, false).await.unwrap();
-    assert_eq!(payload_count(&fixture.archive), 1, "the copy still uses it");
+    assert_eq!(payload_count(&fixture.drive), 1, "the copy still uses it");
     assert_complete(&copy_dir, &["model.gguf"]);
 
     let status = move_and_wait(&fixture.library, copy, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
     assert!(is_regular(&copy_dir.join("model.gguf")));
     assert_complete(&copy_dir, &["model.gguf"]);
-    assert_eq!(payload_count(&fixture.archive), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
 }
 
 /// A lost volume registry: registering the folder again adopts the volume
-/// under its own ID, so archived models are online again.
+/// under its own ID, so models placed on it are online again.
 #[tokio::test]
 async fn a_lost_registry_is_recovered_by_registering_the_folder_again() {
     let fixture = fixture().await;
@@ -1005,7 +1000,7 @@ async fn a_lost_registry_is_recovered_by_registering_the_folder_again() {
     assert_complete(&dir, &["model.gguf"]);
 }
 
-/// Archived bytes nothing links to and journals that cannot be read are
+/// Placed bytes nothing links to and journals that cannot be read are
 /// reported, never acted on.
 #[tokio::test]
 async fn unreferenced_payloads_and_unreadable_journals_are_reported() {
@@ -1037,7 +1032,7 @@ async fn unreferenced_payloads_and_unreadable_journals_are_reported() {
         .unwrap();
     assert_eq!(unreferenced.model_id.as_deref(), Some(MODEL));
     assert!(unreferenced.bytes.unwrap() > 0);
-    assert_eq!(payload_count(&fixture.archive), 1, "reported, not removed");
+    assert_eq!(payload_count(&fixture.drive), 1, "reported, not removed");
     assert!(moves.join("broken.json").exists());
 }
 
@@ -1056,20 +1051,20 @@ async fn orphan_adoption_skips_library_volume_staging() {
 }
 
 #[tokio::test]
-async fn a_real_second_filesystem_archives_and_restores() {
+async fn a_real_second_filesystem_moves_a_model_there_and_back() {
     let Some(base) = std::env::var_os("PUMAS_TEST_CROSS_DEVICE_DIR").map(PathBuf::from) else {
         eprintln!("PUMAS_TEST_CROSS_DEVICE_DIR is not set; skipping the cross-device case");
         return;
     };
     std::fs::create_dir_all(&base).unwrap();
-    let archive = tempfile::tempdir_in(&base).unwrap();
-    let fixture = fixture_in(Some(archive.path())).await;
+    let drive = tempfile::tempdir_in(&base).unwrap();
+    let fixture = fixture_in(Some(drive.path())).await;
     {
         use std::os::unix::fs::MetadataExt;
         let library_dev = std::fs::metadata(&fixture.library_root).unwrap().dev();
-        let archive_dev = std::fs::metadata(archive.path()).unwrap().dev();
+        let drive_dev = std::fs::metadata(drive.path()).unwrap().dev();
         assert_ne!(
-            library_dev, archive_dev,
+            library_dev, drive_dev,
             "PUMAS_TEST_CROSS_DEVICE_DIR must be on another filesystem than the temp directory"
         );
     }
@@ -1084,20 +1079,20 @@ async fn a_real_second_filesystem_archives_and_restores() {
         assert!(is_link(&dir.join(name)));
     }
     assert_complete(&dir, &files);
-    // A hard link cannot reach the archived bytes across filesystems.
-    let archived = std::fs::read_link(dir.join("model.gguf")).unwrap();
-    let error = std::fs::hard_link(&archived, dir.join("hard.gguf")).unwrap_err();
+    // A hard link cannot reach the placed bytes across filesystems.
+    let placed = std::fs::read_link(dir.join("model.gguf")).unwrap();
+    let error = std::fs::hard_link(&placed, dir.join("hard.gguf")).unwrap_err();
     assert!(crate::model_library::mapper::is_cross_device(&error));
 
     // Unplug, then return.
-    let away = archive.path().with_file_name(format!(
+    let away = drive.path().with_file_name(format!(
         "{}-away",
-        archive.path().file_name().unwrap().to_string_lossy()
+        drive.path().file_name().unwrap().to_string_lossy()
     ));
-    std::fs::rename(archive.path(), &away).unwrap();
+    std::fs::rename(drive.path(), &away).unwrap();
     let offline = report(&fixture.library).await;
     assert_eq!(offline.placements[0].state, ModelPlacementState::Offline);
-    std::fs::rename(&away, archive.path()).unwrap();
+    std::fs::rename(&away, drive.path()).unwrap();
 
     let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
@@ -1105,7 +1100,7 @@ async fn a_real_second_filesystem_archives_and_restores() {
         assert!(is_regular(&dir.join(name)));
     }
     assert_complete(&dir, &files);
-    assert_eq!(payload_count(archive.path()), 0);
+    assert_eq!(payload_count(drive.path()), 0);
     assert!(matches!(
         fixture
             .library

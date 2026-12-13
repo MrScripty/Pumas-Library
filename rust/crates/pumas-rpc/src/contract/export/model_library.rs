@@ -599,11 +599,11 @@ fn request_probes(existing_file: &Path) -> Value {
     probes.extend([
         typed(
             "register_library_volume",
-            serde_json::json!({"path":"/media/archive","label":"Archive"}),
+            serde_json::json!({"path":"/media/second-drive","label":"Second drive"}),
         ),
         typed(
             "register_library_volume",
-            serde_json::json!({"path":"/media/archive"}),
+            serde_json::json!({"path":"/media/second-drive"}),
         ),
         typed("register_library_volume", serde_json::json!({"path":" "})),
         typed("register_library_volume", serde_json::json!({})),

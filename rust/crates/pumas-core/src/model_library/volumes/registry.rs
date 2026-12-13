@@ -212,8 +212,8 @@ impl VolumeRegistry {
             Ok(_) => match other.records_name_volume(&marker.volume_id) {
                 Ok(false) => OwnerStatus::Gone,
                 Ok(true) => OwnerStatus::Unknown(
-                    "it does not register the volume, but its records still name archived \
-                     models on it (its volume registry may have been lost)"
+                    "it does not register the volume, but its records still name models with \
+                     files on it (its volume registry may have been lost)"
                         .into(),
                 ),
                 Err(why) => OwnerStatus::Unknown(why),
@@ -397,7 +397,7 @@ impl VolumeRegistry {
                     VolumeRefusalCode::MarkerConflict,
                     format!(
                         "{} is library volume {} of another Pumas library, and this library has no \
-                         record of it. Its {} folder holds that library's archived model files; \
+                         record of it. Its {} folder holds model files of that library; \
                          deleting it deletes those models' weights",
                         root.display(),
                         marker.volume_id,
@@ -407,7 +407,7 @@ impl VolumeRegistry {
             }
             if !owned_here && recorded_owner {
                 // Taking a volume from a library that still links to it would
-                // let this library remove that library's archived files.
+                // let this library remove model files that library still uses.
                 match self.owner_status(&marker) {
                     OwnerStatus::Live(owner) => {
                         return refuse(
@@ -428,7 +428,7 @@ impl VolumeRegistry {
                                 "{} belongs to the library at {}, which cannot be checked: {why}. \
                                  Connect that library's drive so Pumas can check it. Take the \
                                  volume over only if that library no longer exists: if it does, \
-                                 this library could remove archived files its models link to",
+                                 this library could remove files its models link to",
                                 root.display(),
                                 marker.library_root.as_deref().map_or_else(
                                     || "another path".to_string(),
@@ -657,7 +657,7 @@ impl VolumeRegistry {
         };
         LibraryVolume {
             volume_id: volume.volume_id.clone(),
-            kind: LibraryVolumeKind::Archive,
+            kind: LibraryVolumeKind::Additional,
             label: volume.label.clone(),
             root: crate::platform::platform_display_path(&root),
             state,
@@ -955,23 +955,20 @@ mod tests {
     fn registration_marks_the_directory_and_refuses_with_reasons() {
         let temp = tempfile::tempdir().unwrap();
         let (registry, library) = registry(temp.path());
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
 
         let volume = registry
-            .register(&archive, Some("Old models"), false)
+            .register(&drive, Some("Old models"), false)
             .unwrap()
             .unwrap();
         assert_eq!(volume.label, "Old models");
-        assert!(archive
-            .join(VOLUME_STATE_DIR)
-            .join(MARKER_FILENAME)
-            .is_file());
+        assert!(drive.join(VOLUME_STATE_DIR).join(MARKER_FILENAME).is_file());
         assert_eq!(registry.load().unwrap(), vec![volume.clone()]);
         assert_eq!(
             registry.resolve(&volume),
             VolumeResolution::Online {
-                root: archive.canonicalize().unwrap()
+                root: drive.canonicalize().unwrap()
             }
         );
 
@@ -982,7 +979,7 @@ mod tests {
                 .unwrap_err()
                 .code
         };
-        assert_eq!(code(&archive), VolumeRefusalCode::AlreadyRegistered);
+        assert_eq!(code(&drive), VolumeRefusalCode::AlreadyRegistered);
         assert_eq!(
             code(&temp.path().join("absent")),
             VolumeRefusalCode::NotFound
@@ -1023,7 +1020,7 @@ mod tests {
         // A relative path is refused rather than resolved against the
         // process's working directory.
         assert_eq!(
-            code(Path::new("relative/archive")),
+            code(Path::new("relative/drive")),
             VolumeRefusalCode::NotAbsolute
         );
 
@@ -1050,13 +1047,13 @@ mod tests {
     fn an_unmounted_volume_is_offline_with_a_reason_and_never_written() {
         let temp = tempfile::tempdir().unwrap();
         let (registry, _) = registry(temp.path());
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
-        let volume = registry.register(&archive, None, false).unwrap().unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
 
         // Unmounted: the mount point directory is left behind, empty.
-        std::fs::remove_dir_all(&archive).unwrap();
-        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::remove_dir_all(&drive).unwrap();
+        std::fs::create_dir_all(&drive).unwrap();
         assert!(matches!(
             registry.resolve(&volume),
             VolumeResolution::Offline {
@@ -1065,7 +1062,7 @@ mod tests {
             }
         ));
 
-        std::fs::remove_dir_all(&archive).unwrap();
+        std::fs::remove_dir_all(&drive).unwrap();
         assert!(matches!(
             registry.resolve(&volume),
             VolumeResolution::Offline {
@@ -1075,7 +1072,7 @@ mod tests {
         ));
 
         // The volume returns: the same marker brings it back online.
-        write_marker(&foreign_dir(&archive), &volume.volume_id, &registry).unwrap();
+        write_marker(&foreign_dir(&drive), &volume.volume_id, &registry).unwrap();
         assert!(registry.resolve(&volume).online_root().is_some());
     }
 
@@ -1086,10 +1083,10 @@ mod tests {
     fn a_volume_of_this_library_is_adopted_again_under_its_own_id() {
         let temp = tempfile::tempdir().unwrap();
         let (registry, library) = registry(temp.path());
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
         let volume = registry
-            .register(&archive, Some("Archive"), false)
+            .register(&drive, Some("Second drive"), false)
             .unwrap()
             .unwrap();
         // The library records a payload on it.
@@ -1103,7 +1100,7 @@ mod tests {
 
         // The registry is lost; registering the folder again restores it.
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let adopted = registry.register(&archive, None, false).unwrap().unwrap();
+        let adopted = registry.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(adopted.volume_id, volume.volume_id);
         assert!(registry.resolve(&adopted).online_root().is_some());
 
@@ -1122,8 +1119,8 @@ mod tests {
             online => panic!("a copied library must not use the volume: {online:?}"),
         }
         // While the original still uses the volume, the copy cannot take it:
-        // it could then remove archived files the original links to.
-        let refused = copy.register(&archive, None, false).unwrap().unwrap_err();
+        // it could then remove model files the original links to.
+        let refused = copy.register(&drive, None, false).unwrap().unwrap_err();
         assert_eq!(refused.code, VolumeRefusalCode::MarkerConflict);
         assert!(
             refused.reason.contains("still uses it"),
@@ -1136,7 +1133,7 @@ mod tests {
         // is refused with a reason; it is never assumed gone.
         let away = temp.path().join("library-away");
         std::fs::rename(&library, &away).unwrap();
-        let refused = copy.register(&archive, None, false).unwrap().unwrap_err();
+        let refused = copy.register(&drive, None, false).unwrap().unwrap_err();
         assert_eq!(refused.code, VolumeRefusalCode::OwnerUnconfirmed);
         assert!(
             refused.reason.contains("cannot be checked"),
@@ -1145,8 +1142,8 @@ mod tests {
         );
         std::fs::rename(&away, &library).unwrap();
 
-        // An original that lost its registry but still records archived
-        // models on the volume is not assumed gone.
+        // An original that lost its registry but still records models
+        // placed on the volume is not assumed gone.
         let records = registry
             .state_dir()
             .join(crate::model_library::volumes::PAYLOADS_DIR);
@@ -1157,7 +1154,7 @@ mod tests {
         )
         .unwrap();
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let refused = copy.register(&archive, None, false).unwrap().unwrap_err();
+        let refused = copy.register(&drive, None, false).unwrap().unwrap_err();
         assert_eq!(refused.code, VolumeRefusalCode::OwnerUnconfirmed);
         assert!(
             refused.reason.contains("may have been lost"),
@@ -1168,7 +1165,7 @@ mod tests {
         // Once the original library is gone, the copy that replaced it adopts
         // the volume, and the original's leftover registry cannot use it.
         std::fs::remove_dir_all(&records).unwrap();
-        let taken = copy.register(&archive, None, false).unwrap().unwrap();
+        let taken = copy.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(taken.volume_id, volume.volume_id);
         assert!(copy.resolve(&taken).online_root().is_some());
         assert!(matches!(
@@ -1193,9 +1190,9 @@ mod tests {
             eprintln!("the temp filesystem has no stable identity; skipping");
             return;
         }
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
-        let volume = registry.register(&archive, None, false).unwrap().unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
         let elsewhere = temp.path().join("remounted");
         std::os::unix::fs::symlink(&library, &elsewhere).unwrap();
         let remounted = VolumeRegistry::new(&elsewhere, true);
@@ -1204,7 +1201,7 @@ mod tests {
         // No registry and no payload record: the marker still names this
         // library, so registering adopts rather than calling it foreign.
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let adopted = registry.register(&archive, None, false).unwrap().unwrap();
+        let adopted = registry.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(adopted.volume_id, volume.volume_id);
     }
 
@@ -1214,9 +1211,9 @@ mod tests {
     fn an_unconfirmed_owner_is_taken_over_only_on_request() {
         let temp = tempfile::tempdir().unwrap();
         let (registry, library) = registry(temp.path());
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
-        let volume = registry.register(&archive, None, false).unwrap().unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
 
         // The library moved to another drive: the old one is not there.
         let moved_root = temp.path().join("moved");
@@ -1226,9 +1223,9 @@ mod tests {
         std::fs::copy(registry.registry_path(), moved.registry_path()).unwrap();
         std::fs::remove_dir_all(&library).unwrap();
 
-        let refused = moved.register(&archive, None, false).unwrap().unwrap_err();
+        let refused = moved.register(&drive, None, false).unwrap().unwrap_err();
         assert_eq!(refused.code, VolumeRefusalCode::OwnerUnconfirmed);
-        let taken = moved.register(&archive, None, true).unwrap().unwrap();
+        let taken = moved.register(&drive, None, true).unwrap().unwrap();
         assert_eq!(taken.volume_id, volume.volume_id);
         assert!(moved.resolve(&taken).online_root().is_some());
     }
@@ -1237,11 +1234,11 @@ mod tests {
     fn a_different_filesystem_at_the_root_is_offline() {
         let temp = tempfile::tempdir().unwrap();
         let (registry, _) = registry(temp.path());
-        let archive = temp.path().join("archive");
-        std::fs::create_dir_all(&archive).unwrap();
-        let mut volume = registry.register(&archive, None, false).unwrap().unwrap();
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        let mut volume = registry.register(&drive, None, false).unwrap().unwrap();
         volume.volume_identity = Some(crate::model_library::STABLE_VOLUME | 1);
-        if stable_identity(&archive).is_some() {
+        if stable_identity(&drive).is_some() {
             assert!(matches!(
                 registry.resolve(&volume),
                 VolumeResolution::Offline {
@@ -1253,7 +1250,7 @@ mod tests {
     }
 
     /// Read-only: set `PUMAS_TEST_READONLY_VOLUME` to a mounted filesystem
-    /// (for example a real archive drive). Nothing is written to it.
+    /// (for example a real second drive). Nothing is written to it.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_real_mounted_volume_has_a_stable_identity_read_only() {

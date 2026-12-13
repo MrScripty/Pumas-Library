@@ -6,7 +6,6 @@ import {
   Download,
   FlaskConical,
   Gpu,
-  HardDrive,
   Info,
   Link2,
   Pause,
@@ -26,7 +25,7 @@ import { hueStyle } from './calm/EngineGlyph';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
 import { formatDownloadedBytes } from '../utils/formatters';
-import type { ModelLocationView } from '../hooks/useLibraryVolumes';
+import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
 import type { ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
@@ -52,7 +51,7 @@ interface LocalModelRowProps {
   engineInfo: (provider: string) => RowEngineInfo;
   /** Rendered in place of the run button while the model is loaded. */
   stopControl?: ReactNode;
-  /** Where the model's files are when not plainly in the library (ADR 0013). */
+  /** Where the model's files are when they are not wholly on the primary volume (ADR 0013). */
   location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
@@ -160,15 +159,15 @@ export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): stri
 }
 
 /**
- * A model on another library volume: moving (with progress), offline or
- * stopped part way (with the backend's reason), or simply stored there.
+ * A model whose storage needs attention: its files are moving to another
+ * library volume (with progress), or their volume is offline or a move
+ * stopped part way (with the backend's reason). Which volume a model is on
+ * is not shown in the list; its details say so.
  */
 function LocationStatus({ model, location }: { model: ModelInfo; location: ModelLocationView }) {
   if (location.state === 'moving' && location.move) {
     const percent = location.move.percent;
-    const label = location.move.direction === 'to_primary'
-      ? `Moving back from ${location.volumeLabel}, ${percent}%`
-      : `Moving to ${location.volumeLabel}, ${percent}%`;
+    const label = `Moving to ${location.move.targetLabel}, ${percent}%`;
     return (
       <div className="prog">
         <div
@@ -188,24 +187,20 @@ function LocationStatus({ model, location }: { model: ModelInfo; location: Model
   }
   if (location.state === 'offline' || location.state === 'interrupted') {
     const text = location.state === 'offline' ? 'Offline' : 'Move interrupted';
-    const reason = location.reason ?? `${location.volumeLabel} is not available.`;
+    const headline = location.state === 'offline'
+      ? offlineHeadline(location.volumeLabel, location.offlineCode)
+      : `Move interrupted: ${location.volumeLabel}`;
+    const detail = `${headline}. ${location.reason ?? `${location.volumeLabel} is not available.`}`;
     return (
-      <Tooltip content={`${location.volumeLabel}: ${reason}`}>
-        <span className="warn" aria-label={`${text}: ${location.volumeLabel}. ${reason}`}>
+      <Tooltip content={detail}>
+        <span className="warn" aria-label={detail}>
           <TriangleAlert className="i sm" aria-hidden="true" />
           <span className="txt" aria-hidden="true">{text}</span>
         </span>
       </Tooltip>
     );
   }
-  return (
-    <Tooltip content={`Stored on ${location.volumeLabel}`}>
-      <span className="note location" aria-label={`Stored on ${location.volumeLabel}`}>
-        <HardDrive className="i xs" aria-hidden="true" />
-        <span className="txt" aria-hidden="true">{location.volumeLabel}</span>
-      </span>
-    </Tooltip>
-  );
+  return null;
 }
 
 function RowStatus({
@@ -340,7 +335,7 @@ function RowStatus({
       </span>
     );
   }
-  return location ? <LocationStatus model={model} location={location} /> : null;
+  return null;
 }
 
 /**

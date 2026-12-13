@@ -1,13 +1,15 @@
 /**
- * The drives one library spans (ADR 0013): the library's own volume and the
- * folders on other drives registered to hold archived models. The backend
- * finds each by its filesystem, reports it offline with a reason when it is
- * away, and refuses registrations and removals with reasons.
+ * Library volumes (ADR 0013), a storage setting: the primary volume, which
+ * holds the library's records, and folders on other drives registered to
+ * hold model files. The backend finds each by its filesystem, reports it
+ * offline with a reason when it is away, and refuses registrations and
+ * removals with reasons.
  */
 import { useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
+  offlineState,
   refreshLibraryVolumes,
   useLibraryVolumes,
   type LibraryVolume,
@@ -91,8 +93,9 @@ export function LibraryVolumesPanel() {
         Library volumes
       </h3>
       <p className="text-xs text-[hsl(var(--text-muted))]">
-        Folders on other drives that hold archived models. Archived models stay listed and usable while their drive
-        is connected; open a model&apos;s details to move it.
+        Where the library keeps model files. Add a folder on another drive to give the library more room; every
+        model stays in the library wherever its files are. Open a model&apos;s details to move its files to
+        another volume.
       </p>
       {error && !report && (
         <p className="text-xs text-[hsl(var(--text-muted))]">Volumes could not be read: {error}</p>
@@ -103,14 +106,20 @@ export function LibraryVolumesPanel() {
             <li key={volume.volume_id} className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
               <span className="text-[hsl(var(--text-muted))]">{volume.root}</span>
+              {volume.kind === 'primary' && (
+                <span className="text-[hsl(var(--text-muted))]">holds the library&apos;s records</span>
+              )}
               {volume.state === 'online' ? (
                 <span>{spaceText(volume)}</span>
               ) : (
                 <span className="text-[hsl(var(--accent-warning))]">
-                  Offline: {volume.offline_reason ?? 'not available'}
+                  {offlineState(volume.offline_code)}
+                  {volume.offline_reason && (
+                    <span className="ml-1 text-[hsl(var(--text-muted))]">({volume.offline_reason})</span>
+                  )}
                 </span>
               )}
-              {volume.kind === 'archive' && (
+              {volume.kind === 'additional' && (
                 <>
                   <span>
                     {volume.model_count === 1 ? '1 model' : `${volume.model_count} models`}
@@ -155,7 +164,7 @@ export function LibraryVolumesPanel() {
           <input
             className={INPUT_CLASS}
             value={path}
-            placeholder="/media/you/ModelArchive"
+            placeholder="/media/you/SecondDrive"
             onChange={(event) => setPath(event.target.value)}
           />
         </label>
@@ -164,7 +173,7 @@ export function LibraryVolumesPanel() {
           <input
             className={INPUT_CLASS}
             value={label}
-            placeholder="Archive"
+            placeholder="Second drive"
             onChange={(event) => setLabel(event.target.value)}
           />
         </label>

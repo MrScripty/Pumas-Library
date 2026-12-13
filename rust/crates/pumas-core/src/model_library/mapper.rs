@@ -420,8 +420,8 @@ impl ModelMapper {
 
     /// Create a symlink, falling back to a hard link or a copy.
     ///
-    /// Hard links cannot cross filesystems, and a model archived on another
-    /// volume (a placed payload) must stay one file there, so both refuse
+    /// Hard links cannot cross filesystems, and a model file placed on another
+    /// library volume (a placed payload) must stay one file there, so both refuse
     /// with a reason instead of silently copying the whole file.
     fn create_symlink_or_copy(source: &Path, target: &Path) -> Result<LinkType> {
         // Try symlink first
@@ -445,7 +445,7 @@ impl ModelMapper {
                 src: source.to_path_buf(),
                 dest: target.to_path_buf(),
                 reason: format!(
-                    "the model is archived on another volume and can only be linked by a \
+                    "the model's files are on another library volume and can only be linked by a \
                      symbolic link, which failed ({symlink_error}); it is not copied"
                 ),
             });
@@ -596,7 +596,7 @@ impl ModelMapper {
             .into_iter()
             .filter_map(|e| e.ok())
         {
-            // An archived weight is a placed link; apps link to its
+            // A weight on another volume is a placed link; apps link to its
             // library path, which resolves through to the volume.
             if !crate::model_library::volumes::placement::is_payload_file(
                 entry.path(),
@@ -876,22 +876,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn archived_sources_and_cross_device_links_refuse_instead_of_copying() {
+    fn placed_sources_and_cross_device_links_refuse_instead_of_copying() {
         let temp = TempDir::new().unwrap();
         let payload = temp.path().join(format!(
-            "archive/.pumas-volume/payloads/{}/model.gguf",
+            "second-drive/.pumas-volume/payloads/{}/model.gguf",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
         std::fs::write(&payload, b"weights").unwrap();
         let source = temp.path().join("model.gguf");
         std::os::unix::fs::symlink(&payload, &source).unwrap();
-        // The symlink fails because the target exists; an archived source is
+        // The symlink fails because the target exists; a placed source is
         // never hard linked or copied.
         let target = temp.path().join("app-model.gguf");
         std::fs::write(&target, b"existing").unwrap();
         let error = ModelMapper::create_symlink_or_copy(&source, &target).unwrap_err();
-        assert!(error.to_string().contains("archived"), "{error}");
+        assert!(
+            error.to_string().contains("another library volume"),
+            "{error}"
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"existing");
 
         assert!(is_cross_device(&std::io::Error::from_raw_os_error(

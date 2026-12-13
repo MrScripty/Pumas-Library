@@ -410,7 +410,7 @@ async fn validate_onnx_serve_request<'a>(
     let Some(onnx_path) = resolve_onnx_model_path(state, request).await? else {
         return Ok(Err(OnnxServeBoundaryError::NoExecutableArtifact));
     };
-    // An archived model's file resolves into its registered volume; contain
+    // A model file on another library volume resolves into that volume; contain
     // it there rather than in the library root.
     let library_root = state.api.model_library().model_root_containing(&onnx_path);
     let provider_model_id = onnx_provider_request_model_id(request, &state.provider_registry);

@@ -72,6 +72,7 @@ describe('LibraryFilterMenu', () => {
     await userEvent.keyboard('{Enter}');
     expect(onChange).toHaveBeenLastCalledWith('all');
     expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 
   it('names a filter in effect that no listed option matches', () => {

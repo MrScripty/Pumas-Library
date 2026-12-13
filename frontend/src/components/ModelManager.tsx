@@ -147,6 +147,10 @@ export function ModelManager({
   const isDownloadMode = mode === 'discover';
 
   useEffect(() => {
+    if (mode === 'maintenance') {
+      // The page shares the library's scroll region; it opens at its top.
+      if (libraryRegionRef.current) libraryRegionRef.current.scrollTop = 0;
+    }
     if (mode === 'library' && returnFocusToMaintenanceRef.current) {
       returnFocusToMaintenanceRef.current = false;
       maintenanceButtonRef.current?.focus();
@@ -308,18 +312,17 @@ export function ModelManager({
             isChoosingFiles={isPicking}
           />
           {onOpenModelsRoot && (
-            <Tooltip content="Open the library folder" position="bottom">
-              <button type="button" className="btn quiet icon" aria-label="Open the library folder" onClick={onOpenModelsRoot}>
+            <Tooltip content="Open the library folder" position="bottom" labelsTrigger>
+              <button type="button" className="btn quiet icon" onClick={onOpenModelsRoot}>
                 <Folder className="i sm" aria-hidden="true" />
               </button>
             </Tooltip>
           )}
-          <Tooltip content="Library maintenance" position="bottom">
+          <Tooltip content="Library maintenance" position="bottom" labelsTrigger>
             <button
               ref={maintenanceButtonRef}
               type="button"
               className="btn quiet icon"
-              aria-label="Library maintenance"
               onClick={onShowMaintenance}
             >
               <Wrench className="i sm" aria-hidden="true" />
@@ -414,6 +417,7 @@ export function ModelManager({
 
   const maintenanceView = (
     <LibraryMaintenanceView
+      isShown={mode === 'maintenance'}
       activeVersion={activeVersion}
       onModelsImported={onModelsImported}
       onBack={() => {
@@ -536,7 +540,17 @@ export function ModelManager({
         aria-label={isDownloadMode ? 'Find models' : mode === 'maintenance' ? 'Library maintenance' : 'Model library'}
         tabIndex={-1}
       >
-        {isDownloadMode ? discoverView : mode === 'maintenance' ? maintenanceView : libraryView}
+        {isDownloadMode ? (
+          discoverView
+        ) : (
+          // Both stay mounted while either shows, so a maintenance run (such as a
+          // saved-source S3 import) keeps polling and refreshing the library
+          // while the user watches the list, as it did when it sat below it.
+          <>
+            <div hidden={mode === 'maintenance'}>{libraryView}</div>
+            <div hidden={mode !== 'maintenance'}>{maintenanceView}</div>
+          </>
+        )}
       </div>
       {conversionModel && conversionDirection && (
         <ModelConversionDialog

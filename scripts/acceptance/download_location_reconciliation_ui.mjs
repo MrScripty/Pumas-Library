@@ -118,14 +118,14 @@ async function session(run) {
       })()`);
       console.log(label, JSON.stringify(observations));
       for (const item of observations) assert.ok(item.contrast >= 7, `${label}: ${item.text} contrast ${item.contrast.toFixed(2)}:1`);
-      if (label !== 'S3 import') assert.match(observations[0].ownBackground, /^rgb\(/, `${label} must have an opaque theme surface`);
+      if (label !== 'Import') assert.match(observations[0].ownBackground, /^rgb\(/, `${label} must have an opaque theme surface`);
     };
     await assertReadable('[aria-label="Failed download recovery"]', 'Recovery banner');
     await cdp.evaluate(`(()=>{
-      const button=[...document.querySelectorAll('button')].find(item=>item.textContent.trim()==='Import from S3');
-      if(!button)throw new Error('S3 import control missing');button.setAttribute('data-color-probe','s3');
+      const button=document.querySelector('button[aria-label="Import models"]');
+      if(!button)throw new Error('Import control missing');button.setAttribute('data-color-probe','import');
     })()`);
-    await assertReadable('[data-color-probe="s3"]', 'S3 import');
+    await assertReadable('[data-color-probe="import"]', 'Import');
     const saveScreenshot = async name => {
       const capture = await cdp.call('Page.captureScreenshot', {format:'png'});
       await writeFile(join(fixture, name), Buffer.from(capture.data,'base64'));
@@ -150,7 +150,7 @@ async function session(run) {
       await assertReadable(selector, 'Focused control');
     };
     await assertControlStates('[aria-label="Failed download recovery"] button');
-    await assertControlStates('[data-color-probe="s3"]');
+    await assertControlStates('[data-color-probe="import"]');
     if (run === 1) await saveScreenshot('library-colors.png');
     const open = () => cdp.evaluate(`(()=>{
       const section=document.querySelector('[aria-label="Failed download recovery"]');

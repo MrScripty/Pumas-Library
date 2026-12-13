@@ -4,7 +4,7 @@
  * other than "All" is set. Counts come from the caller's projection.
  */
 
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { Check, ListFilter, X } from 'lucide-react';
 import { Popover } from './ui';
 import type { LibraryFilter } from './calm/navigation';
@@ -75,6 +75,7 @@ function FilterGroup({
 
 export function LibraryFilterMenu({ filter, onFilterChange, groups, describeFilter }: LibraryFilterMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const current = libraryFilterKey(filter);
   const active =
     filter === 'all'
@@ -94,7 +95,11 @@ export function LibraryFilterMenu({ filter, onFilterChange, groups, describeFilt
           type="button"
           className="chip active-filter"
           aria-label={`Clear filter: ${activeLabel}`}
-          onClick={() => onFilterChange('all')}
+          onClick={() => {
+            onFilterChange('all');
+            // The chip goes away with the filter, so focus moves to Filter rather than the page.
+            triggerRef.current?.focus();
+          }}
         >
           {active?.icon}
           <span>{activeLabel}</span>
@@ -108,7 +113,16 @@ export function LibraryFilterMenu({ filter, onFilterChange, groups, describeFilt
         rootClassName="menu-anchor"
         contentClassName="menu"
         trigger={(triggerProps) => (
-          <button {...triggerProps} type="button" className="btn" aria-label="Filter models">
+          <button
+            {...triggerProps}
+            ref={(element) => {
+              triggerProps.ref(element);
+              triggerRef.current = element;
+            }}
+            type="button"
+            className="btn"
+            aria-label="Filter models"
+          >
             <ListFilter className="i sm" aria-hidden="true" />
             Filter
           </button>

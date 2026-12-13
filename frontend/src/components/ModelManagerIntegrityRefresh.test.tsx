@@ -271,14 +271,17 @@ describe('ModelManager integrity refresh acceptance', () => {
     await waitFor(() => expect(filterButton).toHaveFocus());
     await userEvent.click(screen.getByRole('button', { name: 'Clear filter: Language models' }));
     expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    expect(filterButton).toHaveFocus();
 
     const maintenanceButton = screen.getByRole('button', { name: 'Library maintenance' });
     await userEvent.click(maintenanceButton);
     const heading = screen.getByRole('heading', { name: 'Library maintenance', level: 1 });
     expect(heading).toHaveFocus();
     expect(screen.getByRole('region', { name: 'Library maintenance' })).toBeVisible();
-    expect(screen.queryByText('Qwen Test')).not.toBeInTheDocument();
+    // The list stays mounted but hidden, so a maintenance run keeps refreshing it.
+    expect(screen.getByText('Qwen Test')).not.toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Library' }));
+    expect(heading).not.toBeVisible();
     expect(await screen.findByText('Qwen Test')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Library maintenance' })).toHaveFocus();
   });

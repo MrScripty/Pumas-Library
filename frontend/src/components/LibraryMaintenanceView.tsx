@@ -15,19 +15,23 @@ import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
 import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
 
 interface LibraryMaintenanceViewProps {
+  /** The page is on screen. It stays mounted while hidden so panel runs keep going. */
+  isShown: boolean;
   /** Active version tag for the link health check. */
   activeVersion?: string | null;
   onModelsImported?: () => Promise<void> | void;
   onBack: () => void;
 }
 
-export function LibraryMaintenanceView({ activeVersion, onModelsImported, onBack }: LibraryMaintenanceViewProps) {
+export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImported, onBack }: LibraryMaintenanceViewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
 
-  // The control that opened this page is gone, so focus starts at its heading.
+  // The control that opened this page is now hidden, so focus starts at its heading.
   useEffect(() => {
-    headingRef.current?.focus();
-  }, []);
+    if (isShown) {
+      headingRef.current?.focus();
+    }
+  }, [isShown]);
 
   return (
     <>

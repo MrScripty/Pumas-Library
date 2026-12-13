@@ -259,7 +259,10 @@ describe('ModelManager integrity refresh acceptance', () => {
     expect(screen.queryByRole('button', { name: 'Find models' })).not.toBeInTheDocument();
     expect(screen.queryByRole('toolbar', { name: 'Show' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    // The maintenance page is mounted but hidden, so its runs survive a trip to the list.
     expect(screen.queryByRole('heading', { name: 'Library maintenance' })).not.toBeInTheDocument();
+    const hiddenHeading = screen.getByRole('heading', { name: 'Library maintenance', level: 1, hidden: true });
+    expect(hiddenHeading).not.toBeVisible();
 
     const filterButton = screen.getByRole('button', { name: 'Filter models' });
     await userEvent.click(filterButton);
@@ -284,6 +287,7 @@ describe('ModelManager integrity refresh acceptance', () => {
     expect(heading).not.toBeVisible();
     expect(await screen.findByText('Qwen Test')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Library maintenance' })).toHaveFocus();
+    expect(heading).toBe(hiddenHeading);
   });
 
   it('shows picker failure with keyboard retry and disables import while choosing', async () => {

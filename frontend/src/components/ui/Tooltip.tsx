@@ -11,6 +11,7 @@ interface TooltipProps {
   /**
    * The tip is the trigger's name (an icon-only button), so it labels the
    * trigger instead of describing it; a screen reader then says it once.
+   * It replaces any `aria-labelledby` on the child and keeps its description.
    */
   labelsTrigger?: boolean;
 }
@@ -72,7 +73,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
   const describedBy = (existing?: string) => [existing, tooltipId].filter(Boolean).join(' ');
   const trigger = childElement && hasContent
     ? React.cloneElement(childElement, labelsTrigger
-      ? { 'aria-labelledby': tooltipId }
+      // The tip is the whole name; the child's own description still applies.
+      ? { 'aria-labelledby': tooltipId, 'aria-describedby': childElement.props['aria-describedby'] }
       : { 'aria-describedby': describedBy(childElement.props['aria-describedby']) })
     : children;
 

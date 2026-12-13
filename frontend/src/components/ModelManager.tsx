@@ -146,14 +146,20 @@ export function ModelManager({
   const { chooseExistingLibrary, isChoosingExistingLibrary } = useExistingLibraryChooser({ onChooseExistingLibrary });
   const isDownloadMode = mode === 'discover';
 
+  // The list's scroll position while maintenance shows, restored on the way back.
+  const libraryScrollTopRef = useRef(0);
+
   useEffect(() => {
-    if (mode === 'maintenance') {
+    const region = libraryRegionRef.current;
+    if (mode === 'maintenance' && region) {
       // The page shares the library's scroll region; it opens at its top.
-      if (libraryRegionRef.current) libraryRegionRef.current.scrollTop = 0;
+      region.scrollTop = 0;
     }
     if (mode === 'library' && returnFocusToMaintenanceRef.current) {
       returnFocusToMaintenanceRef.current = false;
-      maintenanceButtonRef.current?.focus();
+      if (region) region.scrollTop = libraryScrollTopRef.current;
+      // The wrench was on screen at that position when it opened the page.
+      maintenanceButtonRef.current?.focus({ preventScroll: true });
     }
   }, [mode]);
 
@@ -323,7 +329,11 @@ export function ModelManager({
               ref={maintenanceButtonRef}
               type="button"
               className="btn quiet icon"
-              onClick={onShowMaintenance}
+              onClick={() => {
+                // Read before the switch; hiding the list clamps the region's scroll.
+                libraryScrollTopRef.current = libraryRegionRef.current?.scrollTop ?? 0;
+                onShowMaintenance();
+              }}
             >
               <Wrench className="i sm" aria-hidden="true" />
             </button>

@@ -201,10 +201,18 @@ impl VolumeRegistry {
                 owner.display()
             ));
         }
-        match VolumeRegistry::new(owner, self.allow_same_filesystem).load() {
+        let other = VolumeRegistry::new(owner, self.allow_same_filesystem);
+        match other.load() {
             Ok(volumes) if volumes.iter().any(|v| v.volume_id == marker.volume_id) => {
                 OwnerStatus::Live(owner.to_path_buf())
             }
+            // Its registry may be lost while its models still link to the
+            // volume: its payload records say so.
+            Ok(_) if other.knows_volume(&marker.volume_id) => OwnerStatus::Unknown(
+                "it does not register the volume, but its records still name archived models \
+                 on it (its volume registry may have been lost)"
+                    .into(),
+            ),
             Ok(_) => OwnerStatus::Gone,
             Err(error) => {
                 OwnerStatus::Unknown(format!("its volume records cannot be read: {error}"))
@@ -223,10 +231,13 @@ impl VolumeRegistry {
         let Ok(Some(marker)) = read_marker(&marker_path(root)) else {
             return;
         };
-        // A marker with no recorded owner is claimed only by registering the
-        // folder again, never by whichever library reports first.
+        // A marker with no recorded owner is claimed only by a library whose
+        // payload records name the volume, or by registering the folder again.
         let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
-        if marker.volume_id != volume.volume_id || !recorded_owner || !self.owns(&marker) {
+        if marker.volume_id != volume.volume_id
+            || !self.owns(&marker)
+            || (!recorded_owner && !self.knows_volume(&volume.volume_id))
+        {
             return;
         }
         let current = marker.library_identity == self.identity
@@ -1103,9 +1114,29 @@ mod tests {
         );
         std::fs::rename(&away, &library).unwrap();
 
+        // An original that lost its registry but still records archived
+        // models on the volume is not assumed gone.
+        let records = registry
+            .state_dir()
+            .join(crate::model_library::volumes::PAYLOADS_DIR);
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("payload.json"),
+            serde_json::json!({ "volume_id": volume.volume_id }).to_string(),
+        )
+        .unwrap();
+        std::fs::remove_file(registry.registry_path()).unwrap();
+        let refused = copy.register(&archive, None, false).unwrap().unwrap_err();
+        assert_eq!(refused.code, VolumeRefusalCode::OwnerUnconfirmed);
+        assert!(
+            refused.reason.contains("may have been lost"),
+            "{}",
+            refused.reason
+        );
+
         // Once the original library is gone, the copy that replaced it adopts
         // the volume, and the original's leftover registry cannot use it.
-        std::fs::remove_file(registry.registry_path()).unwrap();
+        std::fs::remove_dir_all(&records).unwrap();
         let taken = copy.register(&archive, None, false).unwrap().unwrap();
         assert_eq!(taken.volume_id, volume.volume_id);
         assert!(copy.resolve(&taken).online_root().is_some());

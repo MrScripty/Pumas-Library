@@ -137,9 +137,11 @@ evidence about that library, never assumed:
   (`marker_conflict`), always. A copy of a library can never take over, and
   then remove, the files the original links to;
 - it provably no longer uses the volume (its directory is this library's, or
-  it no longer registers the volume): adopted;
+  it neither registers the volume nor records archived models on it):
+  adopted;
 - it cannot be checked (its drive is away, another directory stands at its
-  path, its records cannot be read): refused with `owner_unconfirmed` and the
+  path, its registry is lost but its payload records still name the volume,
+  its records cannot be read): refused with `owner_unconfirmed` and the
   reason. Registering again with `take_over` adopts it; the GUI offers that
   only after this refusal, saying the other library must be gone.
 

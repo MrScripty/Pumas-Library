@@ -3,8 +3,8 @@
 //! A symlink inside a model directory is a *placed payload* exactly when its
 //! target is absolute, contains no `.` or `..` component, and runs through
 //! `<volume root>/.pumas-volume/payloads/<payload id>/<relative path>`. The
-//! test is lexical so it holds while the volume is unmounted: an archived
-//! model whose volume is away is still recognisably archived, never "missing".
+//! test is lexical so it holds while the volume is unmounted: a model whose
+//! volume is away is still recognisably placed there, never "missing".
 //! Every other symlink keeps being skipped by library walkers.
 
 use super::{PAYLOADS_DIR, VOLUME_STATE_DIR};
@@ -102,7 +102,7 @@ pub(crate) fn is_payload_file(path: &Path, file_type: FileType) -> bool {
 }
 
 /// [`Path::exists`] that also counts a placed payload whose volume is away:
-/// such a file is archived, not missing.
+/// such a file is on another volume, not missing.
 pub(crate) fn exists_or_placed(path: &Path) -> bool {
     path.exists() || placed_payload(path).is_some()
 }
@@ -263,10 +263,10 @@ mod tests {
     #[test]
     fn placed_targets_parse_only_under_the_convention() {
         let target = PathBuf::from(format!(
-            "/media/archive/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}/sub/model.gguf"
+            "/media/second-drive/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}/sub/model.gguf"
         ));
         let placed = parse_placed_target(&target).unwrap();
-        assert_eq!(placed.volume_root, PathBuf::from("/media/archive"));
+        assert_eq!(placed.volume_root, PathBuf::from("/media/second-drive"));
         assert_eq!(placed.payload_id, ID);
         assert_eq!(placed.relative, PathBuf::from("sub/model.gguf"));
         assert_eq!(placed.path(), target);

@@ -40,7 +40,7 @@ pub(crate) enum JournalPhase {
 pub(crate) enum JournalKind {
     ToVolume,
     ToPrimary,
-    /// The model was deleted; its archived payload is removed.
+    /// The model was deleted; its placed payload is removed.
     DeletePayload,
 }
 
@@ -115,14 +115,14 @@ pub(crate) struct MoveJournal {
     pub started_at: String,
 }
 
-/// What an archived payload holds, kept on the primary volume so it is
-/// readable while the archive volume is away.
+/// What a placed payload holds, kept on the primary volume so it is
+/// readable while the payload's volume is away.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PayloadManifest {
     pub version: u32,
     pub payload_id: String,
     pub volume_id: String,
-    /// The model the payload was archived for (it may since have been renamed).
+    /// The model the payload was placed for (it may since have been renamed).
     pub model_id: String,
     pub files: Vec<ManifestFile>,
     pub created_at: String,
@@ -397,7 +397,7 @@ pub(crate) fn copy_verified(
     if let Some(expected) = expected {
         if expected.size != copied || expected.sha256 != source_hash {
             return Err(CopyError::Mismatch(format!(
-                "{} does not match the hash recorded when it was archived",
+                "{} does not match the hash recorded when it was moved to its volume",
                 source.display()
             )));
         }
@@ -621,7 +621,7 @@ mod tests {
             "llm/a/b",
             &temp.path().join("llm/a/b"),
             "vol",
-            Path::new("/archive"),
+            Path::new("/second-drive"),
             &uuid::Uuid::new_v4().to_string(),
             7,
         );

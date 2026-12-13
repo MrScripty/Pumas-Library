@@ -1,6 +1,6 @@
 /**
- * Where a model's files are stored, and moving them to another library
- * volume and back (ADR 0013). The backend checks every precondition (space,
+ * Which library volume a model's files are stored on, and moving them to
+ * another volume (ADR 0013). The backend checks every precondition (space,
  * links, unfinished downloads, offline volumes) and refuses with a reason;
  * this control shows the reason and the backend's progress.
  */
@@ -10,7 +10,9 @@ import {
   isMoveRunning,
   lastModelMove,
   modelLocation,
+  offlineHeadline,
   PRIMARY_VOLUME_ID,
+  primaryVolumeLabel,
   refreshLibraryVolumes,
   useLibraryVolumes,
 } from '../hooks/useLibraryVolumes';
@@ -44,8 +46,11 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
   const location = modelLocation(report, modelId);
   const running = report.moves.find((status) => status.model_id === modelId && isMoveRunning(status)) ?? null;
   const finished = lastModelMove(report, modelId);
-  const archives = report.volumes.filter((volume) => volume.kind === 'archive');
-  const isArchived = location !== null && location.state !== 'moving' && location.state !== 'interrupted';
+  const primaryLabel = primaryVolumeLabel(report);
+  const additionalVolumes = report.volumes.filter((volume) => volume.kind === 'additional');
+  const onlineTargets = additionalVolumes.filter((volume) => volume.state === 'online');
+  const isOnAdditionalVolume =
+    location !== null && location.state !== 'moving' && location.state !== 'interrupted';
 
   const request = async (volumeId: string) => {
     setRequesting(true);
@@ -76,16 +81,14 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
   };
 
   const whereText = location === null
-    ? 'In the library'
+    ? `Stored on ${primaryLabel}`
     : location.state === 'moving'
-      ? location.move?.direction === 'to_primary'
-        ? `Moving back from ${location.volumeLabel}`
-        : `Moving to ${location.volumeLabel}`
+      ? `Moving to ${location.move?.targetLabel ?? location.volumeLabel}`
       : location.state === 'offline'
-        ? `On ${location.volumeLabel}, which is offline`
+        ? offlineHeadline(location.volumeLabel, location.offlineCode)
         : location.state === 'interrupted'
           ? `A move to or from ${location.volumeLabel} stopped part way`
-          : `On ${location.volumeLabel}`;
+          : `Stored on ${location.volumeLabel}`;
 
   return (
     <section
@@ -93,8 +96,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
       className="mb-3 flex flex-col gap-2 text-xs text-[hsl(var(--text-secondary))]"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">Stored</span>
-        <span>{whereText}</span>
+        <span className="font-medium">{whereText}</span>
         {location?.reason && (
           <span className="text-[hsl(var(--text-muted))]">({location.reason})</span>
         )}
@@ -136,31 +138,33 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
       {!running && (
         <div className="flex flex-wrap items-center gap-2">
           {location === null &&
-            archives.map((volume) => (
+            onlineTargets.map((volume) => (
               <button
                 key={volume.volume_id}
                 type="button"
                 className={BUTTON_CLASS}
-                disabled={requesting || volume.state !== 'online'}
-                title={volume.state !== 'online' ? volume.offline_reason ?? 'Offline' : undefined}
+                disabled={requesting}
                 onClick={() => void request(volume.volume_id)}
               >
                 Move to {volume.label}
               </button>
             ))}
-          {location === null && archives.length === 0 && (
+          {location === null && additionalVolumes.length === 0 && (
             <span className="text-[hsl(var(--text-muted))]">
               Add a library volume under Library maintenance to move models to another drive.
             </span>
           )}
-          {isArchived && (
+          {location === null && additionalVolumes.length > 0 && onlineTargets.length === 0 && (
+            <span className="text-[hsl(var(--text-muted))]">No other library volume is connected.</span>
+          )}
+          {isOnAdditionalVolume && (
             <button
               type="button"
               className={BUTTON_CLASS}
               disabled={requesting || location.state !== 'online'}
               onClick={() => void request(PRIMARY_VOLUME_ID)}
             >
-              Move back to the library
+              Move to {primaryLabel}
             </button>
           )}
         </div>

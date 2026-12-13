@@ -24,7 +24,7 @@ use crate::model_library::volumes::{
     LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
     ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
     UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
-    PRIMARY_VOLUME_ID, STAGING_DIR, VOLUME_STATE_DIR,
+    PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR, VOLUME_STATE_DIR,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +38,8 @@ const SWITCH_RETRY: Duration = Duration::from_millis(250);
 const RECOVERY_BACKOFF: Duration = Duration::from_secs(60);
 
 /// A copy of the payload record, kept inside each payload directory so an
-/// archive can be mapped back to its models without the primary volume.
+/// additional volume can be mapped back to its models without the primary
+/// volume.
 const PAYLOAD_RECORD: &str = ".pumas-payload.json";
 
 #[cfg(test)]
@@ -213,7 +214,8 @@ pub(crate) struct MovePlan {
     journal: MoveJournal,
     files: Vec<PlannedFile>,
     model_dir_identity: Option<(u64, u64)>,
-    /// Moving back: the manifest recorded when the payload was archived.
+    /// Moving to the primary volume: the manifest recorded when the payload
+    /// was placed.
     manifest: Option<PayloadManifest>,
 }
 
@@ -327,7 +329,7 @@ fn library_references_payload(library_root: &Path, payload_id: &str) -> bool {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                tracing::warn!(%error, payload_id, "Part of the library could not be read; the archived copy is kept");
+                tracing::warn!(%error, payload_id, "Part of the library could not be read; the placed copy is kept");
                 return true;
             }
         };
@@ -353,7 +355,7 @@ fn library_payload_references(library_root: &Path) -> Option<HashSet<String>> {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                tracing::warn!(%error, "Part of the library could not be read; no archived copy is reported unused");
+                tracing::warn!(%error, "Part of the library could not be read; no placed copy is reported unused");
                 return None;
             }
         };
@@ -419,7 +421,7 @@ impl ModelLibrary {
 
     /// Whether a library volume move holds `model_id` so that it must not be
     /// relocated (reclassified or migrated) now: a move is running or stopped
-    /// while switching, or its archived files are unreadable (their volume
+    /// while switching, or its placed files are unreadable (their volume
     /// is offline), which would leave no evidence to classify it by.
     pub(crate) fn volume_move_holds(&self, model_id: &str, model_dir: &Path) -> bool {
         if self.volumes.running_move(model_id).is_some() {
@@ -649,7 +651,7 @@ impl ModelLibrary {
         let mut volumes = vec![LibraryVolume {
             volume_id: PRIMARY_VOLUME_ID.to_string(),
             kind: LibraryVolumeKind::Primary,
-            label: "Library".to_string(),
+            label: PRIMARY_VOLUME_LABEL.to_string(),
             root: self.library_display_root.display().to_string(),
             state: LibraryVolumeState::Online,
             offline_code: None,
@@ -698,11 +700,11 @@ impl ModelLibrary {
                         journal.model_id
                     ),
                     Some(volume) => format!(
-                        "leftover archived files of {} are removed when {} is connected",
+                        "leftover files of {} on {} are removed when that volume is connected",
                         journal.model_id, volume.label
                     ),
                     None => format!(
-                        "leftover archived files of {} are on volume {}, which is not registered; \
+                        "leftover files of {} are on volume {}, which is not registered; \
                          the journal is kept, and the files are removed if that volume is added \
                          again",
                         journal.model_id, journal.volume_id
@@ -818,7 +820,7 @@ impl ModelLibrary {
                         .map(|manifest| manifest.model_id),
                     bytes: Some(tree_bytes(&payload)),
                     reason: format!(
-                        "archived files on {} that no link in this library points to. Pumas keeps \
+                        "model files on {} that no link in this library points to. Pumas keeps \
                          them; {} can be removed if no other library or backup links to them",
                         volume.label,
                         payload.display()
@@ -1051,7 +1053,7 @@ impl ModelLibrary {
             return Ok(VolumeRefusal::new(
                 VolumeRefusalCode::VolumeInUse,
                 format!(
-                    "{} holds archived files of {} model(s) ({}); move them back, or delete them, first",
+                    "{} holds files of {} model(s) ({}); move them to another volume, or delete them, first",
                     volume.label,
                     users.len(),
                     shown.join(", ")
@@ -1206,7 +1208,8 @@ impl ModelLibrary {
                 refusal(
                     VolumeRefusalCode::SplitPlacement,
                     format!(
-                        "{model_id} already has files on another volume; move it back to the library first"
+                        "{model_id} already has files on another volume; move it to \
+                         {PRIMARY_VOLUME_LABEL} first"
                     ),
                 )
             };
@@ -1287,7 +1290,7 @@ impl ModelLibrary {
         let Some((_, first)) = placed.first() else {
             return refusal(
                 VolumeRefusalCode::AlreadyOnVolume,
-                format!("{model_id} is already in the library"),
+                format!("{model_id} is already on {PRIMARY_VOLUME_LABEL}"),
             );
         };
         if placed
@@ -1296,7 +1299,7 @@ impl ModelLibrary {
         {
             return refusal(
                 VolumeRefusalCode::SplitPlacement,
-                format!("{model_id} has files in more than one archived payload"),
+                format!("{model_id} has files in more than one placed payload"),
             );
         }
         let registered = registry.load()?;
@@ -1333,8 +1336,8 @@ impl ModelLibrary {
                 return refusal(
                     VolumeRefusalCode::VerificationFailed,
                     format!(
-                        "the record of the archived copy of {model_id} ({}) cannot be read: {error}; \
-                         the archived files are left as they are",
+                        "the record of the copy of {model_id} on its volume ({}) cannot be read: {error}; \
+                         the files there are left as they are",
                         self.volumes.journals.manifest_path(&first.payload_id).display()
                     ),
                 );
@@ -1349,7 +1352,7 @@ impl ModelLibrary {
                     return refusal(
                         VolumeRefusalCode::NotMovable,
                         format!(
-                            "{} is missing from {}; the archived copy is damaged",
+                            "{} is missing from {}; the copy there is damaged",
                             target.relative.display(),
                             volume.label
                         ),
@@ -1555,7 +1558,7 @@ impl ModelLibrary {
             if self.volumes.crashes_at(JournalPhase::Copying, index) {
                 return MoveEnd::Interrupted("simulated crash".into());
             }
-            let archived = file
+            let placed = file
                 .link_target
                 .as_deref()
                 .and_then(crate::model_library::volumes::placement::parse_placed_target)
@@ -1564,9 +1567,9 @@ impl ModelLibrary {
             let expected = plan
                 .manifest
                 .as_ref()
-                .and_then(|manifest| manifest.file(&archived).or(manifest.file(&file.relative)));
+                .and_then(|manifest| manifest.file(&placed).or(manifest.file(&file.relative)));
             match copy_verified(
-                &payload.join(&archived),
+                &payload.join(&placed),
                 &staging.join(&file.relative),
                 &staging,
                 expected,
@@ -1644,7 +1647,8 @@ impl ModelLibrary {
         journal.phase = JournalPhase::Cleaning;
         if let Err(error) = journals.write(&journal) {
             return MoveEnd::Interrupted(format!(
-                "the model is back in the library, but its archived copy could not be scheduled for removal: {error}"
+                "the model's files are on {PRIMARY_VOLUME_LABEL} again, but the copy on the other \
+                 volume could not be scheduled for removal: {error}"
             ));
         }
         drop(guard);
@@ -1655,7 +1659,8 @@ impl ModelLibrary {
         match self.clean_moved_back(&journal) {
             Ok(()) => MoveEnd::Completed,
             Err(error) => MoveEnd::Interrupted(format!(
-                "the model is back in the library; removing its archived copy failed ({error}) and is retried later"
+                "the model's files are on {PRIMARY_VOLUME_LABEL} again; removing the copy on the \
+                 other volume failed ({error}) and is retried later"
             )),
         }
     }
@@ -1893,7 +1898,7 @@ impl ModelLibrary {
         remove_dir_if_present(&self.volumes.journals.primary_staging(&journal.move_id))?;
         let Some(root) = root else {
             return Err(PumasError::Other(
-                "the volume holding the archived copy is offline".into(),
+                "the volume holding the placed copy is offline".into(),
             ));
         };
         if library_references_payload(&self.library_root, &journal.payload_id) {
@@ -1901,7 +1906,7 @@ impl ModelLibrary {
             // and their record.
             tracing::warn!(
                 payload_id = journal.payload_id,
-                "An archived copy is kept because another model links to it"
+                "A placed copy is kept because another model links to it"
             );
         } else {
             remove_dir_if_present(&payload_dir(&root, &journal.payload_id))?;
@@ -2009,7 +2014,7 @@ impl ModelLibrary {
         }
     }
 
-    /// Remove an archived payload nothing links to any more. `Ok(false)`
+    /// Remove a placed payload nothing links to any more. `Ok(false)`
     /// while its volume is offline (the journal then stays).
     fn finish_cleaning(&self, journal: &MoveJournal) -> Result<bool> {
         let registry = self.volumes.registry();
@@ -2025,7 +2030,7 @@ impl ModelLibrary {
             if library_references_payload(&self.library_root, &journal.payload_id) {
                 tracing::warn!(
                     payload_id = journal.payload_id,
-                    "An archived copy is kept because another model links to it"
+                    "A placed copy is kept because another model links to it"
                 );
             } else {
                 remove_dir_if_present(&payload_dir(&root, &journal.payload_id))?;
@@ -2057,7 +2062,7 @@ impl ModelLibrary {
                 .map(|metadata| metadata.len());
             if copy_size != Some(file.size) {
                 return Err(PumasError::Other(format!(
-                    "the archived copy {} is missing or incomplete; the original was kept",
+                    "the placed copy {} is missing or incomplete; the original was kept",
                     copy.display()
                 )));
             }
@@ -2125,7 +2130,7 @@ impl ModelLibrary {
             if !in_place {
                 return Err(PumasError::Other(format!(
                     "neither the staged copy nor the switched file of {} is complete; \
-                     the archived copy is kept",
+                     the placed copy is kept",
                     path.display()
                 )));
             }
@@ -2208,10 +2213,10 @@ impl ModelLibrary {
     }
 
     /// Before a model directory is deleted: refuse while a move holds the
-    /// model; otherwise journal the removal of its archived payloads. A
+    /// model; otherwise journal the removal of its placed payloads. A
     /// payload on an offline volume is removed when the volume is connected
     /// again. Runs under the deletion's held mutation.
-    pub(crate) fn prepare_archived_payload_delete(
+    pub(crate) fn prepare_placed_payload_delete(
         &self,
         model_id: &str,
         model_dir: &Path,
@@ -2254,7 +2259,7 @@ impl ModelLibrary {
                 .volume_of_payload(target, &registered)
                 .and_then(|id| registered.iter().find(|volume| volume.volume_id == id))
             else {
-                // Not a payload this library archived; deleting the model
+                // Not a payload this library placed; deleting the model
                 // removes only the link.
                 continue;
             };
@@ -2282,20 +2287,20 @@ impl ModelLibrary {
         Ok(journals)
     }
 
-    /// After the model directory is gone: remove its archived payloads now,
+    /// After the model directory is gone: remove its placed payloads now,
     /// or when their volume is connected again.
-    pub(crate) fn finish_archived_payload_delete(&self, journals: &[MoveJournal]) {
+    pub(crate) fn finish_placed_payload_delete(&self, journals: &[MoveJournal]) {
         for journal in journals {
             match self.finish_cleaning(journal) {
                 Ok(true) => {}
                 Ok(false) => tracing::info!(
                     model_id = journal.model_id,
-                    "The archived copy of a deleted model is removed when its volume is connected"
+                    "The placed copy of a deleted model is removed when its volume is connected"
                 ),
                 Err(error) => tracing::warn!(
                     model_id = journal.model_id,
                     %error,
-                    "Could not remove the archived copy of a deleted model; recovery retries"
+                    "Could not remove the placed copy of a deleted model; recovery retries"
                 ),
             }
         }
@@ -2329,7 +2334,7 @@ fn create_dir_once(dir: &Path) -> Result<()> {
     }
 }
 
-/// Keep a copy of the payload's record inside it, so the archive describes
+/// Keep a copy of the payload's record inside it, so the payload describes
 /// itself even without the primary volume.
 fn write_payload_record(staging: &Path, manifest: &PayloadManifest) -> Result<()> {
     crate::metadata::atomic_write_json(&staging.join(PAYLOAD_RECORD), manifest, false)

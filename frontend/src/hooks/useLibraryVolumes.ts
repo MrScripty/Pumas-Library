@@ -115,16 +115,38 @@ export interface ModelLocationView {
   volumeLabel: string;
   state: ModelPlacement['state'];
   reason: string | null;
+  /** Why the volume is offline, when it is. */
+  offlineCode: LibraryVolume['offline_code'] | null;
   /** The running move of this model, if any. */
   move: {
     direction: ModelMoveStatus['direction'];
     phase: ModelMoveStatus['phase'];
     percent: number;
+    /** The volume the files are moving to. */
+    targetLabel: string;
   } | null;
 }
 
 function volumeLabel(report: LibraryVolumesReport, volumeId: string): string {
   return report.volumes.find((volume) => volume.volume_id === volumeId)?.label ?? 'another volume';
+}
+
+/** The primary volume's label: the volume holding the library's records. */
+export function primaryVolumeLabel(report: LibraryVolumesReport): string {
+  return volumeLabel(report, PRIMARY_VOLUME_ID);
+}
+
+/** Offline codes meaning the volume's drive is not there (unplugged or unmounted). */
+const NOT_CONNECTED_CODES: ReadonlyArray<LibraryVolume['offline_code']> = ['root_missing', 'different_filesystem'];
+
+/**
+ * The short line for a volume that is offline. The backend's reason, which
+ * says more, is shown beside it.
+ */
+export function offlineHeadline(label: string, code: LibraryVolume['offline_code'] | null | undefined): string {
+  return code == null || NOT_CONNECTED_CODES.includes(code)
+    ? `Offline: ${label} isn't connected`
+    : `Offline: ${label} can't be used right now`;
 }
 
 function percentOf(status: ModelMoveStatus): number {
@@ -133,9 +155,9 @@ function percentOf(status: ModelMoveStatus): number {
 }
 
 /**
- * The location of a model that is not plainly in the library: archived,
- * offline, moving or stopped part way. `null` for a model wholly in the
- * library with no move.
+ * The location of a model whose files are not wholly on the primary volume,
+ * or that is moving or stopped part way. `null` for a model wholly on the
+ * primary volume with no move.
  */
 export function modelLocation(report: LibraryVolumesReport | null, modelId: string): ModelLocationView | null {
   if (!report) return null;
@@ -147,7 +169,16 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       volumeLabel: volumeLabel(report, running.volume_id),
       state: 'moving',
       reason: null,
-      move: { direction: running.direction, phase: running.phase, percent: percentOf(running) },
+      offlineCode: null,
+      move: {
+        direction: running.direction,
+        phase: running.phase,
+        percent: percentOf(running),
+        targetLabel:
+          running.direction === 'to_primary'
+            ? primaryVolumeLabel(report)
+            : volumeLabel(report, running.volume_id),
+      },
     };
   }
   const interrupted = report.moves.find((status) => status.model_id === modelId && status.phase === 'interrupted');
@@ -157,6 +188,7 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       volumeLabel: volumeLabel(report, interrupted.volume_id),
       state: 'interrupted',
       reason: interrupted.reason ?? null,
+      offlineCode: null,
       move: null,
     };
   }
@@ -166,6 +198,10 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
     volumeLabel: volumeLabel(report, placement.volume_id),
     state: placement.state,
     reason: placement.reason ?? null,
+    offlineCode:
+      placement.state === 'offline'
+        ? (report.volumes.find((volume) => volume.volume_id === placement.volume_id)?.offline_code ?? null)
+        : null,
     move: null,
   };
 }

@@ -134,7 +134,7 @@ export interface DesktopBridgeModelAPI {
     category: string | null
   ): Promise<SetModelCategoryResponse>;
 
-  /** The library's volumes, where archived models are, and moves (ADR 0013). */
+  /** The library's volumes, models whose files are on other volumes, and moves (ADR 0013). */
   list_library_volumes(): Promise<LibraryVolumesOutcome>;
 
   /** Register a directory on another filesystem as a library volume. */

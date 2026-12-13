@@ -1,9 +1,9 @@
 //! Library volumes: one library spanning more than one filesystem.
 //!
 //! A model's directory and records always stay under the library root on the
-//! primary volume. Archiving moves its weight files to a registered volume
-//! and leaves, at each moved path, a symlink to the verified copy (a *placed
-//! payload*). See ADR 0013 for the decision and its alternatives.
+//! primary volume. Moving a model to another volume moves its weight files
+//! to that registered volume and leaves, at each moved path, a symlink to the
+//! verified copy (a *placed payload*). See ADR 0013 for the decision and its alternatives.
 //!
 //! - [`placement`] owns the placed-payload convention every walker shares.
 //! - [`registry`] owns volume registration, identity and online state.
@@ -37,6 +37,10 @@ pub(crate) const MARKER_FILENAME: &str = "volume.json";
 
 /// The volume ID of the library root's own filesystem.
 pub const PRIMARY_VOLUME_ID: &str = "primary";
+
+/// How reports and reasons name the primary volume: the one holding the
+/// library root, every model's records and the library database.
+pub(crate) const PRIMARY_VOLUME_LABEL: &str = "Main volume";
 
 /// The current report shape of [`LibraryVolumesReport`].
 pub const LIBRARY_VOLUMES_CONTRACT_VERSION: u32 = 1;

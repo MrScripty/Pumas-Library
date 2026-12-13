@@ -3181,7 +3181,7 @@ impl ModelLibrary {
         let mutation_dir = model_dir.clone();
         let deletion_root = authority.root().clone();
         let volume_library = self.clone();
-        let (mut mutation, destination, storage_kind, archived_payloads) = context
+        let (mut mutation, destination, storage_kind, placed_payloads) = context
             .run_blocking("claim and inspect model deletion", move || {
                 let destination = deletion_root.resolve(&mutation_dir)?;
                 let targets = [(mutation_model_id, mutation_dir)];
@@ -3204,10 +3204,10 @@ impl ModelLibrary {
                 let storage_kind = metadata
                     .and_then(|metadata| metadata.storage_kind)
                     .unwrap_or(StorageKind::LibraryOwned);
-                // Refuse while the archived payload's volume is offline or a
+                // Refuse while the placed payload's volume is offline or a
                 // move holds the model; otherwise journal its removal.
-                let archived_payloads = match volume_library
-                    .prepare_archived_payload_delete(&targets[0].0, &targets[0].1)
+                let placed_payloads = match volume_library
+                    .prepare_placed_payload_delete(&targets[0].0, &targets[0].1)
                 {
                     Ok(journals) => journals,
                     Err(error) => {
@@ -3215,7 +3215,7 @@ impl ModelLibrary {
                         return Err(error);
                     }
                 };
-                Ok::<_, PumasError>((mutation, destination, storage_kind, archived_payloads))
+                Ok::<_, PumasError>((mutation, destination, storage_kind, placed_payloads))
             })
             .await??;
         if !model_dir.exists() {
@@ -3266,11 +3266,11 @@ impl ModelLibrary {
                 destination.remove_model_directory_all()
             })
             .await??;
-        if !archived_payloads.is_empty() {
+        if !placed_payloads.is_empty() {
             let volume_library = self.clone();
             context
-                .run_blocking("remove archived model payload", move || {
-                    volume_library.finish_archived_payload_delete(&archived_payloads)
+                .run_blocking("remove placed model payload", move || {
+                    volume_library.finish_placed_payload_delete(&placed_payloads)
                 })
                 .await?;
         }
@@ -4839,7 +4839,7 @@ impl ModelLibrary {
             });
         }
 
-        // A model a library volume move holds, or whose archived files are
+        // A model a library volume move holds, or whose placed files are
         // offline (no evidence to classify by), is left where it is.
         let held_library = self.clone();
         let (held_id, held_dir) = (model_id.to_string(), model_dir.clone());
@@ -4853,7 +4853,7 @@ impl ModelLibrary {
                 ))
             })?
         {
-            tracing::info!(model_id, "Reclassification deferred: a library volume move holds the model or its archived files are offline");
+            tracing::info!(model_id, "Reclassification deferred: a library volume move holds the model or its placed files are offline");
             return Ok(None);
         }
 
@@ -5565,10 +5565,10 @@ impl ModelLibrary {
                         continue;
                     }
 
-                    // A copy whose payload is archived on another volume is
+                    // A copy whose payload is placed on another volume is
                     // never removed here: its volume may be offline, which
                     // would make it look empty or incomplete, and removing
-                    // it would orphan the archived bytes. Delete it
+                    // it would orphan the placed bytes. Delete it
                     // explicitly instead.
                     if crate::model_library::volumes::placement::has_placed_payload(
                         &duplicate.model_dir,
@@ -6831,7 +6831,7 @@ fn is_metadata_artifact_filename(name: &str) -> bool {
 
 fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
     // A placed payload counts even while its volume is offline: the model
-    // is archived, not empty.
+    // is on another volume, not empty.
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
@@ -8009,7 +8009,7 @@ fn find_model_file_ranked(
         .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
-        // An archived weight is a placed link to another volume; it ranks by
+        // A weight on another volume is a placed link; it ranks by
         // its target's size, and while the volume is away by the size its
         // manifest recorded is not known here, so it ranks as empty but is
         // still found.
@@ -8722,7 +8722,7 @@ fn download_projection_status(
     } else {
         expected_files
             .iter()
-            // An archived file whose volume is away is not missing.
+            // A placed file whose volume is away is not missing.
             .filter(|relative_path| {
                 !crate::model_library::volumes::placement::exists_or_placed(
                     &model_dir.join(relative_path),

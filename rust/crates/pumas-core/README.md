@@ -522,18 +522,18 @@ filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
 finds it again by its filesystem UUID. `move_model_to_volume(model_id,
 volume_id)` moves a model's weight files there (`"primary"` moves them back)
 in the background: copy, read back and hash, switch each file with one rename
-under the library lock, then remove the old copy. Each archived file is a
+under the library lock, then remove the old copy. Each moved file is a
 symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`; payload
 walkers count such a *placed payload* as present even while its volume is
 offline, and reconciliation, duplicate cleanup and broken-link cleanup never
 remove it. `list_library_volumes` reports volumes, placements, moves and
-`issues` (cleanup waiting for a volume, unreadable journals, archived bytes
+`issues` (cleanup waiting for a volume, unreadable journals, placed bytes
 nothing links to). A move stopped part way is finished or undone by recovery
-at startup or when its volume returns. An archived payload is removed only
+at startup or when its volume returns. A placed payload is removed only
 when no link in the library points into it. A volume belongs to one library;
 `register_library_volume(path, label, take_over)` adopts a volume of a library
 that cannot be checked only with `take_over`, and never one its owner still
-uses. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
+uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
 
 ### Files, index and downloads
 

@@ -145,7 +145,7 @@ class ModelsAPI {
     return await api.set_model_category(modelId, category);
   }
 
-  /** Volumes, archived-model placements and moves, as the backend reports them. */
+  /** Volumes, model placements and moves, as the backend reports them. */
   async listLibraryVolumes() {
     return await this.getAPI().list_library_volumes();
   }

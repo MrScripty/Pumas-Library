@@ -4,13 +4,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Whether a volume is the library root's own or a registered one.
+/// Which of the library's drives a volume is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum LibraryVolumeKind {
+    /// The drive holding the library root: every model's directory and
+    /// records, and the library database.
     Primary,
-    Archive,
+    /// A registered drive that holds model files moved there.
+    Additional,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +66,8 @@ pub struct LibraryVolume {
     /// Models with payload on this volume. For the primary volume: models
     /// whose payload is wholly local.
     pub model_count: u32,
-    /// Recorded bytes of archived payload (archive volumes only).
+    /// Recorded bytes of model files placed on this volume (additional
+    /// volumes only).
     pub payload_bytes: u64,
 }
 
@@ -207,7 +211,7 @@ pub struct LibraryVolumesReport {
     /// Running, interrupted, and this session's finished moves (latest per model).
     pub moves: Vec<ModelMoveStatus>,
     /// Conditions a person may want to act on: cleanup that waits for a
-    /// volume, journals that cannot be read, and archived bytes nothing uses.
+    /// volume, journals that cannot be read, and placed bytes nothing uses.
     #[serde(default)]
     pub issues: Vec<LibraryVolumeIssue>,
 }
@@ -217,7 +221,7 @@ pub struct LibraryVolumesReport {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum LibraryVolumeIssueCode {
-    /// Removing archived bytes of a deleted or returned model waits for its
+    /// Removing the placed bytes of a deleted or moved model waits for its
     /// volume to be connected.
     CleanupPending,
     /// A move journal could not be read; it is kept for a person to inspect.

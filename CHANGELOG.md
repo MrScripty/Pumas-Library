@@ -332,6 +332,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `reidentify_imported_models` re-identifies existing imported records in
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
+- The desktop contract (`@pumas/desktop-contract`: the generated wire types,
+  decoders and validators the frontend and Electron share) is generated during
+  each build from the `pumas-rpc` export and `electron/contracts/`, and ships
+  inside the desktop bundles as before. The repository no longer carries the
+  generated files. `pnpm install` generates them, and every frontend and
+  Electron build, lint, typecheck and test script regenerates them when their
+  inputs have changed, so UI builds now need the Rust toolchain. CI generates
+  the contract once and the packaging jobs on Linux, Windows and macOS reuse
+  those files. `check:desktop-contract` now checks that generation is
+  deterministic and free of host paths instead of comparing a committed copy.
 
 ### Removed
 

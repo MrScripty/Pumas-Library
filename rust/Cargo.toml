@@ -153,3 +153,11 @@ strip = "debuginfo"
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# The desktop contract exporter (electron/scripts/generate-desktop-contract.mjs)
+# builds pumas-rpc without default features. Its own output directory keeps
+# it from replacing the development backend at target/debug/pumas-rpc, and
+# it needs no debug info.
+[profile.contract-export]
+inherits = "dev"
+debug = false

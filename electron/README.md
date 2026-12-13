@@ -120,13 +120,35 @@ one, proves a malformed reply is refused without a retry; a new bridge method
 fails that test until it has a coverage entry (SF-01 in the
 [standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md)).
 
-`pnpm --dir electron run generate:desktop-contract` rebuilds that exporter and
-writes the one checked-in copy of the generated contract to
-`packages/desktop-contract/generated/` (the `@pumas/desktop-contract`
-workspace package): decoders as JavaScript with TypeScript declarations, and
-the standalone validators they call. `check:desktop-contract` regenerates from
-current Rust source and rejects any stale or extra artifact; CI runs that
-command. Normal UI builds do not invoke Cargo or fetch generator dependencies.
+The generated contract is build output and is never committed.
+`scripts/generate-desktop-contract.mjs` runs that exporter
+(`cargo run --locked -p pumas-rpc --no-default-features --features
+export-contract`) and writes the contract to the ignored
+`packages/desktop-contract/generated/` directory (the
+`@pumas/desktop-contract` workspace package): decoders as JavaScript with
+TypeScript declarations, and the standalone validators they call. Beside them,
+`desktop-contract.inputs.json` records the Git identity of the inputs
+(`rust/`, `rust-toolchain.toml`, `electron/contracts/`, the generator and
+`pnpm-lock.yaml`) and the hash of each file.
+
+Generation runs on its own: `pnpm install` runs it once (the package's
+`prepare` script), and every frontend and Electron script that reads the
+contract (`dev`, `build`, `lint`, `validate`, `check:types`, the test
+scripts, `watch`) first runs `ensure:desktop-contract`. That step does nothing
+when the recorded inputs match the checkout and the files are intact;
+otherwise, including whenever any input has uncommitted changes, it exports
+again. Cargo makes a repeated export cheap, but the first one in a checkout
+compiles the exporter, so a Rust toolchain is required for any UI build.
+`pnpm --dir electron run generate:desktop-contract` always exports again.
+
+In CI, `build-frontend` generates the contract once and uploads it as the
+`desktop-contract` artifact for the packaging jobs, whose checkouts match the
+recorded inputs, so they never compile the exporter. Install-time generation is
+skipped when `CI` is set. `check:desktop-contract` exports the contract and
+generates it twice, once through a relocated dependency workspace, and fails
+unless the output is identical and contains no host path; if the generated
+directory claims to be current for the checkout, its bytes must also equal the
+fresh output.
 
 The frontend imports the package directly. Electron imports it through
 `src/desktop-contract.ts`; `scripts/bundle-preload.mjs` replaces that module's
@@ -169,9 +191,10 @@ schema is open: readers ignore unknown fields and treat an unknown `reason` as
 `backend-unavailable`. The detail reaches the recovery screen as the startup
 state's `detail`.
 
-Export/check uses `cargo --offline --locked` and cannot update dependency
-resolution. Provision missing locked Rust dependencies explicitly first with
-`cargo fetch --locked --manifest-path rust/Cargo.toml` (as CI does).
+The export uses `cargo run --locked` and cannot update dependency resolution.
+It may download missing crates pinned by `rust/Cargo.lock`, which Cargo checks
+against the lockfile's checksums, so a fresh clone needs no separate fetch.
+CI runs `cargo fetch --locked --manifest-path rust/Cargo.toml` first anyway.
 
 `test:desktop-contract-conformance` uses a private temporary producer fixture
 through `scripts/with-desktop-contract-fixtures.mjs`. The frontend's dedicated

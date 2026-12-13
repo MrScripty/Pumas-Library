@@ -1,6 +1,7 @@
-import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { fileURLToPath, URL } from 'node:url';
-import { resolve, dirname } from 'node:path';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -163,7 +164,8 @@ export async function generate(contract, { runtimeRoot = resolve(root, 'electron
   }
   // Give bundled AJV helpers stable virtual names. Physical package locations
   // may point into another worktree or a package-manager store through symlinks.
-  // Neither those paths nor the invocation directory belong in checked-in output.
+  // Neither those paths nor the invocation directory belong in the output,
+  // which every checkout and platform must reproduce byte for byte.
   const runtimeRequire = createRequire(resolve(runtimeRoot, 'package.json'));
   const runtimePlugin = {
     name: 'portable-contract-runtime',
@@ -252,41 +254,176 @@ ${wrappers}\n`;
 /** Directory of the shared workspace package both desktop consumers import. */
 export const generatedDirectory = resolve(root, 'packages/desktop-contract/generated');
 
+/**
+ * Records which inputs produced the files beside it. It is not hidden so CI
+ * artifact uploads carry it with the files it describes.
+ */
+export const inputsRecordName = 'desktop-contract.inputs.json';
+const inputsRecordFormat = 'pumas-desktop-contract-inputs-1';
+
+/**
+ * Repository paths whose content determines the generated files: the Rust
+ * export (every crate, Cargo.lock and the toolchain), the Electron-owned
+ * schemas, this generator, and the locked AJV and esbuild versions.
+ */
+export const generationInputs = ['rust', 'rust-toolchain.toml', 'electron/contracts', 'electron/scripts/generate-desktop-contract.mjs', 'pnpm-lock.yaml'];
+
+/**
+ * Identity of the generation inputs as Git records them, or null when it
+ * cannot be established (no repository, a missing input, or local changes to
+ * any input). Git object ids do not depend on checkout line endings, so a
+ * Windows or macOS checkout of a commit agrees with the Linux job that
+ * generated the files. Null always means "export again".
+ */
+export function inputFingerprint(repository = root) {
+  const run = args => spawnSync('git', ['-C', repository, ...args], {
+    encoding:'utf8', maxBuffer:16*1024*1024, env:{...process.env, GIT_OPTIONAL_LOCKS:'0'},
+  });
+  const status = run(['status', '--porcelain=v1', '--untracked-files=all', '--', ...generationInputs]);
+  if (status.error || status.status !== 0 || status.stdout !== '') return null;
+  const objects = run(['rev-parse', ...generationInputs.map(input => `HEAD:${input}`)]);
+  if (objects.error || objects.status !== 0) return null;
+  return createHash('sha256').update(`${inputsRecordFormat}\n${objects.stdout}`).digest('hex');
+}
+
+const sha256 = text => createHash('sha256').update(text).digest('hex');
+
+/**
+ * Whether `directory` holds the output recorded for `inputs`: the record
+ * names these inputs and every recorded file still has its recorded bytes.
+ */
+export async function isCurrent(directory, inputs) {
+  if (inputs === null) return false;
+  let record;
+  try {
+    record = JSON.parse(await readFile(join(directory, inputsRecordName), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (record?.format !== inputsRecordFormat || record.inputs !== inputs) return false;
+  const names = Object.keys(record.outputs ?? {});
+  if (names.length === 0) return false;
+  for (const name of names) {
+    const text = await readFile(join(directory, name), 'utf8').catch(() => null);
+    if (text === null || sha256(text) !== record.outputs[name]) return false;
+  }
+  return true;
+}
+
+/**
+ * Write generated files, then their inputs record. The record is removed
+ * first, so an interrupted write never leaves files that claim to be current.
+ * Unchanged files are not rewritten, which keeps file watchers quiet.
+ */
+export async function writeGenerated(directory, files, inputs) {
+  await mkdir(directory, {recursive:true});
+  await rm(join(directory, inputsRecordName), {force:true});
+  for (const [name, content] of Object.entries(files)) {
+    const path = join(directory, name);
+    if (await readFile(path, 'utf8').catch(() => null) !== content) await writeFile(path, content);
+  }
+  const outputs = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, sha256(content)]));
+  await writeFile(join(directory, inputsRecordName), `${JSON.stringify({format:inputsRecordFormat, inputs, outputs}, null, 2)}\n`);
+}
+
+/** Run the pumas-rpc contract exporter and return its standard output. */
+function exportFromBackend(flag) {
+  process.stderr.write(`desktop contract: running the pumas-rpc exporter (${flag}); the first run compiles it\n`);
+  const exported = spawnSync('cargo', ['run','--locked','-p','pumas-rpc','--no-default-features','--features','export-contract','--',flag], {
+    cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024, stdio:['ignore','pipe','inherit'],
+  });
+  if (exported.error?.code === 'ENOENT') throw new Error('Generating the desktop contract requires cargo (see rust-toolchain.toml).');
+  if (exported.error) throw exported.error;
+  if (exported.status !== 0) throw new Error(`The pumas-rpc ${flag} run failed with exit status ${exported.status}.`);
+  return exported.stdout;
+}
+
+/** The backend export merged with the Electron-owned declarations. */
+export async function loadContract(raw) {
+  return mergeOwnedContracts(JSON.parse(raw ?? exportFromBackend('--export-desktop-contract')), await electronOwnedContracts());
+}
+
+/**
+ * Generate unless the directory already holds the output of the current
+ * inputs. Inputs are fingerprinted before and after the export, so an edit
+ * made while it runs leaves the result unrecorded rather than wrongly current.
+ */
+export async function ensureGenerated({repository = root, directory = generatedDirectory, load = () => loadContract()} = {}) {
+  const before = inputFingerprint(repository);
+  if (await isCurrent(directory, before)) return 'current';
+  const files = await generate(await load());
+  await writeGenerated(directory, files, before === inputFingerprint(repository) ? before : null);
+  return 'generated';
+}
+
+/**
+ * Generation must not depend on where dependencies are installed or where the
+ * repository is checked out: CI generates once on Linux and every platform's
+ * desktop build ships those bytes. Generate the real contract twice, once
+ * through a relocated dependency workspace, and require identical output with
+ * no host path in it. When the generated directory claims to be current for
+ * this checkout, its bytes must equal the fresh generation.
+ */
+export async function checkDeterministic(contract, {repository = root, directory = generatedDirectory} = {}) {
+  const expected = await generate(contract);
+  const workspace = await mkdtemp(join(tmpdir(), 'pumas-contract-check-'));
+  try {
+    await mkdir(join(workspace, 'node_modules'));
+    await symlink(fileURLToPath(new URL('../node_modules/ajv', import.meta.url)), join(workspace, 'node_modules/ajv'), 'junction');
+    const relocated = await generate(contract, {runtimeRoot:workspace});
+    for (const [name, text] of Object.entries(expected)) {
+      if (relocated[name] !== text) throw new Error(`Generated ${name} depends on the dependency install location.`);
+      for (const hostPath of [repository.replace(/[\\/]+$/, ''), workspace, 'node_modules/']) {
+        if (text.includes(hostPath)) throw new Error(`Generated ${name} contains the host path ${JSON.stringify(hostPath)}.`);
+      }
+    }
+  } finally {
+    await rm(workspace, {recursive:true, force:true});
+  }
+  if (await isCurrent(directory, inputFingerprint(repository))) {
+    for (const [name, text] of Object.entries(expected)) {
+      if (await readFile(join(directory, name), 'utf8') !== text) throw new Error(`${join(directory, name)} claims to be current but differs from a fresh generation.`);
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const fixtureIndex = args.indexOf('--fixtures');
   if (fixtureIndex !== -1) {
     const output = args[fixtureIndex + 1];
     if (!output) throw new Error('Missing fixture output path');
-    const exported = spawnSync('cargo', ['run','--offline','--locked','-p','pumas-rpc','--no-default-features','--features','export-contract','--','--export-desktop-fixtures'], {cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024});
-    if (exported.status !== 0) throw new Error(`Fixture export failed: ${exported.stderr}`);
-    JSON.parse(exported.stdout);
-    await writeFile(output, exported.stdout, {flag:'wx', mode:0o600});
+    const exported = exportFromBackend('--export-desktop-fixtures');
+    JSON.parse(exported);
+    await writeFile(output, exported, {flag:'wx', mode:0o600});
     return;
   }
   const schemaIndex = args.indexOf('--schema');
-  let raw;
-  if (schemaIndex !== -1) raw = await readFile(args[schemaIndex+1], 'utf8');
-  else {
-    const exported = spawnSync('cargo', ['run','--offline','--locked','-p','pumas-rpc','--no-default-features','--features','export-contract','--','--export-desktop-contract'], {cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024});
-    if (exported.status !== 0) throw new Error(`Contract export failed: ${exported.stderr}`);
-    raw = exported.stdout;
-  }
-  const files = await generate(mergeOwnedContracts(JSON.parse(raw), await electronOwnedContracts()));
+  const schema = schemaIndex === -1 ? undefined : await readFile(args[schemaIndex + 1], 'utf8');
   if (args.includes('--check')) {
-    const present = (await readdir(generatedDirectory).catch(() => [])).sort();
-    const expected = Object.keys(files).sort();
-    if (JSON.stringify(present) !== JSON.stringify(expected)) throw new Error(`Generated contract files ${JSON.stringify(present)} differ from ${JSON.stringify(expected)} in ${generatedDirectory}`);
+    await checkDeterministic(await loadContract(schema));
+    process.stderr.write('desktop contract: generation is deterministic and free of host paths\n');
+    return;
   }
-  for (const [name, content] of Object.entries(files)) {
-    const path = resolve(generatedDirectory, name);
-    if (args.includes('--check')) {
-      if (await readFile(path,'utf8') !== content) throw new Error(`Stale generated contract: ${path}`);
-    } else {
-      await mkdir(dirname(path),{recursive:true});
-      await writeFile(path,content);
+  if (schema !== undefined) {
+    // A supplied export is not tied to this checkout, so nothing is recorded as current.
+    await writeGenerated(generatedDirectory, await generate(await loadContract(schema)), null);
+    return;
+  }
+  if (args.includes('--ensure')) {
+    // Install-time generation is a local convenience. CI generates in the job
+    // that owns it and hands the files to later jobs as an artifact.
+    if (args.includes('--skip-under-ci') && process.env.CI) {
+      process.stderr.write('desktop contract: not generated at install under CI; the build job generates it\n');
+      return;
     }
+    const state = await ensureGenerated();
+    process.stderr.write(`desktop contract: ${state === 'current' ? 'already current for this checkout' : `generated in ${generatedDirectory}`}\n`);
+    return;
   }
+  const before = inputFingerprint();
+  const files = await generate(await loadContract());
+  await writeGenerated(generatedDirectory, files, before === inputFingerprint() ? before : null);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

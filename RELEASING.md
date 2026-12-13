@@ -80,6 +80,8 @@ socket access; sandbox-denied operations are unavailable evidence, not product
 failures.
 
 ```bash
+# Also generates the desktop contract (build output, never committed) from
+# the pumas-rpc export; later frontend and Electron commands keep it current.
 pnpm install --frozen-lockfile
 npm run check:dependency-ownership
 npm run check:release-versions -- v0.8.2

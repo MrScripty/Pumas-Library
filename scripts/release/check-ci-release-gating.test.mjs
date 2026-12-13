@@ -365,13 +365,39 @@ test('pushes to main run every gate a pull request runs', () => {
   }
 });
 
-test('the desktop contract has one tracked copy, checked against a fresh export', () => {
-  const generated = path.join(root, 'packages/desktop-contract/generated');
-  assert.deepEqual(fs.readdirSync(generated).sort(), ['desktop-contract.d.ts', 'desktop-contract.js', 'desktop-contract.validators.js']);
+test('the desktop contract is generated once per run and never committed', () => {
+  // Build output: ignored, untracked, and with no per-consumer copies.
+  assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /^\/packages\/desktop-contract\/generated\/$/m);
+  const tracked = spawnSync('git', ['ls-files', '--', 'packages/desktop-contract/generated'], { cwd: root, encoding: 'utf8' });
+  if (tracked.status === 0) assert.equal(tracked.stdout, '', 'the generated desktop contract is committed');
   for (const consumer of ['electron', 'frontend']) {
     assert.ok(!fs.existsSync(path.join(root, consumer, 'src/generated')), `${consumer} keeps its own generated contract copy`);
   }
-  assert.match(job('build-frontend'), /^      - run: pnpm --dir electron check:desktop-contract$/m);
+
+  // build-frontend generates it before its first consumer, checks determinism
+  // and hands the files to the packaging jobs.
+  const frontend = job('build-frontend');
+  const generate = frontend.indexOf('        run: pnpm --dir electron generate:desktop-contract\n');
+  assert.ok(generate > frontend.indexOf('      - run: pnpm install --frozen-lockfile\n'));
+  assert.ok(generate < frontend.indexOf('      - run: pnpm --dir frontend lint\n'));
+  assert.match(frontend, /^      - run: pnpm --dir electron check:desktop-contract$/m);
+  assert.match(frontend, new RegExp(`uses: actions/upload-artifact@[0-9a-f]{40}(?: # \\S+)?\\n        if: ${escapedVersionTagGuard}\\n        with:\\n          name: desktop-contract\\n          path: packages/desktop-contract/generated/\\n          if-no-files-found: error`));
+
+  // Each job that builds the renderer or Electron downloads those exact files
+  // before its first build, so no packaging host compiles the exporter.
+  const download = 'name: desktop-contract\n          path: packages/desktop-contract/generated\n';
+  for (const [name, use] of [
+    ['build-electron', 'pnpm --dir electron test'],
+    ['build-electron-no-inference', 'pnpm --dir electron test'],
+    ['windows-release', 'pnpm --dir electron test'],
+    ['windows-no-inference', 'pnpm --dir electron test'],
+    ['verify-launcher', 'pnpm --dir electron build'],
+  ]) {
+    const body = job(name);
+    assert.match(body, /^    needs: \[[^\]]*\bbuild-frontend\b[^\]]*\]$/m, name);
+    assert.ok(body.includes(download), `${name} downloads the generated desktop contract`);
+    assert.ok(body.indexOf(download) < body.indexOf(use), `${name} downloads before ${use}`);
+  }
 });
 
 test('only the draft-release workflow writes, and only to a draft of a successful tag build', () => {

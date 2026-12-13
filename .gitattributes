@@ -10,6 +10,3 @@ frontend/package.json text eol=lf
 
 # Preserve verbatim third-party legal bytes, including mixed line endings.
 scripts/release/licenses/* -text -whitespace
-
-# Generated desktop contract: excluded from language statistics and collapsed in diffs.
-packages/desktop-contract/generated/** linguist-generated

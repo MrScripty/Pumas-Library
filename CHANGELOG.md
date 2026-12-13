@@ -23,9 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   **Offline** with the reason. They are never deleted or forgotten, and they
   come back when the volume returns. Moves refuse, with the reason, too little
   free space, files with other hard links, unfinished downloads and offline
-  volumes. Deleting a model whose files are on an offline volume is refused
-  until the volume is connected, so its archived copy is removed too.
-  Additive RPC methods: `list_library_volumes`, `register_library_volume`,
+  volumes. A model whose files are on an offline volume can still be deleted;
+  its archived copy is removed when the volume is connected again. Archived
+  bytes are removed only when no model links to them, and leftovers are listed
+  under Library volumes with their path and size. If the volume registry is
+  lost, adding the folder again restores the volume under its own ID. A copied
+  library sees the original's volume offline, so it never removes the
+  original's files. Additive RPC methods: `list_library_volumes`, `register_library_volume`,
   `unregister_library_volume`, `move_model_to_volume` and
   `cancel_model_move`.
 

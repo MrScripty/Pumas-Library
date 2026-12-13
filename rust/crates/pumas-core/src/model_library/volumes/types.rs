@@ -37,6 +37,10 @@ pub enum VolumeOfflineCode {
     MarkerMismatch,
     /// The directory or its marker could not be read.
     Unreadable,
+    /// The volume was adopted by a library at another path (a copy of this
+    /// library, or this library before it moved). Registering the directory
+    /// again adopts it here.
+    LibraryMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +154,8 @@ pub enum VolumeRefusalCode {
     Cancelled,
     MoveNotFound,
     MoveFinished,
+    /// A volume path must be absolute.
+    NotAbsolute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +202,42 @@ pub struct LibraryVolumesReport {
     pub placements: Vec<ModelPlacement>,
     /// Running, interrupted, and this session's finished moves (latest per model).
     pub moves: Vec<ModelMoveStatus>,
+    /// Conditions a person may want to act on: cleanup that waits for a
+    /// volume, journals that cannot be read, and archived bytes nothing uses.
+    #[serde(default)]
+    pub issues: Vec<LibraryVolumeIssue>,
+}
+
+/// What a [`LibraryVolumeIssue`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum LibraryVolumeIssueCode {
+    /// Removing archived bytes of a deleted or returned model waits for its
+    /// volume to be connected.
+    CleanupPending,
+    /// A move journal could not be read; it is kept for a person to inspect.
+    UnreadableJournal,
+    /// A payload on an online volume that no model of this library links to.
+    UnreferencedPayload,
+    /// A staging directory on an online volume that no move owns.
+    UnreferencedStaging,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct LibraryVolumeIssue {
+    pub code: LibraryVolumeIssueCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// The file or directory concerned, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

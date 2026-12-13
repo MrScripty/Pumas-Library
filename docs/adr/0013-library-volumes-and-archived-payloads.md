@@ -108,17 +108,27 @@ There are no hard-coded paths. A person registers a directory with
 `register_library_volume {path, label}`. The backend:
 
 - refuses the directory with a reason when it:
+  - is not an absolute path;
   - does not exist or is not a directory;
-  - is on the primary volume's filesystem;
+  - is on the primary volume's filesystem (the same device number, or on Linux
+    a mount of the same source device, which catches btrfs subvolumes and bind
+    mounts);
   - is inside the library;
   - is already registered;
   - is not writable;
-  - holds another library's marker;
-- writes the marker `.pumas-volume/volume.json` (volume ID) into the
-  directory;
-- records the registration in `<library_root>/.pumas-volumes/volumes.json`:
-  volume ID, label, root path, filesystem UUID and stable volume identity, and
-  the root's path relative to its mount point.
+  - holds the marker of a volume this library has no record of. The reason
+    says that the folder's `.pumas-volume` holds another library's model
+    weights, so nobody deletes it to make the refusal go away;
+- writes the marker `.pumas-volume/volume.json` (volume ID and the owning
+  library's root) into the directory;
+- records the registration in `<library_root>/.pumas-volumes/volumes.json`
+  (kept with a backup): volume ID, label, root path, filesystem UUID and
+  stable volume identity, and the root's path relative to its mount point.
+
+Registering a folder whose marker names a volume of this library (in the
+registry or in this library's payload records) **adopts** it under its own
+volume ID instead of refusing. That recovers a lost or restored registry, and a
+library that moved: the links and payload records stay valid.
 
 A registered volume is **online** when its root exists, its stable identity
 (filesystem UUID) matches the registration, and the marker names the same
@@ -130,12 +140,22 @@ volume ID. Otherwise it is **offline**, with a code and a reason:
 - `marker_missing`
 - `marker_mismatch`
 - `unreadable`
+- `library_mismatch`: the marker names another library root. That is a copy
+  of this library, or this library before it moved. Only one library owns a
+  volume, so a copied library never removes payloads the original uses.
+  Registering the folder again in the library that should own it adopts it
+  there.
 
 When the root path is gone but `/proc/self/mountinfo` shows a mount whose
 filesystem UUID matches, the volume is found at its new path. The placed
 payload links of that volume are re-pointed there, one atomic link
-replacement at a time. Unregistering refuses while any model has payload on
-the volume.
+replacement at a time. The new root is recorded only once every link follows
+it; a link that cannot be re-pointed is retried on the next pass.
+
+Unregistering refuses while any model has payload on the volume, or a move to
+or from it runs. Registry changes are serialised. Unregistering an offline
+volume gives up the cleanup that waited for it; its leftover files stay on
+that drive.
 
 ### 4. Moves are journaled: copy, verify, switch, remove
 
@@ -157,29 +177,45 @@ A move journal `<library_root>/.pumas-volumes/moves/<move_id>.json` is written
 
 1. **Copying.** Each payload file is copied to a staging directory on the
    target volume: `<volume>/.pumas-volume/staging/<move_id>/` for archiving,
-   `<library_root>/.pumas-volumes/staging/<move_id>/` for moving back. While a
-   file is read, its SHA-256 is taken. Each copy is fsynced, then read back
-   and hashed. A mismatch fails the move. Moving back also compares against
-   the manifest written when the payload was archived, so archive damage is
-   detected rather than copied home. The source's size and modification time
-   must be the same before and after.
+   `<library_root>/.pumas-volumes/staging/<move_id>/` for moving back. The
+   volume's staging directory is created only after the volume is proven
+   online again (identity and marker), and the copy never creates a directory
+   above it. So a drive unmounted during the move makes the copy fail rather
+   than write onto the mount point's filesystem. While a file is read, its
+   SHA-256 is taken. Each copy is fsynced, its cached pages are dropped (Linux,
+   `POSIX_FADV_DONTNEED`), and it is read back from the drive and hashed. A
+   mismatch fails the move. Moving back also compares against the manifest
+   written when the payload was archived, so archive damage is detected rather
+   than copied home. The source's size, modification time and identity
+   (device, inode and change time, which tools that preserve modification
+   times cannot forge) must be the same before and after.
 2. **Verified.** A payload manifest is written. It records the volume, and for
    each file its relative path, size and SHA-256, at
    `<library_root>/.pumas-volumes/payloads/<payload_id>.json`, on the primary
-   volume, so it is readable while the archive is offline. When archiving, the
-   staging directory is then renamed to
+   volume, so it is readable while the archive is offline. A copy of it is
+   kept inside the payload directory as `.pumas-payload.json`, so an archive
+   can be mapped back to its models without the primary volume. When
+   archiving, the staging directory is then renamed to
    `.pumas-volume/payloads/<payload_id>/`.
 3. **Switching.** This runs under the library's held mutation lock: the same
    exclusion as deletion and reclassification, with no long-lived claim. The
-   model directory must still be the one the move started from. Then each
-   payload file is swapped in one `rename`:
+   model directory must still be the one the move started from, and each
+   original unchanged (size, modification time, identity, one link). When
+   archiving, the volume must still be the registered one, online at the
+   planned root, and every verified copy a complete regular file on it. When
+   moving back, every staged copy must still be complete. While the switch
+   waits for the lock, the move reports why. Then each payload file is swapped
+   in one `rename`:
    - archiving: a new symlink is renamed over the original file, which also
      removes the source;
    - moving back: the staged file is renamed over the symlink.
 
    Every path resolves to complete, verified bytes at every moment.
 4. **Cleaning.** When moving back, the archive payload directory and its
-   manifest are removed. The journal is removed last.
+   manifest are removed, but only when no link anywhere in the library points
+   into that payload. Two model directories can share one payload (a model
+   directory copied with its links), and its bytes are kept while either uses
+   them. The journal is removed last.
 
 The copy holds no library lock, so downloads and other models are not
 blocked. A delete or reclassification of the same model during the copy makes
@@ -196,9 +232,15 @@ the switch refuse (`changed_during_move`), and the staging is discarded.
   - a remaining staged file is renamed in.
 - **Cleaning.** The archive payload is removed.
 
-A step that needs an offline volume waits. Its journal stays, the move is
-reported as `interrupted` with the reason, and recovery retries when the
-volume is online. No partially written file is ever reachable through a model
+Only a journal stopped while **switching** holds its model: the model is part
+switched until recovery finishes. It is reported as an `interrupted` move, and
+moves and deletes of that model are refused until then. Every other journal
+records cleanup of bytes no model uses. That cleanup waits for its volume
+without holding anything, and the report lists it as `cleanup_pending`. A
+step that needs an offline volume waits, and recovery retries when the volume
+is online. A report runs recovery only when a step could run now, so polling
+during a long copy does not contend for the library lock. A journal whose
+recovery failed is retried by reports after a pause. No partially written file is ever reachable through a model
 path: staging is private, and links are made only to a published, verified
 payload.
 
@@ -216,10 +258,16 @@ With the archive unmounted, the placed links dangle. Then:
   - row deletion keys on the model directory, which stays.
 - **Broken links.** "Clean broken links" leaves app links whose chain ends in a
   placed payload; it reports them instead of removing them.
-- **Deletion.** Deleting a model whose payload is on an offline volume is
-  refused (`volume_offline`). Deleting it while the volume is online removes
-  the archive payload after the model directory, through a journal entry that
-  recovery finishes.
+- **Deletion.** Deleting an archived model removes the archive payload after
+  the model directory, through a journal entry. When the volume is offline,
+  the model is deleted now and its payload is removed when the volume is
+  connected again (`cleanup_pending`), so a drive that died never makes models
+  undeletable.
+- **Relocation.** Reclassification and migration leave a model in place
+  while a move holds it or its archived files are offline (no evidence to
+  classify by).
+- **Orphan adoption** and interrupted-download discovery skip hidden
+  directories, so volume staging is never adopted as a model.
 - **Package facts.** Package facts read while the volume is offline may come
   back degraded (files unreadable). They refresh when the volume returns,
   because the fingerprint changes.
@@ -233,7 +281,13 @@ the wording. `list_library_volumes` returns:
 - the volumes, primary included, with state, free and total space, and model
   count;
 - each model placement that is not wholly on the primary volume;
-- current and recent moves, with phase and bytes done.
+- current and recent moves, with phase and bytes done;
+- `issues` for a person to act on, each with a code and a reason:
+  - `cleanup_pending`;
+  - `unreadable_journal` (kept and never acted on);
+  - `unreferenced_payload` and `unreferenced_staging`: bytes on an online
+    volume that no model or move accounts for. They are reported with their
+    path and size and never removed automatically.
 
 Move progress is read by polling `list_library_volumes` while a move is active,
 as conversions do. The model-library update stream refreshes the list when a

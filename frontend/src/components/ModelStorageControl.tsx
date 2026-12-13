@@ -120,7 +120,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
             {running.phase === 'copying'
               ? `Copying ${formatGb(running.bytes_done)} of ${formatGb(running.bytes_total)}`
               : running.phase === 'verifying'
-                ? 'Verifying the copy'
+                ? (running.reason ?? 'Verifying the copy')
                 : running.phase === 'switching'
                   ? 'Switching to the new copy'
                   : 'Removing the old copy'}

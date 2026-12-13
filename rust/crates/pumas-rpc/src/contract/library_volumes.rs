@@ -120,8 +120,9 @@ impl ModelMoveRequestOutcome {
 pub(crate) fn library_volumes_fixtures(
 ) -> Result<Vec<(&'static str, serde_json::Value)>, serde_json::Error> {
     use pumas_library::model_library::{
-        LibraryVolume, LibraryVolumeKind, LibraryVolumeState, ModelMoveDirection, ModelMovePhase,
-        ModelMoveStatus, ModelPlacement, ModelPlacementState, VolumeOfflineCode, VolumeRefusalCode,
+        LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+        LibraryVolumeState, ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+        ModelPlacementState, VolumeOfflineCode, VolumeRefusalCode,
         LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
@@ -198,6 +199,16 @@ pub(crate) fn library_volumes_fixtures(
             reason: None,
             started_at: "2026-12-12T10:00:00+00:00".into(),
             finished_at: None,
+        }],
+        issues: vec![LibraryVolumeIssue {
+            code: LibraryVolumeIssueCode::CleanupPending,
+            volume_id: Some(travel_id.into()),
+            model_id: Some("llm/example/deleted".into()),
+            path: None,
+            bytes: None,
+            reason:
+                "the archived copy of llm/example/deleted is removed when Travel drive is connected"
+                    .into(),
         }],
     };
     let status = report.moves[0].clone();

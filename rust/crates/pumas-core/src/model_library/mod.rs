@@ -170,9 +170,10 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use volumes::{
-    LibraryVolume, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection,
-    ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement, ModelPlacementState,
-    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeOfflineCode, VolumeRefusalCode,
+    LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
+    ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
+    UnregisterVolumeOutcome, VolumeOfflineCode, VolumeRefusalCode,
     LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
 };
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};

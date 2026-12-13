@@ -1590,6 +1590,30 @@ impl ModelLibrary {
             planned.target_model_id.as_str(),
         );
 
+        let held_library = self.clone();
+        let (held_id, held_dir) = (planned.model_id.clone(), source_dir.clone());
+        if self
+            .store_lifetime
+            .spawn_blocking(move || held_library.volume_move_holds(&held_id, &held_dir))
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!(
+                    "Failed to join the library volume check of a migration move: {error}"
+                ))
+            })?
+        {
+            return Ok(MigrationExecutionItem {
+                model_id: planned.model_id.clone(),
+                target_model_id: planned.target_model_id.clone(),
+                action: "skipped_library_volume".to_string(),
+                error: Some(
+                    "a library volume move holds this model, or its archived files are on an \
+                     offline volume; it is migrated once the move finishes or the volume is connected"
+                        .to_string(),
+                ),
+            });
+        }
+
         let migration_index = self.index.clone();
         let claim_targets = [
             (planned.model_id.clone(), source_dir.clone()),
@@ -2034,7 +2058,12 @@ fn artifact_directory_findings(
         .any(|expected_file| model_dir.join(format!("{expected_file}.part")).is_file());
 
     for expected_file in expected_files {
-        if !has_expected_partial_download && !model_dir.join(expected_file).is_file() {
+        let expected_path = model_dir.join(expected_file);
+        // An archived file whose volume is offline is not missing.
+        if !has_expected_partial_download
+            && !expected_path.is_file()
+            && crate::model_library::volumes::placement::placed_payload(&expected_path).is_none()
+        {
             findings.push("expected_artifact_file_missing".to_string());
         }
     }

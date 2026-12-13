@@ -7,7 +7,12 @@
 import { useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
-import { refreshLibraryVolumes, useLibraryVolumes, type LibraryVolume } from '../hooks/useLibraryVolumes';
+import {
+  refreshLibraryVolumes,
+  useLibraryVolumes,
+  type LibraryVolume,
+  type LibraryVolumeIssue,
+} from '../hooks/useLibraryVolumes';
 import { formatGb } from './calm/format';
 
 const BUTTON_CLASS =
@@ -17,6 +22,11 @@ const INPUT_CLASS =
 
 function describe(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
+function issueText(issue: LibraryVolumeIssue): string {
+  const size = issue.bytes != null && issue.bytes > 0 ? ` (${formatGb(issue.bytes)})` : '';
+  return `${issue.reason}${size}`;
 }
 
 function spaceText(volume: LibraryVolume): string {
@@ -106,6 +116,19 @@ export function LibraryVolumesPanel() {
                   </button>
                 </>
               )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {report && report.issues.length > 0 && (
+        <ul className="flex flex-col gap-1" aria-label="Library volume notes">
+          {report.issues.map((issue, index) => (
+            <li
+              key={`${issue.code}-${issue.path ?? issue.model_id ?? index}`}
+              className="text-xs text-[hsl(var(--accent-warning))]"
+            >
+              {issueText(issue)}
+              {issue.path && <span className="ml-1 text-[hsl(var(--text-muted))]">{issue.path}</span>}
             </li>
           ))}
         </ul>

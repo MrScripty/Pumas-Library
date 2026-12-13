@@ -54,6 +54,7 @@ function report(overrides: Partial<LibraryVolumesReport> = {}): LibraryVolumesRe
     ],
     placements: [],
     moves: [],
+    issues: [],
     ...overrides,
   };
 }
@@ -145,6 +146,20 @@ describe('ModelStorageControl', () => {
     await waitFor(() => expect(cancelModelMove).toHaveBeenCalledWith(MODEL));
   });
 
+  it('says why a verified move waits to switch', async () => {
+    const waiting = moving(100);
+    respond({
+      ...waiting,
+      moves: waiting.moves.map((status) => ({
+        ...status,
+        phase: 'verifying',
+        reason: 'the copy is verified; waiting for the library to be free',
+      })),
+    });
+    render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
+    expect(await screen.findByText(/waiting for the library to be free/)).toBeVisible();
+  });
+
   it('reads the report again while a move runs, then stops', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     listLibraryVolumes
@@ -227,5 +242,26 @@ describe('LibraryVolumesPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Archive' }));
     await waitFor(() => expect(unregisterLibraryVolume).toHaveBeenCalledWith(ARCHIVE));
     expect(await screen.findByRole('alert')).toHaveTextContent('move them back first');
+  });
+
+  it('lists what the backend reports for a person to act on', async () => {
+    respond(report({
+      issues: [
+        {
+          code: 'cleanup_pending', volume_id: ARCHIVE, model_id: MODEL,
+          reason: 'leftover archived files of llm/llama/test-model are removed when Archive is connected',
+        },
+        {
+          code: 'unreferenced_payload', volume_id: ARCHIVE, bytes: 2 * 1024 ** 3,
+          path: '/media/archive/.pumas-volume/payloads/p1',
+          reason: 'archived files on Archive that no model of this library links to',
+        },
+      ],
+    }));
+    render(<LibraryVolumesPanel />);
+    const notes = await screen.findByRole('list', { name: 'Library volume notes' });
+    expect(notes).toHaveTextContent('removed when Archive is connected');
+    expect(notes).toHaveTextContent('no model of this library links to');
+    expect(notes).toHaveTextContent('/media/archive/.pumas-volume/payloads/p1');
   });
 });

@@ -59,6 +59,40 @@ pub(crate) struct ManifestFile {
     pub relative: PathBuf,
     pub size: u64,
     pub sha256: String,
+    /// The identity of the file that was copied, so recovery replaces only
+    /// that very file (unix; absent elsewhere and in older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<FileIdentity>,
+}
+
+/// Device, inode and change time of a file. The change time cannot be set
+/// by tools that preserve modification times (`cp -p`, rsync), so a file
+/// replaced or rewritten in place has a different identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+
+/// The identity of the file `metadata` describes, where the platform has one.
+pub(crate) fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileIdentity {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            ctime: metadata.ctime(),
+            ctime_nsec: metadata.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +145,9 @@ impl PayloadManifest {
     }
 }
 
+/// A journal that cannot be read, and why.
+pub(crate) type UnreadableJournal = (PathBuf, String);
+
 /// Journals and manifests under `<library root>/.pumas-volumes/`.
 #[derive(Debug, Clone)]
 pub(crate) struct JournalStore {
@@ -153,12 +190,22 @@ impl JournalStore {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<MoveJournal>> {
+        Ok(self.list_checked()?.0)
+    }
+
+    /// Readable journals, and the journals that cannot be read with why.
+    /// Unreadable ones are kept for a person to inspect; their move is never
+    /// guessed at.
+    pub(crate) fn list_checked(&self) -> Result<(Vec<MoveJournal>, Vec<UnreadableJournal>)> {
         let entries = match std::fs::read_dir(self.moves_dir()) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), Vec::new()))
+            }
             Err(error) => return Err(PumasError::io_with_path(error, self.moves_dir())),
         };
         let mut journals = Vec::new();
+        let mut unreadable = Vec::new();
         for entry in entries {
             let path = entry
                 .map_err(|error| PumasError::io_with_path(error, self.moves_dir()))?
@@ -168,23 +215,33 @@ impl JournalStore {
             }
             match atomic_read_json::<MoveJournal>(&path) {
                 Ok(Some(journal)) if journal.version == JOURNAL_VERSION => journals.push(journal),
-                Ok(Some(journal)) => tracing::warn!(
-                    path = %path.display(),
-                    version = journal.version,
-                    "Skipping a library move journal of an unknown version"
-                ),
+                Ok(Some(journal)) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        version = journal.version,
+                        "Skipping a library move journal of an unknown version"
+                    );
+                    unreadable.push((
+                        path,
+                        format!(
+                            "it has version {}, and this Pumas reads version {JOURNAL_VERSION}",
+                            journal.version
+                        ),
+                    ));
+                }
                 Ok(None) => {}
-                // An unreadable journal is kept for a person to inspect; its
-                // move is never guessed at.
-                Err(error) => tracing::warn!(
-                    path = %path.display(),
-                    %error,
-                    "Skipping an unreadable library move journal"
-                ),
+                Err(error) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        %error,
+                        "Skipping an unreadable library move journal"
+                    );
+                    unreadable.push((path, error.to_string()));
+                }
             }
         }
         journals.sort_by(|left, right| left.started_at.cmp(&right.started_at));
-        Ok(journals)
+        Ok((journals, unreadable))
     }
 
     pub(crate) fn write_manifest(&self, manifest: &PayloadManifest) -> Result<()> {
@@ -264,19 +321,40 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> CopyError + '_ {
     move |error| CopyError::Io(PumasError::io_with_path(error, path))
 }
 
-/// Copy `source` to the new file `target`, hashing what is read, then sync
-/// the copy and read it back. The copy is accepted only when it hashes the
-/// same as the source and (when given) as `expected`, and the source kept its
-/// size and modification time throughout.
+/// Copy `source` to the new file `target` inside the existing directory
+/// `base`, hashing what is read, then sync the copy, drop it from the page
+/// cache and read it back. The copy is accepted only when it hashes the same
+/// as the source and (when given) as `expected`, and the source kept its
+/// size, modification time and identity throughout.
+///
+/// Directories are created only below `base`, never above it: when `base` is
+/// gone (its drive was unmounted), the copy fails instead of writing onto
+/// whatever filesystem is left at that path.
 pub(crate) fn copy_verified(
     source: &Path,
     target: &Path,
+    base: &Path,
     expected: Option<&ManifestFile>,
     control: &CopyControl,
 ) -> std::result::Result<ManifestFile, CopyError> {
     let before = std::fs::metadata(source).map_err(io(source))?;
+    if !std::fs::symlink_metadata(base).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(CopyError::Io(PumasError::Other(format!(
+            "{} is gone; its drive may have been disconnected",
+            base.display()
+        ))));
+    }
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(io(parent))?;
+        if !parent.starts_with(base) {
+            return Err(CopyError::Io(PumasError::Other(format!(
+                "{} is outside {}",
+                target.display(),
+                base.display()
+            ))));
+        }
+        if parent != base {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        }
     }
     let mut input = File::open(source).map_err(io(source))?;
     let mut output = std::fs::OpenOptions::new()
@@ -301,6 +379,7 @@ pub(crate) fn copy_verified(
         control.bytes_done.fetch_add(read as u64, Ordering::AcqRel);
     }
     output.sync_all().map_err(io(target))?;
+    drop_cached_pages(&output);
     drop(output);
     let source_hash = hex::encode(hasher.finalize());
 
@@ -308,6 +387,7 @@ pub(crate) fn copy_verified(
     if after.len() != before.len()
         || after.len() != copied
         || after.modified().ok() != before.modified().ok()
+        || file_identity(&after) != file_identity(&before)
     {
         return Err(CopyError::SourceChanged(format!(
             "{} changed while it was copied",
@@ -334,7 +414,29 @@ pub(crate) fn copy_verified(
         relative: PathBuf::new(),
         size: copied,
         sha256: source_hash,
+        source: file_identity(&before),
     })
+}
+
+/// Ask the kernel to forget the cached pages of a synced file, so reading it
+/// back reads the drive rather than memory.
+fn drop_cached_pages(file: &File) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        #[allow(unsafe_code)]
+        // SAFETY: the descriptor is open for the duration of the call, and
+        // POSIX_FADV_DONTNEED only drops clean cached pages.
+        let result =
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        if result != 0 {
+            tracing::debug!(result, "Could not drop the cached pages of a verified copy");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = file;
+    }
 }
 
 fn hash_file(path: &Path, control: &CopyControl) -> std::result::Result<String, CopyError> {
@@ -450,7 +552,10 @@ mod tests {
         std::fs::write(&source, b"weights").unwrap();
         let control = CopyControl::default();
 
-        let copied = copy_verified(&source, &temp.path().join("a/copy"), None, &control).unwrap();
+        let base = temp.path();
+        let copied =
+            copy_verified(&source, &temp.path().join("a/copy"), base, None, &control).unwrap();
+        assert!(copied.source.is_some());
         assert_eq!(copied.size, 7);
         assert_eq!(
             std::fs::read(temp.path().join("a/copy")).unwrap(),
@@ -462,21 +567,47 @@ mod tests {
             relative: PathBuf::from("source.gguf"),
             size: 7,
             sha256: "0".repeat(64),
+            source: None,
         };
         assert!(matches!(
-            copy_verified(&source, &temp.path().join("b"), Some(&wrong), &control),
+            copy_verified(
+                &source,
+                &temp.path().join("b"),
+                base,
+                Some(&wrong),
+                &control
+            ),
             Err(CopyError::Mismatch(_))
         ));
 
         // An existing target is never overwritten.
         assert!(matches!(
-            copy_verified(&source, &temp.path().join("a/copy"), None, &control),
+            copy_verified(&source, &temp.path().join("a/copy"), base, None, &control),
+            Err(CopyError::Io(_))
+        ));
+
+        // A base that is gone (an unmounted drive) is never recreated, and
+        // nothing is written outside the base.
+        let gone = temp.path().join("unmounted/staging");
+        assert!(matches!(
+            copy_verified(&source, &gone.join("x/copy"), &gone, None, &control),
+            Err(CopyError::Io(_))
+        ));
+        assert!(!temp.path().join("unmounted").exists());
+        assert!(matches!(
+            copy_verified(
+                &source,
+                &temp.path().join("outside"),
+                &base.join("a"),
+                None,
+                &control
+            ),
             Err(CopyError::Io(_))
         ));
 
         control.cancel.store(true, Ordering::Release);
         assert!(matches!(
-            copy_verified(&source, &temp.path().join("c"), None, &control),
+            copy_verified(&source, &temp.path().join("c"), base, None, &control),
             Err(CopyError::Cancelled)
         ));
     }
@@ -504,6 +635,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.list().unwrap(), vec![journal.clone()]);
+        let (_, unreadable) = store.list_checked().unwrap();
+        assert_eq!(unreadable.len(), 1, "an unreadable journal is reported");
         assert!(temp
             .path()
             .join(LIBRARY_STATE_DIR)

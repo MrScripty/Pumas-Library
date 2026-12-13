@@ -16,6 +16,7 @@ export type LibraryVolumesReport = LibraryVolumesOutcome['report'];
 export type LibraryVolume = LibraryVolumesReport['volumes'][number];
 export type ModelPlacement = LibraryVolumesReport['placements'][number];
 export type ModelMoveStatus = LibraryVolumesReport['moves'][number];
+export type LibraryVolumeIssue = LibraryVolumesReport['issues'][number];
 
 export const PRIMARY_VOLUME_ID = 'primary';
 const MOVE_POLL_MS = 1000;

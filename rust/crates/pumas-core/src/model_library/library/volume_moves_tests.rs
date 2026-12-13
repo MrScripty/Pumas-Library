@@ -8,7 +8,7 @@ use super::*;
 use crate::api::RuntimeTasks;
 use crate::model_library::link_registry::create_link_entry;
 use crate::model_library::types::LinkType;
-use crate::model_library::volumes::VolumeOfflineCode;
+use crate::model_library::volumes::{LibraryVolumeIssueCode, VolumeOfflineCode};
 use tempfile::TempDir;
 
 const MODEL: &str = "llm/acme/tiny";
@@ -201,6 +201,14 @@ fn staging_count(root: &Path) -> usize {
         .unwrap_or(0)
 }
 
+fn placement<'a>(report: &'a LibraryVolumesReport, model_id: &str) -> &'a ModelPlacement {
+    report
+        .placements
+        .iter()
+        .find(|placement| placement.model_id == model_id)
+        .unwrap()
+}
+
 async fn report(library: &ModelLibrary) -> LibraryVolumesReport {
     library.list_library_volumes().await.unwrap()
 }
@@ -391,6 +399,10 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     move_and_wait(&fixture.library, MODEL, &volume).await;
+    let other = "llm/acme/other";
+    let other_dir = add_model(&fixture.library, other, &["other.gguf"]).await;
+    move_and_wait(&fixture.library, other, &volume).await;
+    assert_eq!(payload_count(&fixture.archive), 2);
     let source = dir.join("model.gguf");
 
     // An app link registered against the library path.
@@ -425,8 +437,11 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         .unwrap();
     assert_eq!(row.state, LibraryVolumeState::Offline);
     assert_eq!(row.offline_code, Some(VolumeOfflineCode::RootMissing));
-    assert_eq!(report.placements[0].state, ModelPlacementState::Offline);
-    assert!(report.placements[0].reason.is_some());
+    assert_eq!(
+        placement(&report, MODEL).state,
+        ModelPlacementState::Offline
+    );
+    assert!(placement(&report, MODEL).reason.is_some());
 
     // Listing, rebuilding and consistency keep the model.
     fixture.library.rebuild_index().await.unwrap();
@@ -480,13 +495,34 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert!(health.broken_links.is_empty());
     assert_eq!(health.warnings.len(), 1);
 
-    // Deleting it while its volume is away is refused with the reason.
-    let error = fixture
-        .library
-        .delete_model(MODEL, false)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("offline"), "{error}");
+    // Offline archived files leave no evidence to classify by: the model is
+    // not relocated.
+    assert!(fixture.library.volume_move_holds(MODEL, &dir));
+
+    // Deleting a model while its volume is away is allowed. Its archived
+    // copy is removed when the volume is connected; until then that waits
+    // without holding anything, and the report says so.
+    fixture.library.delete_model(other, false).await.unwrap();
+    assert!(!other_dir.exists());
+    assert_eq!(journal_count(&fixture.library_root), 1);
+    let pending = self::report(&fixture.library).await;
+    assert!(
+        pending
+            .issues
+            .iter()
+            .any(|issue| issue.code == LibraryVolumeIssueCode::CleanupPending
+                && issue.model_id.as_deref() == Some(other)),
+        "{:?}",
+        pending.issues
+    );
+    assert!(
+        pending
+            .moves
+            .iter()
+            .all(|status| status.phase != ModelMovePhase::Interrupted),
+        "cleanup is not an interrupted move: {:?}",
+        pending.moves
+    );
     assert!(dir.join("metadata.json").exists());
 
     // A mount point left behind (empty) is a different reason, still offline.
@@ -500,7 +536,8 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     assert_eq!(row.offline_code, Some(VolumeOfflineCode::MarkerMissing));
     std::fs::remove_dir(&fixture.archive).unwrap();
 
-    // The volume returns: the model is usable again, nothing was lost.
+    // The volume returns: the model is usable again, nothing was lost, and
+    // the deleted model's archived copy is removed.
     std::fs::rename(&away, &fixture.archive).unwrap();
     assert_complete(&dir, &["model.gguf"]);
     assert_eq!(
@@ -508,7 +545,14 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         weights("model.gguf")
     );
     let report_back = self::report(&fixture.library).await;
-    assert_eq!(report_back.placements[0].state, ModelPlacementState::Online);
+    assert_eq!(
+        placement(&report_back, MODEL).state,
+        ModelPlacementState::Online
+    );
+    assert!(report_back.issues.is_empty(), "{:?}", report_back.issues);
+    assert_eq!(payload_count(&fixture.archive), 1);
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert!(!fixture.library.volume_move_holds(MODEL, &dir));
 
     // Deleting it now removes the archived copy too.
     fixture.library.delete_model(MODEL, false).await.unwrap();
@@ -762,13 +806,253 @@ async fn links_follow_a_volume_found_at_a_new_root() {
     let new_root = new_root.canonicalize().unwrap();
     assert!(!dir.join("model.gguf").exists());
 
-    fixture
-        .library
-        .repoint_volume_links(&old_root, &new_root)
-        .unwrap();
+    assert_eq!(
+        fixture.library.repoint_volume_links(&old_root, &new_root),
+        0
+    );
     assert_complete(&dir, &["model.gguf"]);
     let target = std::fs::read_link(dir.join("model.gguf")).unwrap();
     assert!(target.starts_with(&new_root));
+}
+
+/// The drive is unmounted after the move was planned: its empty mount point
+/// is never written to, and the model is not changed.
+#[tokio::test]
+async fn a_volume_unmounted_before_the_copy_is_never_written_to() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let plan = fixture.library.plan_move(MODEL, &volume).unwrap().unwrap();
+
+    let away = fixture.archive.with_file_name("archive-unmounted");
+    std::fs::rename(&fixture.archive, &away).unwrap();
+    std::fs::create_dir(&fixture.archive).unwrap();
+    let entry = fixture.library.volumes.begin(&plan).unwrap();
+    let end = fixture.library.execute_move(&plan, &entry);
+    entry.set_phase(ModelMovePhase::Failed);
+    assert!(
+        matches!(end, MoveEnd::Failed(VolumeRefusalCode::VolumeOffline, _)),
+        "the move must fail as offline"
+    );
+    assert!(
+        std::fs::read_dir(&fixture.archive)
+            .unwrap()
+            .next()
+            .is_none(),
+        "nothing is written to the mount point"
+    );
+    for name in files {
+        assert!(is_regular(&dir.join(name)));
+    }
+    assert_complete(&dir, &files);
+
+    // Mounted again: the leftover journal is cleared and moves work.
+    std::fs::remove_dir(&fixture.archive).unwrap();
+    std::fs::rename(&away, &fixture.archive).unwrap();
+    self::report(&fixture.library).await;
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    assert_complete(&dir, &files);
+}
+
+/// The volume disappears while the switch waits for the library lock: the
+/// originals are never replaced, and the copy is removed once it returns.
+#[tokio::test]
+async fn a_volume_lost_before_the_switch_keeps_the_originals() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let (archive, away) = (
+        fixture.archive.clone(),
+        fixture.archive.with_file_name("archive-lost"),
+    );
+    fixture.library.set_before_switch(Box::new(move |_| {
+        std::fs::rename(&archive, &away).unwrap();
+        std::fs::create_dir(&archive).unwrap();
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    assert_eq!(status.reason_code, Some(VolumeRefusalCode::VolumeOffline));
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} must stay the original");
+    }
+    assert_complete(&dir, &files);
+    assert_eq!(journal_count(&fixture.library_root), 1, "cleanup waits");
+
+    std::fs::remove_dir(&fixture.archive).unwrap();
+    std::fs::rename(
+        fixture.archive.with_file_name("archive-lost"),
+        &fixture.archive,
+    )
+    .unwrap();
+    self::report(&fixture.library).await;
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(payload_count(&fixture.archive), 0);
+}
+
+/// A verified copy damaged on the volume before the switch is caught.
+#[tokio::test]
+async fn a_copy_damaged_before_the_switch_is_not_switched_to() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    let archive = fixture.archive.clone();
+    fixture.library.set_before_switch(Box::new(move |_| {
+        let payloads = archive
+            .join(crate::model_library::volumes::VOLUME_STATE_DIR)
+            .join(crate::model_library::volumes::PAYLOADS_DIR);
+        let payload = std::fs::read_dir(payloads)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(payload.join("model.gguf"), b"short").unwrap();
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    assert_eq!(
+        status.reason_code,
+        Some(VolumeRefusalCode::VerificationFailed)
+    );
+    assert!(is_regular(&dir.join("model.gguf")));
+    assert_complete(&dir, &["model.gguf"]);
+    assert_eq!(payload_count(&fixture.archive), 0);
+}
+
+/// Unregistering a volume while a model moves to it is refused.
+#[tokio::test]
+async fn a_volume_cannot_be_unregistered_during_a_move() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    let outcome = Arc::new(StdMutex::new(None));
+    let (seen, volume_id) = (outcome.clone(), volume.clone());
+    fixture.library.set_before_switch(Box::new(move |library| {
+        *seen.lock().unwrap() = Some(library.unregister_library_volume_sync(&volume_id).unwrap());
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    assert!(matches!(
+        outcome.lock().unwrap().take(),
+        Some(UnregisterVolumeOutcome::Refused {
+            code: VolumeRefusalCode::VolumeInUse,
+            ..
+        })
+    ));
+    assert!(is_link(&dir.join("model.gguf")));
+    assert_complete(&dir, &["model.gguf"]);
+}
+
+/// Two model directories link to one payload (a directory copied with its
+/// links): deleting or returning one never removes bytes the other uses.
+#[tokio::test]
+async fn a_payload_shared_by_two_models_is_kept_until_neither_uses_it() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    move_and_wait(&fixture.library, MODEL, &volume).await;
+    let copy = "llm/acme/copied";
+    let copy_dir = add_model(&fixture.library, copy, &["model.gguf"]).await;
+    std::fs::remove_file(copy_dir.join("model.gguf")).unwrap();
+    std::os::unix::fs::symlink(
+        std::fs::read_link(dir.join("model.gguf")).unwrap(),
+        copy_dir.join("model.gguf"),
+    )
+    .unwrap();
+
+    fixture.library.delete_model(MODEL, false).await.unwrap();
+    assert_eq!(payload_count(&fixture.archive), 1, "the copy still uses it");
+    assert_complete(&copy_dir, &["model.gguf"]);
+
+    let status = move_and_wait(&fixture.library, copy, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    assert!(is_regular(&copy_dir.join("model.gguf")));
+    assert_complete(&copy_dir, &["model.gguf"]);
+    assert_eq!(payload_count(&fixture.archive), 0);
+}
+
+/// A lost volume registry: registering the folder again adopts the volume
+/// under its own ID, so archived models are online again.
+#[tokio::test]
+async fn a_lost_registry_is_recovered_by_registering_the_folder_again() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    move_and_wait(&fixture.library, MODEL, &volume).await;
+    let state = state_dir(&fixture.library_root);
+    for entry in std::fs::read_dir(&state).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("volumes.json"))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    assert_eq!(
+        self::report(&fixture.library).await.placements[0].state,
+        ModelPlacementState::Offline
+    );
+    assert_eq!(register(&fixture).await, volume);
+    assert_eq!(
+        self::report(&fixture.library).await.placements[0].state,
+        ModelPlacementState::Online
+    );
+    assert_complete(&dir, &["model.gguf"]);
+}
+
+/// Archived bytes nothing links to and journals that cannot be read are
+/// reported, never acted on.
+#[tokio::test]
+async fn unreferenced_payloads_and_unreadable_journals_are_reported() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    move_and_wait(&fixture.library, MODEL, &volume).await;
+    // A re-download replaced the link with a regular file.
+    std::fs::remove_file(dir.join("model.gguf")).unwrap();
+    std::fs::write(dir.join("model.gguf"), weights("model.gguf")).unwrap();
+    let moves = state_dir(&fixture.library_root).join(crate::model_library::volumes::MOVES_DIR);
+    std::fs::create_dir_all(&moves).unwrap();
+    std::fs::write(moves.join("broken.json"), b"{").unwrap();
+
+    let report = self::report(&fixture.library).await;
+    let codes: Vec<_> = report.issues.iter().map(|issue| issue.code).collect();
+    assert!(
+        codes.contains(&LibraryVolumeIssueCode::UnreferencedPayload),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&LibraryVolumeIssueCode::UnreadableJournal),
+        "{codes:?}"
+    );
+    let unreferenced = report
+        .issues
+        .iter()
+        .find(|issue| issue.code == LibraryVolumeIssueCode::UnreferencedPayload)
+        .unwrap();
+    assert_eq!(unreferenced.model_id.as_deref(), Some(MODEL));
+    assert!(unreferenced.bytes.unwrap() > 0);
+    assert_eq!(payload_count(&fixture.archive), 1, "reported, not removed");
+    assert!(moves.join("broken.json").exists());
+}
+
+/// Volume staging is Pumas's state: orphan adoption never takes it as a
+/// model.
+#[tokio::test]
+async fn orphan_adoption_skips_library_volume_staging() {
+    let fixture = fixture().await;
+    let staged = state_dir(&fixture.library_root)
+        .join("staging")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("model.gguf"), weights("model.gguf")).unwrap();
+    let importer = crate::model_library::ModelImporter::new(Arc::new(fixture.library.clone()));
+    assert!(importer.orphan_candidates().is_empty());
 }
 
 #[tokio::test]

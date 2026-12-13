@@ -4839,6 +4839,24 @@ impl ModelLibrary {
             });
         }
 
+        // A model a library volume move holds, or whose archived files are
+        // offline (no evidence to classify by), is left where it is.
+        let held_library = self.clone();
+        let (held_id, held_dir) = (model_id.to_string(), model_dir.clone());
+        if self
+            .store_lifetime
+            .spawn_blocking(move || held_library.volume_move_holds(&held_id, &held_dir))
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!(
+                    "Failed to join the library volume check of reclassification: {error}"
+                ))
+            })?
+        {
+            tracing::info!(model_id, "Reclassification deferred: a library volume move holds the model or its archived files are offline");
+            return Ok(None);
+        }
+
         // Configured primaries read through held authority. Standalone callers
         // retain legacy read-only classification, but relocation still refuses
         // later unless destructive authority is installed.

@@ -526,9 +526,11 @@ under the library lock, then remove the old copy. Each archived file is a
 symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`; payload
 walkers count such a *placed payload* as present even while its volume is
 offline, and reconciliation, duplicate cleanup and broken-link cleanup never
-remove it. `list_library_volumes` reports volumes, placements and moves; a
-move stopped part way is finished or undone by recovery at startup or when
-its volume returns. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
+remove it. `list_library_volumes` reports volumes, placements, moves and
+`issues` (cleanup waiting for a volume, unreadable journals, archived bytes
+nothing links to). A move stopped part way is finished or undone by recovery
+at startup or when its volume returns. An archived payload is removed only
+when no link in the library points into it. See [ADR 0013](../../../docs/adr/0013-library-volumes-and-archived-payloads.md).
 
 ### Files, index and downloads
 

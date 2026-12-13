@@ -1,4 +1,4 @@
-// Generated from the pumas-rpc contract export and electron/contracts; SHA256 f99b69c47e1c1ac5942c47ec35f7da863581ff73fe9504f988326bbcb4f4465d. DO NOT EDIT.
+// Generated from the pumas-rpc contract export and electron/contracts; SHA256 65ae4dd41164a390060199b7488b47638c3ef8dd0f03bb91b9b8141f5e385a00. DO NOT EDIT.
 export type ApiEndpoint = { "bodyTemplate": DesktopJsonValue; "endpoint": string; "method": string; "pollingIntervalMs": number | null; "responseMapping": { readonly [key: string]: string } };
 export type AppCapabilities = { "hasConnectionUrl": boolean; "hasDependencies": boolean; "hasModelLibrary": boolean; "hasStats": boolean; "hasVersionManagement": boolean; "supportsShortcuts": boolean };
 export type AppIdParams = { "app_id": string };
@@ -218,9 +218,11 @@ export type LibraryUpgradeConfirmation = { "oldWritersStopped": true; "noDowngra
 export type LibraryUpgradeResult = ({ "status": "upgraded" }) | ({ "status": "unavailable" }) | ({ "status": "failed"; "stage": "upgrade" | "open" }) | ({ "status": "ready"; "state": LauncherRootReadyState });
 export type LibraryVolume = { "available_bytes"?: number | null; "kind": LibraryVolumeKind; "label": string; "model_count": number; "offline_code"?: (VolumeOfflineCode) | (null); "offline_reason"?: string | null; "payload_bytes": number; "root": string; "state": LibraryVolumeState; "total_bytes"?: number | null; "volume_id": string };
 export type LibraryVolumeIdParams = { "volume_id": string };
+export type LibraryVolumeIssue = { "bytes"?: number | null; "code": LibraryVolumeIssueCode; "model_id"?: string | null; "path"?: string | null; "reason": string; "volume_id"?: string | null };
+export type LibraryVolumeIssueCode = ("cleanup_pending") | ("unreadable_journal") | ("unreferenced_payload") | ("unreferenced_staging");
 export type LibraryVolumeKind = "primary" | "archive";
 export type LibraryVolumesOutcome = { "report": LibraryVolumesReport; "success": boolean };
-export type LibraryVolumesReport = { "contract_version": number; "moves": ReadonlyArray<ModelMoveStatus>; "placements": ReadonlyArray<ModelPlacement>; "volumes": ReadonlyArray<LibraryVolume> };
+export type LibraryVolumesReport = { "contract_version": number; "issues": ReadonlyArray<LibraryVolumeIssue>; "moves": ReadonlyArray<ModelMoveStatus>; "placements": ReadonlyArray<ModelPlacement>; "volumes": ReadonlyArray<LibraryVolume> };
 export type LibraryVolumeState = "online" | "offline";
 export type LimitSource = "setting" | "default";
 export type LinkExclusionsResponse = { "error"?: string | null; "excluded_model_ids": ReadonlyArray<string>; "success": boolean };
@@ -587,8 +589,8 @@ export type VersionRepairPlan = { "download_bytes": number; "packages": Readonly
 export type VersionStatusOutcome = { "status": RuntimeVersionStatus; "success": true };
 export type VersionTagParams = { "version_tag": string };
 export type VideoEncoding = ("mp4") | ("webm");
-export type VolumeOfflineCode = ("root_missing") | ("different_filesystem") | ("marker_missing") | ("marker_mismatch") | ("unreadable");
-export type VolumeRefusalCode = "not_found" | "not_a_directory" | "same_volume_as_primary" | "inside_library" | "already_registered" | "not_writable" | "marker_conflict" | "volume_not_found" | "volume_offline" | "volume_in_use" | "model_not_found" | "not_movable" | "hard_links" | "split_placement" | "already_on_volume" | "insufficient_space" | "move_in_progress" | "changed_during_move" | "verification_failed" | "copy_failed" | "cancelled" | "move_not_found" | "move_finished";
+export type VolumeOfflineCode = ("root_missing") | ("different_filesystem") | ("marker_missing") | ("marker_mismatch") | ("unreadable") | ("library_mismatch");
+export type VolumeRefusalCode = ("not_found" | "not_a_directory" | "same_volume_as_primary" | "inside_library" | "already_registered" | "not_writable" | "marker_conflict" | "volume_not_found" | "volume_offline" | "volume_in_use" | "model_not_found" | "not_movable" | "hard_links" | "split_placement" | "already_on_volume" | "insufficient_space" | "move_in_progress" | "changed_during_move" | "verification_failed" | "copy_failed" | "cancelled" | "move_not_found" | "move_finished") | ("not_absolute");
 
 export type DecodeOutcome<T> = { readonly status: 'valid'; readonly value: T } | { readonly status: 'invalid' | 'unsupported' | 'unavailable'; readonly message: string };
 

@@ -234,6 +234,30 @@ test('ensure exports only when the recorded inputs differ from the checkout', as
   } finally { await rm(repository, {recursive:true, force:true}); }
 });
 
+test('interrupted writes and nested directories do not keep the contract stale', async () => {
+  const {repository} = await inputRepository();
+  const directory = join(repository, 'generated');
+  let exports = 0;
+  const load = async () => { exports += 1; return toyContract; };
+  try {
+    // A temporary file left by an interrupted writer is removed by the next write.
+    await ensureGenerated({repository, directory, load});
+    await writeFile(join(directory, 'desktop-contract.js.123.tmp'), 'partial');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    // Writes stage beside the directory and leave nothing behind there.
+    assert.deepEqual((await readdir(repository)).filter(name => name.startsWith('generated.staging-')), []);
+    assert.equal(exports, 2);
+
+    // An untracked nested repository among the inputs still has an identity.
+    await mkdir(join(repository, 'rust', 'nested'));
+    spawnSync('git', ['init', '-q'], {cwd:join(repository, 'rust', 'nested')});
+    assert.notEqual(inputFingerprint(repository), null);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+  } finally { await rm(repository, {recursive:true, force:true}); }
+});
+
 test('without a repository the contract is always exported again', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pumas-contract-plain-'));
   let exports = 0;

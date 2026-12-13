@@ -395,7 +395,9 @@ test('the desktop contract is generated once per run and never committed', () =>
   // exact files before its first such script, so no packaging host compiles
   // the exporter, and it requires them to be current.
   const download = new RegExp(`uses: actions/download-artifact@[0-9a-f]{40}(?: # \\S+)?\\n        with:\\n          name: ${artifact}\\n          path: packages/desktop-contract/generated\\n`);
-  const consumerScript = /^ +(?:- )?run: .*pnpm (?:--dir|--filter) \.?\/?(?:frontend|electron)\b/m;
+  // Any line, including inside a multi-line run block, that runs a frontend or
+  // Electron script directly, through npm workspaces or through the launcher.
+  const consumerScript = /pnpm (?:--dir|--filter) \.?\/?(?:frontend|electron)\b|npm run -w (?:frontend|electron)\b|launcher\.(?:sh|ps1)\b/;
   const consumers = [...workflow.matchAll(/^  ([a-z][a-z0-9-]+):\n/gm)].map(match => match[1])
     .filter(name => name !== 'build-frontend' && consumerScript.test(job(name)));
   assert.deepEqual(consumers.sort(), ['build-electron', 'build-electron-no-inference', 'verify-launcher', 'windows-no-inference', 'windows-release']);

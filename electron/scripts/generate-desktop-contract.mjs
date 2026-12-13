@@ -1,10 +1,10 @@
-import { readFile, readdir, writeFile, mkdir, mkdtemp, rm, rename, symlink } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFile, readdir, writeFile, mkdir, mkdtemp, rm, rename, stat, symlink } from 'node:fs/promises';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import Ajv from 'ajv';
 import standaloneCode from 'ajv/dist/standalone/index.js';
@@ -299,15 +299,30 @@ export function inputFingerprint(repository = root) {
   if (![committed, changed, untracked].every(succeeded)) return null;
   const hash = createHash('sha256').update(`${inputsRecordFormat}\n`).update(committed.stdout).update('\0').update(changed.stdout);
   for (const name of untracked.stdout.toString('utf8').split('\0').filter(Boolean).sort()) {
+    const path = join(repository, name);
     let content;
     try {
-      content = readFileSync(join(repository, name));
+      // Git lists an untracked nested repository as one directory entry.
+      const entry = lstatSync(path);
+      content = entry.isSymbolicLink() ? `link:${readlinkSync(path)}` : entry.isDirectory() ? 'directory' : readFileSync(path);
     } catch {
       return null;
     }
     hash.update(`\0${name}\0${sha256(content)}`);
   }
   return hash.digest('hex');
+}
+
+/** Rename, retrying briefly where Windows reports a target held open by a scanner. */
+async function renameInto(source, target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await rename(source, target);
+    } catch (error) {
+      if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      await new Promise(done => setTimeout(done, 100 * (attempt + 1)));
+    }
+  }
 }
 
 /**
@@ -337,28 +352,40 @@ export async function isCurrent(directory, inputs) {
 
 /**
  * Write generated files, then their inputs record, and remove anything else.
- * The record is removed first and every file is written to a temporary name
- * and renamed, so an interrupted or concurrent write never leaves a partial
- * file or files that claim to be current. Unchanged files are not rewritten,
- * which keeps file watchers quiet.
+ * The record is removed first, and each file is written in a private staging
+ * directory beside `directory` (same volume) and renamed into place, so an
+ * interrupted or concurrent write never leaves a partial file, a stray
+ * temporary file, or files that claim to be current. Unchanged files are not
+ * rewritten, which keeps file watchers quiet.
  */
 export async function writeGenerated(directory, files, inputs) {
   await mkdir(directory, {recursive:true});
   await rm(join(directory, inputsRecordName), {force:true});
-  const replace = async (name, content) => {
-    const path = join(directory, name);
-    if (await readFile(path, 'utf8').catch(() => null) === content) return;
-    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temporary, content);
-    await rename(temporary, path);
-  };
-  for (const [name, content] of Object.entries(files)) await replace(name, content);
-  for (const name of await readdir(directory)) {
-    // Another writer's in-flight temporary file is left to that writer.
-    if (!Object.hasOwn(files, name) && !name.endsWith('.tmp')) await rm(join(directory, name), {recursive:true, force:true});
+  // A writer interrupted before its cleanup leaves its staging directory;
+  // one untouched for an hour has no live writer.
+  const stagingPrefix = `${basename(directory)}.staging-`;
+  for (const name of await readdir(dirname(directory))) {
+    if (!name.startsWith(stagingPrefix)) continue;
+    const entry = await stat(join(dirname(directory), name)).catch(() => null);
+    if (entry && Date.now() - entry.mtimeMs > 60 * 60 * 1000) await rm(join(dirname(directory), name), {recursive:true, force:true});
   }
-  const outputs = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, sha256(content)]));
-  await replace(inputsRecordName, `${JSON.stringify({format:inputsRecordFormat, inputs, outputs}, null, 2)}\n`);
+  const staging = await mkdtemp(join(dirname(directory), stagingPrefix));
+  try {
+    const replace = async (name, content) => {
+      const path = join(directory, name);
+      if (await readFile(path, 'utf8').catch(() => null) === content) return;
+      await writeFile(join(staging, name), content);
+      await renameInto(join(staging, name), path);
+    };
+    for (const [name, content] of Object.entries(files)) await replace(name, content);
+    for (const name of await readdir(directory)) {
+      if (!Object.hasOwn(files, name)) await rm(join(directory, name), {recursive:true, force:true});
+    }
+    const outputs = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, sha256(content)]));
+    await replace(inputsRecordName, `${JSON.stringify({format:inputsRecordFormat, inputs, outputs}, null, 2)}\n`);
+  } finally {
+    await rm(staging, {recursive:true, force:true});
+  }
 }
 
 /**

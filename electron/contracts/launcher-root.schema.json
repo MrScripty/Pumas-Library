@@ -2,7 +2,7 @@
   "format": "pumas-desktop-contract-1",
   "dialect": "http://json-schema.org/draft-07/schema#",
   "owner": "electron",
-  "description": "Launcher-root startup, selection and library-upgrade payloads exchanged between Electron main and the renderer. These ship with their consumers, so objects are closed; add fields here and regenerate with `pnpm --dir electron generate:desktop-contract`.",
+  "description": "Launcher-root startup, selection and library-upgrade payloads exchanged between Electron main and the renderer. These ship with their consumers, so objects are closed; add fields here; the next frontend or Electron build regenerates the desktop contract.",
   "schemas": {
     "LauncherRootStartupState": {
       "$schema": "http://json-schema.org/draft-07/schema#",

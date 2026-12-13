@@ -30,7 +30,7 @@
     "dev": "npm run build && electron . --dev",
     "clean": "rm -rf dist",
     "prelint": "pnpm run ensure:desktop-contract",
-    "lint":"eslint . --report-unused-disable-directives --max-warnings 0",
+    "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "package": "npm run build && electron-builder",
     "package:linux": "npm run build && electron-builder --linux",
     "package:win": "cd ../frontend && npm run build && cd ../electron && npm run build && electron-builder --win",

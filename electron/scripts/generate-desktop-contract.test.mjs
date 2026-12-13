@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, URL } from 'node:url';
-import { mkdtemp, mkdir, symlink, rm, writeFile, readFile, appendFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, symlink, rm, writeFile, readFile, readdir, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { build } from 'esbuild';
@@ -189,26 +189,48 @@ test('ensure exports only when the recorded inputs differ from the checkout', as
     assert.equal(record.inputs, inputFingerprint(repository));
     assert.deepEqual(Object.keys(record.outputs).sort(), ['desktop-contract.d.ts', 'desktop-contract.js', 'desktop-contract.validators.js']);
 
-    // A local edit to any input is never recorded as current.
+    // An uncommitted edit to an input is a new identity; once exported, it is current.
     await appendFile(join(repository, 'rust', 'input.txt'), 'edit\n');
-    assert.equal(inputFingerprint(repository), null);
+    const edited = inputFingerprint(repository);
+    assert.notEqual(edited, null);
+    assert.notEqual(edited, record.inputs);
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    assert.equal(exports, 2);
+
+    // So is each further edit, and an untracked file among the inputs.
+    await appendFile(join(repository, 'rust', 'input.txt'), 'again\n');
+    assert.notEqual(inputFingerprint(repository), edited);
+    const before = inputFingerprint(repository);
+    await writeFile(join(repository, 'rust', 'new.rs'), 'fn added() {}\n');
+    assert.notEqual(inputFingerprint(repository), before);
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
     assert.equal(exports, 3);
 
-    // Committing the edit gives a new identity, which the next run records.
-    vcs(['commit', '-q', '-am', 'edit']);
+    // Committing the edits gives the identity of the clean commit.
+    vcs(['add', '.']);
+    vcs(['commit', '-q', '-m', 'edit']);
     assert.notEqual(inputFingerprint(repository), record.inputs);
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
     assert.equal(await ensureGenerated({repository, directory, load}), 'current');
     assert.equal(exports, 4);
 
-    // Changed or missing output bytes are regenerated.
+    // Changed, missing or extra output files are regenerated, and extras removed.
     await appendFile(join(directory, 'desktop-contract.js'), '// edited\n');
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
     await rm(join(directory, 'desktop-contract.d.ts'));
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
-    assert.equal(exports, 6);
+    await writeFile(join(directory, 'renamed-output.js'), 'stale\n');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.deepEqual((await readdir(directory)).sort(), [...Object.keys(record.outputs), inputsRecordName].sort());
+    assert.equal(exports, 7);
+
+    // Where the contract must have been generated earlier, a stale copy is an error.
+    await appendFile(join(directory, 'desktop-contract.js'), '// edited\n');
+    await assert.rejects(ensureGenerated({repository, directory, load, requireCurrent:true}), /not the contract generated for this checkout/);
+    assert.equal(exports, 7);
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
+    assert.equal(await ensureGenerated({repository, directory, load, requireCurrent:true}), 'current');
   } finally { await rm(repository, {recursive:true, force:true}); }
 });
 
@@ -229,10 +251,11 @@ test('the determinism check rejects files that claim to be current but differ', 
   const directory = join(repository, 'generated');
   try {
     await checkDeterministic(toyContract, {repository, directory});
+    await assert.rejects(checkDeterministic(toyContract, {repository, directory, requireCurrent:true}), /not the contract generated/);
     const files = await generate(toyContract);
     await writeGenerated(directory, {...files, 'desktop-contract.js':`${files['desktop-contract.js']}// stale\n`}, inputFingerprint(repository));
     await assert.rejects(checkDeterministic(toyContract, {repository, directory}), /claims to be current/);
     await writeGenerated(directory, files, inputFingerprint(repository));
-    await checkDeterministic(toyContract, {repository, directory});
+    await checkDeterministic(toyContract, {repository, directory, requireCurrent:true});
   } finally { await rm(repository, {recursive:true, force:true}); }
 });

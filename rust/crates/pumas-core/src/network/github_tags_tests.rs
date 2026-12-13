@@ -135,13 +135,15 @@ impl FakeGitHub {
                 "browser_download_url": format!("{}/download/{tag}/nightly-tag.txt", self.base),
             })]
         } else {
-            // A build for each platform upstream publishes, so listings for
-            // this host install on every CI runner.
+            // Upstream's archives for Linux x64, Windows (x64 and arm64) and
+            // macOS, so a listing for the host installs on every CI runner
+            // and on developer machines of those platforms.
             [
                 "ubuntu-x64.tar.gz",
                 "ubuntu-cuda-12.8-x64.tar.gz",
                 "win-cpu-x64.zip",
                 "win-cuda-12.4-x64.zip",
+                "win-cpu-arm64.zip",
                 "macos-arm64.tar.gz",
                 "macos-x64.tar.gz",
             ]

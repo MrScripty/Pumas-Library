@@ -721,6 +721,9 @@ jobs:
         with:
           workspaces: rust -> target
           key: release
+          # A tag or branch cache is evicted before a later run can restore
+          # it, and pushes out main's caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check platform warnings
         env:
           RUSTFLAGS: -D warnings
@@ -739,9 +742,9 @@ jobs:
           if-no-files-found: error
 
   # The ci-test profile shares no build output with the LTO release build, so
-  # the two cold compiles run side by side instead of back to back. In one job
-  # they took 73 to over 120 minutes on macOS, while the tests themselves run
-  # in about three.
+  # the two cold compiles run in separate jobs, in parallel when a runner is
+  # free, instead of back to back. In one job they took 73 to over 120
+  # minutes on macOS, while the tests themselves run in about three.
   rust-release-tests:
     name: Rust release tests (${{ matrix.os }})
     needs: lint-workflows
@@ -764,6 +767,7 @@ jobs:
         with:
           workspaces: rust -> target
           key: release-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release workspace
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
 

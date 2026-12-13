@@ -142,7 +142,9 @@ when the recorded inputs match the working tree and the directory holds
 exactly the recorded files; otherwise it exports again. Editing Rust therefore
 costs one export per change, not one per script. The first export in a
 checkout compiles the exporter, so a Rust toolchain is required for any UI
-build. Without a Git repository the inputs cannot be identified and every
+build. Without a Git repository, or while an untracked nested repository sits
+inside the inputs (Git does not report its contents), the inputs cannot be
+identified and every
 script exports. `pnpm --dir electron run generate:desktop-contract` always
 exports again.
 

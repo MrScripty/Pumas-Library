@@ -234,7 +234,7 @@ test('ensure exports only when the recorded inputs differ from the checkout', as
   } finally { await rm(repository, {recursive:true, force:true}); }
 });
 
-test('interrupted writes and nested directories do not keep the contract stale', async () => {
+test('interrupted writes, links and nested repositories never leave stale output current', async () => {
   const {repository} = await inputRepository();
   const directory = join(repository, 'generated');
   let exports = 0;
@@ -249,12 +249,36 @@ test('interrupted writes and nested directories do not keep the contract stale',
     assert.deepEqual((await readdir(repository)).filter(name => name.startsWith('generated.staging-')), []);
     assert.equal(exports, 2);
 
-    // An untracked nested repository among the inputs still has an identity.
+    // An untracked file reached through a symbolic link is identified by the
+    // bytes it resolves to, so editing the link target is a new input.
+    const outside = await mkdtemp(join(tmpdir(), 'pumas-contract-link-'));
+    try {
+      await writeFile(join(outside, 'linked.schema.json'), '{}');
+      let linked = true;
+      try {
+        await symlink(join(outside, 'linked.schema.json'), join(repository, 'electron', 'contracts', 'linked.schema.json'));
+      } catch (error) {
+        if (error.code !== 'EPERM') throw error;
+        linked = false; // Windows without symbolic link privilege.
+      }
+      if (linked) {
+        const before = inputFingerprint(repository);
+        assert.notEqual(before, null);
+        await writeFile(join(outside, 'linked.schema.json'), '{"edited":true}');
+        assert.notEqual(inputFingerprint(repository), before);
+        await rm(join(repository, 'electron', 'contracts', 'linked.schema.json'));
+      }
+    } finally { await rm(outside, {recursive:true, force:true}); }
+
+    // Git does not report the contents of an untracked nested repository, so
+    // its identity is unknown and every run exports instead of trusting a
+    // record that edits inside it would not change.
     await mkdir(join(repository, 'rust', 'nested'));
     spawnSync('git', ['init', '-q'], {cwd:join(repository, 'rust', 'nested')});
-    assert.notEqual(inputFingerprint(repository), null);
+    await writeFile(join(repository, 'rust', 'nested', 'lib.rs'), 'fn main() {}\n');
+    assert.equal(inputFingerprint(repository), null);
     assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
-    assert.equal(await ensureGenerated({repository, directory, load}), 'current');
+    assert.equal(await ensureGenerated({repository, directory, load}), 'generated');
   } finally { await rm(repository, {recursive:true, force:true}); }
 });
 

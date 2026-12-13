@@ -1,5 +1,5 @@
 import { readFile, readdir, writeFile, mkdir, mkdtemp, rm, rename, stat, symlink } from 'node:fs/promises';
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { resolve, join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -299,12 +299,15 @@ export function inputFingerprint(repository = root) {
   if (![committed, changed, untracked].every(succeeded)) return null;
   const hash = createHash('sha256').update(`${inputsRecordFormat}\n`).update(committed.stdout).update('\0').update(changed.stdout);
   for (const name of untracked.stdout.toString('utf8').split('\0').filter(Boolean).sort()) {
-    const path = join(repository, name);
     let content;
     try {
-      // Git lists an untracked nested repository as one directory entry.
-      const entry = lstatSync(path);
-      content = entry.isSymbolicLink() ? `link:${readlinkSync(path)}` : entry.isDirectory() ? 'directory' : readFileSync(path);
+      // A symbolic link is hashed by the bytes it resolves to, which is what
+      // the build reads. Git lists an untracked nested repository as a single
+      // directory entry whose contents it does not report, so its identity is
+      // unknown and the contract is exported every time.
+      const path = join(repository, name);
+      if (!statSync(path).isFile()) return null;
+      content = readFileSync(path);
     } catch {
       return null;
     }

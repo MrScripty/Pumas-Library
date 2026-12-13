@@ -1925,11 +1925,19 @@ mod tests {
         let catalog = generate_llama_cpp_router_catalog(library.clone())
             .await
             .unwrap();
-        assert!(catalog.preset_ini.contains(&format!(
-            "\nmodel = {}\nmmproj = {}\n",
-            model_path.display(),
-            projector.display()
-        )));
+        // The library root is canonical, which on Windows is a verbatim
+        // (`\\?\`) path; the preset gives llama-server the plain form.
+        let plain = |path: &Path| crate::platform::child_process_path(path);
+        assert!(
+            catalog.preset_ini.contains(&format!(
+                "\nmodel = {}\nmmproj = {}\n",
+                plain(&model_path).display(),
+                plain(&projector).display()
+            )),
+            "{}",
+            catalog.preset_ini
+        );
+        assert!(!catalog.preset_ini.contains(r"\\?\"));
         std::fs::write(directory.join("mmproj-F16.gguf"), b"other").unwrap();
         assert!(generate_llama_cpp_router_catalog(library)
             .await

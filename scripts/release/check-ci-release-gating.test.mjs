@@ -50,6 +50,7 @@ test('candidate-producing jobs require a version tag or explicit build-only disp
     'headless-rpc',
     'headless-inference',
     'build-rust',
+    'rust-release-tests',
     'build-electron',
     'build-electron-no-inference',
     'windows-release',
@@ -78,6 +79,17 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
   for (const name of ['review-inference-linux', 'torch-native-e2e']) {
     assert.ok(job(name).includes("github.event_name == 'workflow_dispatch' && !inputs.build_candidates"));
   }
+});
+
+test('Linux and macOS release tests run beside the release build and gate the candidate', () => {
+  const tests = job('rust-release-tests');
+  const test = 'cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test';
+  assert.ok(tests.includes(test));
+  assert.match(tests, /^          - os: ubuntu-24.04\n          - os: macos-15$/m);
+  assert.match(tests, /^    needs: lint-workflows$/m);
+  // Not after the release build: the profiles share no output.
+  assert.doesNotMatch(job('build-rust'), /cargo test/);
+  assert.match(job('release-candidate'), /^    needs: \[[^\]]*\brust-release-tests\b[^\]]*\]$/m);
 });
 
 test('manual source guard accepts only its exact Git commit', () => {

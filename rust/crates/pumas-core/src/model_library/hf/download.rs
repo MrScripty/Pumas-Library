@@ -2458,6 +2458,34 @@ impl crate::acquisition::HttpAttemptHost for HuggingFaceHttpAttemptHost<'_> {
         }
         Ok(())
     }
+
+    async fn body_finished(&mut self) -> Result<()> {
+        // Its file is verified next, which can take seconds for a large file
+        // with no bytes arriving: the speed is not left at its last figure.
+        {
+            let mut downloads = self.downloads.write().await;
+            let state = current_worker_state(
+                &mut downloads,
+                self.download_id,
+                self.task_context,
+                &[DownloadStatus::Downloading],
+            )?;
+            state.speed = 0.0;
+        }
+        publish_worker_snapshot_and_revalidate(
+            self.publications,
+            self.downloads,
+            self.download_id,
+            self.task_context,
+            self.destination,
+            self.destination_lock,
+            self.destination_guard,
+            &[DownloadStatus::Downloading],
+        )
+        .await?;
+        self.last_publish = Instant::now();
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -6889,6 +6917,8 @@ impl HuggingFaceClient {
             }
             state.pause_flag.store(true, Ordering::Release);
             state.status = DownloadStatus::Pausing;
+            // A pausing download stops taking bytes; it reports no speed.
+            state.speed = 0.0;
             generation
         };
         generation.wake_pause();
@@ -16972,10 +17002,14 @@ mod tests {
         client.set_persistence(persistence.clone());
         let verified = verified_recovery(&library_root, "acme/model", &["weights.gguf"]);
         let pausing_id = "recovery-pausing";
-        client.downloads.write().await.insert(
-            pausing_id.to_string(),
-            recovery_test_state(&verified, pausing_id, DownloadStatus::Downloading, true),
-        );
+        let mut downloading =
+            recovery_test_state(&verified, pausing_id, DownloadStatus::Downloading, true);
+        downloading.speed = 1024.0;
+        client
+            .downloads
+            .write()
+            .await
+            .insert(pausing_id.to_string(), downloading);
         let pausing_worker = client
             .download_tasks
             .prepare(pausing_id.to_string(), TaskRole::Worker, |_| async {
@@ -16991,6 +17025,8 @@ mod tests {
         let downloads = client.downloads.read().await;
         let state = downloads.get(pausing_id).unwrap();
         assert_eq!(state.status, DownloadStatus::Pausing);
+        // A pausing download takes no more bytes and reports no speed.
+        assert_eq!(state.speed, 0.0);
         assert!(state.recovery_destination().is_some());
         drop(downloads);
         assert!(client.cancel_download(pausing_id).await.unwrap());

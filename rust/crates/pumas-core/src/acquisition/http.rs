@@ -263,6 +263,11 @@ pub trait HttpAttemptHost: Send {
         let _ = position;
     }
     async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()>;
+    /// The body arrived whole. Its file is verified next, with no bytes
+    /// arriving, so a host measuring speed reports none until the next body.
+    async fn body_finished(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +661,7 @@ async fn stream_artifact_body(
             cause: None,
         });
     }
+    host.body_finished().await?;
     Ok(HttpBodyOutcome::Complete { downloaded })
 }
 
@@ -924,6 +930,8 @@ mod tests {
         pause: bool,
         cancel: bool,
         progress: Vec<u64>,
+        /// Progress entries recorded when the body was reported finished.
+        finished: usize,
     }
 
     #[async_trait::async_trait]
@@ -944,6 +952,12 @@ mod tests {
 
         async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()> {
             self.progress.push(downloaded_for_file);
+            Ok(())
+        }
+
+        async fn body_finished(&mut self) -> Result<()> {
+            assert_eq!(self.finished, 0, "a body finishes once");
+            self.finished = self.progress.len();
             Ok(())
         }
     }
@@ -1024,6 +1038,7 @@ mod tests {
             pause: false,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         };
 
         let opened = open_http_artifact(&client, &url, &manifest, 0, 0, None)
@@ -1978,6 +1993,7 @@ mod tests {
             pause: false,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         };
         assert_eq!(
             stream_http_artifact(opened, 0, &mut sink, &mut host)
@@ -1988,6 +2004,9 @@ mod tests {
         assert_eq!(sink.bytes, b"abcdef");
         assert!(sink.flushed);
         assert_eq!(host.progress.last(), Some(&6));
+        // Finished after its last progress, so a speed is not left standing
+        // while the file is verified.
+        assert_eq!(host.finished, host.progress.len());
         let _ = server.await.unwrap();
 
         let (url, server) = serve_once(
@@ -2009,12 +2028,14 @@ mod tests {
             pause: false,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         };
         assert!(matches!(
             stream_http_artifact(opened, 0, &mut sink, &mut host).await,
             Err(PumasError::Network { .. })
         ));
         assert_eq!(sink.bytes, b"abc");
+        assert_eq!(host.finished, 0, "a short body is not finished");
         let _ = server.await.unwrap();
     }
 
@@ -2037,6 +2058,7 @@ mod tests {
             pause: false,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         }
     }
 
@@ -2151,6 +2173,7 @@ mod tests {
             pause: false,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         };
         let error = stream_http_artifact(opened, 0, &mut sink, &mut host)
             .await
@@ -2190,6 +2213,7 @@ mod tests {
             pause: true,
             cancel: false,
             progress: Vec::new(),
+            finished: 0,
         };
         assert_eq!(
             stream_http_artifact(opened, 0, &mut sink, &mut host)
@@ -2217,6 +2241,7 @@ mod tests {
             pause: false,
             cancel: true,
             progress: Vec::new(),
+            finished: 0,
         };
         assert_eq!(
             stream_http_artifact(opened, 0, &mut sink, &mut host)
@@ -2290,6 +2315,7 @@ mod tests {
                 pause: false,
                 cancel: false,
                 progress: Vec::new(),
+                finished: 0,
             };
             assert_eq!(
                 stream_http_artifact(opened, 0, &mut sink, &mut host)
@@ -2362,6 +2388,7 @@ mod tests {
                 pause: false,
                 cancel: false,
                 progress: Vec::new(),
+                finished: 0,
             };
             assert_eq!(
                 stream_http_artifact(opened, offset, &mut sink, &mut host)

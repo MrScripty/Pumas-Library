@@ -118,16 +118,17 @@ function getCombinedDownloadStatus({
   const downloadPresentation = getInstallationDownloadPresentation(appId, installationProgress);
   const runtimeDownloadExpected = installationProgress?.download_active === true ||
     installationProgress?.stage === 'download';
-  const speedInfo = totalSpeed > 0 ? ` @ ${formatSpeed(totalSpeed)}` : '';
   const hasDownloadActivity =
     Boolean(activeModelDownload?.status === 'downloading') ||
     installationProgress?.stage === 'download' ||
     runtimeDownloadExpected ||
     totalSpeed > 0 ||
     downloadPresentation?.kind === 'measuring';
-  const visibleSpeedInfo = totalSpeed > 0
-    ? speedInfo
-    : downloadPresentation ? ` · ${downloadPresentation.label.toLowerCase()}` : '';
+  // A measured speed is a figure beside the status, not announced; without
+  // one, the runtime download's own state (such as measuring) is the status.
+  const presentationInfo = totalSpeed > 0 || !downloadPresentation
+    ? ''
+    : ` · ${downloadPresentation.label.toLowerCase()}`;
   const activityVerb = hasDownloadActivity
     ? 'Downloading'
     : installationProgress?.stage === 'resolving' ? 'Preparing' : 'Installing';
@@ -135,7 +136,8 @@ function getCombinedDownloadStatus({
   return {
     icon: Download,
     spinning: installationProgress?.stage === 'resolving',
-    text: `${activityVerb} ${joinDownloadParts(parts)}${visibleSpeedInfo}`,
+    text: `${activityVerb} ${joinDownloadParts(parts)}${presentationInfo}`,
+    ...(totalSpeed > 0 ? { detail: formatSpeed(totalSpeed) } : {}),
   };
 }
 

@@ -517,28 +517,24 @@ pub(crate) fn switch_temp_path(path: &Path, move_id: &str) -> PathBuf {
 }
 
 /// Replace `path` (a file or link) with a symlink to `target` in one rename.
-#[cfg(unix)]
+///
+/// On Windows the link is a file symbolic link, and the rename moves the
+/// link itself (the standard library opens it without following it). Moves
+/// prove beforehand that links can be made here ([`super::filesystem`]), so
+/// a missing privilege refuses a move before its copy, not at this switch.
 pub(crate) fn replace_with_symlink(path: &Path, target: &Path, move_id: &str) -> Result<()> {
     let temp = switch_temp_path(path, move_id);
     remove_file_if_present(&temp)?;
-    std::os::unix::fs::symlink(target, &temp)
+    super::filesystem::create_file_symlink(target, &temp)
         .map_err(|error| PumasError::io_with_path(error, &temp))?;
-    std::fs::rename(&temp, path).map_err(|error| PumasError::io_with_path(error, path))?;
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(PumasError::io_with_path(error, path));
+    }
     if let Some(parent) = path.parent() {
         sync_dir(parent)?;
     }
     Ok(())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn replace_with_symlink(path: &Path, _target: &Path, _move_id: &str) -> Result<()> {
-    Err(PumasError::Validation {
-        field: "library_volumes".into(),
-        message: format!(
-            "{}: library volumes need symbolic links, which this platform build does not create",
-            path.display()
-        ),
-    })
 }
 
 #[cfg(test)]
@@ -647,17 +643,49 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
     }
 
-    #[cfg(unix)]
+    /// Runs on every platform: on Windows the link is a file symbolic link,
+    /// which needs Developer Mode or the symbolic-link privilege (CI runners
+    /// have it). The placed target is absolute and follows the convention, so
+    /// walkers recognise the result as a placed payload.
     #[test]
     fn links_replace_files_in_one_rename() {
         let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("model.gguf");
+        let model = temp.path().join("model");
+        std::fs::create_dir(&model).unwrap();
+        let file = model.join("model.gguf");
         std::fs::write(&file, b"x").unwrap();
-        replace_with_symlink(&file, Path::new("/elsewhere/model.gguf"), "m").unwrap();
-        assert_eq!(
-            std::fs::read_link(&file).unwrap(),
-            PathBuf::from("/elsewhere/model.gguf")
-        );
+        let payload = temp
+            .path()
+            .join("drive")
+            .join(super::super::VOLUME_STATE_DIR)
+            .join(PAYLOADS_DIR)
+            .join("6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f");
+        std::fs::create_dir_all(&payload).unwrap();
+        let target = payload.join("model.gguf");
+        std::fs::write(&target, b"placed").unwrap();
+
+        replace_with_symlink(&file, &target, "m").unwrap();
+        let metadata = std::fs::symlink_metadata(&file).unwrap();
+        assert!(metadata.file_type().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"placed");
         assert!(!switch_temp_path(&file, "m").exists());
+        let placed = super::super::placement::placed_payload(&file).unwrap();
+        assert_eq!(placed.relative, PathBuf::from("model.gguf"));
+        assert!(super::super::placement::is_payload_file(
+            &file,
+            metadata.file_type()
+        ));
+
+        // Replacing the link again (re-pointing it) keeps one link.
+        replace_with_symlink(&file, &target, "again").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"placed");
+        assert_eq!(std::fs::read_dir(&model).unwrap().count(), 1);
+
+        // Moving back renames a regular file over the link.
+        let staged = temp.path().join("staged.gguf");
+        std::fs::write(&staged, b"home").unwrap();
+        std::fs::rename(&staged, &file).unwrap();
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(std::fs::read(&target).unwrap(), b"placed");
     }
 }

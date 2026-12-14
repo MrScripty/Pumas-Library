@@ -124,6 +124,15 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # Library volumes (ADR 0013): filesystem facts (FAT, network,
+            # read-only), the symbolic-link probe, links replacing files in
+            # one rename (Windows file symbolic links), native libraries
+            # kept on the primary volume, and a model moved to a volume and
+            # back with each refusal proven before any copy.
+            f("model_library::volumes::filesystem::tests"),
+            f("model_library::volumes::journal::tests::links_replace_files_in_one_rename"),
+            f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
+            f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),
     ),

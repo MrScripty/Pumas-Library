@@ -31,6 +31,7 @@ vi.mock('./ModelMetadataModal', () => ({ ModelMetadataModal: () => null }));
 const {
   modelLocation,
   offlineHeadline,
+  offlineState,
   resetLibraryVolumesStoreForTests,
 } = await import('../hooks/useLibraryVolumes');
 const { ModelStorageControl } = await import('./ModelStorageControl');
@@ -65,7 +66,8 @@ const offlineSecond = (base: LibraryVolumesReport): LibraryVolumesReport => ({
   ...base,
   volumes: base.volumes.map((volume) => volume.volume_id === SECOND
     ? {
-      ...volume, state: 'offline', offline_code: 'root_missing', offline_reason: UNPLUGGED,
+      ...volume, state: 'offline', offline_code: 'root_missing', offline_category: 'not_connected',
+      offline_reason: UNPLUGGED,
       total_bytes: undefined, available_bytes: undefined,
     }
     : volume),
@@ -127,7 +129,7 @@ describe('modelLocation', () => {
       move: { direction: 'to_volume', percent: 42, targetLabel: 'Second drive' },
     });
     const offline = modelLocation(offlineSecond(report()), MODEL);
-    expect(offline).toMatchObject({ state: 'offline', volumeLabel: 'Second drive', offlineCode: 'root_missing' });
+    expect(offline).toMatchObject({ state: 'offline', volumeLabel: 'Second drive', offlineCategory: 'not_connected' });
     expect(offline?.reason).toContain('unplugged');
   });
 
@@ -139,13 +141,18 @@ describe('modelLocation', () => {
 });
 
 describe('offlineHeadline', () => {
-  it('says the drive is not connected only for the codes that mean so', () => {
-    expect(offlineHeadline('Second drive', 'root_missing')).toBe("Offline: Second drive isn't connected");
-    expect(offlineHeadline('Second drive', 'different_filesystem')).toBe("Offline: Second drive isn't connected");
-    expect(offlineHeadline('Second drive', 'marker_missing')).toBe("Offline: Second drive isn't connected");
-    expect(offlineHeadline('Second drive', 'marker_mismatch')).toBe(
-      "Offline: Second drive can't be used right now",
-    );
+  it('words the category the backend sends', () => {
+    expect(offlineHeadline('Second drive', 'not_connected')).toBe("Offline: Second drive isn't connected");
+    expect(offlineHeadline('Second drive', 'unusable')).toBe("Offline: Second drive can't be used right now");
+    // An older backend sends no category: the drive reads as not connected.
+    expect(offlineHeadline('Second drive', undefined)).toBe("Offline: Second drive isn't connected");
+  });
+});
+
+describe('offlineState', () => {
+  it('words the category the backend sends', () => {
+    expect(offlineState('not_connected')).toBe('Offline: not connected');
+    expect(offlineState('unusable')).toBe("Offline: can't be used right now");
   });
 });
 

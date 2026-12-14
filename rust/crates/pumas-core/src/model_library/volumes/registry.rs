@@ -7,6 +7,7 @@
 //! UUID-derived identity where the platform has one) and carries the marker:
 //! an unmounted mount point left on the root filesystem is never written to.
 
+use super::filesystem::{admit_volume, FilesystemProbe};
 use super::types::{
     LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
     VolumeRefusalCode,
@@ -123,6 +124,8 @@ pub(crate) struct VolumeRegistry {
     identity: Option<LibraryIdentity>,
     /// Tests run both roots on one filesystem; production never does.
     allow_same_filesystem: bool,
+    /// How registration reads filesystem facts and proves links work.
+    probe: FilesystemProbe,
 }
 
 /// What can be proven about the library a marker names, seen from another
@@ -154,7 +157,31 @@ impl VolumeRegistry {
             library_root: library_root.to_path_buf(),
             identity,
             allow_same_filesystem,
+            probe: FilesystemProbe::SYSTEM,
         }
+    }
+
+    pub(crate) fn with_probe(mut self, probe: FilesystemProbe) -> Self {
+        self.probe = probe;
+        self
+    }
+
+    /// Prove, before the folder is marked, that model files can be placed
+    /// there: it is local, takes writes, and the library's drive can hold a
+    /// link into it. The link is made in the library's state directory, on
+    /// the same filesystem as every model directory.
+    fn admit(&self, root: &Path, label: Option<&str>) -> Option<VolumeRefusal> {
+        let state = self.state_dir();
+        if let Err(error) = std::fs::create_dir_all(&state) {
+            return Some(VolumeRefusal::new(
+                VolumeRefusalCode::NotWritable,
+                format!(
+                    "the library's state directory {} cannot be created: {error}",
+                    state.display()
+                ),
+            ));
+        }
+        admit_volume(&self.probe, root, &state, &volume_label(label, root)).err()
     }
 
     /// Whether this library owns the volume `marker` belongs to. A marker
@@ -447,6 +474,9 @@ impl VolumeRegistry {
             // library moved or was restored and the library that owned it is
             // gone. Adopt it under its own ID, so the links into it and the
             // payload records stay valid.
+            if let Some(refusal) = self.admit(&root, label) {
+                return Ok(Err(refusal));
+            }
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -458,6 +488,9 @@ impl VolumeRegistry {
                     existing.label
                 ),
             );
+        }
+        if let Some(refusal) = self.admit(&root, label) {
+            return Ok(Err(refusal));
         }
         let volume_id = uuid::Uuid::new_v4().to_string();
         if let Err(error) = write_marker(&root, &volume_id, self) {
@@ -661,6 +694,7 @@ impl VolumeRegistry {
             label: volume.label.clone(),
             root: crate::platform::platform_display_path(&root),
             state,
+            offline_category: offline_code.map(VolumeOfflineCode::category),
             offline_code,
             offline_reason,
             total_bytes,
@@ -843,19 +877,38 @@ fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
 /// `/proc/self/mountinfo` (the longest mount point containing it).
 #[cfg(target_os = "linux")]
 fn mount_source(path: &Path) -> Option<String> {
+    mount_entry(path)
+        .map(|entry| entry.source)
+        .filter(|source| source.starts_with('/'))
+}
+
+/// The mount holding a path, as `/proc/self/mountinfo` lists it.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MountEntry {
+    /// The filesystem type, with a FUSE subtype (`fuse.sshfs`).
+    pub fstype: String,
+    /// What is mounted: a device, or for network filesystems `host:/path`.
+    pub source: String,
+}
+
+/// The mount holding `path`: the longest mount point containing it.
+#[cfg(target_os = "linux")]
+pub(super) fn mount_entry(path: &Path) -> Option<MountEntry> {
     let path = path.canonicalize().ok()?;
     let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     text.lines()
         .filter_map(|line| {
             let point = PathBuf::from(unescape_mountinfo(line.split(' ').nth(4)?));
             let (_, after) = line.split_once(" - ")?;
-            let source = after.split(' ').nth(1)?;
-            Some((point, unescape_mountinfo(source)))
+            let mut fields = after.split(' ');
+            let fstype = unescape_mountinfo(fields.next()?);
+            let source = unescape_mountinfo(fields.next()?);
+            Some((point, MountEntry { fstype, source }))
         })
         .filter(|(point, _)| path.starts_with(point))
         .max_by_key(|(point, _)| point.as_os_str().len())
-        .map(|(_, source)| source)
-        .filter(|source| source.starts_with('/'))
+        .map(|(_, entry)| entry)
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]

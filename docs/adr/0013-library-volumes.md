@@ -92,6 +92,18 @@ containment root (Torch's `PUMAS_TORCH_MODEL_ROOTS`, the ONNX host's model
 root), the payload directory of each online registered volume is added to the
 library root. Unregistered targets stay outside.
 
+An ONNX model resolves external data next to its resolved file, so every
+visible file in a directory holding an ONNX weight moves with it, except
+native libraries (`.so` and versioned `.so.N`, `.dll`, `.dylib`, `.pyd`).
+Custom-op libraries are loaded as code, and an additional volume may be
+mounted `noexec` (removable drives often are), so they stay on the primary
+volume beside the model's descriptors. Weights are only ever read or mapped
+for reading, which `noexec` allows. Pumas does not refuse a `noexec` volume.
+
+On Windows the links are file symbolic links. Making one needs Developer Mode
+or the symbolic-link privilege; see § 3 and § 4 for how that is proven before
+anything is copied.
+
 **Alternatives considered:**
 
 - **Symlink the whole model directory.** Rejected. Discovery does not descend
@@ -131,7 +143,13 @@ There are no hard-coded paths. A person registers a directory with
     mounts);
   - is inside the library;
   - is already registered;
-  - is not writable;
+  - is not writable (`not_writable`): mounted read-only, or a test write
+    into it fails;
+  - is reached over a network (`network_filesystem`; see below);
+  - cannot be the target of a symbolic link made on the library's drive
+    (`symlinks_unavailable`). A real link into the folder is made in the
+    library's state directory, read back and removed. On Windows without
+    Developer Mode the reason says to turn it on;
   - holds the marker of a volume this library has no record of. The reason
     says that the folder's `.pumas-volume` holds another library's model
     weights, so nobody deletes it to make the refusal go away;
@@ -204,9 +222,49 @@ Before anything is written it refuses, with a code and reason, when:
 - payload files have extra hard links;
 - the payload is split across volumes, or already on the target;
 - the target volume is offline;
+- the target does not take writes now (`not_writable`: remounted read-only,
+  or a small test file cannot be written and synced, as when it is full or
+  failing), or it is reached over a network (`network_filesystem`);
+- a symbolic link into the target cannot be made in the model's directory
+  (`symlinks_unavailable`), proven with a real link that is then removed;
 - the target has less free space than the bytes to copy (both numbers are in
   the reason; there is no fixed margin);
+- a file is larger than the target's filesystem can hold
+  (`file_too_large_for_volume`, naming each file): FAT12/16/32 cap files at
+  4 GiB less one byte. The limit comes from the filesystem the target is on
+  (Linux `statfs` type, macOS `f_fstypename`, Windows
+  `GetVolumeInformationW`), not from a list of allowed filesystems;
 - another move holds the model.
+
+Moves back to the primary volume check the primary volume the same way (it
+takes writes, and can hold each file). Should a write still fail during the
+copy, the move fails with the same codes (`not_writable`,
+`insufficient_space`, `file_too_large_for_volume`), or `volume_offline` when
+the volume went away; only other errors are `copy_failed`. The model is not
+changed either way.
+
+**Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, 9P, Lustre,
+remote FUSE mounts (sshfs, rclone and the like), macOS filesystems not marked
+local, and Windows remote drives are refused at registration and as a move's
+target; a model on such a volume can always be moved back. The design relies
+on things a network mount does not give:
+
+- an absent volume must fail fast. Placement listing, payload walkers and the
+  polled `list_library_volumes` stat placed links; a hard-mounted share whose
+  server is gone blocks those calls without a timeout, freezing the library
+  instead of reporting the volume offline;
+- runtimes map weights into memory; a server that drops during inference
+  faults the process (`SIGBUS`) instead of failing a read;
+- the verified copy relies on `fsync` and read-back reaching the medium; on a
+  share these reach the server, whose export may acknowledge writes it has
+  not stored (`async`), and the read-back after dropping the page cache can be
+  served from the server's cache;
+- a rename retried after a lost reply can fail although it succeeded (NFS
+  non-idempotent operations), which the switch would report as a failure;
+- a share has no filesystem UUID, so identity rests on the marker alone.
+
+Allowing shares with a warning would leave every one of these to surface as a
+hang or a crash later, so Pumas refuses them with the reason instead.
 
 A model's files move between the primary volume and one additional volume.
 A model on one additional volume is moved to another through the primary
@@ -320,7 +378,11 @@ All methods are new, typed, Full-profile methods. Refusals are in-band:
 the wording. `list_library_volumes` returns:
 
 - the volumes, primary included, with kind, state, free and total space, and
-  model count;
+  model count. An offline volume carries `offline_code` and `offline_reason`,
+  and `offline_category`: `not_connected` (the drive is not there: root
+  missing, another filesystem at the mount point, or no marker) or `unusable`
+  (it is there but cannot be used: another volume's marker, unreadable, or
+  another library's). The GUI words its headline from the category;
 - each model placement that is not wholly on the primary volume;
 - current and recent moves, with phase and bytes done;
 - `issues` for a person to act on, each with a code and a reason:
@@ -372,6 +434,24 @@ link is resolved. That is left as a follow-up for the owner to decide.
   admits registered volumes, so an unregistered symlink is still refused.
 - Moves cost one full copy and two full reads of the payload, which is the
   price of verifying before the source is removed.
-- Windows and macOS: on those platforms volume identity falls back to the
-  path. The design does not depend on Linux beyond that, but only Linux is
-  qualified.
+- What a volume's filesystem cannot do is found before anything is copied:
+  symbolic links (a real probe link), writes (a probe file), the largest file
+  (FAT), and network storage. Each is a refusal with a code and reason, at
+  registration and again at each move's start, because a drive can be
+  remounted read-only or fill up after it is registered.
+- Network filesystems cannot be library volumes. A share that should hold
+  models has to be mounted where Pumas can treat it as local storage, which
+  is outside Pumas.
+- Native libraries next to an ONNX model stay on the primary volume, so a
+  `noexec` volume never stops a runtime loading them.
+- Platforms: Linux, Windows and macOS are each tested per change (the native
+  qualification job runs the volume tests on Windows and macOS: filesystem
+  facts, the link probe, a model moved to a volume and back through real
+  symbolic links, and every refusal). On Windows, volumes need Developer Mode
+  or the symbolic-link privilege, refused up front with that reason, and
+  hard links are counted through the file's own information. On Windows and
+  macOS, volume identity falls back to the path (with the marker), so a drive
+  mounted at another path reads as offline until it is registered again from
+  there. Network detection on Linux uses the filesystem type, and for FUSE
+  the mount's source and subtype; a FUSE filesystem not recognised as remote
+  is treated as local.

@@ -1,0 +1,819 @@
+//! What a volume's filesystem can hold, and the probe a volume passes before
+//! anything is copied onto it.
+//!
+//! Placing a model's files on a volume needs four things the registry cannot
+//! see from a path: the volume accepts writes, the library's drive can hold a
+//! symbolic link into it, every file fits the volume's largest file, and a
+//! read through the link fails fast when the volume goes away. The first two
+//! are proven by doing them once ([`admit_volume`]); the others are read from
+//! the operating system ([`FilesystemFacts`]). Each refusal carries a code and
+//! a reason, so a move never copies tens of gigabytes before failing.
+//!
+//! The facts and the symbolic-link call are reached through a
+//! [`FilesystemProbe`], so tests can stand in a FAT volume, a network share
+//! or a platform without symbolic links.
+//!
+//! Windows owns synchronous FFI calls here: local, NUL-terminated buffers
+//! stay alive for the whole call, and no pointer or handle escapes it.
+
+#![deny(unsafe_code)]
+
+use super::bytes_text;
+use super::placement::same_path;
+use super::types::{VolumeRefusal, VolumeRefusalCode};
+use std::io::Write;
+use std::path::Path;
+
+/// FAT stores a file's size in 32 bits, so its largest file is one byte
+/// short of 4 GiB.
+pub(crate) const FAT_MAX_FILE_BYTES: u64 = u32::MAX as u64;
+
+/// What the operating system reports about the filesystem holding a path.
+/// Unknown facts stay unknown: they never refuse anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FilesystemFacts {
+    /// The filesystem type as the operating system names it, when known.
+    pub name: Option<String>,
+    /// The largest single file it holds, when it has a known limit.
+    pub max_file_bytes: Option<u64>,
+    /// Mounted read-only.
+    pub read_only: bool,
+    /// Reached over a network.
+    pub network: bool,
+}
+
+/// How volume checks reach the filesystem; tests replace either part.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FilesystemProbe {
+    pub facts: fn(&Path) -> FilesystemFacts,
+    /// Create a symbolic link at `link` (second) pointing to the file
+    /// `target` (first).
+    pub symlink: fn(&Path, &Path) -> std::io::Result<()>,
+}
+
+impl FilesystemProbe {
+    pub(crate) const SYSTEM: Self = Self {
+        facts: discover_facts,
+        symlink: create_file_symlink,
+    };
+}
+
+impl Default for FilesystemProbe {
+    fn default() -> Self {
+        Self::SYSTEM
+    }
+}
+
+/// Create a symbolic link to a file. On Windows this needs Developer Mode or
+/// the "Create symbolic links" privilege; the standard library asks for
+/// unprivileged creation, which Developer Mode grants.
+pub(crate) fn create_file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
+/// Prove that model files can be placed on a volume, before any is copied:
+///
+/// - the volume is not a network filesystem and not mounted read-only;
+/// - a file can be created, written and synced in `volume_dir`;
+/// - a symbolic link can be made in `link_dir` (on the primary volume, next
+///   to where the model's links will live) pointing to that file, and reads
+///   through it.
+///
+/// Both probe entries are removed again. Returns the volume's facts, for the
+/// per-file size check.
+pub(crate) fn admit_volume(
+    probe: &FilesystemProbe,
+    volume_dir: &Path,
+    link_dir: &Path,
+    label: &str,
+) -> Result<FilesystemFacts, VolumeRefusal> {
+    let facts = (probe.facts)(volume_dir);
+    if facts.network {
+        return Err(network_refusal(label, &facts));
+    }
+    let probe_name = probe_name();
+    let target = volume_dir.join(&probe_name);
+    write_probe_file(&facts, &target, label)?;
+    let link = link_dir.join(&probe_name);
+    let linked = (probe.symlink)(&target, &link)
+        .map_err(|error| symlink_refusal(link_dir, label, &error))
+        .and_then(|()| {
+            let follows = std::fs::read_link(&link).is_ok_and(|read| same_path(&read, &target))
+                && std::fs::read(&link).is_ok_and(|bytes| bytes == PROBE_BYTES);
+            if follows {
+                Ok(())
+            } else {
+                Err(VolumeRefusal::new(
+                    VolumeRefusalCode::SymlinksUnavailable,
+                    format!(
+                        "a symbolic link made in {} does not lead to the files on {label}; \
+                         library volumes reach moved files through symbolic links",
+                        link_dir.display()
+                    ),
+                ))
+            }
+        });
+    remove_probe(&link);
+    remove_probe(&target);
+    linked.map(|()| facts)
+}
+
+/// Prove that `dir` accepts a new file now: a volume that turned read-only,
+/// is full or is failing refuses with `not_writable` before a copy starts.
+pub(crate) fn admit_writes(
+    probe: &FilesystemProbe,
+    dir: &Path,
+    label: &str,
+) -> Result<FilesystemFacts, VolumeRefusal> {
+    let facts = (probe.facts)(dir);
+    let target = dir.join(probe_name());
+    write_probe_file(&facts, &target, label)?;
+    remove_probe(&target);
+    Ok(facts)
+}
+
+const PROBE_BYTES: &[u8] = b"pumas library volume probe";
+
+/// A hidden name walkers skip, with an extension the library watcher does
+/// not treat as a model change, so a probe never triggers a rescan.
+fn probe_name() -> String {
+    format!(".pumas-probe-{}.tmp", uuid::Uuid::new_v4())
+}
+
+fn write_probe_file(
+    facts: &FilesystemFacts,
+    target: &Path,
+    label: &str,
+) -> Result<(), VolumeRefusal> {
+    if facts.read_only {
+        return Err(VolumeRefusal::new(
+            VolumeRefusalCode::NotWritable,
+            format!("{label} is mounted read-only; model files cannot be written to it"),
+        ));
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .and_then(|mut file| {
+            file.write_all(PROBE_BYTES)?;
+            file.sync_all()
+        });
+    written.map_err(|error| {
+        remove_probe(target);
+        let code = write_failure_code(&error).unwrap_or(VolumeRefusalCode::NotWritable);
+        VolumeRefusal::new(
+            code,
+            format!(
+                "{label} cannot be written ({error}); it may be mounted read-only, full or \
+                 failing. Nothing was copied"
+            ),
+        )
+    })
+}
+
+fn remove_probe(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "Could not remove a library volume probe")
+        }
+    }
+}
+
+fn network_refusal(label: &str, facts: &FilesystemFacts) -> VolumeRefusal {
+    let kind = facts.name.as_deref().map_or_else(
+        || "a network filesystem".to_string(),
+        |name| format!("a network filesystem ({name})"),
+    );
+    VolumeRefusal::new(
+        VolumeRefusalCode::NetworkFilesystem,
+        format!(
+            "{label} is {kind}. Pumas does not place model files on network storage: when the \
+             connection drops, listing the library and every app or runtime reading those files \
+             can hang or crash. Use a drive attached to this computer"
+        ),
+    )
+}
+
+/// Windows refuses unprivileged symbolic links without Developer Mode.
+#[cfg(windows)]
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+fn symlink_refusal(link_dir: &Path, label: &str, error: &std::io::Error) -> VolumeRefusal {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+        return VolumeRefusal::new(
+            VolumeRefusalCode::SymlinksUnavailable,
+            format!(
+                "Windows did not let Pumas create a symbolic link ({error}). Library volumes \
+                 reach moved model files through symbolic links. Turn on Developer Mode \
+                 (Settings > System > For developers), or run Pumas with the \"Create symbolic \
+                 links\" privilege, then try again"
+            ),
+        );
+    }
+    VolumeRefusal::new(
+        VolumeRefusalCode::SymlinksUnavailable,
+        format!(
+            "a symbolic link to {label} cannot be made in {} ({error}). Library volumes reach \
+             moved model files through symbolic links, so the drive holding the library must \
+             support them",
+            link_dir.display()
+        ),
+    )
+}
+
+/// The refusal for files larger than the volume's filesystem holds, naming
+/// them; `None` when every file fits or the limit is unknown.
+pub(crate) fn files_too_large<'a>(
+    facts: &FilesystemFacts,
+    files: impl IntoIterator<Item = (&'a Path, u64)>,
+    label: &str,
+) -> Option<VolumeRefusal> {
+    let limit = facts.max_file_bytes?;
+    let too_large: Vec<String> = files
+        .into_iter()
+        .filter(|(_, size)| *size > limit)
+        .map(|(path, size)| format!("{} ({})", path.display(), bytes_text(size)))
+        .collect();
+    if too_large.is_empty() {
+        return None;
+    }
+    let kind = facts.name.as_deref().map_or_else(
+        || "Its filesystem".to_string(),
+        |name| format!("Its filesystem ({name})"),
+    );
+    Some(VolumeRefusal::new(
+        VolumeRefusalCode::FileTooLargeForVolume,
+        format!(
+            "{} cannot be stored on {label}. {kind} holds files of at most {}. Nothing was copied",
+            too_large.join(", "),
+            bytes_text(limit)
+        ),
+    ))
+}
+
+/// The refusal code for a write that failed because of the target
+/// filesystem, rather than as a plain I/O error.
+pub(crate) fn write_failure_code(error: &std::io::Error) -> Option<VolumeRefusalCode> {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::ReadOnlyFilesystem => Some(VolumeRefusalCode::NotWritable),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+            Some(VolumeRefusalCode::InsufficientSpace)
+        }
+        ErrorKind::FileTooLarge => Some(VolumeRefusalCode::FileTooLargeForVolume),
+        _ => None,
+    }
+}
+
+/// Shared libraries are loaded as code, not read as data, so they never move:
+/// a volume may be mounted `noexec`, where loading them fails. ONNX custom-op
+/// libraries next to a model are the case this covers.
+pub(crate) fn is_native_library(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let extension = Path::new(&lower)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    if matches!(extension, Some("so" | "dll" | "dylib" | "pyd")) {
+        return true;
+    }
+    // Versioned shared objects: libfoo.so.1, libfoo.so.1.2.3.
+    lower.split_once(".so.").is_some_and(|(stem, version)| {
+        !stem.is_empty()
+            && !version.is_empty()
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// How many directory entries name the file at `path` (hard links). On
+/// Windows the standard library does not report it, so it is read from the
+/// file's handle.
+pub(crate) fn hard_link_count(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        Ok(metadata.nlink())
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        windows_hard_link_count(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, metadata);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_hard_link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let file = std::fs::File::open(path)?;
+    let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `file` owns an open handle for the whole call, and
+    // `information` is a writable, correctly sized and aligned
+    // BY_HANDLE_FILE_INFORMATION that the call fills on success.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it initialised every field (and the
+    // structure was zeroed before, so it was never read uninitialised).
+    let information = unsafe { information.assume_init() };
+    Ok(u64::from(information.nNumberOfLinks))
+}
+
+/// Read the facts of the filesystem holding `path` from the operating
+/// system. Whatever cannot be read stays unknown.
+pub(crate) fn discover_facts(path: &Path) -> FilesystemFacts {
+    platform::discover(path)
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{FilesystemFacts, FAT_MAX_FILE_BYTES};
+    use std::path::Path;
+
+    // Filesystem magic numbers from <linux/magic.h>, as `statfs` reports
+    // them in `f_type`.
+    const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
+    const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+    /// Kernel filesystems that reach their files over a network.
+    const NETWORK_MAGICS: &[(u64, &str)] = &[
+        (0x6969, "NFS"),
+        (0x517b, "SMB"),
+        (0xff53_4d42, "CIFS"),
+        (0xfe53_4d42, "SMB2"),
+        (0x00c3_6400, "Ceph"),
+        (0x5346_414f, "AFS"),
+        (0x6b41_4653, "AFS"),
+        (0x0102_1997, "9P"),
+        (0x7375_7245, "Coda"),
+        (0x564c, "NCP"),
+        (0x0bd0_0bd0, "Lustre"),
+    ];
+    /// FUSE filesystems that reach their files over a network, by subtype,
+    /// when their mount source does not already say so (`host:/path`).
+    const NETWORK_FUSE_SUBTYPES: &[&str] = &[
+        "sshfs",
+        "rclone",
+        "s3fs",
+        "gcsfuse",
+        "goofys",
+        "blobfuse",
+        "blobfuse2",
+        "smbnetfs",
+        "curlftpfs",
+        "httpdirfs",
+        "davfs",
+        "gvfsd-fuse",
+        "glusterfs",
+    ];
+
+    pub(super) fn discover(path: &Path) -> FilesystemFacts {
+        let mut facts = FilesystemFacts::default();
+        if let Ok(stat) = rustix::fs::statvfs(path) {
+            facts.read_only = stat.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY);
+        }
+        let entry = super::super::registry::mount_entry(path);
+        facts.name = entry.as_ref().map(|entry| entry.fstype.clone());
+        let Ok(stat) = rustix::fs::statfs(path) else {
+            return facts;
+        };
+        // `f_type` is a signed word on most targets; magic numbers are
+        // 32-bit values.
+        #[allow(clippy::unnecessary_cast)]
+        let magic = (stat.f_type as i64 as u64) & 0xffff_ffff;
+        if magic == MSDOS_SUPER_MAGIC {
+            facts.max_file_bytes = Some(FAT_MAX_FILE_BYTES);
+            facts.name.get_or_insert_with(|| "FAT".to_string());
+        } else if let Some((_, name)) = NETWORK_MAGICS.iter().find(|(known, _)| *known == magic) {
+            facts.network = true;
+            facts.name.get_or_insert_with(|| (*name).to_string());
+        } else if magic == FUSE_SUPER_MAGIC {
+            facts.network = entry.is_some_and(|entry| remote_fuse(&entry.fstype, &entry.source));
+        }
+        facts
+    }
+
+    pub(super) fn remote_fuse(fstype: &str, source: &str) -> bool {
+        let subtype = fstype.strip_prefix("fuse.").unwrap_or(fstype);
+        NETWORK_FUSE_SUBTYPES.contains(&subtype)
+            || source.starts_with("//")
+            || (source.contains(':') && !source.starts_with('/'))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{FilesystemFacts, FAT_MAX_FILE_BYTES};
+    use std::path::Path;
+
+    pub(super) fn discover(path: &Path) -> FilesystemFacts {
+        let mut facts = FilesystemFacts::default();
+        let Ok(stat) = rustix::fs::statfs(path) else {
+            return facts;
+        };
+        let name: Vec<u8> = stat
+            .f_fstypename
+            .iter()
+            .take_while(|byte| **byte != 0)
+            .map(|byte| *byte as u8)
+            .collect();
+        let name = String::from_utf8_lossy(&name).into_owned();
+        // `msdos` is macOS's FAT12/16/32 driver; exFAT is `exfat`.
+        if name == "msdos" {
+            facts.max_file_bytes = Some(FAT_MAX_FILE_BYTES);
+        }
+        facts.read_only = stat.f_flags & (libc::MNT_RDONLY as u32) != 0;
+        // MNT_LOCAL is set for every filesystem stored on this machine.
+        facts.network = stat.f_flags & (libc::MNT_LOCAL as u32) == 0;
+        facts.name = (!name.is_empty()).then_some(name);
+        facts
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::{FilesystemFacts, FAT_MAX_FILE_BYTES};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// `GetDriveTypeW`: the drive is a remote (network) drive.
+    const DRIVE_REMOTE: u32 = 4;
+    /// `GetVolumeInformationW` flags: the volume is read-only.
+    const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+    /// Large enough for any volume path, including long verbatim ones.
+    const VOLUME_PATH_UNITS: usize = 32_768;
+
+    #[allow(unsafe_code)]
+    pub(super) fn discover(path: &Path) -> FilesystemFacts {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+        };
+
+        let mut facts = FilesystemFacts::default();
+        let plain = crate::platform::child_process_path(path);
+        let mut wide: Vec<u16> = plain.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return facts;
+        }
+        wide.push(0);
+        let mut root = vec![0_u16; VOLUME_PATH_UNITS];
+        // SAFETY: `wide` is NUL-terminated and `root` is a writable buffer of
+        // the length passed; both outlive the call.
+        let found =
+            unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+        if found == 0 {
+            return facts;
+        }
+        let mut name = [0_u16; 64];
+        let mut flags = 0_u32;
+        // SAFETY: `root` holds the NUL-terminated volume path just written;
+        // the optional outputs are null with zero sizes, `flags` and `name`
+        // are writable and sized as passed, and all outlive the call.
+        let read = unsafe {
+            GetVolumeInformationW(
+                root.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        };
+        if read != 0 {
+            let length = name
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(name.len());
+            let name = String::from_utf16_lossy(&name[..length]);
+            // "FAT", "FAT32" (exFAT reports "exFAT" and has no 4 GiB limit).
+            if name.to_ascii_uppercase().starts_with("FAT") {
+                facts.max_file_bytes = Some(FAT_MAX_FILE_BYTES);
+            }
+            facts.read_only = flags & FILE_READ_ONLY_VOLUME != 0;
+            facts.name = (!name.is_empty()).then_some(name);
+        }
+        // SAFETY: `root` is the NUL-terminated volume path and outlives the call.
+        facts.network = unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE;
+        facts
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+mod platform {
+    use super::FilesystemFacts;
+    use std::path::Path;
+
+    pub(super) fn discover(_path: &Path) -> FilesystemFacts {
+        FilesystemFacts::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn local(_path: &Path) -> FilesystemFacts {
+        FilesystemFacts::default()
+    }
+
+    fn fat(_path: &Path) -> FilesystemFacts {
+        FilesystemFacts {
+            name: Some("vfat".into()),
+            max_file_bytes: Some(FAT_MAX_FILE_BYTES),
+            ..FilesystemFacts::default()
+        }
+    }
+
+    fn share(_path: &Path) -> FilesystemFacts {
+        FilesystemFacts {
+            name: Some("nfs4".into()),
+            network: true,
+            ..FilesystemFacts::default()
+        }
+    }
+
+    fn read_only(_path: &Path) -> FilesystemFacts {
+        FilesystemFacts {
+            read_only: true,
+            ..FilesystemFacts::default()
+        }
+    }
+
+    fn no_symlinks(_target: &Path, _link: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let volume = temp.path().join("volume");
+        let library = temp.path().join("library");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        (temp, volume, library)
+    }
+
+    fn entries(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    /// The symbolic-link path the probe uses, or why this host cannot make
+    /// one (a Windows account without Developer Mode).
+    fn host_symlinks(dir: &Path) -> Result<(), std::io::Error> {
+        let target = dir.join("host-target");
+        std::fs::write(&target, b"x").unwrap();
+        let link = dir.join("host-link");
+        let made = create_file_symlink(&target, &link);
+        let _ = std::fs::remove_file(&link);
+        std::fs::remove_file(&target).unwrap();
+        made
+    }
+
+    #[test]
+    fn a_volume_is_admitted_after_a_real_link_and_leaves_nothing_behind() {
+        let (_temp, volume, library) = dirs();
+        let probe = FilesystemProbe {
+            facts: local,
+            ..FilesystemProbe::SYSTEM
+        };
+        match host_symlinks(&library) {
+            Ok(()) => {
+                assert!(admit_volume(&probe, &volume, &library, "Second drive").is_ok());
+            }
+            Err(error) => {
+                // A host that cannot link refuses with the reason, before
+                // any copy, rather than failing at the switch.
+                let refusal = admit_volume(&probe, &volume, &library, "Second drive").unwrap_err();
+                assert_eq!(
+                    refusal.code,
+                    VolumeRefusalCode::SymlinksUnavailable,
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(entries(&volume), 0);
+        assert_eq!(entries(&library), 0);
+    }
+
+    #[test]
+    fn a_library_drive_without_symbolic_links_is_refused_with_a_reason() {
+        let (_temp, volume, library) = dirs();
+        let probe = FilesystemProbe {
+            facts: local,
+            symlink: no_symlinks,
+        };
+        let refusal = admit_volume(&probe, &volume, &library, "Second drive").unwrap_err();
+        assert_eq!(refusal.code, VolumeRefusalCode::SymlinksUnavailable);
+        assert!(
+            refusal.reason.contains("symbolic link"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(entries(&volume), 0, "the probe file is removed");
+        assert_eq!(entries(&library), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_without_developer_mode_names_what_to_turn_on() {
+        let error = std::io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD);
+        let refusal = symlink_refusal(Path::new(r"C:\library"), "Second drive", &error);
+        assert_eq!(refusal.code, VolumeRefusalCode::SymlinksUnavailable);
+        assert!(
+            refusal.reason.contains("Developer Mode"),
+            "{}",
+            refusal.reason
+        );
+    }
+
+    #[test]
+    fn network_and_read_only_volumes_are_refused_before_any_write() {
+        let (_temp, volume, library) = dirs();
+        let network = FilesystemProbe {
+            facts: share,
+            ..FilesystemProbe::SYSTEM
+        };
+        let refusal = admit_volume(&network, &volume, &library, "NAS").unwrap_err();
+        assert_eq!(refusal.code, VolumeRefusalCode::NetworkFilesystem);
+        assert!(refusal.reason.contains("nfs4"), "{}", refusal.reason);
+
+        let frozen = FilesystemProbe {
+            facts: read_only,
+            ..FilesystemProbe::SYSTEM
+        };
+        let refusal = admit_volume(&frozen, &volume, &library, "Old drive").unwrap_err();
+        assert_eq!(refusal.code, VolumeRefusalCode::NotWritable);
+        assert_eq!(
+            admit_writes(&frozen, &volume, "Old drive")
+                .unwrap_err()
+                .code,
+            VolumeRefusalCode::NotWritable
+        );
+        assert_eq!(entries(&volume), 0);
+        assert_eq!(entries(&library), 0);
+    }
+
+    #[test]
+    fn a_volume_that_cannot_be_written_is_not_writable_not_an_io_error() {
+        let (_temp, volume, library) = dirs();
+        let probe = FilesystemProbe {
+            facts: local,
+            ..FilesystemProbe::SYSTEM
+        };
+        // A directory that is gone behaves as a drive that stopped
+        // accepting writes: the probe file cannot be created.
+        let gone = volume.join("gone");
+        let refusal = admit_volume(&probe, &gone, &library, "Second drive").unwrap_err();
+        assert_eq!(refusal.code, VolumeRefusalCode::NotWritable);
+        assert!(
+            refusal.reason.contains("Nothing was copied"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(
+            admit_writes(&probe, &gone, "Second drive")
+                .unwrap_err()
+                .code,
+            VolumeRefusalCode::NotWritable
+        );
+    }
+
+    #[test]
+    fn files_over_the_volume_limit_are_named() {
+        let facts = fat(Path::new("/"));
+        let big = PathBuf::from("model-00001.gguf");
+        let small = PathBuf::from("model-00002.gguf");
+        let refusal = files_too_large(
+            &facts,
+            [
+                (big.as_path(), FAT_MAX_FILE_BYTES + 1),
+                (small.as_path(), FAT_MAX_FILE_BYTES),
+            ],
+            "USB stick",
+        )
+        .unwrap();
+        assert_eq!(refusal.code, VolumeRefusalCode::FileTooLargeForVolume);
+        assert!(
+            refusal.reason.contains("model-00001.gguf"),
+            "{}",
+            refusal.reason
+        );
+        assert!(
+            !refusal.reason.contains("model-00002.gguf"),
+            "{}",
+            refusal.reason
+        );
+        assert!(refusal.reason.contains("vfat"), "{}", refusal.reason);
+
+        assert!(files_too_large(&facts, [(small.as_path(), 10)], "USB stick").is_none());
+        // No known limit never refuses.
+        assert!(files_too_large(
+            &FilesystemFacts::default(),
+            [(big.as_path(), u64::MAX)],
+            "Second drive"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn write_failures_map_to_reasoned_codes() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            write_failure_code(&Error::from(ErrorKind::ReadOnlyFilesystem)),
+            Some(VolumeRefusalCode::NotWritable)
+        );
+        assert_eq!(
+            write_failure_code(&Error::from(ErrorKind::StorageFull)),
+            Some(VolumeRefusalCode::InsufficientSpace)
+        );
+        assert_eq!(
+            write_failure_code(&Error::from(ErrorKind::FileTooLarge)),
+            Some(VolumeRefusalCode::FileTooLargeForVolume)
+        );
+        assert_eq!(write_failure_code(&Error::from(ErrorKind::Other)), None);
+    }
+
+    #[test]
+    fn native_libraries_are_recognised_by_name() {
+        for name in [
+            "libcustom_ops.so",
+            "custom_ops.dll",
+            "libops.dylib",
+            "ext.cp312-win_amd64.pyd",
+            "libonnxruntime.so.1",
+            "libops.so.1.20.0",
+            "LIBOPS.SO",
+        ] {
+            assert!(is_native_library(name), "{name}");
+        }
+        for name in [
+            "model.onnx",
+            "model.onnx_data",
+            "weights.bin",
+            "notes.so.txt",
+            ".so.1",
+            "a.so.",
+        ] {
+            assert!(!is_native_library(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn hard_links_are_counted_on_every_platform() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("model.gguf");
+        std::fs::write(&file, b"weights").unwrap();
+        let count = |path: &Path| hard_link_count(path, &std::fs::metadata(path).unwrap()).unwrap();
+        assert_eq!(count(&file), 1);
+        std::fs::hard_link(&file, temp.path().join("app-link.gguf")).unwrap();
+        assert_eq!(count(&file), 2);
+    }
+
+    #[test]
+    fn the_library_filesystem_facts_are_readable() {
+        // Whatever this host's temp filesystem is, it is local and writable.
+        let temp = tempfile::tempdir().unwrap();
+        let facts = discover_facts(temp.path());
+        assert!(!facts.network, "{facts:?}");
+        assert!(!facts.read_only, "{facts:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fuse_mounts_are_network_only_when_they_reach_a_host() {
+        assert!(platform::remote_fuse("fuse.sshfs", "me@host:/srv"));
+        assert!(platform::remote_fuse("fuse.rclone", "remote:bucket"));
+        assert!(platform::remote_fuse("fuse.s3fs", "s3fs"));
+        assert!(!platform::remote_fuse("fuseblk", "/dev/sdb1"));
+        assert!(!platform::remote_fuse("fuse.exfat", "/dev/sdc1"));
+    }
+}

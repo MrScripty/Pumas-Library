@@ -127,7 +127,7 @@ pub(crate) fn library_volumes_fixtures(
     use pumas_library::model_library::{
         LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
         LibraryVolumeState, ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement,
-        ModelPlacementState, VolumeOfflineCode, VolumeRefusalCode,
+        ModelPlacementState, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
         LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
@@ -141,6 +141,7 @@ pub(crate) fn library_volumes_fixtures(
         state: LibraryVolumeState::Online,
         offline_code: None,
         offline_reason: None,
+        offline_category: None,
         total_bytes: Some(267_000_000_000),
         available_bytes: Some(200_000_000_000),
         model_count: 1,
@@ -168,6 +169,7 @@ pub(crate) fn library_volumes_fixtures(
                 state: LibraryVolumeState::Offline,
                 offline_code: Some(VolumeOfflineCode::RootMissing),
                 offline_reason: Some(travel_reason.into()),
+                offline_category: Some(VolumeOfflineCategory::NotConnected),
                 total_bytes: None,
                 available_bytes: None,
                 payload_bytes: 1_000_000_000,

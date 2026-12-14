@@ -192,7 +192,7 @@ function LocationStatus({ model, location }: { model: ModelInfo; location: Model
   if (location.state === 'offline' || location.state === 'interrupted') {
     const text = location.state === 'offline' ? 'Offline' : 'Move interrupted';
     const headline = location.state === 'offline'
-      ? offlineHeadline(location.volumeLabel, location.offlineCode)
+      ? offlineHeadline(location.volumeLabel, location.offlineCategory)
       : `Move interrupted: ${location.volumeLabel}`;
     const detail = `${headline}. ${location.reason ?? `${location.volumeLabel} is not available.`}`;
     return (

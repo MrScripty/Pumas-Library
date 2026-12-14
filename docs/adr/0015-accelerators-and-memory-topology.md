@@ -48,7 +48,7 @@ from here are:
 - `variants[].accelerator` and `placement.controls[].accelerators` use the
   backend set of section 1, whose classes give ADR 0014's order. A build
   needing several backends is several variants sharing one asset, which
-  are one install under one version tag (the asset key's build). Each
+  are one install. Each
   Ollama add-on set is its own asset key (the base glob with that add-on as
   a companion) under its own build tag, so an add-on is fetched only when
   that set is chosen. A build's backend set is the
@@ -72,14 +72,20 @@ from here are:
   backend's entry and gets its id form and companions (UUIDs, or PCI-order
   indices with `CUDA_DEVICE_ORDER=PCI_BUS_ID`); ADR 0014's "device indices
   for a GPU" becomes "the backend's ids per ADR 0015 section 6".
+- `versionTag`'s `{variant}` becomes the asset key's build, so variants
+  sharing an asset share one tag.
 - ADR 0014's "today's selection" for existing providers means the order
-  after this ADR's phase 0, and Ollama has a base build plus add-on sets
-  (section 5).
+  this ADR's latest merged phase gives, and Ollama has a base build plus
+  add-on sets (section 5).
+- Open question 15 (a Linux aarch64 build) is answered by this ADR's phase
+  2: the owner's 2026-12-14 decision to support DGX Spark and Jetson needs
+  a Linux aarch64 Pumas.
 
 Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `platform/child_environment.rs`, `serving/` (including `run_options.rs`),
 `runtime_profiles/`, `api/state_runtime_profiles.rs`, `models/responses.rs`,
-`models/runtime_profile.rs`, `models/serving.rs`,
+`models/runtime_profile.rs`, `models/serving.rs`, `onnx_runtime/`
+(`real.rs`, `host_protocol.rs`), `onnx_runtime_distribution.rs`,
 `network/github.rs`; `pumas-app-manager`'s installers,
 `trellis_cpp_distribution.rs`, `torch_alternatives.rs`, `torch_preview.rs`
 and `torch_client.rs`; `pumas-rpc` (methods, contract export,
@@ -87,7 +93,8 @@ and `torch_client.rs`; `pumas-rpc` (methods, contract export,
 `torch-server/device_manager.py` and `validation.py`; the
 frontend `MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
 `RunPanel.tsx`, `runPanelModel.ts`, `RuntimeProfileSettingsFields.tsx`,
-`App.tsx` and their types.
+`App.tsx` and their types; `.github/workflows/build.yml` (Linux aarch64,
+phase 2).
 
 ## Context
 
@@ -260,9 +267,11 @@ like the existing resource types):
 
 **NUMA.** On a Linux host with more than one NUMA node, the host pool is
 split into one pool per node (`host:node<n>`, from
-`/sys/devices/system/node/node<n>/meminfo` [K2]), and `host` is their sum.
-A CPU charge goes to the node the runtime is bound to, or to `host` when
-it is unbound. A shared role draws from `host`.
+`/sys/devices/system/node/node<n>/meminfo` [K2]), and `host` is their sum. A
+CPU charge goes to the node the runtime is bound to, or to `host` when it is
+unbound; a launch bound to several nodes (CPU tensor parallelism) charges
+each node its rank's share of the runtime's split. A shared role draws from
+`host`.
 
 **No double counting** (later sections refer to this rule). Each pool is
 counted once. Bytes a device takes through a shared role are charged to the
@@ -273,7 +282,9 @@ with no local pool, `gpu`, `hybrid` and `cpu` draw from one pool, so
 
 ### 2. Detection
 
-`GpuMonitor` becomes `AcceleratorProbe`, one implementation per source.
+`AcceleratorProbe` replaces `GpuMonitor` inside Pumas, one implementation
+per source; the public `GpuMonitor`, `GpuInfo` and `NvidiaSmiMonitor`
+stay as deprecated adapters over the report, so the crate API only grows.
 Each probe reports a state: `found` (devices and pools), `none_found` (it
 ran and saw no device), or `unavailable` with a reason ("`amd-smi` not on
 PATH", "parse failed at line 3", "built without the `gpu-monitor`
@@ -319,9 +330,8 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
 - `user_override`: the user marked the backend unusable; the probe's own
   state is shown beside it.
 - `unsupported_device`: the device cannot run the backend's builds, such as
-  a Metal device without the GPU family runtimes need (the paravirtual
-  device of macOS VMs [G2]) or a GPU whose `gfx` target a ROCm build lacks
-  (section 5).
+  a Metal device without the GPU family its runtimes require, or a GPU
+  whose `gfx` target a ROCm build lacks (section 5).
 
 Guidance quotes the vendor (for Intel's NPU: membership of `render` or
 `video`, and the driver packages [IN1]).
@@ -549,13 +559,13 @@ plugins.
   OpenVINO variable. llama.cpp's MoE planner takes its devices from the
   resolved selection. A selection saved with `accelerator_ids` that resolve
   to no device is refused, never launched on all devices; a
-  `specific_device` profile with neither field shows a note. For NVIDIA
-  devices a new Pumas writes their `GPU-` UUIDs, comma-separated, to
-  `device_id`, which an older Pumas resolves; for any non-NVIDIA device it
-  omits `device_id` (never an empty string, which an older Pumas rejects),
-  so an older Pumas never sends its id to CUDA variables. Request matching
-  in `serving/placement.rs` resolves both sides to a device, legacy ids as
-  above, and compares the devices.
+  `specific_device` profile with neither field shows a note. When every
+  selected device is NVIDIA, a new Pumas writes their `GPU-` UUIDs,
+  comma-separated, to `device_id`, which an older Pumas resolves; otherwise
+  it omits `device_id` (never an empty string, which an older Pumas
+  rejects), so an older Pumas never sends its id to CUDA variables. Request
+  matching in `serving/placement.rs` resolves both sides to a device, legacy
+  ids as above, and compares the devices.
 
 **Placement and fit** read pools:
 
@@ -643,11 +653,11 @@ CI proves:
   [G1]: the macOS probe end to end (`hw.memsize`, Metal properties,
   pressure events, Core ML devices), the budget arithmetic on the runner's
   values, the ANE option reaching ONNX Runtime, and llama.cpp Metal and
-  Torch installs. These runners are VMs whose Metal device is "Apple
-  Paravirtual device" [G2], which the probe reports as `not_accessible`
-  (`unsupported_device`), and MPS failed in a GitHub larger macOS runner VM
-  [G3], so GPU inference is not counted on there; llama.cpp and MLX test
-  Metal on self-hosted Macs [G4];
+  Torch installs, recording whatever the probe reports for the runner's
+  Metal device. These runners are VMs with an "Apple Paravirtual device"
+  [G2]; llama.cpp runs Metal on them with known problems [G4], MPS failed
+  in a GitHub larger macOS runner VM [G3], and MLX tests Metal on
+  self-hosted Macs [G5], so GPU inference is not counted on there;
 - Windows DXGI and DXCore calls against the runner's adapters.
 
 Owner-host acceptance, outside CI: the report for this host (RTX 5090
@@ -708,14 +718,16 @@ builds. Exit: a property test that no
 estimate charges a byte to two pools, over every topology; macOS arm64 CI
 as in section 8. MLX joins when ADR 0014 adds it, outside this exit.
 
-**Phase 2, other unified memory.** amdgpu VRAM and GTT; Windows DXGI and
+**Phase 2, other unified memory.** A Linux aarch64 Pumas artifact, built
+and smoke-tested on GitHub's `ubuntu-24.04-arm` runners [G1], so DGX Spark
+and Jetson can run Pumas at all; amdgpu VRAM and GTT; Windows DXGI and
 DXCore with `IsIntegrated`; ROCm ordinals from HIP's own enumeration
 matched by PCI bus id (not `amd-smi`'s list index), so APU `rocm`
 selections work; XDNA detection; DGX Spark and Jetson; Ollama
 `jetpack6`; Linux arm64 builds matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
 and a Jetson, each naming the failing limit; an APU `rocm` selection sets
-its HIP index.
+its HIP index; the aarch64 artifact passes the release smoke test.
 
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
@@ -856,5 +868,5 @@ Read 2026-12-14.
   https://docs.github.com/en/actions/reference/runners/larger-runners
 - [G2] https://github.com/pytorch/pytorch/pull/111576
 - [G3] https://github.com/pytorch/pytorch/issues/125197
-- [G4] https://github.com/ggml-org/llama.cpp/blob/master/.github/workflows/build-apple.yml,
-  https://github.com/ml-explore/mlx/blob/main/.github/workflows/build_and_test.yml
+- [G4] https://github.com/ggml-org/llama.cpp/pull/19802#issuecomment-4013704023
+- [G5] https://github.com/ml-explore/mlx/blob/main/.github/workflows/build_and_test.yml

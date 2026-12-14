@@ -64,7 +64,14 @@ from here are:
 - `deviceSelection` gains `{"kind": "backend", "entry": "<id>"}`, applying
   one of section 6's entries (`sycl` has two), and can carry a runtime's
   hide-all value.
-- Placement reads pools, which gives CPU variants a fit.
+- Placement reads pools, which gives CPU variants a fit. ADR 0014's
+  per-NUMA-node free-memory observation and CPU tensor-parallel fit are
+  this report's per-node host pools (section 1, phase 0), so the estimate
+  and ADR 0014's launch check read the same node.
+- An `env` `deviceSelection` naming a variable section 6 owns is that
+  backend's entry and gets its id form and companions (UUIDs, or PCI-order
+  indices with `CUDA_DEVICE_ORDER=PCI_BUS_ID`); ADR 0014's "device indices
+  for a GPU" becomes "the backend's ids per ADR 0015 section 6".
 - ADR 0014's "today's selection" for existing providers means the order
   after this ADR's phase 0, and Ollama has a base build plus add-on sets
   (section 5).
@@ -190,7 +197,7 @@ like the existing resource types):
         "detail": "/dev/accel/accel0 is root:render 0660 and this user is not in group render",
         "guidance": "https://github.com/intel/linux-npu-driver"},
        {"code": "user_space_driver_missing",
-        "detail": "the Intel NPU user-space driver packages are not installed (libze_intel_npu.so.1, libnpu_driver_compiler.so)",
+        "detail": "the Intel NPU user-mode driver (libze_intel_npu.so.1) is not installed",
         "guidance": "https://github.com/intel/linux-npu-driver"}]}}],
      "memory": [{"pool": "host", "role": "shared"}],
      "access": {"state": "not_accessible"},
@@ -250,6 +257,12 @@ like the existing resource types):
 - **Access** is per backend: `accessible`, or `not_accessible` with one
   reason per cause, each with its guidance link (section 2). A device is
   `accessible` when any backend is; the GUI shows the rest.
+
+**NUMA.** On a Linux host with more than one NUMA node, the host pool is
+split into one pool per node (`host:node<n>`, from
+`/sys/devices/system/node/node<n>/meminfo` [K2]), and `host` is their sum.
+A CPU charge goes to the node the runtime is bound to, or to `host` when
+it is unbound. A shared role draws from `host`.
 
 **No double counting** (later sections refer to this rule). Each pool is
 counted once. Bytes a device takes through a shared role are charged to the
@@ -419,8 +432,8 @@ CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
 `gpu` or `hybrid` mode with no selection writes `GGML_OPENVINO_DEVICE` with
 the GPU names from the runtime's self-report, as a list (`GPU.0,GPU.1`)
 when the mode uses several [L4]. For
-builds whose only accelerator backend is NPU class (`cann`, `xdna`), `auto`
-and `gpu` mean that NPU set, and several devices are selected as for
+builds whose backends cannot target a GPU (`cann`, `xdna`), `auto` and
+`gpu` mean that NPU set, and several devices are selected as for
 GPUs. Run options gain an
 additive estimate per accessible accelerator for that selection. Selecting
 the ANE for an ONNX Runtime CoreML launch sets
@@ -440,7 +453,7 @@ Selectors read the report instead of probing. Flavours map to backends:
 | --- | --- |
 | llama.cpp | `cpu` → `cpu`; `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
 | Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official prototype wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
+| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
 | ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 
@@ -498,7 +511,8 @@ plugins.
   selected device's id where the device has that backend, otherwise the
   hide-all value, which may be per runtime (provider code carries it until
   ADR 0014's `deviceSelection` does). No launch writes a backend's variable
-  that its build does not use, except the legacy fallback below. Where
+  that its build does not use, with two exceptions: the CPU-mode fallback
+  below and the legacy fallback under saved selections. Where
   neither a hide-all value nor a flag (llama-server `--device none` [L3])
   exists, CPU mode keeps today's empty CUDA, HIP and ROCR writes with a note
   and is never refused; a device selection that needs one is refused with
@@ -531,8 +545,7 @@ plugins.
   device without the build's backend (a ROCm build with a saved `0` that
   names an NVIDIA GPU on a mixed host), the launch keeps today's exact
   writes for that path (CUDA, HIP and ROCR; Basalt's override, CUDA only),
-  with a note; this is the one exception to writing only the
-  build's variables. A legacy id is never written into a Vulkan, oneAPI or
+  with a note. A legacy id is never written into a Vulkan, oneAPI or
   OpenVINO variable. llama.cpp's MoE planner takes its devices from the
   resolved selection. A selection saved with `accelerator_ids` that resolve
   to no device is refused, never launched on all devices; a
@@ -550,11 +563,10 @@ plugins.
   list the build's backend and that the runtime uses by default: llama.cpp
   adds integrated GPUs only when no discrete GPU is found [L5], so on this
   host its Vulkan build uses the RTX 5090 alone under the default split.
-  `get_model_run_options` gains an optional `profile_id` (additive), and
-  the estimate uses that profile's installed build; without one it uses
-  the provider's active version and says so in `reason`; with none
-  installed the fit is `unknown` with that reason. Device modes are
-  narrowed per installed build, as Torch's already are.
+  `get_model_run_options` gains an optional `profile_id` (additive); with
+  it, the new fields use that profile's installed build, list only the
+  modes it supports and report `unknown` with a reason when none is
+  installed. Without it, existing fields are computed as today.
 - `gpu` charges each device's local pool, then the host pool within its
   shared limit. `hybrid` splits between them; with no local pool it equals
   `gpu`. CPU builds and CPU mode charge the host pool.
@@ -562,10 +574,9 @@ plugins.
   (`[{pool, bytes}]`, every pool it uses), `pool` (the pool or limit that
   did not fit) and `reason` (the limit, the setting that raises it, the "OS
   budget" basis, pressure, or that `hybrid` frees nothing). A shared limit
-  reports as `exceeds_gpu_memory`. Only a discrete GPU's local-pool bytes go
-  in `vram_bytes` and only host-pool bytes in `ram_bytes`, matching the
-  legacy `vram_*` rule below; an integrated device's carve-out is in
-  neither, only in `charges` (a release-note item).
+  reports as `exceeds_gpu_memory` in the new fields. The pool rules above
+  apply to `charges` and the new estimates; the existing `vram_bytes`,
+  `ram_bytes`, `fit` and `placements` keep today's values (section 7).
 - The estimate stays advisory. At launch, today's planners re-run with
   fresh readings and refuse only where they already refuse (llama.cpp's MoE
   planner in `gpu` mode); no new memory-fit refusal is added.
@@ -583,25 +594,17 @@ Additive in the JSON contract:
   attributed from placement and `accelerator_ids`). An integrated GPU's
   shared use never gets its own bar. On this host: Memory and the RTX
   5090's VRAM.
-- A JSON-RPC method `get_accelerator_report` returns a fresh report; the
-  native binding gains the same function.
+- A JSON-RPC method `get_accelerator_report` re-runs every probe, replaces
+  the cache and returns the report, so a fix the user made on the host
+  shows without a restart; the native binding gains the same function.
 - `ModelRunOptions` gains `pools` and per-accelerator estimates;
   `PlacementEstimate` gains `charges`, `pool` and `reason`.
-- `gpu` and `vram_*` follow one rule: the first discrete NVIDIA GPU by PCI
-  address, otherwise the first discrete GPU; figures that are unavailable
-  stay `0` or `null` and are never filled with a budget, and where
-  device-wide use is unavailable (Windows non-NVIDIA) `memory_total` stays
-  `0` too, so an old client never shows a full card as free. With no discrete
-  GPU the memory figures are `0` and `null`, so an old client shows RAM
-  only; an integrated NVIDIA GPU (DGX Spark, Jetson) still fills `gpu`
-  usage and temperature, as today. Release
-  notes list the value changes: non-NVIDIA discrete GPUs now fill these
-  fields; on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
-  Jetson, iGPU only) a `gpu` placement's bytes move from `vram_bytes` to
-  `ram_bytes`; on multi-GPU hosts an unselected `gpu` placement's
-  `vram_bytes` reflects the split; `placements` lists only the modes the
-  installed build supports; and a provider with no installed build reports
-  fit `unknown` instead of an estimate.
+- Existing fields keep today's values exactly: `gpu` and `vram_*` stay the
+  first NVIDIA GPU as `nvidia-smi` reports it (DGX Spark and Jetson
+  included), and existing estimate fields and `placements` are computed as
+  today. Every new meaning (other vendors, shared pools, splits, carve-outs,
+  per-build modes) appears only in new fields, so no existing value
+  changes.
 - New fields are `Option<T>`; where `Deserialize` is derived they take
   `#[serde(default)]`, and under the `uniffi` feature `#[uniffi(default =
   None)]`, with each type deriving its UniFFI record. Sets that grow
@@ -672,34 +675,32 @@ On `feat/memory-topology`, merged to `main` at each exit. No phase removes
 an existing field.
 
 **Phase 0, foundation.**
-- Work: report types and `AcceleratorProbe`; `nvidia-smi`, CUDA driver,
-  sysfs PCI, accel, i915 and Vulkan probes merged by normalized identity;
-  integrated signals; access checks; `nvidia_driver.rs`, `HostGpu`, Torch's
-  vendor scan and Windows driver probe, and the llama.cpp installer read
-  the report;
-  build mapping and ranking; per-backend visibility (Ollama included);
-  `accelerator_ids` with legacy resolution; the user override store and
-  methods;
-  `get_accelerator_report`, `memory_bands` and `MemoryBand.tsx`, including
-  "present, not accessible"; run options' `profile_id`, per-build device
-  modes, `charges` and per-accelerator estimates; fresh free-memory reads;
-  support record.
+- Work: report types and `AcceleratorProbe`; NUMA host pools; `nvidia-smi`,
+  CUDA driver, sysfs PCI, accel, i915 and Vulkan probes merged by normalized
+  identity; integrated signals; access checks; `nvidia_driver.rs`,
+  `HostGpu`, Torch's vendor scan and Windows driver probe, and the llama.cpp
+  installer read the report; build mapping and ranking; per-backend
+  visibility (Ollama included); `accelerator_ids` with legacy resolution;
+  the user override store and methods; `get_accelerator_report`,
+  `memory_bands` and `MemoryBand.tsx`, including "present, not accessible";
+  run options' `profile_id`, per-build device modes, `charges` and
+  per-accelerator estimates; fresh free-memory reads; support record.
 - Exit: existing resource, observation and run-options fields unchanged on
-  this host (contract fixture, with each provider's active build installed
-  and supporting all its modes); a multi-GPU fixture shows every GPU; this
-  host reports `mixed` with the RTX 5090 local, the iGPU shared and no byte
-  counted twice; the NPU is present, not accessible, with both reasons; on
-  this host and fixtures of a macOS arm64, a Windows AMD and a Linux Intel
-  host every build offered today is still offered, in today's order within
-  each tier, and any newly offered build carries its warning; an AMD fixture
-  with a legacy index profile launches as before; on this host a Vulkan
-  build with a saved `0` or `cuda:0` uses the RTX 5090; a declared device
-  appears with `"sources": ["user"]`, and a probed device marked unusable
-  keeps its probe finding; Ollama and llama.cpp CPU mode launch on this host
-  and on an AMD fixture as today; a CPU launch writes only its build's
-  backends' variables, or today's writes where section 6 keeps them; Ollama
-  CPU mode sets its documented Vulkan hide-all value (and ROCm's once the
-  `-rocm` add-on is installed, phase 3).
+  this host and on macOS, APU and multi-GPU fixtures (contract fixtures); a
+  two-node fixture charges a bound CPU launch to its node; a multi-GPU
+  fixture shows every GPU; this host reports `mixed` with the RTX 5090
+  local, the iGPU shared and no byte counted twice; the NPU is present, not
+  accessible, with both reasons; on this host and fixtures of a macOS arm64,
+  a Windows AMD and a Linux Intel host every build offered today is still
+  offered, in today's order within each tier, and any newly offered build
+  carries its warning; an AMD fixture with a legacy index profile launches
+  as before; on this host a Vulkan build with a saved `0` or `cuda:0` uses
+  the RTX 5090; a declared device appears with `"sources": ["user"]`, and a
+  probed device marked unusable keeps its probe finding; Ollama and
+  llama.cpp CPU mode launch on this host and on an AMD fixture as today; a
+  CPU launch writes only its build's backends' variables, or today's writes
+  where section 6 keeps them; Ollama CPU mode sets its documented Vulkan
+  hide-all value (and ROCm's once the `-rocm` add-on is installed, phase 3).
 
 **Phase 1, Apple Silicon.** macOS probe, shared-pool fit, `mps` on the host
 pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
@@ -739,7 +740,7 @@ that.
 - One device and memory model serves every vendor; unified-memory machines
   get a real fit, and present-but-unusable hardware says why.
 - No launch sends CUDA ids to another vendor's variables, except section
-  6's legacy fallback, which keeps today's writes with a note.
+  6's legacy and CPU-mode fallbacks, which keep today's writes with a note.
 - Each probe is code with fixtures to maintain, and much of the hardware is
   checked by users, not CI.
 - Windows non-NVIDIA fit uses the OS budget, not device-wide use; the ANE
@@ -783,6 +784,7 @@ Read 2026-12-14.
   https://docs.nvidia.com/jetson/archives/r36.4.4/DeveloperGuide/AT/JetsonLinuxDevelopmentTools/TegrastatsUtility.html
 - [N6] https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__TYPES.html (`CU_DEVICE_ATTRIBUTE_INTEGRATED`)
 - [K1] https://docs.kernel.org/accel/introduction.html
+- [K2] https://www.kernel.org/doc/Documentation/ABI/stable/sysfs-devices-node
 - [P1] https://developer.apple.com/documentation/metal/mtldevice
 - [P2] https://github.com/apple/darwin-xnu/blob/main/bsd/sys/sysctl.h
 - [P3] https://developer.apple.com/documentation/dispatch/dispatchsource/makememorypressuresource(eventmask:queue:)

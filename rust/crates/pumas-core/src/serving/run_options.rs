@@ -33,6 +33,9 @@ pub struct RunOptionFacts {
     pub trained_context_tokens: Option<u64>,
     /// KV cache bytes one token of context adds (GGUF header, F16 cache).
     pub kv_bytes_per_token: Option<u64>,
+    /// `kv_bytes_per_token` is an upper bound (a sliding-window model), so
+    /// it is not reported as the context's memory.
+    pub kv_overstated: bool,
     pub memory: FreeMemoryObservation,
     /// The run being set up, when the client names one.
     pub draft: RunOptionsDraft,
@@ -155,6 +158,7 @@ pub fn plan_model_run_options(
     let slot_memory = SlotMemoryFacts {
         weights_bytes: facts.package_bytes,
         kv_bytes_per_token: facts.kv_bytes_per_token,
+        kv_overstated: facts.kv_overstated,
         memory: facts.memory,
     };
     let providers = registry
@@ -196,7 +200,7 @@ pub fn plan_model_run_options(
                     .map(|mode| {
                         let context_bytes = plan_for(*mode)
                             .and_then(|plan| plan.kv_cache_tokens)
-                            .zip(facts.kv_bytes_per_token)
+                            .zip(facts.kv_bytes_per_token.filter(|_| !facts.kv_overstated))
                             .map(|(tokens, per_token)| kv_bytes(per_token, tokens, 1));
                         estimate_placement(*mode, facts.package_bytes, context_bytes, facts.memory)
                     })
@@ -235,6 +239,9 @@ fn draft_slots(
             preset: profile.parallel_requests,
             context: facts.draft.context_size,
             device_mode: facts.draft.device_mode.unwrap_or(profile.device_mode),
+            inherited: (runtime == SlotRuntime::Ollama)
+                .then(super::parallel_requests::inherited_ollama_slots)
+                .flatten(),
         },
     ))
 }
@@ -320,6 +327,7 @@ mod tests {
             package_bytes: bytes,
             trained_context_tokens: Some(32_768),
             kv_bytes_per_token: None,
+            kv_overstated: false,
             memory: FreeMemoryObservation {
                 ram_free_bytes: Some(40 * GIB),
                 ram_total_bytes: Some(64 * GIB),
@@ -489,6 +497,16 @@ mod tests {
         assert_eq!(gpu.context_bytes, Some(3 * GIB));
         assert_eq!(gpu.vram_bytes, Some(7 * GIB));
         assert_eq!(gpu.fit, PlacementFit::Fits);
+        // An upper-bound figure (a sliding-window model) is not reported as
+        // the context's memory.
+        let mut sliding = dedicated_draft(Some(8192), Some(3));
+        sliding.kv_overstated = true;
+        let options_sliding = plan_model_run_options(&sliding, &ProviderRegistry::builtin());
+        let llama_sliding = provider(&options_sliding, RuntimeProviderId::LlamaCpp);
+        assert_eq!(
+            placement(llama_sliding, RuntimeDeviceMode::Gpu).context_bytes,
+            None
+        );
         // Only the draft's provider gets a plan.
         assert!(provider(&options, RuntimeProviderId::Ollama)
             .parallel_requests

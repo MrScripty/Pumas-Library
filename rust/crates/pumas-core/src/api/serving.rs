@@ -244,7 +244,7 @@ impl PumasApi {
             None => None,
         };
         // The KV cache size is read only when a draft's context counts it.
-        let kv_bytes_per_token = if draft_profile.is_some() && draft.context_size.is_some() {
+        let kv = if draft_profile.is_some() && draft.context_size.is_some() {
             serving_slots::kv_bytes_per_token(artifact.primary_path.as_deref()).await
         } else {
             None
@@ -255,7 +255,8 @@ impl PumasApi {
             reranker_without_ranking_head: artifact.reranker_without_ranking_head,
             package_bytes: serving_slots::package_bytes(primary, model_id).await,
             trained_context_tokens,
-            kv_bytes_per_token,
+            kv_bytes_per_token: kv.map(|(bytes, _)| bytes),
+            kv_overstated: kv.is_some_and(|(_, overstated)| overstated),
             memory: serving_slots::sample_free_memory(primary).await,
             draft,
             draft_profile,

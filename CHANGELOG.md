@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     failed.
   - The default is up to 4 slots (llama.cpp's own automatic choice), as many
     as fit beside the model in free memory. The memory estimate counts their
-    KV cache, except for sliding-window models, whose cache it cannot size.
+    KV cache, except for sliding-window models, whose full-context figure is
+    only an upper bound.
   - A count, the run's or its preset's, that does not fit is refused before
     launch with the memory it needs and how many fit. So are counts above
     llama.cpp's 256 slots.

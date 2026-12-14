@@ -14,7 +14,8 @@ use crate::models::{
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
 use crate::serving::parallel_requests::{
-    basalt_slot_args, llama_cpp_slot_args, AGENT_CLIENT_SLOTS, OLLAMA_NUM_PARALLEL_ENV,
+    basalt_slot_args, inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS,
+    OLLAMA_NUM_PARALLEL_ENV,
 };
 use crate::{PumasError, Result};
 
@@ -405,14 +406,6 @@ fn launched_parallel_requests_with(
         ) => Some(preset.unwrap_or(1)),
         _ => None,
     }
-}
-
-/// A positive `OLLAMA_NUM_PARALLEL` in Pumas' own environment.
-fn inherited_ollama_slots() -> Option<u32> {
-    std::env::var(OLLAMA_NUM_PARALLEL_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|slots| *slots > 0)
 }
 
 /// The `--onnx-device-mode` spelling of a profile's device mode.

@@ -62,9 +62,10 @@ pub(super) async fn package_bytes(primary: &PrimaryState, model_id: &str) -> Opt
 }
 
 /// KV cache bytes one token of context adds, from a GGUF's attention shape at
-/// llama.cpp's default F16 cache. `None` for other formats or an unreadable
-/// header, which leaves context memory out of the estimate.
-pub(super) async fn kv_bytes_per_token(model_path: Option<&Path>) -> Option<u64> {
+/// llama.cpp's default F16 cache, and whether that is only an upper bound.
+/// `None` for other formats or an unreadable header, which leaves context
+/// memory out of the estimate.
+pub(super) async fn kv_bytes_per_token(model_path: Option<&Path>) -> Option<(u64, bool)> {
     let path = model_path?.to_path_buf();
     if ExecutableArtifactFormat::from_path(&path) != Some(ExecutableArtifactFormat::Gguf) {
         return None;
@@ -73,16 +74,17 @@ pub(super) async fn kv_bytes_per_token(model_path: Option<&Path>) -> Option<u64>
         .await
         .ok()
         .flatten()
-        // A sliding-window model keeps only the window in most blocks; the
-        // full-context count would overstate its cache several times, and a
-        // refusal or a smaller default must not rest on that.
-        .filter(|facts| facts.sliding_window.is_none())
         .map(|facts| {
-            facts
-                .kv_elements_per_token
-                .saturating_mul(KV_CACHE_ELEMENT_BYTES)
+            (
+                facts
+                    .kv_elements_per_token
+                    .saturating_mul(KV_CACHE_ELEMENT_BYTES),
+                // A sliding-window model keeps only the window in most
+                // blocks, so the full-context count overstates its cache.
+                facts.sliding_window.is_some(),
+            )
         })
-        .filter(|bytes| *bytes > 0)
+        .filter(|(bytes, _)| *bytes > 0)
 }
 
 /// The memory facts of one model, sampled now.
@@ -91,9 +93,11 @@ pub(super) async fn slot_memory_facts(
     model_id: &str,
     model_path: Option<&Path>,
 ) -> SlotMemoryFacts {
+    let kv = kv_bytes_per_token(model_path).await;
     SlotMemoryFacts {
         weights_bytes: package_bytes(primary, model_id).await,
-        kv_bytes_per_token: kv_bytes_per_token(model_path).await,
+        kv_bytes_per_token: kv.map(|(bytes, _)| bytes),
+        kv_overstated: kv.is_some_and(|(_, overstated)| overstated),
         memory: sample_free_memory(primary).await,
     }
 }
@@ -115,6 +119,7 @@ pub(super) async fn dedicated_default_slots(
         SlotMemoryFacts {
             weights_bytes: None,
             kv_bytes_per_token: None,
+            kv_overstated: false,
             memory: FreeMemoryObservation {
                 ram_free_bytes: None,
                 ram_total_bytes: None,
@@ -130,6 +135,7 @@ pub(super) async fn dedicated_default_slots(
             preset: None,
             context,
             device_mode,
+            inherited: None,
         },
         &memory,
     )

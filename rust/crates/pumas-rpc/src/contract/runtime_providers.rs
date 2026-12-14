@@ -184,6 +184,7 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
             package_bytes: Some(5 * GIB),
             trained_context_tokens: sampled.then_some(32_768),
             kv_bytes_per_token: some(128 * 1024),
+            kv_overstated: false,
             memory: FreeMemoryObservation {
                 ram_free_bytes: some(40 * GIB),
                 ram_total_bytes: some(64 * GIB),

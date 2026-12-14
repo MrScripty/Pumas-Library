@@ -33,12 +33,12 @@ Pumas chooses as follows:
   - system memory for a CPU run, or an automatic run without a GPU;
   - both together for a hybrid run, or for a model that does not fit the GPU even with one request, since llama.cpp splits that model between the two anyway.
 
-  Like the memory estimate, the check leaves out llama.cpp's compute buffers, which do not grow with the slots. When not even one request fits, the count is 1 and the description says so. Without a context, or without the facts to check, it is 4. A model whose GGUF declares a sliding attention window (Gemma 3, gpt-oss and others) counts as without the facts: most of its layers keep only the window, so a full-context estimate would overstate its cache several times, and Pumas neither refuses nor lowers the count on it.
+  Like the memory estimate, the check leaves out llama.cpp's compute buffers, which do not grow with the slots. When not even one request fits, the count is 1 and the description says so. Without a context, or without the facts to check, it is 4. A model whose GGUF declares a sliding attention window (Gemma 3, gpt-oss and others) keeps only the window in some layers, so counting every layer at the whole context overstates its cache. Pumas still uses that upper bound for the default, since it can only lower the count, and the description then says more may fit. It refuses nothing on it and shows no context memory for it in the fit.
 - **A count the run or its preset sets** that outgrows free memory, when one request with that context would still fit, is refused before launch. The refusal (`insufficient_memory`) gives the memory needed and how many requests fit.
 - **llama.cpp's own limits** are refused before launch with the reason (`unsupported_placement`): more than 256 slots (`LLAMA_MAX_SEQ`; b10883 refuses `--parallel 257` with "n_seq_max must be <= 256"), or a cache of context × slots beyond the `int` llama.cpp reads `--ctx-size` into.
 - **Old builds**: the slot flags (`--parallel`, `--kv-unified`, `--no-kv-unified`) are in every llama.cpp release Pumas installs (b10883 and later).
 
-The router runs every model of a preset in one process. Its slots are set on the preset: `--parallel N --kv-unified`, 4 by default. Each model's context comes from its preset entry and the slots share it.
+The router runs every model of a preset in one process. Its slots are set on the preset: `--parallel N --kv-unified`, 4 by default. Each model's context comes from its preset entry and the slots share it. A change applies when the preset's router next starts.
 
 ### Ollama
 
@@ -50,7 +50,7 @@ Pumas sets `OLLAMA_NUM_PARALLEL` for a managed Ollama preset: the preset's value
 
 Basalt 0.5.6 and 0.5.7 take `--parallel N` (1 to 8, default 1). Other requests wait in its router queue. Its `--max-context` is divided among the slots unless `--slot-full-context` gives each slot all of it. The slots' KV cache comes out of Basalt's expert cache.
 
-Pumas passes `--parallel N --slot-full-context` when a preset sets more than one. When the preset sets none, it passes nothing, so a Basalt release without `--parallel` still starts. Saving a preset with more than 8 is refused with the reason.
+Pumas passes `--parallel N --slot-full-context` when a preset sets more than one. When the preset sets none, it passes nothing, so a Basalt release without `--parallel` still starts. A change applies when the preset's Basalt next starts. Saving a preset with more than 8 is refused with the reason.
 
 ### Torch and ONNX
 

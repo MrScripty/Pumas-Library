@@ -7,6 +7,7 @@ fn memory(ram_free: u64, vram_free: u64) -> SlotMemoryFacts {
         weights_bytes: Some(4 * GIB),
         // 128 KiB per token, about an 8B model's F16 cache.
         kv_bytes_per_token: Some(128 * 1024),
+        kv_overstated: false,
         memory: FreeMemoryObservation {
             ram_free_bytes: Some(ram_free),
             ram_total_bytes: Some(64 * GIB),
@@ -22,6 +23,7 @@ fn request(context: Option<u32>, mode: RuntimeDeviceMode) -> SlotRequest {
         preset: None,
         context,
         device_mode: mode,
+        inherited: None,
     }
 }
 
@@ -169,6 +171,7 @@ fn preset_runtimes_take_the_preset_and_ignore_a_run_request() {
                 preset: Some(2),
                 context: Some(4096),
                 device_mode: RuntimeDeviceMode::Auto,
+                inherited: Some(6),
             },
             &memory(40 * GIB, 20 * GIB),
         );
@@ -198,6 +201,39 @@ fn preset_defaults_follow_each_runtimes_evidence() {
     // Ollama sizes its own context, so no token count is claimed.
     assert_eq!(ollama.context_per_request, None);
     assert!(ollama.description.contains("Ollama's own default of 1"));
+    // Pumas' own OLLAMA_NUM_PARALLEL is what its Ollama launches with, so
+    // the plan and the preset offer say so too.
+    let inherited = plan_slots(
+        SlotRuntime::Ollama,
+        SlotRequest {
+            inherited: Some(6),
+            ..auto
+        },
+        &facts,
+    );
+    assert_eq!(
+        (inherited.slots, inherited.source),
+        (6, ParallelRequestsSource::PumasDefault)
+    );
+    assert!(inherited.description.contains("OLLAMA_NUM_PARALLEL of 6"));
+    let offer = preset_parallel_requests_with(
+        ProviderServingAdapterKind::OllamaProviderApi,
+        RuntimeProviderMode::OllamaServe,
+        Some(6),
+    )
+    .unwrap();
+    assert_eq!(offer.default_slots, Some(6));
+    // A preset count still wins.
+    let preset = plan_slots(
+        SlotRuntime::Ollama,
+        SlotRequest {
+            inherited: Some(6),
+            preset: Some(2),
+            ..auto
+        },
+        &facts,
+    );
+    assert_eq!(preset.slots, 2);
 
     let basalt = plan_slots(SlotRuntime::Basalt, auto, &facts);
     assert_eq!(basalt.slots, 1);
@@ -267,6 +303,17 @@ fn slots_that_outgrow_free_memory_are_refused_with_what_fits() {
     let mut unknown = facts;
     unknown.kv_bytes_per_token = None;
     assert!(slot_memory_refusal(4, 8192, RuntimeDeviceMode::Gpu, &unknown).is_none());
+    // Nor on an upper bound (a sliding-window model)...
+    let mut overstated = facts;
+    overstated.kv_overstated = true;
+    assert!(slot_memory_refusal(4, 8192, RuntimeDeviceMode::Gpu, &overstated).is_none());
+    // ...though the bound still lowers the default, which is safe.
+    let plan = plan_slots(
+        SlotRuntime::LlamaCppDedicated,
+        request(Some(8192), RuntimeDeviceMode::Gpu),
+        &overstated,
+    );
+    assert_eq!(plan.default_slots, 2);
     // A CPU run is checked against system memory alone.
     let cpu =
         slot_memory_refusal(4, 8192, RuntimeDeviceMode::Cpu, &memory(6 * GIB, 40 * GIB)).unwrap();

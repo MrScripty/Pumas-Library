@@ -58,16 +58,21 @@ describe('EngineIcon', () => {
       const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
       // A malformed file (e.g. `--` inside the attribution comment) would paint a blank mask.
       expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
-      // Only the attribution comment may precede the drawing.
-      const leading = [...doc.childNodes].filter((node) => node !== doc.documentElement);
-      expect(leading.map((node) => node.nodeType)).toEqual([Node.COMMENT_NODE]);
+      // Outside the drawing there is exactly one node: the attribution comment.
+      const outsideRoot = [...doc.childNodes].filter((node) => node !== doc.documentElement);
+      expect(outsideRoot.map((node) => node.nodeType)).toEqual([Node.COMMENT_NODE]);
       expect(doc.documentElement.getAttribute('fill')).toBe('currentColor');
       for (const element of [doc.documentElement, ...doc.documentElement.querySelectorAll('*')]) {
         const permitted = allowed[element.localName];
         expect(permitted, `<${element.localName}> in ${appId}`).toBeDefined();
         for (const attribute of element.getAttributeNames()) {
-          expect(permitted?.has(attribute),`${attribute} on <${element.localName}> in ${appId}`).toBe(true);
+          expect(permitted?.has(attribute), `${attribute} on <${element.localName}> in ${appId}`).toBe(true);
         }
+        // Inside the drawing, only elements and layout whitespace: no text, CDATA or instructions.
+        const strays = [...element.childNodes].filter(
+          (node) => node.nodeType !== Node.ELEMENT_NODE && !(node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()),
+        );
+        expect(strays.map((node) => node.nodeName), `non-element content in ${appId}`).toEqual([]);
         const fill = element.getAttribute('fill');
         if (fill !== null) expect(['currentColor', 'none']).toContain(fill);
       }

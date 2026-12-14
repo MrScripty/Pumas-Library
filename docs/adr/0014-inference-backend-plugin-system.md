@@ -275,11 +275,11 @@ The manifest's sections are listed below. Appendix A has a complete
 | `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo` and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant), `versionTag` (`{upstream_tag}+{variant}`, where, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `hostTools` (`name`, `minVersion`). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
 | `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
-| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `protocols`); `modes[]` (`id`, `label`, `processPerModel`); `transport` (`private_socket`, `stdio`, `loopback_http`); `container`; `launch` (`args`; `env`; `auth` with `kind` `env`, `file` or `loopback_only`, and `var`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
+| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `protocols`); `modes[]` (`id`, `label`, `processPerModel`); `transport` (`private_socket`, `stdio`, `loopback_http`); `container`; `launch` (`args`; `env`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, and `guards`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
 | `models` | `formats`; `layout` (`package_directory`, `primary_file`); `paths` (`resolved_files`, `resolved_directory_view`); `components` (`recipe` `none`, `optional` or `required`; `slots[]` of `id`, `required`, `role` such as `weights`, and `arg`; `alternatives[]` such as `{"requiredAny": ["tae", "vae"]}`) | Sections 8 and 11 |
-| `placement` | `deviceModes` (`auto`, `gpu`, `cpu`, `specific_device`); `deviceSelection` (`kind`, `var`); `controls`, each with `args`, optionally `"from": "free_memory_at_launch"`, and optionally the `accelerators` it applies to | Section 8 |
+| `placement` | `deviceModes` (`auto`, `gpu`, `cpu`, `specific_device`); `deviceSelection` (`kind`, `var`); `controls`, each with `args`, optionally `"from": "free_memory_at_launch"` with a `headroom` per accelerator class (`gpu`, `npu`, `cpu`; each a `fraction` of total memory, optionally with a `bytes` minimum), and optionally the `accelerators` it applies to | Section 8 |
 | `pipeline` | `settings[]` (`key`; `target` `request` or `control`; `field` or `control`; `choices` with `"from": "runtime"`, such as sd.cpp's `sample_method`); `thinking` (per-level request fields, `aliases` such as `{"xhigh": "max"}`, and `explicitAliases`); `reasoningField`; `usage` (`source`, `streamOption`); `errors[]` (`status`, `match`, `code`) | Section 5 |
 | `presentation` | `sidebarPriority`, `enabledByDefault`, `stats` | Section 10 |
 
@@ -335,6 +335,11 @@ Field rules:
     sd.cpp's `--api-key-file` in #235;
   - `loopback_only`, for a runtime with no key channel. Any local program can
     then use the port, which manifest review must accept explicitly.
+
+  A key that guards only some routes lists their path prefixes in
+  `auth.guards`. Without it, review confirms that the key guards every
+  route that runs or controls the engine. Review records each route
+  outside `guards`, which is as open as a `loopback_only` port.
 
   Tier 2 workers keep today's per-backend-process token, which reaches them
   only through the environment. A worker left running by an earlier backend
@@ -430,9 +435,11 @@ Field rules:
     and the probe sees it under WSL2. A GPU that is present with its driver
     missing is treated like a driver too old: a warning and the driver
     download offer. Under WSL2 the probe loads only when the Windows driver
-    is installed, and `/dev/dxg` exists for any GPU vendor, so when the WSL
-    observation is set and the probe does not load, the Windows driver
-    offer is shown as a note. Phase 3 moves Torch's
+    is installed, and `/dev/dxg` exists for any GPU vendor. So under WSL2
+    (observed below) with the probe not loading, Pumas shows a
+    vendor-neutral note: install or update the Windows GPU driver to use
+    the GPU under WSL2. WSL1 gets no driver note, since it has no GPU
+    access. Phase 3 moves Torch's
     `nvidia-smi` call on Windows onto these facts. llama.cpp's
     `variant_selection` keeps reading today's native device nodes
     (`/proc/driver/nvidia`, `/dev/nvidia*`, `/dev/kfd`, render nodes), not
@@ -461,7 +468,9 @@ Field rules:
     One that is missing is reported as a note at launch, never skipped
     silently. Pumas does not preload host libraries.
   - Pumas also observes whether Linux runs under WSL, from
-    `/proc/sys/kernel/osrelease` or `WSL_DISTRO_NAME`. That fact only
+    `/proc/sys/kernel/osrelease` or `WSL_DISTRO_NAME`, and whether it is
+    WSL2, from a kernel release naming `WSL2` or from `/dev/dxg`. That
+    fact only
     selects notes and the driver-download offer. It is never a `requires`
     key and never a refusal.
   - A variant's `deviceModes` narrow the manifest's device modes to what its
@@ -559,8 +568,9 @@ Field rules:
     arguments. Each component alternative names declared slots, and each
     `source` a variant names is declared. Each variant's `deviceModes` are a
     subset of `placement.deviceModes`, and each control's `accelerators`
-    are declared by some variant. Every `planned` and `out_of_scope`
-    variant has a `reason`. Every `qualified` variant resolves to a
+    are declared by some variant. A control computed from free memory
+    declares a `headroom` for every accelerator class it applies to.
+    Every `planned` and `out_of_scope` variant has a `reason`. Every `qualified` variant resolves to a
     source (named, matched by its assets, or chosen by the plugin's
     `variant_selection` part) and names its evidence record. Each
     `accelerator` is in the closed set, asset keys are unique per source,
@@ -690,9 +700,14 @@ request at a time and controls its output may choose it.
   generates: `VLLM_API_KEY` for vLLM, an API key file for llama-server and
   sd-server, and others as their manifests declare. Pumas sends the key on
   every request, so other local programs can connect but cannot use the
-  engine.
+  routes the key guards.
 - An engine with no key channel is `loopback_only` (section 1), and its
-  manifest review records that residual exposure.
+  manifest review records that residual exposure. So are the routes
+  outside a partial key's `auth.guards`. vLLM's key guards only `/v1`,
+  `/v2`, `/inference` and `/cohere`, so its `/invocations`, `/pooling`,
+  `/score`, tokenizer and control routes stay open to local programs (its
+  security guide). Under WSL2 that may include Windows programs, through
+  WSL's localhost forwarding.
 - Health endpoints that engines leave unauthenticated reveal only liveness.
 
 Why workers stay separate processes, and why the Torch worker stays Python,
@@ -743,7 +758,9 @@ default).**
 - When the user turns it on, Pumas launches that profile's worker on a stable
   loopback port the user chooses.
   - Binding to the LAN is a second, separate opt-in, refused unless the
-    profile has a key.
+    profile has a key with no `auth.guards` (section 1). vLLM's
+    does not, so its LAN binding is refused with the open routes as the
+    reason; loopback direct access and the gateway remain.
   - The key is generated by Pumas, persisted in the profile's settings with
     owner-only permissions, shown to the user, and rotatable. It replaces the
     per-launch key for that profile only, and Pumas uses it for its own
@@ -1055,6 +1072,11 @@ host-owned. They are detected and explained, never installed.
   - A runtime that reserves a fraction of total memory gets (free minus
     declared headroom) / total. Examples are vLLM's
     `--gpu-memory-utilization` and SGLang's `--mem-fraction-static`.
+  - The control declares its `headroom` for each accelerator class it
+    applies to, and review checks it. A class with none declared cannot
+    use the control, so the fraction is never computed with zero headroom.
+    By default a manifest declares what upstream's own default leaves
+    free.
   - If that is below what the model needs, the launch is refused with
     `insufficient_memory` and both numbers.
   - The fit estimate in `serving/run_options.rs` is reported per plugin from
@@ -1405,9 +1427,12 @@ planned reasons of their variants.
   `VLLM_CPU_OMP_THREADS_BIND` stays at its default. Pumas passes the
   fraction from that node's free memory at launch, as section 8 does for
   GPUs, and never leaves vLLM's default. Unlike dedicated VRAM, that memory
-  is shared with the OS, the GUI and other processes, so the CPU variant's
-  headroom leaves system memory free; its size belongs to ADR 0015. CPU
-  tensor parallelism across NUMA nodes also belongs to ADR 0015.
+  is shared with the OS, the GUI and other processes. The manifest's
+  `cpu` headroom is 8% of the node's memory, what vLLM's CPU default of
+  0.92 leaves free, with a 4 GiB minimum, on top of the memory those
+  processes already use. ADR 0015 may revise that size through a manifest
+  change. CPU tensor parallelism across NUMA nodes also belongs to ADR
+  0015.
   `--kv-cache-memory-bytes`, which replaces `VLLM_CPU_KVCACHE_SPACE`, is
   not used.
 
@@ -1592,7 +1617,8 @@ phase changes the public `/v1` shape.
   container.
 - The gateway is the only address that users and applications can use. No
   Pumas-maintained worker listens on a TCP port. Every third-party worker
-  that supports a key refuses requests without Pumas's per-launch key.
+  that supports a key refuses requests without Pumas's per-launch key on
+  the routes the key guards, and review records the rest.
 - A worker program can be fixed and shipped without a Pumas release when its
   protocol does not change.
 - `main` stays releasable at every phase boundary. Existing profiles, routes,
@@ -1902,7 +1928,8 @@ result as the plugin's evidence.
     "launch": {
       "args": ["serve", "{model_dir}", "--host", "{host}", "--port", "{port}",
                "--served-model-name", "{alias}"],
-      "auth": {"kind": "env", "var": "VLLM_API_KEY"}
+      "auth": {"kind": "env", "var": "VLLM_API_KEY",
+               "guards": ["/v1", "/v2", "/inference", "/cohere"]}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}},
                   "modelListed": {"path": "/v1/models", "field": "$.data[*].id"}},
@@ -1938,7 +1965,10 @@ result as the plugin's evidence.
     "deviceSelection": {"kind": "env", "var": "CUDA_VISIBLE_DEVICES"},
     "controls": {"context_size": {"args": ["--max-model-len", "{value}"]},
                  "memory_fraction": {"args": ["--gpu-memory-utilization", "{value}"],
-                                     "from": "free_memory_at_launch"},
+                                     "from": "free_memory_at_launch",
+                                     "headroom": {"gpu": {"fraction": 0.1},
+                                                  "cpu": {"fraction": 0.08,
+                                                          "bytes": 4294967296}}},
                  "tensor_parallel": {"args": ["--tensor-parallel-size", "{value}"],
                                      "accelerators": ["cuda", "rocm"]}}
   },
@@ -2031,7 +2061,7 @@ declared kernel index. Its pull request decides its variants.
 | `auth` | `loopback_only` as a placeholder. The pull request either finds an environment or file key channel in the current release, or records the review decision to accept loopback-only exposure. |
 | `privacy.env` | `DO_NOT_TRACK=1` and `HF_HUB_DISABLE_TELEMETRY=1`. `offline.env` is the same as vLLM's. |
 | `nativeApi` | Docs at `https://docs.sglang.ai`. Passthrough for `GET /get_model_info` and `GET /get_server_info`. Direct access is allowed. |
-| `placement.controls` | `context_size` → `--context-length`; `memory_fraction` → `--mem-fraction-static`, from free memory at launch; `tensor_parallel` → `--tp` |
+| `placement.controls` | `context_size` → `--context-length`; `memory_fraction` → `--mem-fraction-static`, from free memory at launch, with a `headroom` the pull request takes from SGLang's default; `tensor_parallel` → `--tp` |
 | Everything else | As for vLLM: readiness, `runtime` admission, `stop_process`, `close_connection`, external profiles |
 
 ### ONNX host (Tier 2, Pumas-maintained worker program)
@@ -2043,7 +2073,7 @@ The ONNX manifest's distinctive choices:
 | Identity | `id` `onnx-runtime`, `providerId` `onnx_runtime`, "ONNX Runtime", description "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings", `icon` `cpu`, `maintainer` `pumas`, MIT (`https://github.com/microsoft/onnxruntime`), `presentation` priority 22, enabled by default |
 | `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a whole-listing fallback used only when the indexes cannot list, with an asset key for every platform and build today's `platform_names` covers, in its order (Linux `linux-x64`, `linux-x64-gpu_cuda12` then `linux-x64-gpu`, `linux-x64-gpu_cuda13`; the Windows CPU and GPU archives the same way; and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). The ordered-glob form carries the CUDA 12 rename. |
 | `release` | `acquisitionConsumer` `runtime.onnx-runtime`, `compatibleVersions` at ADR 0009's C API floor, `versionTag` `v{upstream_tag}+{variant}`, `cudaLibraries` from the `onnxruntime-gpu` extras |
-| `variants` | `cpu` (any OS); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
+| `variants` | `cpu` (any OS); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, requiring `cudaDriverMajor` 12 and 13). None names a `source`: the `variant_selection` part chooses between `ort` or `ort-gpu` and the `gh` fallback (Notes). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model. `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |
 | `access` | Managed only: no external profiles, no native API |
 | `adapter` | `pumas_protocol`, `library_model_id`. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |

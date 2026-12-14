@@ -773,6 +773,60 @@ async fn a_switch_failing_on_its_first_file_leaves_the_model_whole() {
     assert!(fixture.library.index().get(MODEL).unwrap().is_some());
 }
 
+/// When a first-file switch failure cannot discard the copy at once, the
+/// journal it leaves is stepped back to Verified, so recovery discards the
+/// copy rather than rolling the move forward.
+#[tokio::test]
+async fn a_failed_first_switch_that_cannot_discard_is_discarded_on_restart() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut fixture = fixture().await;
+    if std::fs::metadata(&fixture.library_root).unwrap().uid() == 0 {
+        return; // Permissions do not stop root.
+    }
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let payloads = payloads_root(&fixture.drive);
+    let (locked_dir, locked_payloads) = (dir.clone(), payloads.clone());
+    fixture.library.set_before_switch(Box::new(move |_| {
+        // The model folder refuses the link and the payload cannot be
+        // removed, so the discard leaves the journal for recovery.
+        for path in [&locked_dir, &locked_payloads] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    for path in [&dir, &payloads] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} must stay the original");
+    }
+    let moves = state_dir(&fixture.library_root).join("moves");
+    let journals: Vec<serde_json::Value> = std::fs::read_dir(&moves)
+        .unwrap()
+        .map(|entry| {
+            serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(journals.len(), 1, "the discard could not finish");
+    assert_eq!(journals[0]["phase"], "verified", "{:?}", journals[0]);
+    assert_eq!(payload_count(&fixture.drive), 1);
+
+    restart(&mut fixture).await;
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} is not rolled forward");
+    }
+    assert_complete(&dir, &files);
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(
+        payload_count(&fixture.drive),
+        0,
+        "recovery discards the copy"
+    );
+}
+
 /// A verified copy damaged on the volume before the switch is caught.
 #[tokio::test]
 async fn a_copy_damaged_before_the_switch_is_not_switched_to() {

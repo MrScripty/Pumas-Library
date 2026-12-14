@@ -918,6 +918,9 @@ pub(super) struct MountEntry {
     pub fstype: String,
     /// What is mounted: a device, or for network filesystems `host:/path`.
     pub source: String,
+    /// Where the path lies inside the mount (empty at its mount point).
+    /// gvfs and kio-fuse name the share's backend here, not in `source`.
+    pub inner: PathBuf,
 }
 
 /// The mount holding `path`: the longest mount point containing it.
@@ -932,11 +935,18 @@ pub(super) fn mount_entry(path: &Path) -> Option<MountEntry> {
             let mut fields = after.split(' ');
             let fstype = unescape_mountinfo(fields.next()?);
             let source = unescape_mountinfo(fields.next()?);
-            Some((point, MountEntry { fstype, source }))
+            Some((point, fstype, source))
         })
-        .filter(|(point, _)| path.starts_with(point))
-        .max_by_key(|(point, _)| point.as_os_str().len())
-        .map(|(_, entry)| entry)
+        .filter(|(point, _, _)| path.starts_with(point))
+        .max_by_key(|(point, _, _)| point.as_os_str().len())
+        .map(|(point, fstype, source)| MountEntry {
+            inner: path
+                .strip_prefix(&point)
+                .unwrap_or(Path::new(""))
+                .to_path_buf(),
+            fstype,
+            source,
+        })
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]

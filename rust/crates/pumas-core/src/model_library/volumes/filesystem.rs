@@ -568,10 +568,36 @@ mod platform {
         "glusterfs",
     ];
     /// FUSE filesystems whose mount source is a configured remote's name
-    /// (`crypt:`, `pool:/models`), not a host, and which also serve local
-    /// storage (rclone crypt, union and alias remotes; gvfs MTP devices).
+    /// (`crypt:`, `pool:/models`), chosen by the user, not a host, and which
+    /// also serve local storage (rclone crypt, union and alias remotes).
     /// Pumas cannot tell which from the mount, so it treats them as local.
-    const NAMED_REMOTE_FUSE_SUBTYPES: &[&str] = &["rclone", "gvfsd-fuse"];
+    const NAMED_REMOTE_FUSE_SUBTYPES: &[&str] = &["rclone"];
+    /// gvfs (GNOME Files) mounts every share it opens below one FUSE mount,
+    /// each in a folder named after its backend (`smb-share:server=nas,…`).
+    /// These backends reach another computer; `mtp:`, `gphoto2:`, `afc:`
+    /// (devices on this computer) and the rest are local.
+    const GVFS_NETWORK_BACKENDS: &[&str] = &[
+        "smb-share",
+        "smb-server",
+        "sftp",
+        "ftp",
+        "ftps",
+        "dav",
+        "davs",
+        "dav+sd",
+        "davs+sd",
+        "afp-volume",
+        "afp-server",
+        "nfs",
+        "google-drive",
+        "onedrive",
+        "network",
+    ];
+    /// kio-fuse (KDE) mounts each share below its mount as
+    /// `<protocol>/<host>/…`; these protocols reach another computer.
+    const KIO_NETWORK_PROTOCOLS: &[&str] = &[
+        "smb", "sftp", "fish", "ftp", "ftps", "webdav", "webdavs", "nfs", "gdrive",
+    ];
 
     pub(super) fn discover(path: &Path) -> FilesystemFacts {
         let mut facts = FilesystemFacts::default();
@@ -594,15 +620,33 @@ mod platform {
             facts.network = true;
             facts.name.get_or_insert_with(|| (*name).to_string());
         } else if magic == FUSE_SUPER_MAGIC {
-            facts.network = entry.is_some_and(|entry| remote_fuse(&entry.fstype, &entry.source));
+            facts.network =
+                entry.is_some_and(|entry| remote_fuse(&entry.fstype, &entry.source, &entry.inner));
         }
         facts
     }
 
-    pub(super) fn remote_fuse(fstype: &str, source: &str) -> bool {
+    pub(super) fn remote_fuse(fstype: &str, source: &str, inner: &Path) -> bool {
         let subtype = fstype.strip_prefix("fuse.").unwrap_or(fstype);
         if NAMED_REMOTE_FUSE_SUBTYPES.contains(&subtype) {
             return false;
+        }
+        // The first folder inside the mount names the share's backend.
+        let first = inner
+            .components()
+            .next()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned());
+        match subtype {
+            "gvfsd-fuse" => {
+                return first.is_some_and(|folder| {
+                    let backend = folder.split(':').next().unwrap_or_default();
+                    GVFS_NETWORK_BACKENDS.contains(&backend)
+                });
+            }
+            "kio-fuse" => {
+                return first.is_some_and(|protocol| KIO_NETWORK_PROTOCOLS.contains(&&*protocol));
+            }
+            _ => {}
         }
         // `host:/path` names a remote host; a local pool such as mergerfs
         // names its branches (`1:2`, `/mnt/a:/mnt/b`) and is not one.
@@ -1152,20 +1196,70 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn fuse_mounts_are_network_only_when_they_reach_a_host() {
-        assert!(platform::remote_fuse("fuse.sshfs", "me@host:/srv"));
-        // rclone and gvfs sources name a configured remote, not a host, and
+        assert!(platform::remote_fuse(
+            "fuse.sshfs",
+            "me@host:/srv",
+            Path::new("")
+        ));
+        // rclone sources name a remote the user configured, not a host, and
         // can be local storage: never refused on that guess.
-        assert!(!platform::remote_fuse("fuse.rclone", "crypt:"));
-        assert!(!platform::remote_fuse("fuse.rclone", "crypt:/"));
-        assert!(!platform::remote_fuse("fuse.rclone", "pool:/models"));
-        assert!(!platform::remote_fuse("fuse.gvfsd-fuse", "gvfsd-fuse"));
-        assert!(platform::remote_fuse("fuse.s3fs", "s3fs"));
-        assert!(!platform::remote_fuse("fuseblk", "/dev/sdb1"));
-        assert!(!platform::remote_fuse("fuse.exfat", "/dev/sdc1"));
+        assert!(!platform::remote_fuse(
+            "fuse.rclone",
+            "crypt:",
+            Path::new("")
+        ));
+        assert!(!platform::remote_fuse(
+            "fuse.rclone",
+            "crypt:/",
+            Path::new("")
+        ));
+        assert!(!platform::remote_fuse(
+            "fuse.rclone",
+            "pool:/models",
+            Path::new("")
+        ));
+        // gvfs and kio-fuse name each share's backend in its folder.
+        let gvfs = |folder: &str| {
+            platform::remote_fuse("fuse.gvfsd-fuse", "gvfsd-fuse", Path::new(folder))
+        };
+        assert!(gvfs("smb-share:server=nas,share=models/llm"));
+        assert!(gvfs("sftp:host=box,user=me"));
+        assert!(gvfs("davs:host=cloud,ssl=true"));
+        assert!(!gvfs("mtp:host=Phone_1234/Internal"));
+        assert!(!gvfs("gphoto2:host=Camera"));
+        assert!(!gvfs(""), "the gvfs mount point itself holds no share");
+        let kio =
+            |folder: &str| platform::remote_fuse("fuse.kio-fuse", "kio-fuse", Path::new(folder));
+        assert!(kio("smb/nas/models"));
+        assert!(kio("sftp/me@box/srv"));
+        assert!(!kio("mtp/Phone"));
+        assert!(platform::remote_fuse("fuse.s3fs", "s3fs", Path::new("")));
+        assert!(!platform::remote_fuse(
+            "fuseblk",
+            "/dev/sdb1",
+            Path::new("")
+        ));
+        assert!(!platform::remote_fuse(
+            "fuse.exfat",
+            "/dev/sdc1",
+            Path::new("")
+        ));
         // A mergerfs pool of local drives names its branches.
-        assert!(!platform::remote_fuse("fuse.mergerfs", "1:2"));
-        assert!(!platform::remote_fuse("fuse.mergerfs", "/mnt/a:/mnt/b"));
+        assert!(!platform::remote_fuse(
+            "fuse.mergerfs",
+            "1:2",
+            Path::new("")
+        ));
+        assert!(!platform::remote_fuse(
+            "fuse.mergerfs",
+            "/mnt/a:/mnt/b",
+            Path::new("")
+        ));
         // VMware shares the host's own folders.
-        assert!(!platform::remote_fuse("fuse.vmhgfs-fuse", ".host:/"));
+        assert!(!platform::remote_fuse(
+            "fuse.vmhgfs-fuse",
+            ".host:/",
+            Path::new("")
+        ));
     }
 }

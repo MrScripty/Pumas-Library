@@ -286,10 +286,13 @@ Allowing shares with a warning would leave every one of these to surface as a
 hang or a crash later, so Pumas refuses them with the reason instead. What is
 not recognised as remote is treated as local, never refused on a guess: 9P
 (how WSL2 mounts the Windows drives and VMs share host folders), local FUSE
-pools such as mergerfs, rclone and gvfs mounts (their source names a
-configured remote, not a host, and they also serve local storage such as
-crypt or union remotes and MTP devices, so they are never refused on the
-source's shape), and macFUSE disks without `MNT_LOCAL`.
+pools such as mergerfs, rclone mounts (their source names a remote the user
+configured, not a host, and they also serve local storage such as crypt or
+union remotes, so they are never refused on the source's shape), and macFUSE
+disks without `MNT_LOCAL`. gvfs (GNOME Files) and kio-fuse (KDE) mount each
+share in a folder named after its backend, so a share opened there over SMB,
+SFTP, FTP, WebDAV, AFP, NFS or a cloud drive is refused, while an MTP phone
+or a camera is local.
 
 A model's files move between the primary volume and one additional volume.
 A model on one additional volume is moved to another through the primary

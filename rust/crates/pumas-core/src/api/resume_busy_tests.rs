@@ -240,15 +240,51 @@ fn acquisition_ids(api: &PumasApi) -> Vec<uuid::Uuid> {
         .collect()
 }
 
-/// Hold the library root as library work does while it changes the library.
-fn hold_library_root(api: &PumasApi) -> crate::model_library::RootExecutionGrant {
+/// Hold the library root as library work does while it changes the library,
+/// waiting for the scan a pause starts to release it first.
+async fn hold_library_root(api: &PumasApi) -> crate::model_library::RootExecutionGrant {
+    let authority = api.primary().model_library.mutation_authority().unwrap();
+    let root = authority.root();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let mut released = root.release_signal();
+            match root.try_acquire_execution_grant() {
+                Ok(grant) => return grant,
+                Err(PumasError::DownloadRootBusy) => {
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(50), released.changed()).await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    })
+    .await
+    .expect("the library root is released")
+}
+
+/// Lock the library root from outside this process's grants, as another
+/// Pumas process holding the library does.
+#[cfg(unix)]
+async fn lock_library_root_elsewhere(api: &PumasApi) -> std::fs::File {
+    let foreign = std::fs::File::open(api.primary().model_library.library_root()).unwrap();
+    tokio::time::timeout(WAIT, async {
+        while fs2::FileExt::try_lock_exclusive(&foreign).is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the library root is released");
+    foreign
+}
+
+/// Restore the default wait for a resume that must succeed after a refusal
+/// test shortened it, so a follow-up scan cannot refuse it.
+fn default_resume_wait(api: &PumasApi) {
     api.primary()
-        .model_library
-        .mutation_authority()
+        .hf_client
+        .as_ref()
         .unwrap()
-        .root()
-        .try_acquire_execution_grant()
-        .unwrap()
+        .set_user_resume_root_wait(Duration::from_secs(20));
 }
 
 /// Wait for completion and check the first file was continued from the
@@ -277,7 +313,7 @@ async fn resume_waits_for_library_work_holding_the_root_and_keeps_the_downloaded
     let paused_acquisitions = acquisition_ids(&api);
     assert_eq!(paused_acquisitions.len(), 1);
 
-    let held = hold_library_root(&api);
+    let held = hold_library_root(&api).await;
     let resuming = tokio::spawn({
         let api = api.clone();
         let id = id.clone();
@@ -347,7 +383,7 @@ async fn resume_after_a_restart_waits_for_the_root_and_continues_from_the_retain
         .await
         .unwrap();
     wait_for(&api, &id, DownloadStatus::Paused).await;
-    let held = hold_library_root(&api);
+    let held = hold_library_root(&api).await;
     let release = async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         drop(held);
@@ -375,22 +411,20 @@ async fn resume_refused_by_a_still_running_scan_names_it_and_keeps_the_download_
         .unwrap()
         .set_user_resume_root_wait(Duration::from_millis(300));
 
+    let held = hold_library_root(&api).await;
+    let authority = api.primary().model_library.mutation_authority().unwrap();
     let scan = crate::model_library::library_activity::begin(
         crate::model_library::library_activity::LibraryActivity::Scan,
+        authority.root(),
     );
-    let held = hold_library_root(&api);
     let refused = api.resume_hf_download(&id).await;
-    // Tests running concurrently can start their own library work, so the
-    // holder named is the latest one running; this test's scan is running.
     match &refused {
         Err(error @ PumasError::LibraryRootHeld { refused, holder }) => {
             assert_eq!(refused, "Could not resume Flux");
-            assert_ne!(holder, "another Pumas process");
+            assert_eq!(holder, "a library scan");
             assert_eq!(
                 error.to_string(),
-                format!(
-                    "Could not resume Flux: {holder} is still using the model library. Try again when it finishes."
-                )
+                "Could not resume Flux: a library scan is still using the model library. Try again when it finishes."
             );
         }
         other => panic!("expected a named refusal, got {other:?}"),
@@ -399,9 +433,10 @@ async fn resume_refused_by_a_still_running_scan_names_it_and_keeps_the_download_
         status(&api, &id).await.map(|progress| progress.status),
         Some(DownloadStatus::Paused)
     );
-    drop(held);
     drop(scan);
+    drop(held);
 
+    default_resume_wait(&api);
     assert!(api.resume_hf_download(&id).await.unwrap());
     finish(&api, &id, &hub).await;
     api.shutdown_downloads().await.unwrap();
@@ -422,8 +457,7 @@ async fn resume_refused_by_another_process_says_so() {
         .unwrap()
         .set_user_resume_root_wait(Duration::from_millis(300));
 
-    let foreign = std::fs::File::open(api.primary().model_library.library_root()).unwrap();
-    fs2::FileExt::try_lock_exclusive(&foreign).unwrap();
+    let foreign = lock_library_root_elsewhere(&api).await;
     let refused = api.resume_hf_download(&id).await;
     match &refused {
         Err(PumasError::LibraryRootHeld { holder, .. }) => {
@@ -434,6 +468,7 @@ async fn resume_refused_by_another_process_says_so() {
     fs2::FileExt::unlock(&foreign).unwrap();
     drop(foreign);
 
+    default_resume_wait(&api);
     assert!(api.resume_hf_download(&id).await.unwrap());
     finish(&api, &id, &hub).await;
     api.shutdown_downloads().await.unwrap();
@@ -448,13 +483,54 @@ async fn a_finished_download_is_not_resumable_at_once_even_while_the_root_is_hel
     assert!(api.resume_hf_download(&id).await.unwrap());
     finish(&api, &id, &hub).await;
 
-    let held = hold_library_root(&api);
+    let held = hold_library_root(&api).await;
     // Nothing to resume: the answer does not wait for the root.
     let answered = tokio::time::timeout(Duration::from_secs(5), api.resume_hf_download(&id))
         .await
         .expect("a download that is not paused is answered without waiting");
     assert!(!answered.unwrap());
     drop(held);
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[test]
+fn a_library_row_resume_refused_by_held_root_keeps_the_busy_reason_code() {
+    let held = PumasError::LibraryRootHeld {
+        refused: "Could not resume Flux".into(),
+        holder: "a library scan".into(),
+    };
+    assert_eq!(
+        super::hf::partial_download_reason_code(&held),
+        super::hf::partial_download_reason_code(&PumasError::DownloadRootBusy)
+    );
+}
+
+/// The library resumes interrupted downloads from inside a scan, which
+/// defers on a busy root and retries after its release. That resume keeps
+/// the immediate busy answer: it neither waits nor makes other work yield.
+#[tokio::test]
+async fn the_librarys_own_resume_does_not_wait_for_a_busy_root() {
+    let temp = TempDir::new().unwrap();
+    let hub = Hub::start().await;
+    let api = recovery_api_fixture(temp.path(), Some(hub.base.clone())).await;
+    let id = paused_download(&api).await;
+    let held = hold_library_root(&api).await;
+    let client = api.primary().hf_client.clone().unwrap();
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.resume_interrupted_download(&id, &crate::models::PumasModelRef::default()),
+    )
+    .await
+    .expect("the library's resume answers without waiting");
+    assert!(
+        matches!(answered, Err(PumasError::DownloadRootBusy)),
+        "{answered:?}"
+    );
+    drop(held);
+    assert_eq!(
+        status(&api, &id).await.map(|progress| progress.status),
+        Some(DownloadStatus::Paused)
+    );
     api.shutdown_downloads().await.unwrap();
 }
 
@@ -492,15 +568,28 @@ async fn a_library_scan_defers_its_changes_while_a_user_action_waits_for_the_roo
     let library = &api.primary().model_library;
     let authority = library.mutation_authority().unwrap();
     let waiting = crate::model_library::library_activity::user_action_waiting(authority.root());
+    let yielded_to_user = |deferred: &[(String, String)]| {
+        deferred
+            .iter()
+            .filter(|(_, reason)| reason.starts_with("A user action is waiting"))
+            .count()
+    };
     let yielded = library.reclassify_all_models().await.unwrap();
     assert!(yielded.total > 0);
     assert_eq!(
-        (yielded.reclassified, yielded.deferred.len()),
+        (yielded.reclassified, yielded_to_user(&yielded.deferred)),
         (0, yielded.total),
         "every model waits for the next pass"
     );
     drop(waiting);
+    // A scan the completion started may still hold the root and defer models
+    // for itself; none is deferred for the user any more.
     let next_pass = library.reclassify_all_models().await.unwrap();
-    assert!(next_pass.deferred.is_empty(), "{:?}", next_pass.deferred);
+    assert_eq!(
+        yielded_to_user(&next_pass.deferred),
+        0,
+        "{:?}",
+        next_pass.deferred
+    );
     api.shutdown_downloads().await.unwrap();
 }

@@ -19,8 +19,8 @@ pub(crate) enum LibraryActivity {
     Scan,
     /// Fetching a model's missing companion files (card, license, code).
     CompanionBackfill,
-    /// Checking or repairing where models are filed.
-    ConsistencyCheck,
+    /// Repairing where models are filed.
+    ConsistencyRepair,
 }
 
 impl LibraryActivity {
@@ -28,12 +28,13 @@ impl LibraryActivity {
         match self {
             Self::Scan => "a library scan",
             Self::CompanionBackfill => "a companion file backfill",
-            Self::ConsistencyCheck => "a library consistency check",
+            Self::ConsistencyRepair => "a library consistency repair",
         }
     }
 }
 
-static RUNNING: LazyLock<Mutex<Vec<(u64, LibraryActivity)>>> = LazyLock::new(Default::default);
+type Running = Vec<(u64, FilesystemIdentity, LibraryActivity)>;
+static RUNNING: LazyLock<Mutex<Running>> = LazyLock::new(Default::default);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Marks an activity as running until dropped.
@@ -45,18 +46,32 @@ impl Drop for LibraryActivityGuard {
         RUNNING
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(id, _)| *id != self.0);
+            .retain(|(id, _, _)| *id != self.0);
     }
 }
 
-/// Record `activity` as running until the returned guard is dropped.
-pub(crate) fn begin(activity: LibraryActivity) -> LibraryActivityGuard {
+/// Record `activity` as running on `root` until the returned guard is
+/// dropped.
+pub(crate) fn begin(
+    activity: LibraryActivity,
+    root: &DownloadDestinationRoot,
+) -> LibraryActivityGuard {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     RUNNING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push((id, activity));
+        .push((id, root.root_identity(), activity));
     LibraryActivityGuard(id)
+}
+
+/// [`begin`] on `library`'s root. A library without a mutation authority
+/// changes nothing, so nothing is recorded.
+pub(crate) fn begin_on(
+    activity: LibraryActivity,
+    library: &super::ModelLibrary,
+) -> Option<LibraryActivityGuard> {
+    let authority = library.mutation_authority().ok()?;
+    Some(begin(activity, authority.root()))
 }
 
 /// User actions waiting for each library root in this process.
@@ -103,25 +118,32 @@ pub(crate) fn should_yield_to_user(root: &DownloadDestinationRoot) -> bool {
         .contains_key(&root.root_identity())
 }
 
-/// The most recently started activity still running.
-fn latest() -> Option<LibraryActivity> {
+/// The most recently started activity still running on `root`.
+fn latest_on(root: &DownloadDestinationRoot) -> Option<LibraryActivity> {
+    let identity = root.root_identity();
     RUNNING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .last()
-        .map(|(_, activity)| *activity)
+        .iter()
+        .rev()
+        .find(|(_, running_on, _)| *running_on == identity)
+        .map(|(_, _, activity)| *activity)
 }
 
+/// The holder named when `root` is held in this process by work that is not
+/// a registered activity, such as a metadata edit or an import.
+pub(crate) const OTHER_LIBRARY_WORK: &str = "other library work";
+/// The holder named when `root` is held by another process.
+pub(crate) const ANOTHER_PROCESS: &str = "another Pumas process";
+
 /// What most likely holds `root`, for a user action that found it busy.
-/// Read right after the refused grant: a holder can release at any time.
+/// Read right after the refused grant: a holder can release at any time, and
+/// a registered activity can be between the changes it holds the root for.
 pub(crate) fn describe_root_holder(root: &DownloadDestinationRoot) -> &'static str {
     if !root.held_in_this_process() {
-        "another Pumas process"
+        ANOTHER_PROCESS
     } else {
-        latest().map_or(
-            "another change to the model library",
-            LibraryActivity::description,
-        )
+        latest_on(root).map_or(OTHER_LIBRARY_WORK, LibraryActivity::description)
     }
 }
 
@@ -130,22 +152,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn running_activities_are_named_latest_first_until_their_guards_drop() {
+    fn the_latest_activity_on_the_held_root_is_named_until_its_guard_drops() {
         let temp = tempfile::TempDir::new().unwrap();
+        let other = tempfile::TempDir::new().unwrap();
         let root = DownloadDestinationRoot::open(temp.path()).unwrap();
-        assert_eq!(describe_root_holder(&root), "another Pumas process");
+        let other = DownloadDestinationRoot::open(other.path()).unwrap();
+        assert_eq!(describe_root_holder(&root), ANOTHER_PROCESS);
 
         let grant = root.try_acquire_execution_grant().unwrap();
-        // Other tests can run activities concurrently; only this test's
-        // root is checked against "not held here".
-        let scan = begin(LibraryActivity::Scan);
-        let backfill = begin(LibraryActivity::CompanionBackfill);
-        let described = describe_root_holder(&root);
-        assert_ne!(described, "another Pumas process");
+        assert_eq!(describe_root_holder(&root), OTHER_LIBRARY_WORK);
+        let scan = begin(LibraryActivity::Scan, &root);
+        let backfill = begin(LibraryActivity::CompanionBackfill, &root);
+        let elsewhere = begin(LibraryActivity::ConsistencyRepair, &other);
+        assert_eq!(describe_root_holder(&root), "a companion file backfill");
         drop(backfill);
+        assert_eq!(describe_root_holder(&root), "a library scan");
         drop(scan);
+        assert_eq!(describe_root_holder(&root), OTHER_LIBRARY_WORK);
+        drop(elsewhere);
         drop(grant);
-        assert_eq!(describe_root_holder(&root), "another Pumas process");
+        assert_eq!(describe_root_holder(&root), ANOTHER_PROCESS);
     }
 
     #[test]

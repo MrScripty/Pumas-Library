@@ -864,6 +864,8 @@ test('actual download and recovery outcomes preserve nulls, numeric bounds and a
   assert.equal(busy.value.download_id, null);
   assert.equal(contract.decodePartialDownloadOutcome({...fixtures.recovery_busy_outcome,download_id:'unexpected-admission',status:'queued'}).status, 'invalid');
   assert.equal(contract.decodeDownloadMutationOutcome({success:false}).status, 'invalid');
+  // A refusal can say why with a reason code beside its sentence.
+  assert.equal(contract.decodeDownloadMutationOutcome({success:false,error:'FLUX.3 is still pausing.',reason_code:'download_pausing'}).status, 'valid');
   assert.equal(contract.decodeRecoverDownloadParams({...fixtures.recovery_request,modelId:'../escape'}).status, 'invalid');
   assert.equal(contract.decodeSearchCatalogParams({query:'',offset:4294967296}).status, 'invalid');
   assert.equal(contract.decodeDownloadStatusOutcome({...fixtures.download_status,retryLimit:4294967296}).status, 'invalid');

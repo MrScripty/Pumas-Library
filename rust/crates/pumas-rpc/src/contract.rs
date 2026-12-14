@@ -1971,7 +1971,7 @@ impl DownloadMutationOutcome {
             DownloadStatus::Paused | DownloadStatus::Error => (
                 "download_not_resumable",
                 format!(
-                    "{name} cannot be resumed in its current state. Open its details, or cancel it and start it again."
+                    "{name} was not resumed: its state changed while the request ran. Try again."
                 ),
             ),
         };
@@ -10274,15 +10274,41 @@ mod tests {
             json!({"success": false, "error": "Download not found", "reason_code": "download_not_found"})
         );
         for (status, reason_code, error) in [
-            ("pausing", "download_pausing", "FLUX.3 is still pausing. Resume it once it shows as paused."),
-            ("downloading", "download_active", "FLUX.3 is already downloading."),
-            ("queued", "download_active", "FLUX.3 is already downloading."),
-            ("completed", "download_completed", "FLUX.3 has already finished downloading."),
-            ("cancelled", "download_cancelled", "FLUX.3 was cancelled. Start the download again to fetch it."),
-            ("paused", "download_not_resumable", "FLUX.3 cannot be resumed in its current state. Open its details, or cancel it and start it again."),
+            (
+                "pausing",
+                "download_pausing",
+                "FLUX.3 is still pausing. Resume it once it shows as paused.",
+            ),
+            (
+                "downloading",
+                "download_active",
+                "FLUX.3 is already downloading.",
+            ),
+            (
+                "queued",
+                "download_active",
+                "FLUX.3 is already downloading.",
+            ),
+            (
+                "completed",
+                "download_completed",
+                "FLUX.3 has already finished downloading.",
+            ),
+            (
+                "cancelled",
+                "download_cancelled",
+                "FLUX.3 was cancelled. Start the download again to fetch it.",
+            ),
+            (
+                "paused",
+                "download_not_resumable",
+                "FLUX.3 was not resumed: its state changed while the request ran. Try again.",
+            ),
         ] {
             assert_eq!(
-                encoded(DownloadMutationOutcome::not_resumed(Some(&progress(status)))),
+                encoded(DownloadMutationOutcome::not_resumed(Some(&progress(
+                    status
+                )))),
                 json!({"success": false, "error": error, "reason_code": reason_code}),
                 "{status}"
             );

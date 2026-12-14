@@ -7135,14 +7135,25 @@ impl HuggingFaceClient {
 
     /// Resume a paused or errored download from its `.part` file.
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
-        let client = self.clone_for_invocation();
-        let download_id = download_id.to_string();
-        self.run_download_invocation(move |context| async move {
-            client
-                .resume_download_admitted(&context, &download_id, None)
-                .await
-        })
-        .await
+        let started = std::time::Instant::now();
+        let resume = || {
+            let client = self.clone_for_invocation();
+            let download_id = download_id.to_string();
+            self.run_download_invocation(move |context| async move {
+                client
+                    .resume_download_admitted(&context, &download_id, None)
+                    .await
+            })
+        };
+        // A resume sent while the pause was still settling follows it: once
+        // the download is resumable, it is tried once more.
+        if resume().await? {
+            return Ok(true);
+        }
+        if !self.resumable_once_paused(download_id, started).await {
+            return Ok(false);
+        }
+        resume().await
     }
 
     async fn interrupted_resume_is_authorized(
@@ -7250,11 +7261,13 @@ impl HuggingFaceClient {
         interrupted_ref: Option<&crate::models::PumasModelRef>,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
-        // completion settlement, can hold the library root. A paused or failed
-        // download waits for it (see `user_resume`); for any other state a
-        // busy root answers "not resumable", the same answer the unprotected
-        // path gives, instead of failing the request as busy.
-        let mut protected_context = match self.protect_user_resume(context, download_id).await? {
+        // completion settlement, can hold the library root. A user's resume
+        // of a paused or failed download waits for it (see `user_resume`);
+        // for any other state a busy root answers "not resumable", the same
+        // answer the unprotected path gives, instead of failing as busy.
+        let by_user = interrupted_ref.is_none();
+        let mut protected_context = match self.protect_resume(context, download_id, by_user).await?
+        {
             super::user_resume::ResumeProtection::Protected(protected) => protected,
             super::user_resume::ResumeProtection::NotResumable => return Ok(false),
         };
@@ -7275,8 +7288,6 @@ impl HuggingFaceClient {
             .and_then(|state| state.destination.as_ref())
             .map(|destination| destination.capability().clone());
         if let Some(destination) = destination {
-            // Already held by the protection above unless the destination
-            // changed since; then this takes the new one's root.
             protected_context = protected_context
                 .with_root_grant(destination.execution_root())
                 .await?;

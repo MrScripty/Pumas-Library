@@ -144,14 +144,14 @@ function requireDecoded<T>(result: DecodeOutcome<T>, method: string): T {
  * wrapper is removed here, once, for every invoke: actions then show the
  * backend's sentence as it was written.
  */
-const REMOTE_INVOKE_WRAPPER = /^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
+const REMOTE_INVOKE_WRAPPER = /^Error invoking remote method '[^']*': (?:[A-Za-z0-9_$]*Error: )?/;
 
 function remoteReason(error: unknown): unknown {
   // Duck-typed: the rejection can come from another realm's Error.
   const message = (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return error;
   const reason = message.replace(REMOTE_INVOKE_WRAPPER, '');
-  return reason === message || reason.length === 0 ? error : new Error(reason);
+  return reason === message || reason.length === 0 ? error : new Error(reason, { cause: error });
 }
 
 function invokeMain(channel: string, ...args: unknown[]): Promise<unknown> {

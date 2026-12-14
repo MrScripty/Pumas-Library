@@ -1433,13 +1433,15 @@ impl PumasApi {
                                     )),
                                         });
                                     }
+                                    // A failed resume admitted nothing: it is
+                                    // reported as a refusal, not as tracked work.
                                     Err(err) => {
                                         let reason_code =
                                             partial_download_reason_code(&err).to_string();
                                         return Ok(models::PartialDownloadAction {
                                             action: "none".to_string(),
-                                            download_id: Some(download_id),
-                                            status: Some(status),
+                                            download_id: None,
+                                            status: None,
                                             reason_code: Some(reason_code),
                                             message: Some(err.to_string()),
                                         });
@@ -2088,7 +2090,7 @@ pub(crate) fn partial_download_reason_code(err: &PumasError) -> &'static str {
         PumasError::NotFound { .. } => "dest_dir_missing",
         PumasError::ModelNotFound { .. } => "repo_not_found",
         PumasError::RateLimited { .. } => "rate_limited",
-        PumasError::DownloadRootBusy => "download_root_busy",
+        PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. } => "download_root_busy",
         PumasError::AcquisitionCapacityExhausted { .. } => "acquisition_capacity_exhausted",
         PumasError::PermissionDenied(_) => "permission_denied",
         PumasError::Network { message, .. } if message.contains("404 Not Found") => {

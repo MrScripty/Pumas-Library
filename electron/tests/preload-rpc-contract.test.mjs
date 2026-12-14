@@ -749,13 +749,26 @@ test('a backend refusal reaches the renderer as its own reason, without the IPC 
   const harness = loadCompiledPreload();
   const reason = 'Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes.';
   // What Electron's ipcRenderer.invoke rejects with when main's handler throws.
-  harness.respondWith(() => { throw new Error(`Error invoking remote method 'api:call': Error: ${reason}`); });
-  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error.message === reason);
+  const wrapped = new Error(`Error invoking remote method 'api:call': Error: ${reason}`);
+  harness.respondWith(() => { throw wrapped; });
+  await assert.rejects(harness.api.resume_model_download('download-1'),
+    (error) => error.message === reason && error.cause === wrapped);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'resume_model_download', { download_id: 'download-1' }]);
 
   // Other channels and error classes unwrap the same way.
   harness.respondWith(() => { throw new Error("Error invoking remote method 'theme:get': TypeError: The theme store is unreadable."); });
   await assert.rejects(harness.api.getTheme(), (error) => error.message === 'The theme store is unreadable.');
+
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'api:call': HTTP2Error: The stream was reset."); });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error.message === 'The stream was reset.');
+
+  // A reason that itself starts with an error name keeps it: only one class is removed.
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'api:call': Error: ValueError: bad input"); });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error.message === 'ValueError: bad input');
+
+  // A rejection that is not an error object is passed on unchanged.
+  harness.respondWith(() => { throw 'refused'; });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error === 'refused');
 
   // A rejection Electron did not wrap is passed on unchanged.
   const unwrapped = new Error('Python bridge not initialized');

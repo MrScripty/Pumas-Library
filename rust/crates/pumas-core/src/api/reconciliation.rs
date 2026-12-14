@@ -608,8 +608,9 @@ async fn execute_reconciliation(
     context: RuntimeTaskContext,
 ) -> Result<Vec<(String, String)>> {
     tracing::debug!("Running owned reconciliation: scope={scope:?} reason={reason}");
-    let _activity = crate::model_library::library_activity::begin(
+    let _activity = crate::model_library::library_activity::begin_on(
         crate::model_library::library_activity::LibraryActivity::Scan,
+        &inputs.model_library,
     );
     // The token stays outside the caught future until registered effects settle.
     let outcome = AssertUnwindSafe(async {
@@ -730,6 +731,18 @@ fn schedule_after_root_release(inputs: ReconciliationInputs) {
     let runtime_tasks = inputs.runtime_tasks.clone();
     runtime_tasks.spawn(async move {
         loop {
+            // A user action waiting for the root goes first; the pass would
+            // only defer its models again. Its wait ends with a release (it
+            // took the root) or without one (it gave up), so this rechecks.
+            if crate::model_library::library_activity::should_yield_to_user(authority.root()) {
+                if let Ok(Err(_)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(250), released.changed())
+                        .await
+                {
+                    return;
+                }
+                continue;
+            }
             // Subscribed above, so a release between the deferral and this
             // check wakes the wait below instead of being missed.
             match authority.root().try_acquire_execution_grant() {

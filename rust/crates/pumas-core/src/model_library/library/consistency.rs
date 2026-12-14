@@ -184,9 +184,6 @@ impl ModelLibrary {
     /// Report models whose placement and record disagree, empty
     /// directories, and index rows without models. Changes nothing.
     pub async fn check_consistency(&self) -> Result<LibraryConsistencyReport> {
-        let _activity = crate::model_library::library_activity::begin(
-            crate::model_library::library_activity::LibraryActivity::ConsistencyCheck,
-        );
         let mut report = LibraryConsistencyReport {
             contract_version: LIBRARY_CONSISTENCY_CONTRACT_VERSION,
             dry_run: true,
@@ -227,8 +224,9 @@ impl ModelLibrary {
     /// Index rows without models are reported only; a model-index refresh
     /// reconciles them.
     pub async fn repair_consistency(&self, dry_run: bool) -> Result<LibraryConsistencyReport> {
-        let _activity = crate::model_library::library_activity::begin(
-            crate::model_library::library_activity::LibraryActivity::ConsistencyCheck,
+        let _activity = crate::model_library::library_activity::begin_on(
+            crate::model_library::library_activity::LibraryActivity::ConsistencyRepair,
+            self,
         );
         let mut report = self.check_consistency().await?;
         report.dry_run = dry_run;

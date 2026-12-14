@@ -118,9 +118,32 @@ fn prepare(
         .ok_or_else(|| {
             Rejection::invalid("this model declares no frame rate; supply options.fps")
         })?;
+    // A saved option the pipeline does not take is refused here, naming the
+    // saved setting: the request never stated it.
+    let declared = match (&image, &facts.image_sampling_options) {
+        (Some(_), Some(options)) => Some(options),
+        _ => facts.sampling_options.as_ref(),
+    };
+    let takes = |option: &str| declared.is_none_or(|options| options.iter().any(|o| o == option));
     let seed = seed.or_else(|| saved_u32(saved, "seed"));
-    let steps = steps.or_else(|| saved_u32(saved, "num_inference_steps"));
-    let guidance = guidance.or_else(|| saved_f64(saved, "guidance_scale"));
+    let steps = match steps {
+        Some(steps) => Some(steps),
+        None => saved_option(
+            saved_u32(saved, "num_inference_steps"),
+            takes("steps"),
+            "num_inference_steps",
+            "Inference Steps",
+        )?,
+    };
+    let guidance = match guidance {
+        Some(guidance) => Some(guidance),
+        None => saved_option(
+            saved_f64(saved, "guidance_scale"),
+            takes("guidance"),
+            "guidance_scale",
+            "Guidance Scale",
+        )?,
+    };
     Ok((
         Prepared {
             prompt,
@@ -135,6 +158,22 @@ fn prepare(
         },
         image,
     ))
+}
+
+/// A saved sampling value, refused with the saved setting's name when the
+/// pipeline takes no such parameter.
+fn saved_option<T>(
+    value: Option<T>,
+    taken: bool,
+    parameter: &str,
+    label: &str,
+) -> Result<Option<T>, Rejection> {
+    match value {
+        Some(_) if !taken => Err(Rejection::invalid(format!(
+            "this model's pipeline takes no {parameter}; clear the model's saved {label}"
+        ))),
+        value => Ok(value),
+    }
 }
 
 /// The public outcome of a sidecar failure, and whether it was admitted.
@@ -287,7 +326,13 @@ pub(super) async fn dispatch_video(
         .await
     {
         Ok(saved) => saved,
-        Err(_) => return unavailable("the video model's saved settings could not be read"),
+        Err(error) => {
+            tracing::warn!(
+                "Saved settings of {} could not be read: {error}",
+                served.model_id
+            );
+            return unavailable("the video model's saved settings could not be read");
+        }
     };
     let (mut prepared, image) = match prepare(&request, &facts, &saved) {
         Ok(prepared) => prepared,
@@ -497,6 +542,8 @@ mod tests {
             default_width: Some(1280),
             default_height: Some(704),
             memory_policy: "model_cpu_offload".into(),
+            sampling_options: None,
+            image_sampling_options: None,
         }
     }
 
@@ -624,6 +671,27 @@ mod tests {
         assert_eq!(
             (blank.seed, blank.steps, blank.guidance, blank.fps),
             (None, None, None, 24)
+        );
+        // A saved guidance the pipeline does not take is refused, naming
+        // the saved setting; a pipeline that takes it receives it.
+        let steps_only = VideoGenerationFacts {
+            sampling_options: Some(vec!["steps".into()]),
+            ..facts(false, Some(24))
+        };
+        let Err(refused) = prepare(&omitted, &steps_only, &saved) else {
+            panic!("a saved guidance the pipeline does not take is refused");
+        };
+        assert!(
+            format!("{refused:?}").contains("saved Guidance Scale"),
+            "{refused:?}"
+        );
+        let both = VideoGenerationFacts {
+            sampling_options: Some(vec!["guidance".into(), "steps".into()]),
+            ..facts(false, Some(24))
+        };
+        assert_eq!(
+            prepare(&omitted, &both, &saved).unwrap().0.guidance,
+            Some(5.0)
         );
     }
 

@@ -242,10 +242,12 @@ class GenerationFacts:
     # Call parameters of SAMPLING_OPTIONS this pipeline takes.
     sampling_parameters: frozenset[str]
     memory_policy: str = MEMORY_POLICY
+    # The same for the pipeline an image request runs, when one is loaded.
+    image_sampling_parameters: frozenset[str] | None = None
 
     def to_dict(self) -> dict:
         """The slot's ``generation`` facts as the provider protocol reports them."""
-        return {
+        facts = {
             "dimension_multiple": self.dimension_multiple,
             "frame_multiple": self.frame_multiple,
             "accepts_image": self.accepts_image,
@@ -254,7 +256,16 @@ class GenerationFacts:
             "default_width": self.default_width,
             "default_height": self.default_height,
             "memory_policy": self.memory_policy,
+            "sampling_options": _sampling_options(self.sampling_parameters),
         }
+        if self.image_sampling_parameters is not None:
+            facts["image_sampling_options"] = _sampling_options(self.image_sampling_parameters)
+        return facts
+
+
+def _sampling_options(parameters: frozenset[str]) -> list[str]:
+    """The request options (``steps``, ``guidance``) a pipeline's parameters take."""
+    return sorted(option for option, param in SAMPLING_OPTIONS.items() if param in parameters)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -614,7 +625,13 @@ class VideoPipelineAdapter:
         if image_pipeline is None and facts.accepts_image:
             image_pipeline, image_facts = pipeline, facts
         self._image = (image_pipeline, image_facts) if image_pipeline is not None else None
-        self.facts = replace(facts, accepts_image=self._image is not None)
+        self.facts = replace(
+            facts,
+            accepts_image=self._image is not None,
+            image_sampling_parameters=(
+                self._image[1].sampling_parameters if self._image is not None else None
+            ),
+        )
         # The pipeline whose offload hooks are installed on the shared modules.
         self._offloaded = pipeline
 

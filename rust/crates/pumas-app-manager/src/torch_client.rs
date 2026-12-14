@@ -62,6 +62,10 @@ pub const SUPPORTED_TORCH_PROTOCOL: u32 = 3;
 /// Capability advertised by image-capable Torch sidecars.
 pub const TORCH_IMAGE_GENERATION_CAPABILITY: &str = "image_generation";
 
+/// Capability advertised by Torch sidecars whose image requests take
+/// `steps` and `guidance`. Older sidecars refuse those fields.
+pub const TORCH_IMAGE_SAMPLING_CAPABILITY: &str = "image_sampling";
+
 /// Capability advertised by Torch sidecars that serve audio transcription.
 pub const TORCH_AUDIO_TRANSCRIPTION_CAPABILITY: &str = "audio_transcription";
 
@@ -297,6 +301,13 @@ pub struct VideoGenerationFacts {
     #[serde(default)]
     pub default_height: Option<u32>,
     pub memory_policy: String,
+    /// Request options (`steps`, `guidance`) the pipeline takes; `None` from
+    /// a sidecar that does not report them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_options: Option<Vec<String>>,
+    /// The same for the pipeline an image request runs, when one is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sampling_options: Option<Vec<String>>,
 }
 
 /// One video generation request to the private endpoint.
@@ -669,6 +680,13 @@ pub enum TorchImageError {
 pub struct TorchImageSampling {
     pub steps: Option<u32>,
     pub guidance: Option<f64>,
+}
+
+impl TorchImageSampling {
+    /// True when neither option is chosen: the request carries neither.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_none() && self.guidance.is_none()
+    }
 }
 
 impl TorchImageError {

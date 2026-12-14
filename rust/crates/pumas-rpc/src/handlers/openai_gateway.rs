@@ -898,6 +898,16 @@ async fn handle_image_generation(
             );
         }
     };
+    // A sidecar from before saved sampling refuses the fields: say so,
+    // rather than let it fail the request without a reason.
+    if !sampling.is_empty() {
+        let takes_sampling = torch_client.handshake().await.is_ok_and(|handshake| {
+            handshake.has_capability(pumas_app_manager::TORCH_IMAGE_SAMPLING_CAPABILITY)
+        });
+        if !takes_sampling {
+            return super::openai_gateway_images::sampling_not_taken_by_runtime();
+        }
+    }
     // Bind admission to the current process/profile identity: when serving
     // state moved to another endpoint while we handshook, the observation is
     // stale and the request is not admitted against the old process.
@@ -954,30 +964,66 @@ async fn apply_saved_settings(
     body: &mut Value,
 ) -> pumas_library::Result<()> {
     use pumas_library::models::{GenerationDialect, GenerationRoute};
-    let dialect = match served.provider {
-        RuntimeProviderId::Basalt => GenerationDialect::Basalt,
-        RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
-        RuntimeProviderId::Ollama => GenerationDialect::Ollama,
-        RuntimeProviderId::Torch
-        | RuntimeProviderId::OnnxRuntime
-        | RuntimeProviderId::TrellisCpp => return Ok(()),
-    };
     let route = match endpoint {
         OpenAiGatewayEndpoint::ChatCompletions => GenerationRoute::Chat,
         OpenAiGatewayEndpoint::Completions => GenerationRoute::Completion,
         _ => return Ok(()),
     };
-    let options = body
-        .as_object_mut()
-        .ok_or_else(|| pumas_library::PumasError::InvalidParams {
+    if !matches!(
+        served.provider,
+        RuntimeProviderId::Basalt | RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama
+    ) {
+        return Ok(());
+    }
+    if !body.is_object() {
+        return Err(pumas_library::PumasError::InvalidParams {
             message: "Generation options must be a JSON object".into(),
-        })?;
+        });
+    }
     let saved = state
         .api
         .get_applied_inference_settings(&served.model_id)
         .await?;
-    pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
+    let dialect = match served.provider {
+        RuntimeProviderId::Basalt => GenerationDialect::Basalt,
+        RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
+        _ => GenerationDialect::Ollama {
+            thinks: route == GenerationRoute::Chat
+                && pumas_library::models::saved_thinking_requested(&saved)
+                && ollama_reports_thinking(state, served, body).await,
+        },
+    };
+    if let Some(options) = body.as_object_mut() {
+        pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
+    }
     Ok(())
+}
+
+/// Whether Ollama reports that the requested model can think. Ollama refuses
+/// a thinking request for a model without that capability, so a saved level
+/// other than Off is sent only when it is reported. An Ollama that cannot be
+/// asked is taken not to report it; the reason is logged.
+async fn ollama_reports_thinking(
+    state: &AppState,
+    served: &ServedModelStatus,
+    body: &Value,
+) -> bool {
+    let Some(model) = body.get("model").and_then(Value::as_str) else {
+        return false;
+    };
+    let client = state
+        .ollama_client_factory
+        .client(served.endpoint_url.as_ref().map(|url| url.as_str()));
+    match client.model_capabilities(model).await {
+        Ok(capabilities) => capabilities.iter().any(|name| name == "thinking"),
+        Err(error) => {
+            tracing::warn!(
+                "Sending no saved thinking level to Ollama for {}: {error}",
+                served.model_id
+            );
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

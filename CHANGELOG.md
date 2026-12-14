@@ -271,6 +271,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Saved inference settings now apply on every runtime Pumas serves, not only
+  Basalt: llama.cpp and Ollama (GGUF text and vision-language models) and
+  Torch (diffusers text-to-image and video). A value the request sets always
+  wins; a blank saved value leaves the runtime's or model's own default. A
+  Thinking Level is offered when the model's GGUF chat template reads
+  `enable_thinking` or `reasoning_effort`, with the levels the template
+  takes. Min P, presence penalty and frequency penalty are new settings. The
+  editor shows the schema the backend returns, with the runtimes that receive
+  each setting and the reason a runtime does not; GPU layers and context
+  length are set only as run options. `get_inference_settings` adds
+  `applied_by_pumas` and, for applied settings, `blank_means` and `runtimes`
+  (additive). `update_inference_settings` on a model whose settings Pumas
+  applies refuses, with the setting and reason, keys its runtimes do not
+  take, duplicates, and values outside a setting's range or choices; it
+  accepts settings as `get_inference_settings` returns them. Stored values
+  outside the model's settings (such as an old `gpu_layers`) are kept and not
+  applied. Values import wrote before this release are read as blank. Other
+  stored values, such as a top P of 0.95, now reach the runtime. The Torch
+  sidecar advertises `image_sampling`; video slots report `sampling_options`.
+  See [Saved inference settings](docs/runtimes/inference-settings.md).
 - The Library header is one row. The filter chips became one **Filter**
   popover (All, Running, Downloading and each model kind, with counts); the
   filter in effect shows as a small chip that clears it. **Import** is one

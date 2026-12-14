@@ -943,11 +943,15 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(model_dir.join("metadata.json")).unwrap()).unwrap();
     assert_eq!(stored["inference_settings_revision"], 2);
-    assert!(stored["inference_settings"]
-        .as_array()
-        .unwrap()
+    let stored_settings = stored["inference_settings"].as_array().unwrap();
+    assert!(stored_settings
         .iter()
-        .all(|setting| setting.get("runtimes").is_none()));
+        .all(|setting| setting.get("runtimes").is_none() && setting.get("blank_means").is_none()));
+    // A save replaces only what the surface owns: the value stored before
+    // it is kept as it was, and still not applied.
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "gpu_layers" && setting["default"] == -1));
 
     // At the saved revision 0.7 is a choice, and it is applied.
     let applied = api.get_applied_inference_settings(model_id).await.unwrap();
@@ -957,6 +961,32 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
         Some(serde_json::json!("none"))
     );
     assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+
+    // The view and every request read the same template: once the template
+    // has no thinking controls, the saved level is neither shown nor sent.
+    std::fs::write(
+        model_dir.join("model.gguf"),
+        gguf_with_string_keys(&[("tokenizer.chat_template", "{{ messages }} plain")]),
+    )
+    .unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&settings, "reasoning_effort"), None);
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "reasoning_effort"), None);
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
+
+    // An unreadable template refuses the view with its reason; a request
+    // still gets the other saved values, without a thinking level.
+    std::fs::write(model_dir.join("model.gguf"), b"not a gguf header at all").unwrap();
+    let error = api
+        .get_inference_settings(model_id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("could not be read"), "{error}");
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "reasoning_effort"), None);
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
 }
 
 #[tokio::test]

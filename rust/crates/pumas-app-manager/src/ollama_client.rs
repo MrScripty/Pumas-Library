@@ -522,6 +522,36 @@ impl OllamaClient {
         Ok(())
     }
 
+    /// What Ollama reports a model can do (`completion`, `thinking`, ...).
+    ///
+    /// An Ollama that reports no capabilities for the model yields an empty
+    /// list, so callers treat every capability as absent.
+    pub async fn model_capabilities(&self, name: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct ShowResponse {
+            #[serde(default)]
+            capabilities: Option<Vec<String>>,
+        }
+        let url = format!("{}/api/show", self.base_url);
+        let response = self
+            .client
+            .post(&url)
+            .json(&serde_json::json!({ "model": name }))
+            .send()
+            .await
+            .map_err(|e| net_err(format!("Failed to connect to Ollama at {}: {}", url, e)))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = error_reason(response).await;
+            return Err(net_err(format!("Ollama API returned {}: {}", status, body)));
+        }
+        let show: ShowResponse = response
+            .json()
+            .await
+            .map_err(|e| net_err(format!("Failed to parse Ollama show response: {}", e)))?;
+        Ok(show.capabilities.unwrap_or_default())
+    }
+
     /// List models currently loaded in Ollama's memory.
     pub async fn list_running_models(&self) -> Result<Vec<RunningModel>> {
         let url = format!("{}/api/ps", self.base_url);

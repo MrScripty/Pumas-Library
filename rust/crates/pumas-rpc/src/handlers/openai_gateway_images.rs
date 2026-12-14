@@ -92,6 +92,15 @@ pub(super) fn saved_sampling(
     (seed, sampling)
 }
 
+/// The running Torch runtime predates saved steps and guidance.
+pub(super) fn sampling_not_taken_by_runtime() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "runtime_outdated",
+        "The running Torch runtime does not take saved Inference Steps or Guidance Scale; restart it to apply this model's saved settings",
+    )
+}
+
 pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,

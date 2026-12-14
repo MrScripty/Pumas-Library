@@ -8,8 +8,8 @@ To edit a model's settings, Ctrl+click the model name and open **Inference**. Ea
 
 | Model | Runtime | Settings Pumas sends |
 | --- | --- | --- |
-| GGUF text model | llama.cpp | Thinking Level, temperature, top P, top K, min P, repeat penalty, presence penalty, frequency penalty, seed, maximum output tokens |
-| GGUF text model | Ollama | Thinking Level, temperature, top P, presence penalty, frequency penalty, seed, maximum output tokens |
+| GGUF text or vision-language model | llama.cpp | Thinking Level, temperature, top P, top K, min P, repeat penalty, presence penalty, frequency penalty, seed, maximum output tokens |
+| GGUF text or vision-language model | Ollama | Thinking Level, temperature, top P, presence penalty, frequency penalty, seed, maximum output tokens |
 | Basalt pack | Basalt | Thinking Level, temperature, top P, top K, min P, repetition penalty, presence penalty, frequency penalty, seed, maximum output tokens |
 | Diffusers text-to-image | Torch | Inference steps, guidance scale, seed |
 | Diffusers video | Torch | Inference steps, guidance scale, seed, frame rate |
@@ -36,7 +36,9 @@ Pumas offers a Thinking Level only for a model whose GGUF chat template reads `e
 | On | `chat_template_kwargs.enable_thinking: true` | `reasoning_effort: "medium"` |
 | Low, Medium, High | `chat_template_kwargs.enable_thinking: true` plus `chat_template_kwargs.reasoning_effort` | `reasoning_effort` at that level |
 
-Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama drops the level for models it does not report as thinking models.
+Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama refuses a request to think for a model it does not report as thinking. So Pumas asks Ollama for the model's capabilities and sends a level other than Off only when they include `thinking`.
+
+Pumas reads the template's thinking variables again whenever the GGUF file changes. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason. Requests still get the other saved values but no Thinking Level.
 
 ## API
 
@@ -45,6 +47,8 @@ Pumas sends the Thinking Level on chat requests only. Raw completions have no ch
 - `blank_means`: what a blank value means.
 - `runtimes`: how each runtime treats a saved value. Each entry has `provider` and `applied`, plus a `refusal` code and a `note` when the runtime does not receive the setting.
 
-`update_inference_settings` refuses a setting the model's runtimes do not take, a duplicate setting, or a value outside the setting's range or choices. Each refusal names the setting and gives the reason. If the loaded Torch image pipeline takes no guidance scale, an image request with a saved guidance scale is refused with `unsupported_option`.
+`update_inference_settings` accepts settings as `get_inference_settings` returns them; it ignores `blank_means` and `runtimes`. It refuses a setting the model's runtimes do not take, a duplicate setting, or a value outside the setting's range or choices. Each refusal names the setting and gives the reason. A save replaces only the model's listed settings: other stored values, such as an old `gpu_layers`, are kept as they are and never applied.
 
-Settings saved before Pumas applied them may still hold the values import used to fill in. Pumas reads those as blank, so applying saved settings does not change what those models already do. Values you save from now on apply as saved.
+If the loaded Torch pipeline takes no guidance scale, a request that uses a saved guidance scale is refused with the reason. Image requests get `unsupported_option`; video requests get `invalid_request`. A Torch runtime started before saved steps and guidance existed does not advertise `image_sampling`. An image request with saved steps or guidance is then refused with `runtime_outdated` until the runtime restarts.
+
+Settings saved before Pumas applied them may still hold the values import used to fill in: temperature 0.7, top P 0.9, top K 40, repeat penalty 1.1, seed -1, 20 inference steps and guidance scale 7. Pumas reads those as blank. Any other value stored on those models was never sent before; it is sent now. A stored value a setting cannot take is read as blank and logged. Values you save from now on apply as saved.

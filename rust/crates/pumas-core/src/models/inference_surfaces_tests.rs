@@ -70,6 +70,11 @@ fn surfaces_follow_declared_format_type_and_task() {
         InferenceSurface::for_model(&facts("gguf", "llm", None)),
         Some(InferenceSurface::GgufText { .. })
     ));
+    // Vision-language GGUFs are chat-served by the same runtimes.
+    assert!(matches!(
+        InferenceSurface::for_model(&facts("gguf", "vlm", None)),
+        Some(InferenceSurface::GgufText { .. })
+    ));
     assert_eq!(
         InferenceSurface::for_model(&InferenceSurfaceFacts {
             subtype: Some("dllm"),
@@ -367,20 +372,76 @@ fn explicit_request_values_win_under_every_name_the_runtime_reads() {
     );
     assert_eq!(body, request);
 
-    // An explicit null is not a choice: the saved value applies.
+    // An explicit null is not a choice: the saved value applies, and a null
+    // template-variable object takes the saved thinking level.
     let body = merged(
         GenerationDialect::LlamaCpp,
         GenerationRoute::Chat,
-        &[("temperature", json!(0.3))],
-        json!({"temperature": null}),
+        &[("temperature", json!(0.3)), (THINKING_KEY, json!("none"))],
+        json!({"temperature": null, "chat_template_kwargs": null}),
     );
-    assert_eq!(body, json!({"temperature": 0.3}));
+    assert_eq!(
+        body,
+        json!({"temperature": 0.3, "chat_template_kwargs": {"enable_thinking": false}})
+    );
+}
+
+#[test]
+fn only_names_the_runtime_reads_count_as_explicit() {
+    // Ollama's OpenAI endpoint reads neither n_predict nor think: the saved
+    // values still apply beside them.
+    let body = merged(
+        GenerationDialect::Ollama { thinks: true },
+        GenerationRoute::Chat,
+        &[("max_tokens", json!(64)), (THINKING_KEY, json!("high"))],
+        json!({"n_predict": 16, "think": false}),
+    );
+    assert_eq!(
+        body,
+        json!({"n_predict": 16, "think": false, "max_tokens": 64, "reasoning_effort": "high"})
+    );
+    // Ollama reads reasoning.effort for the thinking level.
+    let body = merged(
+        GenerationDialect::Ollama { thinks: true },
+        GenerationRoute::Chat,
+        &[(THINKING_KEY, json!("high"))],
+        json!({"reasoning": {"effort": "low"}}),
+    );
+    assert_eq!(body, json!({"reasoning": {"effort": "low"}}));
+    // Basalt reads repetition_penalty only under its own name.
+    let body = merged(
+        GenerationDialect::Basalt,
+        GenerationRoute::Chat,
+        &[("repetition_penalty", json!(1.1)), ("max_tokens", json!(8))],
+        json!({"repeat_penalty": 1.0, "n_predict": 4}),
+    );
+    assert_eq!(
+        body,
+        json!({"repeat_penalty": 1.0, "n_predict": 4, "repetition_penalty": 1.1, "max_tokens": 8})
+    );
+}
+
+#[test]
+fn ollama_gets_thinking_levels_only_for_a_model_it_reports_as_thinking() {
+    let level = |thinks: bool, saved: &str| {
+        merged(
+            GenerationDialect::Ollama { thinks },
+            GenerationRoute::Chat,
+            &[(THINKING_KEY, json!(saved))],
+            json!({}),
+        )
+    };
+    assert_eq!(level(false, "high"), json!({}));
+    assert_eq!(level(false, "on"), json!({}));
+    // Off is always accepted: Ollama refuses only a request to think.
+    assert_eq!(level(false, "none"), json!({"reasoning_effort": "none"}));
+    assert_eq!(level(true, "low"), json!({"reasoning_effort": "low"}));
 }
 
 #[test]
 fn ollama_receives_only_fields_its_openai_endpoint_takes() {
     let body = merged(
-        GenerationDialect::Ollama,
+        GenerationDialect::Ollama { thinks: true },
         GenerationRoute::Chat,
         &[
             (THINKING_KEY, json!("on")),
@@ -404,7 +465,7 @@ fn ollama_receives_only_fields_its_openai_endpoint_takes() {
         })
     );
     let off = merged(
-        GenerationDialect::Ollama,
+        GenerationDialect::Ollama { thinks: true },
         GenerationRoute::Chat,
         &[(THINKING_KEY, json!("none"))],
         json!({}),

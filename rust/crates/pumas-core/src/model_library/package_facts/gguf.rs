@@ -32,8 +32,6 @@ pub(crate) struct GgufServingFacts {
     /// A `cls.output.weight` tensor: the classification head llama.cpp's
     /// reranking mode scores with. Without it the scores are meaningless.
     pub ranking_head: bool,
-    /// Thinking controls the `tokenizer.chat_template` reads.
-    pub thinking: crate::models::ChatTemplateThinking,
 }
 
 /// Upper bound on tensors listed in one GGUF file.
@@ -47,6 +45,72 @@ const RANKING_HEAD_TENSOR: &str = "cls.output.weight";
 pub(crate) fn gguf_serving_facts(path: &Path) -> Option<GgufServingFacts> {
     let mut file = File::open(path).ok()?;
     read_gguf_serving_facts(&mut file).ok()
+}
+
+/// The thinking controls a GGUF's `tokenizer.chat_template` reads.
+///
+/// Reading a template walks the tokenizer arrays before it, so the result is
+/// kept per file and read again only when the file's size or modification
+/// time changes. A file without a template has no thinking controls; one
+/// that cannot be read fails with the reason.
+pub(crate) fn gguf_chat_template_thinking(
+    path: &Path,
+) -> Result<crate::models::ChatTemplateThinking> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Identity = (u64, Option<std::time::SystemTime>);
+    static READ: OnceLock<
+        Mutex<HashMap<std::path::PathBuf, (Identity, crate::models::ChatTemplateThinking)>>,
+    > = OnceLock::new();
+
+    let unreadable = |err: &dyn std::fmt::Display| {
+        PumasError::Other(format!(
+            "The chat template of {} could not be read: {err}",
+            path.display()
+        ))
+    };
+    let mut file = File::open(path).map_err(|err| unreadable(&err))?;
+    let metadata = file.metadata().map_err(|err| unreadable(&err))?;
+    let identity = (metadata.len(), metadata.modified().ok());
+    let cache = READ.get_or_init(Default::default);
+    if let Some((known, thinking)) = cache.lock().ok().and_then(|read| read.get(path).copied()) {
+        if known == identity {
+            return Ok(thinking);
+        }
+    }
+    let thinking = read_gguf_chat_template_thinking(&mut file).map_err(|err| unreadable(&err))?;
+    if let Ok(mut read) = cache.lock() {
+        read.insert(path.to_path_buf(), (identity, thinking));
+    }
+    Ok(thinking)
+}
+
+fn read_gguf_chat_template_thinking<R: Read + Seek>(
+    reader: &mut R,
+) -> Result<crate::models::ChatTemplateThinking> {
+    let mut cursor = BoundedGgufReader::new(reader);
+    let header = cursor.read_array::<24>()?;
+    if &header[..4] != GGUF_MAGIC {
+        return Err(PumasError::Other("not a GGUF file".into()));
+    }
+    let metadata_kv_count = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    if metadata_kv_count > MAX_METADATA_KV_COUNT {
+        return Err(PumasError::Other(format!(
+            "GGUF key count {metadata_kv_count} exceeds bounded limit {MAX_METADATA_KV_COUNT}"
+        )));
+    }
+    for _ in 0..metadata_kv_count {
+        let key = cursor.read_string()?;
+        let value_type = cursor.read_u32()?;
+        if let GgufValue::String(template) = read_value(&mut cursor, value_type)? {
+            if key == "tokenizer.chat_template" {
+                return Ok(crate::models::ChatTemplateThinking::from_template(
+                    &template,
+                ));
+            }
+        }
+    }
+    Ok(crate::models::ChatTemplateThinking::NONE)
 }
 
 /// Whether the GGUF package at `primary` has a ranking head, checking every
@@ -112,9 +176,6 @@ fn read_gguf_serving_facts<R: Read + Seek>(reader: &mut R) -> Result<GgufServing
             }
             GgufValue::Signed(tokens) if key.ends_with(".context_length") && tokens > 0 => {
                 facts.context_length = u64::try_from(tokens).ok();
-            }
-            GgufValue::String(template) if key == "tokenizer.chat_template" => {
-                facts.thinking = crate::models::ChatTemplateThinking::from_template(&template);
             }
             _ => {}
         }
@@ -880,13 +941,15 @@ mod tests {
     }
 
     #[test]
-    fn serving_facts_read_the_chat_template_thinking_controls() {
+    fn the_chat_template_declares_its_thinking_controls() {
+        let read = |bytes: Vec<u8>| {
+            read_gguf_chat_template_thinking(&mut std::io::Cursor::new(bytes)).unwrap()
+        };
         let thinking = |template: &str| {
-            serving_facts(gguf_with(
+            read(gguf_with(
                 &[kv_string("tokenizer.chat_template", template)],
                 &[],
             ))
-            .thinking
         };
         let toggle = thinking("{% if enable_thinking is defined and not enable_thinking %}");
         let effort = thinking("{{ reasoning_effort | default('medium') }}");
@@ -896,9 +959,37 @@ mod tests {
         assert_ne!(toggle, effort);
         assert_eq!(plain, crate::models::ChatTemplateThinking::NONE);
         assert_eq!(
-            serving_facts(gguf_with(&[], &[])).thinking,
+            read(gguf_with(&[], &[])),
             crate::models::ChatTemplateThinking::NONE
         );
+    }
+
+    #[test]
+    fn a_chat_template_is_read_again_when_its_file_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("model.gguf");
+        let write = |template: &str| {
+            std::fs::write(
+                &path,
+                gguf_with(&[kv_string("tokenizer.chat_template", template)], &[]),
+            )
+            .unwrap();
+        };
+        write("{{ messages }}");
+        assert_eq!(
+            gguf_chat_template_thinking(&path).unwrap(),
+            crate::models::ChatTemplateThinking::NONE
+        );
+        // A longer file: its size changes even when the clock is coarse.
+        write("{% if enable_thinking is defined and not enable_thinking %}");
+        assert_ne!(
+            gguf_chat_template_thinking(&path).unwrap(),
+            crate::models::ChatTemplateThinking::NONE
+        );
+        let missing = gguf_chat_template_thinking(&root.path().join("gone.gguf"))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("could not be read"), "{missing}");
     }
 
     #[test]

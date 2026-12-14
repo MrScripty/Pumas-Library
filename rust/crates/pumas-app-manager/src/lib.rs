@@ -24,7 +24,7 @@ pub use torch_client::{
     ComputeDevice, DeviceInfo, ModelSlot, SlotState, TorchClient, TorchCompatibilityError,
     TorchHandshake, TorchHandshakeFailure, TorchImageError, TorchImageResult, TorchImageSampling,
     TorchServerConfig, TorchServerStatus, GENERATION_CONNECT_TIMEOUT, SUPPORTED_TORCH_PROTOCOL,
-    TORCH_IMAGE_GENERATION_CAPABILITY,
+    TORCH_IMAGE_GENERATION_CAPABILITY, TORCH_IMAGE_SAMPLING_CAPABILITY,
 };
 pub use version_manager::{ReleaseSize, SizeBreakdown, SizeCalculator, VersionManager};
 

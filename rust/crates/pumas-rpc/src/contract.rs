@@ -3655,6 +3655,35 @@ mod inference_settings_tests {
     }
 
     #[test]
+    fn settings_read_back_can_be_submitted_as_they_are() {
+        let read = serde_json::to_value(
+            InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(applied_inference_settings_fixture(), true),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let params = serde_json::json!({
+            "model_id": "model",
+            "settings": read["inference_settings"],
+        });
+        let parsed = parse_params::<UpdateInferenceSettingsParams>(Some(&params))
+            .expect("descriptors read back are accepted");
+        let settings = parsed
+            .settings
+            .into_iter()
+            .map(InferenceSettingInput::into_core)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!settings.is_empty());
+        // Derived on read, never stored from input.
+        assert!(settings
+            .iter()
+            .all(|setting| setting.blank_means.is_none() && setting.runtimes.is_none()));
+    }
+
+    #[test]
     fn inference_settings_projection_preserves_emitted_fields_and_core_json() {
         let settings = inference_settings_fixture();
         let expected = serde_json::json!({"success":true,"model_id":" Exact model ","inference_settings":settings,"applied_by_pumas":false});
@@ -7068,6 +7097,15 @@ struct InferenceSettingInput {
     description: Option<String>,
     #[serde(default, deserialize_with = "inference_constraints_object")]
     constraints: Option<InferenceConstraintsInput>,
+    /// Read-only: derived from the model's surface on every read. Accepted
+    /// so settings read back can be submitted as they are, then ignored.
+    #[serde(default)]
+    #[allow(dead_code)]
+    blank_means: Option<String>,
+    /// Read-only, like `blank_means`.
+    #[serde(default)]
+    #[allow(dead_code)]
+    runtimes: Option<Vec<pumas_library::models::InferenceSettingRuntime>>,
 }
 
 fn inference_setting_objects<'de, D: serde::Deserializer<'de>>(

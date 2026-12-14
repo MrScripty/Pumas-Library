@@ -103,13 +103,15 @@ struct InferenceSnapshot {
     surface: Option<models::InferenceSurface>,
 }
 
-/// Whether resolving a surface reads the GGUF chat template.
+/// What an unreadable GGUF chat template does to resolving a surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TemplateRead {
-    /// Read it, so the schema offers only thinking levels it can honour.
-    Read,
-    /// Skip it: request merges apply only values already checked on save.
-    Skip,
+    /// The read fails with its reason: a schema or save must not offer or
+    /// accept thinking levels nobody checked.
+    Required,
+    /// The template is taken to have no thinking controls, so a request
+    /// gets no saved thinking level, and the reason is logged.
+    BestEffort,
 }
 
 async fn load_inference_snapshot(
@@ -129,14 +131,23 @@ async fn load_inference_snapshot(
                     .map(|ext| ext.to_lowercase())
             })
             .unwrap_or_default();
-        let thinking = match (template, file_format.as_str(), primary.as_deref()) {
-            (TemplateRead::Skip, _, _) => models::ChatTemplateThinking::UNREAD,
-            (TemplateRead::Read, "gguf", Some(path)) => model_library::gguf_serving_facts(path)
-                .map(|facts| facts.thinking)
-                .unwrap_or_default(),
-            (TemplateRead::Read, _, _) => models::ChatTemplateThinking::NONE,
-        };
-        let surface = models::inference_surface(&metadata, &file_format, thinking);
+        let mut surface =
+            models::inference_surface(&metadata, &file_format, models::ChatTemplateThinking::NONE);
+        // Only a GGUF text model's surface depends on its chat template; the
+        // view, the save and every request read the same template facts.
+        if let (Some(models::InferenceSurface::GgufText { .. }), Some(path)) =
+            (surface, primary.as_deref())
+        {
+            let thinking = match model_library::gguf_chat_template_thinking(path) {
+                Ok(thinking) => thinking,
+                Err(err) if template == TemplateRead::BestEffort => {
+                    tracing::warn!("Applying no saved thinking level to {model_id}: {err}");
+                    models::ChatTemplateThinking::NONE
+                }
+                Err(err) => return Err(err),
+            };
+            surface = models::inference_surface(&metadata, &file_format, thinking);
+        }
         Ok(InferenceSnapshot {
             metadata,
             file_format,
@@ -204,7 +215,7 @@ pub(super) async fn load_inference_settings_view(
         metadata,
         file_format,
         surface,
-    } = load_inference_snapshot(library, model_dir, model_id, TemplateRead::Read).await?;
+    } = load_inference_snapshot(library, model_dir, model_id, TemplateRead::Required).await?;
 
     if let Some(surface) = surface {
         return Ok(models::InferenceSettingsView {
@@ -238,7 +249,7 @@ pub(super) async fn load_applied_inference_settings(
         return Ok(Vec::new());
     }
     let snapshot =
-        load_inference_snapshot(library, model_dir, model_id, TemplateRead::Skip).await?;
+        load_inference_snapshot(library, model_dir, model_id, TemplateRead::BestEffort).await?;
     Ok(snapshot
         .surface
         .map(|surface| {
@@ -260,17 +271,40 @@ pub(super) async fn store_inference_settings_for_model(
         library.clone(),
         model_dir.clone(),
         model_id,
-        TemplateRead::Read,
+        TemplateRead::Required,
     )
     .await?;
     // Settings Pumas applies are checked against the surface and stored at
     // the current revision; settings kept for other apps are stored as given.
+    // Stored entries the surface does not list (values saved before it, such
+    // as gpu_layers) are kept as they are: a save replaces only what the
+    // surface owns.
     let (settings, revision) = match snapshot.surface {
-        _ if settings.is_empty() => (None, None),
-        Some(surface) => (
-            Some(surface.validate(settings)?),
-            Some(models::INFERENCE_SETTINGS_REVISION),
-        ),
+        Some(surface) => {
+            let owned = surface.settings();
+            let is_owned = |key: &str| owned.iter().any(|setting| setting.key == key);
+            let kept = snapshot
+                .metadata
+                .inference_settings
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|stored| !is_owned(&stored.key));
+            let settings: Vec<_> = if settings.is_empty() {
+                kept.collect()
+            } else {
+                surface
+                    .validate(settings)?
+                    .into_iter()
+                    .chain(kept)
+                    .collect()
+            };
+            let saved = settings.iter().any(|setting| is_owned(&setting.key));
+            (
+                (!settings.is_empty()).then_some(settings),
+                saved.then_some(models::INFERENCE_SETTINGS_REVISION),
+            )
+        }
+        None if settings.is_empty() => (None, None),
         None => (
             Some(settings),
             snapshot.metadata.inference_settings_revision,
@@ -1425,7 +1459,11 @@ mod tests {
         let model_id = "llm/batch/inference";
         let model_dir = api.shared_resources_dir().join("models").join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::write(model_dir.join("model.gguf"), b"GGUF").unwrap();
+        std::fs::write(
+            model_dir.join("model.gguf"),
+            crate::model_library::test_gguf_with_string_keys(&[], 0),
+        )
+        .unwrap();
 
         let metadata = ModelMetadata {
             schema_version: Some(2),

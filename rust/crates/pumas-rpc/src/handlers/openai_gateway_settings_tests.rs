@@ -45,20 +45,42 @@ async fn save_settings(state: &AppState, model_id: &str, values: &[(&str, Value)
         .unwrap();
 }
 
-/// A provider that records the JSON body of one request and answers it.
-async fn spawn_recording_engine() -> (String, tokio::sync::oneshot::Receiver<Value>) {
+/// A provider that records the JSON body of the one generation request it
+/// gets and answers it. As Ollama, it reports `capabilities` from
+/// `/api/show`.
+async fn spawn_recording_engine_reporting(
+    capabilities: Value,
+) -> (String, tokio::sync::oneshot::Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, received) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let request = read_test_backend_request(&mut socket).await;
-        let body = request.split_once("\r\n\r\n").unwrap().1;
-        let _ = sent.send(serde_json::from_str::<Value>(body).unwrap());
-        write_test_backend_response(&mut socket, StatusCode::OK, r#"{"id":"gen","choices":[]}"#)
+        let mut sent = Some(sent);
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_test_backend_request(&mut socket).await;
+            if request.starts_with("POST /api/show") {
+                let show = json!({"capabilities": capabilities}).to_string();
+                write_test_backend_response(&mut socket, StatusCode::OK, &show).await;
+                continue;
+            }
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            if let Some(sent) = sent.take() {
+                let _ = sent.send(serde_json::from_str::<Value>(body).unwrap());
+            }
+            write_test_backend_response(
+                &mut socket,
+                StatusCode::OK,
+                r#"{"id":"gen","choices":[]}"#,
+            )
             .await;
+        }
     });
     (endpoint, received)
+}
+
+async fn spawn_recording_engine() -> (String, tokio::sync::oneshot::Receiver<Value>) {
+    spawn_recording_engine_reporting(json!(["completion", "thinking"])).await
 }
 
 async fn record_text_model(state: &AppState, endpoint: &str, provider: RuntimeProviderId) {
@@ -107,7 +129,16 @@ async fn saved_text_model(state: &AppState) {
 }
 
 async fn sent_body(provider: RuntimeProviderId, path: &str, request: Value) -> Value {
-    let (endpoint, received) = spawn_recording_engine().await;
+    sent_body_reporting(provider, path, request, json!(["completion", "thinking"])).await
+}
+
+async fn sent_body_reporting(
+    provider: RuntimeProviderId,
+    path: &str,
+    request: Value,
+    capabilities: Value,
+) -> Value {
+    let (endpoint, received) = spawn_recording_engine_reporting(capabilities).await;
     let (_temp_dir, state) = gateway_test_state().await;
     saved_text_model(&state).await;
     record_text_model(&state, &endpoint, provider).await;
@@ -190,6 +221,40 @@ async fn ollama_chat_receives_only_the_fields_its_openai_endpoint_takes() {
 }
 
 #[tokio::test]
+async fn ollama_gets_no_thinking_level_for_a_model_it_does_not_report_as_thinking() {
+    let body = sent_body_reporting(
+        RuntimeProviderId::Ollama,
+        "/v1/chat/completions",
+        json!({"model": "thinker", "messages": []}),
+        json!(["completion"]),
+    )
+    .await;
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    assert_eq!(body["temperature"], 0.3);
+}
+
+#[tokio::test]
+async fn ollama_completions_receive_sampling_without_thinking() {
+    let body = sent_body(
+        RuntimeProviderId::Ollama,
+        "/v1/completions",
+        json!({"model": "thinker", "prompt": "hi"}),
+    )
+    .await;
+    assert_eq!(
+        body,
+        json!({
+            "model": "thinker",
+            "prompt": "hi",
+            "temperature": 0.3,
+            "presence_penalty": 0.5,
+            "seed": 11,
+            "max_tokens": 256
+        })
+    );
+}
+
+#[tokio::test]
 async fn embeddings_and_unowned_models_receive_no_saved_settings() {
     let (endpoint, received) = spawn_recording_engine().await;
     let (_temp_dir, state) = gateway_test_state().await;
@@ -240,6 +305,17 @@ async fn embeddings_and_unowned_models_receive_no_saved_settings() {
 async fn spawn_recording_image_sidecar(
     response: (StatusCode, String),
 ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    spawn_image_sidecar_with_handshake(SAMPLING_HANDSHAKE, response).await
+}
+
+/// A protocol 3 sidecar whose image requests take steps and guidance.
+const SAMPLING_HANDSHAKE: &str =
+    r#"{"status":"ok","protocol":3,"capabilities":["image_generation","image_sampling"]}"#;
+
+async fn spawn_image_sidecar_with_handshake(
+    handshake: &'static str,
+    response: (StatusCode, String),
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, received) = tokio::sync::mpsc::unbounded_channel();
@@ -248,12 +324,7 @@ async fn spawn_recording_image_sidecar(
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
-                write_test_backend_response(
-                    &mut socket,
-                    StatusCode::OK,
-                    TORCH_PROTOCOL_3_HANDSHAKE,
-                )
-                .await;
+                write_test_backend_response(&mut socket, StatusCode::OK, handshake).await;
             } else if request.starts_with("GET /api/slots") {
                 write_test_backend_response(&mut socket, StatusCode::OK, TORCH_READY_IMAGE_SLOTS)
                     .await;
@@ -327,6 +398,33 @@ async fn torch_image_receives_saved_steps_guidance_and_seed() {
     )
     .await;
     assert_eq!(received.recv().await.unwrap()["seed"], 9);
+}
+
+#[tokio::test]
+async fn a_torch_runtime_without_saved_sampling_refuses_with_the_reason() {
+    let (endpoint, mut received) = spawn_image_sidecar_with_handshake(
+        TORCH_PROTOCOL_3_HANDSHAKE,
+        (StatusCode::OK, String::new()),
+    )
+    .await;
+    let (_temp_dir, state) = gateway_test_state().await;
+    save_library_model(
+        &state,
+        "image",
+        ("model_index.json", b"{}".to_vec()),
+        json!({"model_id": "image", "model_type": "diffusion", "task_type_primary": "text-to-image"}),
+    );
+    save_settings(&state, "image", &[("num_inference_steps", json!(8))]).await;
+    record_torch_image_model(&state, &endpoint).await;
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "image", "prompt": "a bird", "width": 64, "height": 64}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "runtime_outdated");
+    assert!(received.try_recv().is_err(), "nothing reached the sidecar");
 }
 
 #[tokio::test]

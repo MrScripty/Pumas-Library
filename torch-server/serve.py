@@ -46,7 +46,13 @@ from validation import (
 
 logger = logging.getLogger(__name__)
 TORCH_PROTOCOL = 3
-TORCH_CAPABILITIES = ("image_generation", "audio_transcription", "speech_generation")
+# image_sampling: image requests take steps and guidance.
+TORCH_CAPABILITIES = (
+    "image_generation",
+    "image_sampling",
+    "audio_transcription",
+    "speech_generation",
+)
 # Text encoders need only Transformers and Jinja; installs that carry them
 # advertise embeddings and rerank (probed once at startup).
 TEXT_ENCODER_CAPABILITIES = ("text_embedding", "rerank")

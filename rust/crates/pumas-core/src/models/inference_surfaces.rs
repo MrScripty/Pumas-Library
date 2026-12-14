@@ -47,8 +47,8 @@ pub struct ChatTemplateThinking {
     toggle: bool,
     /// The template reads `reasoning_effort`: it takes an effort level.
     effort: bool,
-    /// The template was not read. Request merges use this: they apply only
-    /// values that were checked against the template when they were saved.
+    /// No particular template: every control is assumed. Used only to look
+    /// up how a runtime receives a setting, never to offer or apply a level.
     unread: bool,
 }
 
@@ -111,7 +111,8 @@ pub struct InferenceSurfaceFacts<'a> {
 pub enum InferenceSurface {
     /// A Basalt pack served by Basalt.
     Basalt,
-    /// A GGUF text model served by llama.cpp or Ollama.
+    /// A GGUF text or vision-language model chat-served by llama.cpp or
+    /// Ollama.
     GgufText { thinking: ChatTemplateThinking },
     /// A GGUF model served for embeddings, reranking or decisions: no
     /// generation settings apply.
@@ -130,7 +131,7 @@ impl InferenceSurface {
         let task = task.as_deref();
         match (facts.file_format, facts.model_type) {
             ("basalt", _) => Some(Self::Basalt),
-            ("gguf", "llm") if facts.subtype != Some("dllm") => Some(Self::GgufText {
+            ("gguf", "llm" | "vlm") if facts.subtype != Some("dllm") => Some(Self::GgufText {
                 thinking: facts.thinking,
             }),
             ("gguf", "embedding" | "reranker" | "decision") => Some(Self::GgufWithoutSampling),
@@ -255,8 +256,11 @@ impl InferenceSurface {
             if legacy && is_legacy_placeholder(&entry.key, value) {
                 continue;
             }
-            if let Ok(value) = check_value(self, entry, value) {
-                entry.default = value;
+            match check_value(self, entry, value) {
+                Ok(value) => entry.default = value,
+                // The value stays stored; it is neither shown nor applied
+                // until the user saves a value this surface takes.
+                Err(err) => tracing::warn!("Reading a stored setting as blank: {err}"),
             }
         }
         settings
@@ -300,12 +304,14 @@ impl InferenceSurface {
     }
 }
 
-/// The form settings are persisted in: runtime declarations are derived
-/// from the surface on every read, so metadata does not keep them.
+/// The form settings are persisted in: what blank means and how each
+/// runtime receives a value are derived from the surface on every read, so
+/// metadata does not keep them.
 pub fn persisted_form(settings: Vec<InferenceParamSchema>) -> Vec<InferenceParamSchema> {
     settings
         .into_iter()
         .map(|setting| InferenceParamSchema {
+            blank_means: None,
             runtimes: None,
             ..setting
         })
@@ -324,6 +330,12 @@ pub fn saved_f64(settings: &[InferenceParamSchema], key: &str) -> Option<f64> {
     saved_value(settings, key).and_then(Value::as_f64)
 }
 
+/// Whether the saved settings ask a model to think: a Thinking Level
+/// other than Off.
+pub fn saved_thinking_requested(settings: &[InferenceParamSchema]) -> bool {
+    saved_value(settings, THINKING_KEY).is_some_and(|level| level.as_str() != Some("none"))
+}
+
 fn saved_value<'a>(settings: &'a [InferenceParamSchema], key: &str) -> Option<&'a Value> {
     settings
         .iter()
@@ -337,7 +349,12 @@ fn saved_value<'a>(settings: &'a [InferenceParamSchema], key: &str) -> Option<&'
 pub enum GenerationDialect {
     Basalt,
     LlamaCpp,
-    Ollama,
+    /// `thinks`: Ollama reports the model can think. Ollama refuses a
+    /// thinking request for a model it does not report as thinking, so only
+    /// Off is sent then.
+    Ollama {
+        thinks: bool,
+    },
 }
 
 /// The OpenAI-compatible route a generation request uses.
@@ -352,14 +369,14 @@ impl GenerationDialect {
         match self {
             Self::Basalt => RuntimeProviderId::Basalt,
             Self::LlamaCpp => RuntimeProviderId::LlamaCpp,
-            Self::Ollama => RuntimeProviderId::Ollama,
+            Self::Ollama { .. } => RuntimeProviderId::Ollama,
         }
     }
 
     fn surface(self) -> InferenceSurface {
         match self {
             Self::Basalt => InferenceSurface::Basalt,
-            Self::LlamaCpp | Self::Ollama => InferenceSurface::GgufText {
+            Self::LlamaCpp | Self::Ollama { .. } => InferenceSurface::GgufText {
                 thinking: ChatTemplateThinking::UNREAD,
             },
         }
@@ -380,7 +397,7 @@ pub fn apply_saved_generation_settings(
     let surface = dialect.surface();
     let provider = dialect.provider();
     for entry in saved {
-        if entry.default.is_null() || is_explicit(body, &entry.key) {
+        if entry.default.is_null() || is_explicit(dialect, body, &entry.key) {
             continue;
         }
         match projection(surface, &entry.key, provider) {
@@ -392,6 +409,8 @@ pub fn apply_saved_generation_settings(
             }
             Projection::OllamaReasoningEffort if route == GenerationRoute::Chat => {
                 let level = match entry.default.as_str() {
+                    Some("none") => json!("none"),
+                    _ if dialect == (GenerationDialect::Ollama { thinks: false }) => continue,
                     Some("on") => json!("medium"),
                     _ => entry.default.clone(),
                 };
@@ -433,7 +452,7 @@ impl Projection {
                 "Chat requests only, through the chat template's thinking variables",
             )),
             Self::OllamaReasoningEffort => applied(Some(
-                "Chat requests only, as reasoning_effort (On as medium); Ollama drops it for models it does not report as thinking",
+                "Chat requests only, as reasoning_effort (On as medium); a level other than Off is sent only when Ollama reports the model can think",
             )),
             Self::NotAccepted(reason) => InferenceSettingRuntime {
                 provider,
@@ -478,40 +497,50 @@ fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId)
     }
 }
 
-/// Request fields that mean the caller chose a setting itself.
-fn is_explicit(body: &Map<String, Value>, key: &str) -> bool {
-    let explicit = |key: &str| body.get(key).is_some_and(|value| !value.is_null());
-    let explicit_nested = |parent: &str, key: &str| {
-        body.get(parent)
-            .and_then(|value| value.get(key))
-            .is_some_and(|value| !value.is_null())
+/// Request fields that mean the caller chose a setting itself: the
+/// setting's own name and the other names the dialect's runtime reads for
+/// it, top-level or as `parent.field`. A null value states nothing.
+fn is_explicit(dialect: GenerationDialect, body: &Map<String, Value>, key: &str) -> bool {
+    let stated = |name: &str| {
+        let value = match name.split_once('.') {
+            Some((parent, field)) => body.get(parent).and_then(|value| value.get(field)),
+            None => body.get(name),
+        };
+        value.is_some_and(|value| !value.is_null())
     };
-    explicit(key)
-        || match key {
-            "max_tokens" => ["max_completion_tokens", "n_predict", "num_predict"]
-                .into_iter()
-                .any(explicit),
-            "repeat_penalty" | "repetition_penalty" => {
-                explicit("repeat_penalty") || explicit("repetition_penalty")
-            }
-            THINKING_KEY => {
-                [
-                    "reasoning_budget",
-                    "reasoning_budget_tokens",
-                    "thinking_budget_tokens",
-                    "reasoning_control",
-                    "think",
-                ]
-                .into_iter()
-                .any(explicit)
-                    || explicit_nested("reasoning", "effort")
-                    || explicit_nested("reasoning", "enabled")
-                    || explicit_nested("thinking", "budget_tokens")
-                    || explicit_nested("chat_template_kwargs", THINKING_KEY)
-                    || explicit_nested("chat_template_kwargs", "enable_thinking")
-            }
-            _ => false,
-        }
+    stated(key)
+        || explicit_aliases(dialect, key)
+            .iter()
+            .any(|name| stated(name))
+}
+
+/// Other request names a dialect's runtime reads for a setting.
+fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static str] {
+    use GenerationDialect::{Basalt, LlamaCpp, Ollama};
+    match (dialect, key) {
+        (Basalt, "max_tokens") => &["max_completion_tokens"],
+        (Basalt, THINKING_KEY) => &[
+            "reasoning_budget",
+            "reasoning_budget_tokens",
+            "thinking_budget_tokens",
+            "reasoning.effort",
+            "reasoning.enabled",
+            "thinking.budget_tokens",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+        ],
+        (LlamaCpp, "max_tokens") => &["max_completion_tokens", "n_predict"],
+        (LlamaCpp, "repeat_penalty") => &["repetition_penalty"],
+        (LlamaCpp, THINKING_KEY) => &[
+            "reasoning_budget_tokens",
+            "thinking_budget_tokens",
+            "reasoning_control",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+        ],
+        (Ollama { .. }, THINKING_KEY) => &["reasoning.effort"],
+        _ => &[],
+    }
 }
 
 /// Add a saved thinking level to llama.cpp's chat template variables,
@@ -520,6 +549,10 @@ fn insert_template_thinking(body: &mut Map<String, Value>, level: &Value) {
     let kwargs = body
         .entry("chat_template_kwargs")
         .or_insert_with(|| Value::Object(Map::new()));
+    // A null states no variables.
+    if kwargs.is_null() {
+        *kwargs = Value::Object(Map::new());
+    }
     // A request whose template variables are not an object is malformed;
     // llama.cpp refuses it with its own reason.
     let Some(kwargs) = kwargs.as_object_mut() else {

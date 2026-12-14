@@ -170,6 +170,9 @@ path = "tests/physical_store_lifetime.rs"
 nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+# This crate's integration tests (`tests/`) link the library without
+# `cfg(test)`; this keeps them off the developer's keychain and token files.
+pumas-library = { path = ".", default-features = false, features = ["isolated-secrets"] }
 tracing-subscriber = { workspace = true }
 # Loopback TLS redirect regression only; already locked by reqwest.
 native-tls = "=0.2.18"
@@ -186,7 +189,11 @@ onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers", "nvid
 # Read the host NVIDIA driver's CUDA support (it is never installed by Pumas).
 nvidia-driver = ["dep:libloading"]
 hf-client = []       # HuggingFace model search & download
-test-support = ["hf-client"] # Explicit integration-fixture admission; not a runtime importer
+test-support = ["hf-client", "isolated-secrets"] # Explicit integration-fixture admission; not a runtime importer
+# Test builds only: secrets go to an in-memory store that reports no keychain,
+# and the Hugging Face client reads no token file or variable of the developer
+# (ADR 0016). Enabled for this crate's own tests below and by test-support.
+isolated-secrets = []
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI

@@ -258,7 +258,7 @@ impl PumasApiBuilder {
 
     /// Use `store` for the secrets this instance keeps between sessions,
     /// instead of the OS keychain. For tests.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "isolated-secrets"))]
     pub fn with_secret_store(mut self, store: crate::secret_store::SecretStore) -> Self {
         self.secret_store = store;
         self
@@ -800,6 +800,10 @@ impl PumasApiBuilder {
             hf_client.clone(),
             runtime_tasks.clone(),
         ));
+        #[cfg(feature = "isolated-secrets")]
+        tracing::warn!(
+            "This is a test build: secrets use an in-memory store, not the OS keychain, and HF_TOKEN and the Hugging Face CLI login are not read"
+        );
         // The saved GitHub API token serves every GitHub client of this
         // process; a keychain that cannot be read leaves requests anonymous.
         let github_token_store = self.secret_store.clone();

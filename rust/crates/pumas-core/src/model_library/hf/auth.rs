@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// The plain-text token file of earlier Pumas versions, in the config directory.
-#[cfg_attr(all(feature = "test-support", not(test)), allow(dead_code))]
+#[cfg_attr(all(feature = "isolated-secrets", not(test)), allow(dead_code))]
 const LEGACY_TOKEN_FILENAME: &str = "hf_token";
 
 /// HuggingFace environment variable for authentication tokens.
@@ -126,11 +126,11 @@ impl HfCredentials {
     /// environment: they get `isolated(store)`, and tests that exercise the
     /// files name scratch ones.
     pub(crate) fn ambient(store: SecretStore) -> Self {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "isolated-secrets"))]
         {
             Self::isolated(store)
         }
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(not(any(test, feature = "isolated-secrets")))]
         {
             Self {
                 store,
@@ -145,7 +145,7 @@ impl HfCredentials {
     }
 
     /// Only `store`: no legacy file and no ambient token.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "isolated-secrets"))]
     pub(crate) fn isolated(store: SecretStore) -> Self {
         Self {
             store,
@@ -395,12 +395,42 @@ fn resolved(
 /// Resolve the token, moving a legacy plain-text file into the keychain
 /// first. Blocking: run on a blocking thread.
 pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
+    if let Some(path) = c.legacy_file.as_deref() {
+        remove_legacy_staging(path);
+    }
     let (pumas, legacy_token_file) = pumas_token(c);
     let token = pumas.or_else(|| external_token(c));
     if let Some((_, source)) = &token {
         info!("HuggingFace auth token found from {}", source.label());
     }
     resolved(token, legacy_token_file)
+}
+
+/// Earlier versions staged the token in `.hf_token.*.tmp` next to the file
+/// before renaming it into place; a save that was killed left that
+/// plain-text copy behind. Delete such leftovers (best effort).
+fn remove_legacy_staging(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!(".{}.", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        let is_staging = file_name.starts_with(&prefix) && file_name.ends_with(".tmp");
+        if is_staging && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => info!("Removed a plain-text Hugging Face token staging file of an earlier Pumas"),
+                Err(error) => warn!(
+                    "A plain-text Hugging Face token staging file of an earlier Pumas could not be removed ({})",
+                    error.kind()
+                ),
+            }
+        }
+    }
 }
 
 /// Save `token` in the keychain; the legacy file, superseded, is deleted.
@@ -439,10 +469,14 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, HfTokenChangeE
             ))
         })?;
     }
-    c.store
-        .delete(KIND, ACCOUNT)
-        .map_err(|refusal| HfTokenChangeError::Keychain(refusal.into_reason()))?;
-    Ok(resolved(external_token(c), None))
+    match c.store.delete(KIND, ACCOUNT) {
+        // Without a keychain nothing can have been saved in it: signing out
+        // is done once the file is gone.
+        Err(refusal) if !refusal.no_keychain() => {
+            Err(HfTokenChangeError::Keychain(refusal.into_reason()))
+        }
+        _ => Ok(resolved(external_token(c), None)),
+    }
 }
 
 #[cfg(test)]
@@ -503,6 +537,21 @@ mod tests {
         assert_eq!(token(&again), Some("hf_legacy"));
         assert_eq!(again.provenance.source, Some(HfTokenSource::PumasKeychain));
         assert!(again.provenance.legacy_token_file.is_none());
+    }
+
+    #[test]
+    fn staging_copies_left_by_an_earlier_save_are_removed() {
+        let f = fixture();
+        let dir = f.legacy.parent().unwrap();
+        let staged = dir.join(".hf_token.a1B2c3.tmp");
+        let unrelated = dir.join(".other.a1B2c3.tmp");
+        std::fs::write(&staged, "hf_staged").unwrap();
+        std::fs::write(&unrelated, "keep").unwrap();
+
+        resolve(&f.credentials);
+
+        assert!(!staged.exists());
+        assert!(unrelated.exists());
     }
 
     #[test]
@@ -662,15 +711,27 @@ mod tests {
     }
 
     #[test]
-    fn clearing_without_a_keychain_is_refused_after_the_file_is_gone() {
+    fn signing_out_without_a_keychain_removes_the_file_and_stops_using_it() {
         let f = fixture();
         std::fs::write(&f.legacy, "hf_old").unwrap();
         f.memory.set_available(false);
+        let remaining = clear(&f.credentials).expect("nothing to remove from a missing keychain");
+        assert!(!f.legacy.exists());
+        assert!(remaining.token.is_none());
+        assert_eq!(remaining.provenance.source, None);
+        assert!(remaining.provenance.legacy_token_file.is_none());
+    }
+
+    #[test]
+    fn signing_out_is_refused_when_the_keychain_refuses_to_delete() {
+        let f = fixture();
+        f.memory.put(KIND, ACCOUNT, "hf_saved");
+        f.memory.fail_next(MemoryOperation::Delete);
         assert!(matches!(
             clear(&f.credentials),
             Err(HfTokenChangeError::Keychain(_))
         ));
-        assert!(!f.legacy.exists());
+        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_saved"));
     }
 
     #[test]

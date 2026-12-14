@@ -543,7 +543,9 @@ credentials). Values are `Secret`s, which format as `<redacted>` and zero on
 drop. Without a keychain a save is refused with the reason and the
 alternatives; nothing falls back to a file. The plain-text
 `~/.config/pumas/hf_token` of earlier versions is moved into the keychain at
-startup. Test builds default to an in-memory store that reports no keychain;
+startup. Test builds (`cfg(test)` or the `isolated-secrets` feature, which
+`test-support` implies and this crate's integration tests enable) default to
+an in-memory store that reports no keychain;
 `PumasApiBuilder::with_secret_store` supplies another. See
 [ADR 0016](../../../docs/adr/0016-one-secret-store.md).
 

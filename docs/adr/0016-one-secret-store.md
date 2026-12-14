@@ -79,7 +79,8 @@ the file again: saving a token stores it in the keychain and removes the
 file; signing out removes the file and the keychain entry.
 
 **GitHub token.** A saved token is used for GitHub API requests while
-`PUMAS_GITHUB_TOKEN` is unset; the variable wins. Like the variable, it is
+`PUMAS_GITHUB_TOKEN` is unset; the variable wins, even when its value is
+unusable (requests are then anonymous). Like the variable, it is
 sent only to the GitHub API origin (`https://api.github.com`), never to
 loopback fixtures or other hosts, and never logged. The owning instance loads
 it at startup and every GitHub client in the process uses it.
@@ -91,10 +92,16 @@ a child's environment, or (connection tokens) in the 0600 registry database
 row that is removed on clean exit. They do not go into the keychain.
 
 **Tests never touch the developer's keychain or token files.** Test builds
-(`cfg(test)` or the `test-support` feature) default to an in-memory store that
-reports no keychain, and the Hugging Face client in test builds reads no
-legacy file, `HF_TOKEN` or CLI login. Tests that need a working store or
-files supply an in-memory store and scratch paths.
+(`cfg(test)`, or the `isolated-secrets` feature, which `test-support` implies
+and which `pumas-core`'s own integration tests enable through a dev-dependency
+on the crate itself) default to an in-memory store that reports no keychain,
+and the Hugging Face client in those builds reads no legacy file, `HF_TOKEN`
+or CLI login. Tests that need a working store or files supply an in-memory
+store and scratch paths. Guard tests in each test target assert this. A
+backend built that way logs a warning at startup.
+
+Earlier versions staged a save in `.hf_token.*.tmp` next to the file; such
+plain-text leftovers of a killed save are removed at startup.
 
 ## Consequences
 

@@ -28,10 +28,20 @@ pub struct GitHubTokenStatus {
     pub token_store: SecretStoreStatus,
 }
 
+/// Serializes keychain changes with the process-wide token they set, so a
+/// status read cannot restore a token that was just cleared or replaced.
+static TOKEN_CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn token_changes() -> std::sync::MutexGuard<'static, ()> {
+    TOKEN_CHANGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether `PUMAS_GITHUB_TOKEN` is set to anything. A set but unusable value
+/// still wins: requests are then anonymous, never sent with the saved token.
 fn env_token_set() -> bool {
-    std::env::var_os(GITHUB_API_TOKEN_ENV)
-        .and_then(|value| value.into_string().ok())
-        .is_some_and(|value| !value.trim().is_empty())
+    std::env::var_os(GITHUB_API_TOKEN_ENV).is_some_and(|value| !value.is_empty())
 }
 
 fn refused(reason: String) -> PumasError {
@@ -45,6 +55,7 @@ fn refused(reason: String) -> PumasError {
 /// that cannot be read leaves the token in use unchanged (none at startup), so
 /// requests stay anonymous.
 pub(crate) fn load_saved_token(store: &SecretStore) {
+    let _changes = token_changes();
     match store.load(KIND, ACCOUNT) {
         Ok(token) => set_saved_api_token(token.as_ref()),
         Err(refusal) => {
@@ -58,6 +69,7 @@ impl PumasApi {
     /// requests while `PUMAS_GITHUB_TOKEN` is unset. Refused with the reason
     /// when no keychain is available; the token is never written to a file.
     pub async fn set_github_token(&self, token: &str) -> Result<()> {
+        self.try_primary()?;
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(PumasError::Validation {
@@ -68,6 +80,7 @@ impl PumasApi {
         let token = Secret::new(token);
         self.secret_store()
             .blocking(move |store| {
+                let _changes = token_changes();
                 store.store(KIND, ACCOUNT, &token)?;
                 set_saved_api_token(Some(&token));
                 Ok(())
@@ -83,8 +96,10 @@ impl PumasApi {
     /// Remove the saved GitHub API token. `PUMAS_GITHUB_TOKEN`, which Pumas
     /// does not own, stays in use if set.
     pub async fn clear_github_token(&self) -> Result<()> {
+        self.try_primary()?;
         self.secret_store()
             .blocking(|store| {
+                let _changes = token_changes();
                 store.delete(KIND, ACCOUNT)?;
                 set_saved_api_token(None);
                 Ok(())
@@ -100,9 +115,11 @@ impl PumasApi {
     /// Where the GitHub API token comes from, and whether one can be saved.
     /// Reads the keychain, so the status also refreshes the token in use.
     pub async fn get_github_token_status(&self) -> Result<GitHubTokenStatus> {
+        self.try_primary()?;
         let (token_store, saved) = self
             .secret_store()
             .blocking(|store| {
+                let _changes = token_changes();
                 let saved = store.load(KIND, ACCOUNT);
                 if let Ok(token) = &saved {
                     set_saved_api_token(token.as_ref());

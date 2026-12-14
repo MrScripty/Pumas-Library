@@ -972,7 +972,10 @@ impl GitHubClient {
             NetworkConfig::GITHUB_API_CONNECT_TIMEOUT,
             NetworkConfig::GITHUB_API_STALL_TIMEOUT,
         )?;
-        let uses_saved_token = api_base.trim_end_matches('/') == NetworkConfig::GITHUB_API_BASE;
+        // A set variable wins even when it is unusable: requests are then
+        // anonymous rather than sent with the saved token.
+        let uses_saved_token = api_base.trim_end_matches('/') == NetworkConfig::GITHUB_API_BASE
+            && std::env::var_os(GITHUB_API_TOKEN_ENV).is_none_or(|value| value.is_empty());
         let mut client = Self::with_http(http, cache_dir, ttl, api_base);
         client.api_token = api_token;
         client.uses_saved_token = uses_saved_token;

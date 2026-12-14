@@ -84,8 +84,11 @@ registry database row of the running instance (owner-only, 0600, removed on
 clean exit). A GitHub token, saved or from `PUMAS_GITHUB_TOKEN`, is sent only
 to `https://api.github.com`; a Hugging Face token only to Hugging Face hosts.
 
-Test builds never use the developer's keychain or token files: the default
-store in a test build reports no keychain, and tests supply an in-memory one.
+Test builds never use the developer's keychain or token files: in a build
+with `cfg(test)` or the `isolated-secrets` feature (implied by `test-support`
+and enabled for `pumas-core`'s own integration tests) the default store
+reports no keychain and the Hugging Face client reads no token file or
+variable; tests supply an in-memory store.
 
 ### Redaction
 

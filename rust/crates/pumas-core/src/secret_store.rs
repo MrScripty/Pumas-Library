@@ -112,11 +112,18 @@ pub enum SecretStoreStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecretStoreRefusal {
     reason: String,
+    no_keychain: bool,
 }
 
 impl SecretStoreRefusal {
     pub fn reason(&self) -> &str {
         &self.reason
+    }
+
+    /// Whether the refusal is because there is no keychain at all, so
+    /// nothing can have been saved in it.
+    pub fn no_keychain(&self) -> bool {
+        self.no_keychain
     }
 
     pub fn into_reason(self) -> String {
@@ -139,8 +146,6 @@ enum Failure {
     NoStore,
     /// The keychain is there but refused access, usually because it is locked.
     Locked,
-    /// The stored value is not text.
-    Unreadable,
     /// Anything else.
     Other,
 }
@@ -153,10 +158,12 @@ impl Failure {
                 kind.alternatives()
             ),
             Self::Locked => "the OS keychain refused access (it may be locked)".to_string(),
-            Self::Unreadable => "the stored secret is unreadable".to_string(),
             Self::Other => "the OS keychain could not complete the request".to_string(),
         };
-        SecretStoreRefusal { reason }
+        SecretStoreRefusal {
+            reason,
+            no_keychain: matches!(self, Self::NoStore),
+        }
     }
 }
 
@@ -181,7 +188,8 @@ impl OsKeychain {
         match error {
             keyring::Error::NoDefaultStore | keyring::Error::PlatformFailure(_) => Failure::NoStore,
             keyring::Error::NoStorageAccess(_) => Failure::Locked,
-            keyring::Error::BadEncoding(_) => Failure::Unreadable,
+            // Kept as before the shared store: the value is never formatted.
+            keyring::Error::BadEncoding(_) => Failure::Other,
             _ => Failure::Other,
         }
     }
@@ -252,13 +260,13 @@ impl SecretStore {
     /// keychain, so no test can read or change the developer's keychain;
     /// tests that need a working store supply one.
     pub fn platform_default() -> Self {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "isolated-secrets"))]
         {
             let (store, memory) = Self::in_memory();
             memory.set_available(false);
             store
         }
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(not(any(test, feature = "isolated-secrets")))]
         {
             Self::os()
         }
@@ -324,10 +332,10 @@ impl SecretStore {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "isolated-secrets"))]
 pub use memory::MemorySecrets;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "isolated-secrets"))]
 mod memory {
     use super::{Backend, Failure, Secret, SecretKind, SecretStore};
     use std::collections::HashMap;
@@ -358,7 +366,7 @@ mod memory {
             self.unavailable.store(!available, Ordering::SeqCst);
         }
 
-        /// Fail the next `operation` once, as a keychain that went away would.
+        /// Fail the next `operation` once, as a keychain that refuses it would.
         pub fn fail_next(&self, operation: MemoryOperation) {
             *self.fail_next.lock().unwrap() = Some(operation);
         }
@@ -397,7 +405,8 @@ mod memory {
             let mut fail_next = self.fail_next.lock().unwrap();
             if *fail_next == Some(operation) {
                 *fail_next = None;
-                return Err(Failure::NoStore);
+                // A keychain that is there but refuses this one request.
+                return Err(Failure::Locked);
             }
             Ok(())
         }
@@ -460,7 +469,7 @@ mod memory {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "isolated-secrets"))]
 pub use memory::MemoryOperation;
 
 #[cfg(test)]

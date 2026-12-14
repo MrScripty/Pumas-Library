@@ -1530,6 +1530,9 @@ impl AcquisitionService {
                 }),
                 response = source.open(context, &operation.record.manifest, file_index, resume, continuation.as_ref(), transfer_deadline) => response,
             };
+            // Reported once a whole body is in, before it is synced and its
+            // bytes are hashed: no bytes arrive while that runs.
+            let mut finished: Result<()> = Ok(());
             let outcome = match response {
                 Ok(mut response) => {
                     let resource = std::mem::take(&mut response.resource);
@@ -1599,6 +1602,14 @@ impl AcquisitionService {
                         }
                         _ => stream.await,
                     };
+                    // Outside the transfer deadline. An error is returned in
+                    // the complete arm, after the sync and prefix check.
+                    if matches!(outcome, Ok(HttpBodyOutcome::Complete { .. }))
+                        && !host.cancel_requested()
+                        && !host.pause_requested_now()
+                    {
+                        finished = host.body_finished().await;
+                    }
                     if sink.file.is_none() {
                         // A source deadline can cancel the write waiter. Join the
                         // registered descriptor effect before any retry truncates it.
@@ -1658,8 +1669,7 @@ impl AcquisitionService {
                     if host.pause_requested_now() {
                         return Err(PumasError::DownloadPaused);
                     }
-                    // Outside the transfer deadline: the body is whole.
-                    host.body_finished().await?;
+                    finished?;
                     return self
                         .publish_acquired_part(
                             context,

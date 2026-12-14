@@ -212,16 +212,10 @@ pub struct PresetParallelRequests {
 }
 
 /// The parallel-requests setting a managed preset of `mode` takes, or `None`
-/// when Pumas does not set that runtime's slots.
+/// when Pumas does not set that runtime's slots. `inherited_ollama` is
+/// Pumas' own `OLLAMA_NUM_PARALLEL` ([`inherited_ollama_slots`]), which an
+/// Ollama preset that sets none launches with.
 pub fn preset_parallel_requests(
-    adapter: ProviderServingAdapterKind,
-    mode: RuntimeProviderMode,
-) -> Option<PresetParallelRequests> {
-    preset_parallel_requests_with(adapter, mode, inherited_ollama_slots())
-}
-
-/// [`preset_parallel_requests`] with Pumas' own `OLLAMA_NUM_PARALLEL` given.
-pub(crate) fn preset_parallel_requests_with(
     adapter: ProviderServingAdapterKind,
     mode: RuntimeProviderMode,
     inherited_ollama: Option<u32>,
@@ -471,7 +465,9 @@ fn memory_aware_default(
         return (AGENT_CLIENT_SLOTS, true);
     };
     let needs = |slots: u32| weights.saturating_add(kv_bytes(per_token, context, slots));
-    let budget = if needs(1) <= placement {
+    // An upper-bound figure may only lower the count: it must not decide
+    // that a model which fits the GPU is split.
+    let budget = if needs(1) <= placement || memory.kv_overstated {
         placement
     } else {
         total_budget(device_mode, memory.memory).unwrap_or(placement)
@@ -603,20 +599,20 @@ fn describe(
     let why = match (runtime, source) {
         (_, ParallelRequestsSource::Request) => String::new(),
         (_, ParallelRequestsSource::Preset) => " Set by this preset.".to_string(),
-        (SlotRuntime::LlamaCppDedicated, _) if !basis.fits => " Pumas chose 1: not even one \
-             request's context of this length fits beside the model in the free memory sampled \
-             now, so llama.cpp may be slow or fail to start; a shorter context needs less."
-            .to_string(),
         (SlotRuntime::LlamaCppDedicated, _)
             if default_slots < AGENT_CLIENT_SLOTS && basis.kv_overstated =>
         {
             format!(
-                " Pumas chose {default_slots}: that many contexts of this length fit beside the \
-                 model in the free memory sampled now, counting every layer at the whole context. \
-                 This model keeps only a sliding window in some layers, so more may fit; set a \
-                 count to try."
+                " Pumas chose {default_slots}: counting every layer at the whole context, no more \
+                 contexts of this length fit beside the model in the free memory sampled now. \
+                 This model keeps only a sliding window in some layers and needs less, so more \
+                 may fit; set a count to try."
             )
         }
+        (SlotRuntime::LlamaCppDedicated, _) if !basis.fits => " Pumas chose 1: not even one \
+             request's context of this length fits beside the model in the free memory sampled \
+             now, so llama.cpp may be slow or fail to start; a shorter context needs less."
+            .to_string(),
         (SlotRuntime::LlamaCppDedicated, _) if default_slots < AGENT_CLIENT_SLOTS => format!(
             " Pumas chose {default_slots}: that many contexts of this length fit beside the model \
              in the free memory sampled now; {AGENT_CLIENT_SLOTS} would not."
@@ -671,7 +667,7 @@ pub(crate) const OLLAMA_NUM_PARALLEL_ENV: &str = "OLLAMA_NUM_PARALLEL";
 
 /// A positive `OLLAMA_NUM_PARALLEL` in Pumas' own environment, which a
 /// managed Ollama whose preset sets none is given, as it would have read it.
-pub(crate) fn inherited_ollama_slots() -> Option<u32> {
+pub fn inherited_ollama_slots() -> Option<u32> {
     std::env::var(OLLAMA_NUM_PARALLEL_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())

@@ -62,7 +62,13 @@ pub(crate) struct ProviderModeRequestControls {
 }
 
 impl RuntimeProviderDescriptor {
-    pub(crate) fn from_behavior(behavior: &ProviderBehavior, version_managed: bool) -> Self {
+    /// `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`, the default of
+    /// an Ollama preset that sets none.
+    pub(crate) fn from_behavior(
+        behavior: &ProviderBehavior,
+        version_managed: bool,
+        inherited_ollama: Option<u32>,
+    ) -> Self {
         Self {
             provider: behavior.provider,
             app_id: behavior.managed_runtime_app_id.clone(),
@@ -90,7 +96,9 @@ impl RuntimeProviderDescriptor {
             preset_parallel_requests: behavior
                 .provider_modes
                 .iter()
-                .filter_map(|mode| preset_parallel_requests(behavior.serving_adapter_kind, *mode))
+                .filter_map(|mode| {
+                    preset_parallel_requests(behavior.serving_adapter_kind, *mode, inherited_ollama)
+                })
                 .collect(),
         }
     }
@@ -129,10 +137,12 @@ impl RuntimeProvidersOutcome {
     }
 
     /// Projects `registry`, asking `is_version_managed` about each provider's
-    /// runtime app id.
+    /// runtime app id. `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`
+    /// (fixtures and tests pass `None`).
     pub(crate) fn from_registry(
         registry: &ProviderRegistry,
         is_version_managed: impl Fn(&str) -> bool,
+        inherited_ollama: Option<u32>,
     ) -> Self {
         Self {
             success: true,
@@ -141,7 +151,7 @@ impl RuntimeProvidersOutcome {
                 .into_iter()
                 .map(|behavior| {
                     let managed = is_version_managed(&behavior.managed_runtime_app_id);
-                    RuntimeProviderDescriptor::from_behavior(behavior, managed)
+                    RuntimeProviderDescriptor::from_behavior(behavior, managed, inherited_ollama)
                 })
                 .collect(),
         }
@@ -153,12 +163,15 @@ impl RuntimeProvidersOutcome {
 pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Value> {
     let registry = ProviderRegistry::builtin();
     Ok(serde_json::json!({
-        "runtime_providers": RuntimeProvidersOutcome::from_registry(&registry, |app_id| {
-            app_id != "torch"
-        }),
+        "runtime_providers": RuntimeProvidersOutcome::from_registry(
+            &registry,
+            |app_id| app_id != "torch",
+            None,
+        ),
         "runtime_providers_empty": RuntimeProvidersOutcome::from_registry(
             &ProviderRegistry::from_behaviors([]),
             |_| true,
+            None,
         ),
         "model_run_options": ModelRunOptionsOutcome::new(run_options_fixture(&registry, true)),
         "model_run_options_unsampled": ModelRunOptionsOutcome::new(
@@ -218,8 +231,11 @@ mod tests {
     #[test]
     fn projects_every_builtin_provider_with_its_runtime_app_and_modes() {
         let registry = ProviderRegistry::builtin();
-        let outcome =
-            RuntimeProvidersOutcome::from_registry(&registry, |app_id| app_id == "onnx-runtime");
+        let outcome = RuntimeProvidersOutcome::from_registry(
+            &registry,
+            |app_id| app_id == "onnx-runtime",
+            None,
+        );
         let value = serde_json::to_value(&outcome).unwrap();
 
         assert_eq!(value["success"], true);
@@ -294,7 +310,7 @@ mod tests {
     #[test]
     fn a_cpu_only_torch_install_narrows_torch_to_the_cpu() {
         let registry = ProviderRegistry::builtin();
-        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true);
+        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true, None);
         outcome.set_device_modes(RuntimeProviderId::Torch, vec![RuntimeDeviceMode::Cpu]);
         let value = serde_json::to_value(&outcome).unwrap();
         let providers = value["providers"].as_array().unwrap();

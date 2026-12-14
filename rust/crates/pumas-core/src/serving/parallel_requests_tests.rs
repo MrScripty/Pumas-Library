@@ -216,7 +216,7 @@ fn preset_defaults_follow_each_runtimes_evidence() {
         (6, ParallelRequestsSource::PumasDefault)
     );
     assert!(inherited.description.contains("OLLAMA_NUM_PARALLEL of 6"));
-    let offer = preset_parallel_requests_with(
+    let offer = preset_parallel_requests(
         ProviderServingAdapterKind::OllamaProviderApi,
         RuntimeProviderMode::OllamaServe,
         Some(6),
@@ -314,6 +314,28 @@ fn slots_that_outgrow_free_memory_are_refused_with_what_fits() {
         &overstated,
     );
     assert_eq!(plan.default_slots, 2);
+    assert!(
+        plan.description.contains("more may fit"),
+        "{}",
+        plan.description
+    );
+    // The bound never decides a model is split and raises the count: one
+    // overstated context over the GPU keeps the GPU budget, though system
+    // memory would hold four.
+    let mut over_gpu = memory(40 * GIB, 6 * GIB);
+    over_gpu.kv_overstated = true;
+    let plan = plan_slots(
+        SlotRuntime::LlamaCppDedicated,
+        request(Some(32_768), RuntimeDeviceMode::Gpu),
+        &over_gpu,
+    );
+    assert_eq!(plan.default_slots, 1);
+    assert!(
+        plan.description.contains("more may fit"),
+        "{}",
+        plan.description
+    );
+    assert!(!plan.description.contains("not even one"));
     // A CPU run is checked against system memory alone.
     let cpu =
         slot_memory_refusal(4, 8192, RuntimeDeviceMode::Cpu, &memory(6 * GIB, 40 * GIB)).unwrap();

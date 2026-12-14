@@ -397,10 +397,11 @@ Field rules:
     they migrate, as the six existing providers do.
   - All six existing providers keep today's selection in phase 1:
     ONNX Runtime lists its builds in today's order with no recommendation;
-    llama.cpp lists its builds in order and prefers a GPU build when
-    today's GPU-presence check passes (on Linux Vulkan, then ROCm, then
-    SYCL; on Windows CUDA 13, CUDA 12, Vulkan, HIP, SYCL), else the CPU
-    build; trellis.cpp keeps ROCm on AMD, Vulkan otherwise, and
+    llama.cpp lists its builds in order and, on Linux, prefers a GPU build
+    (Vulkan, then ROCm, then SYCL) when today's native device-node check
+    passes, else the CPU build; on Windows that check never passes, so the
+    CPU build is the default and the GPU order applies only when no CPU
+    archive exists; trellis.cpp keeps ROCm on AMD, Vulkan otherwise, and
     CUDA 13 or 12 by compute capability; Torch keeps its install strategy's
     choice; Basalt and Ollama have one build per platform. Phase 1 leaves
     today's selection code where it is (in `pumas-core` and
@@ -419,7 +420,10 @@ Field rules:
     name before any download, so no value is written in the manifest. An
     older release that fits stays installable when a newer one does not,
     down to the `compatibleVersions` floor. The failed requirement names the
-    release it was judged on.
+    release it was judged on. A variant's evidence covers the newest
+    release for each lower manylinux tag it offers, so that fallback rests
+    on evidence too; until it does, such hosts are refused with the failed
+    glibc requirement.
   - NVIDIA driver facts come from the one shared probe,
     `platform::nvidia_driver` (libcuda's `cuDriverGetVersion` and device
     attributes), which also works under WSL2 through `/usr/lib/wsl/lib`.
@@ -427,9 +431,12 @@ Field rules:
     sysfs finds it; the scan sees a GPU with no driver or with nouveau,
     and the probe sees it under WSL2, where it appears as `/dev/dxg`. A GPU
     that is present with its driver missing is treated like a driver too
-    old: a warning and the driver download offer. Phase 3 moves the other
-    NVIDIA checks onto these facts: llama.cpp's `/proc/driver/nvidia` and
-    `/dev/nvidia*` check and Torch's `nvidia-smi` call on Windows. `cpuFeatures`
+    old: a warning and the driver download offer. Phase 3 moves Torch's
+    `nvidia-smi` call on Windows onto these facts. llama.cpp's
+    `variant_selection` keeps reading today's native device nodes
+    (`/proc/driver/nvidia`, `/dev/nvidia*`, `/dev/kfd`, render nodes), not
+    the libcuda probe, so its defaults on native Windows and under WSL2 stay
+    as they are. `cpuFeatures`
     names are Pumas-defined and mapped from the kernel's CPU flags (`avx2`,
     `avx512f`; on AArch64, `dotprod` from `asimddp` and `fp16` from
     `asimdhp`).
@@ -1388,13 +1395,10 @@ planned reasons of their variants.
 - The GPU belongs to the Windows NVIDIA driver, which is host-owned. Pumas
   inside WSL2 reads the driver facts through the shared NVIDIA driver
   probe (section 1). It offers the Windows driver download, as on any host,
-  and never installs a driver inside WSL2. A phase 3 prerequisite moves any
-  NVIDIA check that reads `/proc/driver/nvidia` or `/dev/nvidia*` (such as
-  llama.cpp's asset preference in `installer.rs`) onto that probe, keeping
-  its AMD and Intel detection. llama.cpp keeps today's WSL2 outcome: an
-  NVIDIA GPU seen only through WSL's libcuda does not make it prefer the
-  Linux Vulkan build, so it picks the CPU build unless a render node
-  exists, as today.
+  and never installs a driver inside WSL2. llama.cpp keeps today's WSL2
+  outcome, because its selection reads native device nodes rather than
+  that probe (section 1): it picks the CPU build unless a render node
+  exists.
 - WSL2 gives Linux half of the host's memory by default, which upstream's
   GPU page notes. Pumas shows that as a note on CPU variants.
 - Models on Windows drives (under `/mnt/`) load more slowly than models on
@@ -1967,7 +1971,7 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
 - the generic Tier 1 adapter;
 - host facts from the shared NVIDIA driver probe and today's device
   probes, `cpuFeatures`, the manylinux glibc check and the WSL observation
-  (section 1), with existing GPU checks moved onto them;
+  (section 1), with Torch's Windows check moved onto them;
 - variant `deviceModes` and `preload`, and control `accelerators`;
 - `github_release` wheels through `python_index`, with digest-verified
   assets and declared direct-URL origins (sections 7 and 9);
@@ -1975,11 +1979,11 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
   is system-wide), the CPU node choice, and `free_memory_at_launch` for
   `cpu` variants (section 8). It uses vLLM's own definitions
   (`get_memory_node_info`): available is MemFree plus Active(file),
-  Inactive(file) and SReclaimable from the node's meminfo; with a cgroup
+  Inactive(file) and SReclaimable from the node's meminfo; when the cgroup
   limit (v2 `memory.max` and `memory.current`, or v1
-  `memory.limit_in_bytes` and `usage_in_bytes`), total is
-  `min(node total, limit)` and available is
-  `min(node available, limit - usage)`; and hosts without NUMA sysfs
+  `memory.limit_in_bytes` and `usage_in_bytes`) is below the node total,
+  total is the limit and available is `min(node available, limit -
+  usage)`; and hosts without NUMA sysfs
   fall back to system-wide numbers;
 - a generic per-variant evidence harness in CI, to which a plugin adds
   matrix entries, including a headless Linux aarch64 build of `pumas-rpc`
@@ -2013,7 +2017,7 @@ The ONNX manifest's distinctive choices:
 | Section | Value |
 | --- | --- |
 | Identity | `id` `onnx-runtime`, `providerId` `onnx_runtime`, "ONNX Runtime", description "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings", `icon` `cpu`, `maintainer` `pumas`, MIT (`https://github.com/microsoft/onnxruntime`), `presentation` priority 22, enabled by default |
-| `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a listing fallback used only when the indexes list nothing, with assets `windows-x86_64+cpu` → `onnxruntime-win-x64-*.zip` and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`] (the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). |
+| `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a listing fallback used only when the indexes list nothing, with an asset key for every platform and build today's `platform_names` covers, in its order (Linux `linux-x64`, `linux-x64-gpu_cuda12` then `linux-x64-gpu`, `linux-x64-gpu_cuda13`; the Windows CPU and GPU archives the same way; and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). The ordered-glob form carries the CUDA 12 rename. |
 | `release` | `acquisitionConsumer` `runtime.onnx-runtime`, `compatibleVersions` at ADR 0009's C API floor, `versionTag` `v{upstream_tag}+{variant}`, `cudaLibraries` from the `onnxruntime-gpu` extras |
 | `variants` | `cpu` (any OS, `source` `["ort", "gh"]`); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model. `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |

@@ -229,23 +229,24 @@ like the existing resource types):
 ```
 
 - **Kind**: `gpu`, `npu` (Ascend included) or `accelerator` (e.g.
-  Cambricon). **Vendor** is an open string from the PCI vendor ID.
-  Candidate PCI functions are display (`0x03xx`, kind `gpu`) and processing
-  accelerator (`0x12xx`, kind `npu` or `accelerator`) classes; a vendor's
-  other functions (audio, USB, bridges) are ignored. A PCI display device
-  from a vendor with no backend in the set (a server's
-  ASPEED BMC, QEMU, Bochs, virtio or Hyper-V video, WSL2's Microsoft vPCI
-  adapter) is not an accelerator: it is left out of `devices`, so it
-  changes neither topology nor the `integrated` rule. A device from a
-  vendor with a backend is kept whatever driver is bound; unbound (an
-  NVIDIA GPU whose module failed to load) or bound to a non-compute driver
-  (`vfio-pci`, `radeon`), it is `not_accessible` with
-  `kernel_driver_missing` and an empty backend list, and Torch's vendor
-  detection counts it as today.
-  Vulkan devices of CPU type (llvmpipe) never become devices; one without
-  PCI bus info joins a device only by `VkPhysicalDeviceIDProperties`
-  `deviceUUID` matching its CUDA UUID (Jetson), and otherwise (Mesa's
-  `dzn` on WSL2) never becomes one.
+  Cambricon). **Vendor** is an open string from the PCI vendor ID. Candidate
+  PCI functions are display (`0x03xx`, kind `gpu`) and processing
+  accelerator (`0x12xx`, kind `npu` or `accelerator`) classes, signal
+  processing (`0x1180`, kind `npu`) from a vendor with an NPU backend (AMD's
+  XDNA NPUs report it), and any function bound to a DRM accel driver; a
+  vendor's other functions (audio, USB, bridges) are ignored. A PCI display
+  device from a vendor with no backend in the set (a server's ASPEED BMC,
+  QEMU, Bochs, virtio or Hyper-V video, WSL2's Microsoft vPCI adapter) is
+  not an accelerator: it is left out of `devices`, so it changes neither
+  topology nor the `integrated` rule. A device from a vendor with a backend
+  is kept whatever driver is bound; unbound (an NVIDIA GPU whose module
+  failed to load) or bound to a non-compute driver (`vfio-pci`, `radeon`),
+  it is `not_accessible` with `kernel_driver_missing` and an empty backend
+  list, and Torch's vendor detection counts it as today. Vulkan devices of
+  CPU type (llvmpipe) never become devices; one without PCI bus info joins a
+  device only by `VkPhysicalDeviceIDProperties` `deviceUUID` matching its
+  CUDA UUID (Jetson), and otherwise (Mesa's `dzn` on WSL2) never becomes
+  one.
 - **Backends** are a closed set that grows only by a Pumas change that
   amends this ADR, each with a class: GPU `cuda`, `rocm` (HIP), `metal`,
   `vulkan`, `sycl` (Level Zero), `musa`; NPU `openvino`, `coreml`, `xdna`
@@ -310,8 +311,11 @@ split into one pool per node (`host:node<n>`, from
 runtime's mapped weights. Node free figures are shares of
 the capped `host` free and sum to it; node totals are reported uncapped,
 so under a cgroup limit they need not sum to `host` total. Node pools
-partition `host`; they are not further pools. A CPU charge goes to the node
-the runtime is bound to, or to `host` when it is unbound, and `host` counts
+partition `host`; they are not further pools. A runtime is bound to the
+nodes in its launch's effective `cpuset.mems` (from Pumas's own cgroup or
+an inherited `numactl`), so Pumas configures nothing new; ADR 0014 adds
+explicit binding. A CPU charge goes to the node the runtime is bound to,
+or to `host` when it is unbound, and `host` counts
 both; a launch bound to several nodes (CPU tensor parallelism) charges each
 node its rank's share of the runtime's split. A shared role draws from
 `host`.
@@ -554,7 +558,9 @@ Selectors read the report instead of probing. Flavours map to backends:
   `none_found` wins over another's `unavailable` (such as `amd-smi` not on
   `PATH`). Vulkan, `cuda` on WSL2 and `openvino` have no system-source
   probe: system access checks can still make them `not_accessible`, but
-  only their child or runtime probe makes them `accessible`.
+  only their child or runtime probe makes them `accessible`, and a child
+  or runtime probe that opened the device wins over a static check, whose
+  finding stays as a note.
 - **Ranking.** From phase 0, three tiers: accelerator builds whose backend
   is accessible, or `unknown` on a device the system probes found; then
   `cpu` builds, followed by every other `unknown` build (so on Windows
@@ -612,8 +618,10 @@ Selectors read the report instead of probing. Flavours map to backends:
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
-  membership. Driver keys are checked at launch (ADR 0014), against the
-  selected device, or with no selection every device the build would use. A
+  membership. Today's providers use `requires` for ranking only, with no
+  new launch check (trellis.cpp keeps its own); once ADR 0014 lands, driver
+  keys are checked at launch against the selected device, or with no
+  selection every device the build would use. A
   build's CUDA major comes from its archive name; upstream llama.cpp
   archives declare no compute capability, so on Jetson and DGX Spark they
   are offered with that note. trellis.cpp keeps its own minimum (CUDA 13
@@ -727,15 +735,14 @@ plugins.
   uses by default: llama.cpp
   adds integrated GPUs only when no discrete GPU is found [L5], so on this
   host its Vulkan build uses the RTX 5090 alone under the default split.
-  `get_model_run_options` gains an optional `profile_id` (additive in
-  JSON-RPC, through its own params type, since the shared `ModelIdParams`
-  denies unknown fields and an older Pumas rejects it, so clients send it
-  only when the contract version says it is supported; in Rust a new
-  method, `get_model_run_options_for_profile`, keeps the existing
-  signature); with
+  A new method, `get_model_run_options_for_profile` (JSON-RPC and Rust),
+  takes a `profile_id`; `get_model_run_options` keeps its signature and
+  params (`ModelIdParams` denies unknown fields), and an older Pumas
+  answers the new method as unknown, with a reason. With
   it, the new fields use that profile's installed build, list only the
   modes it supports and report `unknown` with a reason when none is
-  installed. Without it, existing fields are computed as today, `pools`
+  installed. Through `get_model_run_options`, existing fields are computed
+  as today, `pools`
   is filled, and the per-build fields (per-accelerator estimates,
   `pool_fit`, `charges`) are absent.
 - `gpu` charges each device's local pool, then the host pool within its
@@ -877,11 +884,12 @@ an existing field.
   the user override store and methods; child-probe executable
   registration; `get_accelerator_report`,
   `memory_bands` and `MemoryBand.tsx`, including "present, not accessible";
-  run options' `profile_id`, per-build device modes, `charges` and
+  `get_model_run_options_for_profile`, per-build device modes, `charges` and
   per-accelerator estimates; fresh free-memory reads; support record.
 - Exit: existing resource, observation and run-options fields unchanged on
   this host and on macOS, APU and multi-GPU fixtures (contract fixtures); a
-  two-node fixture charges a bound CPU launch to its node; a multi-GPU
+  two-node fixture whose effective `cpuset.mems` is one node charges a CPU
+  launch to that node; a multi-GPU
   fixture shows every GPU; an NVIDIA server with an ASPEED BMC reports
   `discrete`, and a WSL2 fixture exactly one GPU; this host reports `mixed`
   with the RTX 5090
@@ -940,7 +948,9 @@ fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
 and a Jetson, each naming the failing limit; an APU `gpu`-mode MoE launch
 is placed by llama.cpp, not refused; an APU `rocm` selection sets
 its HIP index; a DGX Spark fixture installs llama.cpp's arm64 CUDA build
-with its libraries; the aarch64 artifact passes the release smoke test, and
+with its libraries; an unbound XDNA NPU (`1022:17f0`) is reported with
+`kernel_driver_missing`; the aarch64 artifact passes the release smoke
+test, and
 no symbol it needs is newer than glibc 2.35.
 
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
@@ -987,7 +997,8 @@ that.
 - A saved `cuda:N` (the form the run panel's hint suggests) resolves to
   its GPU and is written as a UUID; today CUDA rejects it, so such a
   profile that ran on the CPU (llama.cpp) or failed to load (Torch) now
-  loads into VRAM.
+  loads into VRAM. As a legacy id it follows the legacy launch rule: the
+  MoE planner never refuses it; llama.cpp places, with a warning.
 - A saved legacy `0` with a Vulkan build now writes
   `GGML_VK_VISIBLE_DEVICES`, so a multi-GPU host uses that one GPU where
   today Vulkan ignores the CUDA and HIP writes and uses all of them.

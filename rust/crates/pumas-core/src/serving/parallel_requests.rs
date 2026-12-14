@@ -361,12 +361,13 @@ pub(crate) fn plan_slots(
         // Basalt gets `--slot-full-context` whenever it has more than one.
         SlotRuntime::Basalt | SlotRuntime::Ollama => true,
     };
-    let default_slots = match runtime {
-        SlotRuntime::LlamaCppDedicated => request
-            .preset
-            .unwrap_or_else(|| memory_aware_default(context, request.device_mode, memory)),
-        SlotRuntime::LlamaCppRouter => request.preset.unwrap_or(AGENT_CLIENT_SLOTS),
-        SlotRuntime::Ollama | SlotRuntime::Basalt => request.preset.unwrap_or(1),
+    let (default_slots, default_fits) = match runtime {
+        SlotRuntime::LlamaCppDedicated => match request.preset {
+            Some(preset) => (preset, true),
+            None => memory_aware_default(context, request.device_mode, memory),
+        },
+        SlotRuntime::LlamaCppRouter => (request.preset.unwrap_or(AGENT_CLIENT_SLOTS), true),
+        SlotRuntime::Ollama | SlotRuntime::Basalt => (request.preset.unwrap_or(1), true),
     };
     let (slots, source) = match (runtime.scope(), request.requested, request.preset) {
         (ParallelRequestsScope::PerRun, Some(requested), _) => {
@@ -402,33 +403,51 @@ pub(crate) fn plan_slots(
         // A shared cache promises no request a size of its own.
         context_per_request: known_context.filter(|_| per_request),
         kv_cache_tokens,
-        description: describe(runtime, request, slots, default_slots, source),
+        description: describe(
+            runtime,
+            request,
+            slots,
+            (default_slots, default_fits),
+            source,
+        ),
     }
 }
 
 /// The most slots, up to [`AGENT_CLIENT_SLOTS`], whose per-request contexts
 /// fit beside the weights in the placement's free memory (see
-/// [`placement_budget`]). Like the run-options estimate, it leaves out
-/// llama.cpp's compute buffers, which do not grow with the slots. Without a
-/// context, llama.cpp's slots share one cache and cost no more memory, so all
-/// of them; without the facts to check the fit, the same.
+/// [`placement_budget`]), and whether even one does. A model that does not
+/// fit there with one request is already split between GPU and system memory
+/// (llama.cpp's own fit, or Pumas' expert placement), so its slots are
+/// checked against both ([`total_budget`]). Like the run-options estimate, it
+/// leaves out llama.cpp's compute buffers, which do not grow with the slots.
+/// Without a context, llama.cpp's slots share one cache and cost no more
+/// memory, so all of them; without the facts to check the fit, the same.
 fn memory_aware_default(
     context: Option<u64>,
     device_mode: RuntimeDeviceMode,
     memory: &SlotMemoryFacts,
-) -> u32 {
+) -> (u32, bool) {
     let (Some(context), Some(weights), Some(per_token)) =
         (context, memory.weights_bytes, memory.kv_bytes_per_token)
     else {
-        return AGENT_CLIENT_SLOTS;
+        return (AGENT_CLIENT_SLOTS, true);
     };
-    let Some(budget) = placement_budget(device_mode, memory.memory) else {
-        return AGENT_CLIENT_SLOTS;
+    let Some(placement) = placement_budget(device_mode, memory.memory) else {
+        return (AGENT_CLIENT_SLOTS, true);
     };
-    (1..=AGENT_CLIENT_SLOTS)
+    let needs = |slots: u32| weights.saturating_add(kv_bytes(per_token, context, slots));
+    let budget = if needs(1) <= placement {
+        placement
+    } else {
+        total_budget(device_mode, memory.memory).unwrap_or(placement)
+    };
+    match (1..=AGENT_CLIENT_SLOTS)
         .rev()
-        .find(|slots| weights.saturating_add(kv_bytes(per_token, context, *slots)) <= budget)
-        .unwrap_or(1)
+        .find(|slots| needs(*slots) <= budget)
+    {
+        Some(slots) => (slots, true),
+        None => (1, false),
+    }
 }
 
 /// KV cache bytes of `slots` requests of `context` tokens each.
@@ -511,7 +530,7 @@ fn describe(
     runtime: SlotRuntime,
     request: SlotRequest,
     slots: u32,
-    default_slots: u32,
+    (default_slots, default_fits): (u32, bool),
     source: ParallelRequestsSource,
 ) -> String {
     let queue = "Requests beyond them wait their turn.";
@@ -539,6 +558,10 @@ fn describe(
     let why = match (runtime, source) {
         (_, ParallelRequestsSource::Request) => String::new(),
         (_, ParallelRequestsSource::Preset) => " Set by this preset.".to_string(),
+        (SlotRuntime::LlamaCppDedicated, _) if !default_fits => " Pumas chose 1: not even one \
+             request's context of this length fits beside the model in the free memory sampled \
+             now, so llama.cpp may be slow or fail to start; a shorter context needs less."
+            .to_string(),
         (SlotRuntime::LlamaCppDedicated, _) if default_slots < AGENT_CLIENT_SLOTS => format!(
             " Pumas chose {default_slots}: that many contexts of this length fit beside the model \
              in the free memory sampled now; {AGENT_CLIENT_SLOTS} would not."

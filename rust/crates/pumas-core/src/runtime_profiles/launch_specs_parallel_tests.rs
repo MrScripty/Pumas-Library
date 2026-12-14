@@ -37,14 +37,16 @@ fn ollama_gets_its_slots_through_the_environment() {
         None,
     )
     .unwrap();
-    // Ollama's own default, made explicit so status can report it.
+    // Pumas' own OLLAMA_NUM_PARALLEL, else Ollama's own default of 1, made
+    // explicit so status can report it.
+    let unset = inherited_ollama_slots().unwrap_or(1);
     assert_eq!(
         spec.env_vars
             .get(OLLAMA_NUM_PARALLEL_ENV)
             .map(String::as_str),
-        Some("1")
+        Some(unset.to_string().as_str())
     );
-    assert_eq!(spec.parallel_requests, Some(1));
+    assert_eq!(spec.parallel_requests, Some(unset));
     let spec = spec_for(
         RuntimeProviderId::Ollama,
         RuntimeProviderMode::OllamaServe,
@@ -128,4 +130,26 @@ fn torch_launches_carry_no_slots() {
     .unwrap();
     assert_eq!(spec.parallel_requests, None);
     assert!(!spec.extra_args.contains(&"--parallel".to_string()));
+}
+
+#[test]
+fn ollama_inherits_pumas_own_setting_only_when_the_preset_sets_none() {
+    let mut profile = RuntimeProfilesConfigFile::default_seed().profiles[0].clone();
+    profile.provider = RuntimeProviderId::Ollama;
+    profile.provider_mode = RuntimeProviderMode::OllamaServe;
+    let ollama =
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OllamaServe);
+    assert_eq!(
+        launched_parallel_requests_with(&profile, ollama, None),
+        Some(1)
+    );
+    assert_eq!(
+        launched_parallel_requests_with(&profile, ollama, Some(6)),
+        Some(6)
+    );
+    profile.scheduler.parallel_requests = Some(2);
+    assert_eq!(
+        launched_parallel_requests_with(&profile, ollama, Some(6)),
+        Some(2)
+    );
 }

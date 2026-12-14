@@ -805,12 +805,12 @@ mod tests {
         let profile = context.profile.as_mut().unwrap();
         profile.provider = RuntimeProviderId::LlamaCpp;
         profile.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
-        let refusal = |request: &ServeModelRequest| {
+        let refusal = |request: &ServeModelRequest, context: &ServingValidationContext| {
             validate_provider_placement(
                 "models/example",
                 request,
                 context.profile.as_ref().unwrap(),
-                &context,
+                context,
                 behavior,
             )
             .into_iter()
@@ -818,12 +818,21 @@ mod tests {
             .map(|error| error.message)
         };
         request.config.parallel_requests = Some(256);
-        assert_eq!(refusal(&request), None);
+        assert_eq!(refusal(&request, &context), None);
         request.config.parallel_requests = Some(257);
-        assert!(refusal(&request).unwrap().contains("at most 256"));
+        assert!(refusal(&request, &context).unwrap().contains("at most 256"));
         request.config.parallel_requests = Some(256);
         request.config.context_size = Some(16_777_216);
-        assert!(refusal(&request).unwrap().contains("largest context"));
+        assert!(refusal(&request, &context)
+            .unwrap()
+            .contains("largest context"));
+        // Pumas sets no slots on a llama.cpp it does not launch.
+        request.config.context_size = None;
+        request.config.parallel_requests = Some(2);
+        context.profile.as_mut().unwrap().management_mode = RuntimeManagementMode::External;
+        assert!(refusal(&request, &context)
+            .unwrap()
+            .contains("not set by Pumas"));
     }
 
     fn onnx_request() -> ServeModelRequest {

@@ -28,7 +28,12 @@ Pumas chooses as follows:
 
 - **When the run sets a context length**, it is each request's own. Pumas launches `--parallel N --ctx-size (context × N) --no-kv-unified`. The KV cache holds the context N times, and the memory estimate counts all of it.
 - **When the run leaves the context to the engine**, the slots share llama.cpp's own cache (`--parallel N --kv-unified`). More slots cost no extra memory, and the panel says that requests share the context.
-- **The default count** is the largest of 1 to 4 whose contexts fit beside the model in the free memory sampled now: GPU memory for a GPU run, and for an automatic run on a machine with a GPU, so more slots never push a model off the GPU; system memory for a CPU run, or an automatic run without a GPU; both together for a hybrid run. Like the memory estimate, it leaves out llama.cpp's compute buffers, which do not grow with the slots. Without a context, or without the facts to check, it is 4. Four matches llama.cpp's own automatic choice. It also covers an agent client's usual burst.
+- **The default count** is the largest of 1 to 4 whose contexts fit beside the model in the free memory sampled now. Four matches llama.cpp's own automatic choice, and it covers an agent client's usual burst. The memory checked is:
+  - GPU memory for a GPU run, and for an automatic run on a machine with a GPU, so more slots never push a model off the GPU;
+  - system memory for a CPU run, or an automatic run without a GPU;
+  - both together for a hybrid run, or for a model that does not fit the GPU even with one request, since llama.cpp splits that model between the two anyway.
+
+  Like the memory estimate, the check leaves out llama.cpp's compute buffers, which do not grow with the slots. When not even one request fits, the count is 1 and the description says so. Without a context, or without the facts to check, it is 4. A model whose GGUF declares a sliding attention window (Gemma 3, gpt-oss and others) counts as without the facts: most of its layers keep only the window, so a full-context estimate would overstate its cache several times, and Pumas neither refuses nor lowers the count on it.
 - **A count the run or its preset sets** that outgrows free memory, when one request with that context would still fit, is refused before launch. The refusal (`insufficient_memory`) gives the memory needed and how many requests fit.
 - **llama.cpp's own limits** are refused before launch with the reason (`unsupported_placement`): more than 256 slots (`LLAMA_MAX_SEQ`; b10883 refuses `--parallel 257` with "n_seq_max must be <= 256"), or a cache of context × slots beyond the `int` llama.cpp reads `--ctx-size` into.
 - **Old builds**: the slot flags (`--parallel`, `--kv-unified`, `--no-kv-unified`) are in every llama.cpp release Pumas installs (b10883 and later).
@@ -55,8 +60,8 @@ The Torch sidecar holds one lock per device for each generation, so it serves on
 
 `get_serving_status` returns `request_capacity`: one entry per served model with `slots`, `busy` and `context_per_request` when known, and the `source`:
 
-- `runtime`: read just now from the runtime's `GET /slots`. llama.cpp processes and Basalt report one row per slot with its context and whether it is busy. Shared llama.cpp slots each list the whole cache as their context, which no single request is promised, so their `context_per_request` is the run's context length, or absent when they share one.
-- `launch`: what Pumas launched the runtime with. This is used for the router, Ollama, and any runtime that did not answer within 500 ms. A silent runtime is never marked unavailable here.
+- `runtime`: read just now from the runtime's `GET /slots`, all served runtimes at once. llama.cpp processes and Basalt report one row per slot with its context and whether it is busy. Shared llama.cpp slots each list the whole cache as their context, which no single request is promised, so their `context_per_request` is the run's context length, or absent when they share one.
+- `launch`: what Pumas launched the runtime with. This is used for the router, Ollama, and any runtime that did not answer within 500 ms; llama-server answers between decode batches, so a long prompt batch can delay it. A silent runtime is never marked unavailable here.
 - `runtime_design`: Torch, 1.
 - `unknown`: external runtimes and runtimes without slots.
 

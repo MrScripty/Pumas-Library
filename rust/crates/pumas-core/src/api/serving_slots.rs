@@ -73,6 +73,10 @@ pub(super) async fn kv_bytes_per_token(model_path: Option<&Path>) -> Option<u64>
         .await
         .ok()
         .flatten()
+        // A sliding-window model keeps only the window in most blocks; the
+        // full-context count would overstate its cache several times, and a
+        // refusal or a smaller default must not rest on that.
+        .filter(|facts| facts.sliding_window.is_none())
         .map(|facts| {
             facts
                 .kv_elements_per_token

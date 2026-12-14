@@ -112,13 +112,27 @@ fn the_default_is_the_most_slots_whose_contexts_fit_beside_the_weights() {
     );
     assert_eq!(cpu.default_slots, AGENT_CLIENT_SLOTS);
 
-    // When even one slot does not fit, one slot, and the fit says so.
-    let none = plan_slots(
+    // A model that does not fit the GPU with one request is already split
+    // with system memory, so its slots are checked against both.
+    let split = plan_slots(
         SlotRuntime::LlamaCppDedicated,
         request(Some(32_768), RuntimeDeviceMode::Gpu),
         &memory(40 * GIB, 6 * GIB),
     );
+    assert_eq!(split.default_slots, AGENT_CLIENT_SLOTS);
+
+    // When even one slot does not fit anywhere, one slot, and it says so.
+    let none = plan_slots(
+        SlotRuntime::LlamaCppDedicated,
+        request(Some(32_768), RuntimeDeviceMode::Gpu),
+        &memory(3 * GIB, 2 * GIB),
+    );
     assert_eq!(none.default_slots, 1);
+    assert!(
+        none.description.contains("not even one"),
+        "{}",
+        none.description
+    );
 }
 
 #[test]

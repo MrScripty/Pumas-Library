@@ -14,9 +14,11 @@ use serde::Deserialize;
 
 use crate::models::RuntimeEndpointUrl;
 
-/// How long a status read waits for a runtime's slots. A busy runtime
-/// answers `/slots` from its HTTP thread, not its decode loop, so this only
-/// bounds a runtime that is not answering at all.
+/// How long a status read waits for a runtime's slots. llama-server answers
+/// `/slots` from its task loop between decode batches, so a long prompt batch
+/// can hold the answer past this; the read then reports the launch value
+/// instead, without a busy count. The runtimes are read concurrently, so a
+/// status read waits at most this long however many models are served.
 pub const SLOTS_READ_BUDGET: Duration = Duration::from_millis(500);
 
 /// A `/slots` answer larger than this is not a slot list (a row is about

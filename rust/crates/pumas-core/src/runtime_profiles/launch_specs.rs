@@ -381,6 +381,14 @@ fn launched_parallel_requests(
     profile: &RuntimeProfileConfig,
     launch_strategy: RuntimeProfileLaunchStrategy,
 ) -> Option<u32> {
+    launched_parallel_requests_with(profile, launch_strategy, inherited_ollama_slots())
+}
+
+fn launched_parallel_requests_with(
+    profile: &RuntimeProfileConfig,
+    launch_strategy: RuntimeProfileLaunchStrategy,
+    inherited_ollama: Option<u32>,
+) -> Option<u32> {
     let preset = profile.scheduler.parallel_requests;
     match launch_strategy {
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -391,7 +399,7 @@ fn launched_parallel_requests(
         ) => preset,
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => Some(preset.or_else(inherited_ollama_slots).unwrap_or(1)),
+        ) => Some(preset.or(inherited_ollama).unwrap_or(1)),
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => Some(preset.unwrap_or(1)),

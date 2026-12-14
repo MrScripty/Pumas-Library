@@ -39,15 +39,14 @@ fn validate_parallel_requests(
         profile.provider_mode,
         profile.management_mode,
     );
-    if behavior
+    let per_run = behavior
         .serving_placement_policy
         .request_controls(profile.provider_mode)
-        .contains(&ServingRequestControl::ParallelRequests)
-    {
-        return runtime
-            .and_then(|runtime| {
-                parallel_requests::slot_count_refusal(runtime, slots, request.config.context_size)
-            })
+        .contains(&ServingRequestControl::ParallelRequests);
+    // A mode that takes the count per run, on a runtime Pumas launches; an
+    // external one of the same mode falls through to the refusal below.
+    if let Some(runtime) = runtime.filter(|_| per_run) {
+        return parallel_requests::slot_count_refusal(runtime, slots, request.config.context_size)
             .map(|reason| vec![unsupported_placement(model_id, request, reason)])
             .unwrap_or_default();
     }

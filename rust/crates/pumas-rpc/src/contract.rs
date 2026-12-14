@@ -4046,6 +4046,14 @@ enum CatalogArtifactState {
         )]
         #[cfg_attr(feature = "export-contract", schemars(with = "f64"))]
         download_progress_fraction: Option<f64>,
+        /// Bytes already on disk: the expected files and the `.part` files
+        /// standing in for them, or the whole model folder's payload when
+        /// no files are expected. Reported whether or not the total is
+        /// known (`downloadProgressFraction` is absent when it is not), and
+        /// absent only from a record written without the count.
+        #[serde(rename = "downloadedBytes", skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "export-contract", schemars(with = "u64"))]
+        downloaded_bytes: Option<u64>,
         reasons: Vec<CatalogPartialReason>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
@@ -4473,6 +4481,9 @@ fn catalog_artifact_state(
     let progress = optional_progress_fraction(metadata, model_id)?;
 
     if incomplete {
+        // A record without the count is listed with the count omitted; a
+        // malformed count is refused like any other malformed field.
+        let downloaded_bytes = optional_js_safe_u64(metadata, "downloaded_size_bytes", model_id)?;
         if progress.is_some_and(|value| value >= 1.0) {
             return Err(invalid_catalog_record(
                 model_id,
@@ -4504,6 +4515,7 @@ fn catalog_artifact_state(
         };
         Ok(CatalogArtifactState::Partial {
             download_progress_fraction: progress,
+            downloaded_bytes,
             reasons,
             recovery,
             recovery_unavailable,
@@ -10516,6 +10528,7 @@ mod tests {
                 "download_has_part_files": true,
                 "download_missing_expected_files": 1,
                 "download_progress": 0.42,
+                "downloaded_size_bytes": 1720,
                 "repo_id": "acme/model",
                 "selected_artifact_id": "acme/model::Q4_K_M",
                 "selected_artifact_files": ["weights-2.gguf", "weights-1.gguf"],
@@ -10570,6 +10583,7 @@ mod tests {
                         "artifact": {
                             "state": "partial",
                             "downloadProgressFraction": 0.42,
+                            "downloadedBytes": 1720,
                             "reasons": ["part_file_present", "expected_files_missing"],
                             "recovery": {
                                 "recoveryToken": recovery_token,
@@ -10816,6 +10830,28 @@ mod tests {
                 }),
             ),
             (
+                "partial-unsafe-downloaded-bytes",
+                json!({
+                    "dependency_bindings": [],
+                    "download_incomplete": true,
+                    "download_has_part_files": true,
+                    "download_missing_expected_files": 0,
+                    "download_progress": null,
+                    "downloaded_size_bytes": 9_007_199_254_740_992_u64
+                }),
+            ),
+            (
+                "partial-wrong-downloaded-bytes",
+                json!({
+                    "dependency_bindings": [],
+                    "download_incomplete": true,
+                    "download_has_part_files": true,
+                    "download_missing_expected_files": 0,
+                    "download_progress": null,
+                    "downloaded_size_bytes": "5"
+                }),
+            ),
+            (
                 "unsafe-selected-file",
                 json!({
                     "dependency_bindings": [],
@@ -10850,6 +10886,50 @@ mod tests {
                 "invalid catalog record must be left out with its reason"
             );
         }
+    }
+
+    /// A partial download reports the bytes it has on disk whether or not its
+    /// total is known; a record without the count leaves it out.
+    #[test]
+    fn model_catalog_reports_partial_bytes_with_or_without_a_known_total() {
+        let partial = |id: &str, progress: Value, bytes: Option<u64>| {
+            let mut metadata = json!({
+                "dependency_bindings": [],
+                "download_incomplete": true,
+                "download_has_part_files": true,
+                "download_missing_expected_files": 0,
+                "download_progress": progress
+            });
+            if let Some(bytes) = bytes {
+                metadata["downloaded_size_bytes"] = bytes.into();
+            }
+            catalog_record(id, metadata)
+        };
+        let outcome = managed_models_outcome(vec![
+            partial("llm/acme/known-total", json!(0.25), Some(1024)),
+            partial("llm/acme/unknown-total", Value::Null, Some(4_000_000_000)),
+            partial("llm/acme/nothing-known", Value::Null, None),
+        ])
+        .unwrap();
+        let value = RpcOutcome::Models(Box::new(outcome)).into_value().unwrap();
+        let artifact = |id: &str| value["models"][id]["artifact"].clone();
+
+        assert_eq!(
+            artifact("llm/acme/known-total")["downloadProgressFraction"],
+            0.25
+        );
+        assert_eq!(artifact("llm/acme/known-total")["downloadedBytes"], 1024);
+        assert!(artifact("llm/acme/unknown-total")
+            .get("downloadProgressFraction")
+            .is_none());
+        assert_eq!(
+            artifact("llm/acme/unknown-total")["downloadedBytes"],
+            4_000_000_000_u64
+        );
+        let nothing = artifact("llm/acme/nothing-known");
+        assert_eq!(nothing["state"], "partial");
+        assert!(nothing.get("downloadProgressFraction").is_none());
+        assert!(nothing.get("downloadedBytes").is_none());
     }
 
     #[test]

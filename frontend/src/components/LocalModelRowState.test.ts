@@ -51,6 +51,29 @@ describe('getLocalModelRowState', () => {
     expect(rowState.ringDegrees).toBe(0);
   });
 
+  it.each([
+    [{ downloadProgress: 0.42, downloadedBytes: 10 }, { kind: 'percent', percent: 42, belowOne: false }],
+    [{ downloadProgress: 0.996 }, { kind: 'percent', percent: 99, belowOne: false }],
+    [{ downloadProgress: 0.003 }, { kind: 'percent', percent: 0, belowOne: true }],
+    [{ downloadProgress: 0 }, { kind: 'percent', percent: 0, belowOne: false }],
+    [{ downloadedBytes: 2048 }, { kind: 'bytes', bytes: 2048 }],
+    [{ downloadedBytes: 0 }, { kind: 'bytes', bytes: 0 }],
+    [{}, { kind: 'unknown' }],
+  ] as const)('projects a partial download\'s reported progress (%o)', (fields, expected) => {
+    const rowState = getLocalModelRowState({
+      excludedModels: new Set(),
+      expandedRelated: new Set(),
+      model: createModel({ isPartialDownload: true, ...fields }),
+      relatedModelsById: {},
+      starredModels: new Set(),
+      canPauseDownload: true,
+      canRecoverDownload: true,
+      canResumeDownload: true,
+    });
+
+    expect(rowState.partialProgress).toEqual(expected);
+  });
+
   it('does not infer recovery authority or a reason from a partial model without a current projection', () => {
     const rowState = getLocalModelRowState({
       excludedModels: new Set(),

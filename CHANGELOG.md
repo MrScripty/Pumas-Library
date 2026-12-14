@@ -290,7 +290,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Without a keychain, `set_hf_token` is refused with the reason and the
   alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
   saved sources keep their keychain entries unchanged.
-
+- A partial download in the model library now shows the same stopped
+  progress bar as a paused download, in place of the "Partial download, 42%"
+  warning: the percentage when the total is known, otherwise the bytes on
+  disk, otherwise a bar with no number. Hovering it shows the reason, and a
+  partial that cannot be resumed is marked beside the bar. The model catalog
+  reports a partial artifact's bytes on disk additively as
+  `artifact.downloadedBytes`.
 - Saved inference settings now apply on every runtime Pumas serves, not only
   Basalt: llama.cpp and Ollama (GGUF text and vision-language models) and
   Torch (diffusers text-to-image and video). A value the request sets always

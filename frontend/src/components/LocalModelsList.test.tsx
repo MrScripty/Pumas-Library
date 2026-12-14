@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { LocalModelsList } from './LocalModelsList';
 import { buildDownloadingModels, mergeLocalModelGroups } from './ModelManagerUtils';
-import type { ModelCategory, RelatedModelsState } from '../types/apps';
+import type { ModelCategory, ModelInfo, RelatedModelsState } from '../types/apps';
 
 vi.mock('./ModelMetadataModal', () => ({
   ModelMetadataModal: ({
@@ -196,6 +196,93 @@ describe('LocalModelsList', () => {
       expect(remove).not.toHaveClass('reveal');
       expect(onRecoverPartialDownload).not.toHaveBeenCalled();
     }
+  });
+
+  describe('a partial download shows the paused progress bar', () => {
+    const recovery = {
+      recoveryToken: `v1:${'a'.repeat(64)}`, repoId: 'org/test-model',
+      selectedArtifactFiles: ['weights.gguf'],
+    };
+    const renderPartial = (model: ModelInfo) => render(<LocalModelsList
+      modelGroups={[{ category: 'llm', models: [model] }]}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onRecoverPartialDownload={vi.fn()} onDeleteModel={vi.fn()}
+    />);
+    // The pointer's tooltip over the bar, which shows the backend's reason.
+    const tooltipOf = (bar: HTMLElement) => {
+      const describedBy = bar.closest('.prog')?.getAttribute('aria-describedby');
+      return describedBy ? document.getElementById(describedBy) : null;
+    };
+    const partial = (fields: Partial<ModelInfo>): ModelInfo => ({
+      id: 'llm/llama/test-model', name: 'Test Model', category: 'llm',
+      provenance: 'catalog', isPartialDownload: true, recovery, ...fields,
+    });
+
+    it('shows the percentage when the total is known', () => {
+      renderPartial(partial({ downloadProgress: 0.42, downloadedBytes: 1720 }));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).toHaveAttribute('aria-valuenow', '42');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, 42%');
+      expect(bar.closest('.prog')).toHaveClass('paused');
+      expect(screen.getByText('42%')).toBeVisible();
+      expect(screen.queryByText(/Partial download/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Resume partial download (42%)' })).toBeEnabled();
+      // The backend's reason is the bar's description and its tooltip.
+      expect(bar).toHaveAccessibleDescription('Some expected files are missing.');
+      expect(tooltipOf(bar)).toHaveTextContent('Some expected files are missing.');
+    });
+
+    it('says less than 1% rather than 0% when some bytes are there', () => {
+      renderPartial(partial({ downloadProgress: 0.003 }));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).toHaveAttribute('aria-valuenow', '0');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, less than 1%');
+      expect(screen.getByText('<1%')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Resume partial download (<1%)' })).toBeInTheDocument();
+    });
+
+    it('shows the bytes on disk when the total is unknown', () => {
+      renderPartial(partial({ downloadedBytes: 3.83 * 1024 ** 3 }));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).not.toHaveAttribute('aria-valuenow');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, 3.83 GB downloaded');
+      expect(screen.getByText('3.83 GB downloaded')).toBeVisible();
+      expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Resume partial download (3.83 GB downloaded)' }))
+        .toBeInTheDocument();
+    });
+
+    it('shows a bar with no number when the backend reports neither', () => {
+      const { container } = renderPartial(partial({}));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).not.toHaveAttribute('aria-valuenow');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, progress unknown');
+      expect(container.querySelector('.prog .fill')).toBeNull();
+      expect(container.querySelector('.prog > span:not([hidden])')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Resume partial download' })).toBeInTheDocument();
+    });
+
+    it('keeps a partial that cannot be resumed marked beside the bar', () => {
+      const message = 'This download does not record the repository it came from, so it '
+        + 'cannot be resumed. Remove it and download the model again.';
+      const { container } = renderPartial(partial({
+        downloadProgress: 0.42, recovery: undefined,
+        recoveryUnavailable: { reasonCode: 'source_not_recorded', message, actions: ['remove'] },
+      }));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, 42%, cannot be resumed');
+      expect(container.querySelector('.prog .warn svg')).not.toBeNull();
+      expect(bar).toHaveAccessibleDescription(message);
+      expect(tooltipOf(bar)).toHaveTextContent(message);
+      expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
+    });
   });
 
   it('offers checking again when the backend names something the user can fix', () => {

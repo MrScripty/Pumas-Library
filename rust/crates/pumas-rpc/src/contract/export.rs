@@ -109,6 +109,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
             "download_has_part_files": partial,
             "download_missing_expected_files": if partial {1} else {0},
             "download_progress": if partial {Some(0.5)} else {None},
+            "downloaded_size_bytes": if partial {5} else {10},
         });
         if partial {
             std::fs::write(directory.join("weights.gguf.part"), b"12345")?;

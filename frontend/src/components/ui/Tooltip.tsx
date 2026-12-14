@@ -14,6 +14,8 @@ interface TooltipProps {
    * It replaces any `aria-labelledby` on the child and keeps its description.
    */
   labelsTrigger?: boolean;
+  /** Long content (a sentence, not a label) wraps at a bounded width. */
+  wraps?: boolean;
 }
 
 const positionClasses: Record<TooltipPosition, string> = {
@@ -36,6 +38,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
   position = 'top',
   className = '',
   labelsTrigger = false,
+  wraps = false,
 }) => {
   const tooltipId = useId();
   const [isHovered, setIsHovered] = useState(false);
@@ -90,7 +93,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
       {hasContent && (
         <div
           id={tooltipId}
-          className={`absolute ${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] whitespace-nowrap z-50 pointer-events-none`}
+          className={`absolute ${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] ${wraps ? 'w-max max-w-xs whitespace-normal' : 'whitespace-nowrap'} z-50 pointer-events-none`}
           role="tooltip"
           hidden={!isOpen}
         >

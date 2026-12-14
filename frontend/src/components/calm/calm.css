@@ -277,6 +277,8 @@
 .calm .prog .track { flex: 1; height: 4px; border-radius: 2px; background: var(--shelf-3); overflow: hidden; }
 .calm .prog .fill { height: 100%; background: var(--text-2); border-radius: 2px; transition: width 0.6s linear; }
 .calm .prog.paused .fill { background: var(--text-3); }
+/* A partial download's bar sits in its tooltip's wrapper; it still fills the cell. */
+.calm .status .partial { width: 100%; min-width: 0; }
 
 .calm .actions { display: flex; justify-content: flex-end; gap: 2px; align-items: center; }
 .calm .act > svg { width: 15px; height: 15px; }

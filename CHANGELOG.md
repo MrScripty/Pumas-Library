@@ -286,7 +286,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Face token is resolved from the Pumas keychain entry, then `HF_TOKEN`, then
   the Hugging Face CLI login; `token_source` gains `pumas_keychain`.
   `get_hf_auth_status` gains the additive fields `token_store` (whether a
-  token can be saved here, with the reason when not) and `legacy_token_file`.
+  token can be saved here, with the reason when not), `legacy_token_file`
+  and `pumas_token_saved` (whether signing out removes a token Pumas keeps,
+  even one Hugging Face rejects).
   Without a keychain, `set_hf_token` is refused with the reason and the
   alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
   saved sources keep their keychain entries unchanged.
@@ -882,7 +884,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Security
 
 - The plain-text Hugging Face token of earlier versions
-  (`~/.config/pumas/hf_token`) is moved into the OS keychain at startup:
+  (`~/.config/pumas/hf_token`) is moved into the OS keychain at startup, in
+  the background so that a keychain unlock prompt never holds up the backend:
   stored, read back and verified, then the file is deleted. A run killed part
   way finishes the move at the next start. When the keychain is unavailable
   the file is kept, still used, and reported in the auth status and the

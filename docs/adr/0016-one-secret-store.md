@@ -74,6 +74,13 @@ starts and the file exists:
    still used for this session, and `get_hf_auth_status` reports
    `legacy_token_file` with its path and the reason.
 
+Startup never waits on the keychain, which can show an unlock prompt: the
+backend starts with the legacy file, `HF_TOKEN` or the CLI login, and the
+saved Hugging Face token (with the migration) and the saved GitHub token are
+read in the background, then used. Resolution, saving and signing out are
+serialized within the process and, through an advisory lock on the config
+directory (Linux and macOS), with other Pumas processes.
+
 The order store, verify, delete makes the migration crash-safe: killed before
 the delete, the next start finds case 1. It is idempotent and runs at every
 start until the file is gone. A failed delete is reported. Pumas never writes
@@ -104,7 +111,8 @@ and which `pumas-core`'s own integration tests enable through a dev-dependency
 on the crate itself) default to an in-memory store that reports no keychain,
 and the Hugging Face client in those builds reads no legacy file, `HF_TOKEN`
 or CLI login. Tests that need a working store or files supply an in-memory
-store and scratch paths. Guard tests in each test target assert this, the
+store and scratch paths. Guard tests in pumas-core's integration targets
+assert this, the
 OS keychain backend is not compiled into those builds, and their refusals say
 "this is a test build of Pumas". A backend built that way also logs a warning
 at startup. Release qualification scripts that run the product binary point

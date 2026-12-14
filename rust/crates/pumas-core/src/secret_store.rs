@@ -156,6 +156,7 @@ enum Failure {
     /// session may still exist.
     Unreachable,
     /// A test build, which never uses the OS keychain.
+    #[cfg_attr(not(any(test, feature = "isolated-secrets")), allow(dead_code))]
     TestBuild,
     /// The keychain is there but refused access, usually because it is locked.
     Locked,
@@ -302,9 +303,10 @@ impl SecretStore {
 
     /// Whether secrets of `kind` can be saved here, with the reason when not.
     ///
-    /// On Linux this reports whether a store is configured; a Secret Service
-    /// that is not running is only found when it is used, and that use is
-    /// refused with the same reason.
+    /// This does not read an entry. On Linux the keychain connection is made
+    /// once per process, when the keychain is first used; a Secret Service
+    /// started later is found after Pumas restarts. A configured keychain
+    /// can still refuse an operation (for example when it is locked).
     pub fn status(&self, kind: SecretKind) -> SecretStoreStatus {
         match self.backend.status() {
             Ok(()) => SecretStoreStatus::Available,

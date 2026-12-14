@@ -1058,7 +1058,7 @@ test('model-import and Hugging Face auth replies decode every producer variant',
   // The auth status names the account, never the token.
   for (const key of ['hf_auth_authenticated', 'hf_auth_anonymous']) {
     assert.deepEqual(Object.keys(fixtures[key]).sort(),
-      ['authenticated', 'legacy_token_file', 'success', 'token_source', 'token_store', 'username']);
+      ['authenticated', 'legacy_token_file', 'pumas_token_saved', 'success', 'token_source', 'token_store', 'username']);
   }
   assert.equal(contract.decodeHfAuthOutcome({...fixtures.hf_auth_authenticated, token: 'hf_x'}).status, 'invalid');
   // The GitHub token status says where the token comes from, never the token.

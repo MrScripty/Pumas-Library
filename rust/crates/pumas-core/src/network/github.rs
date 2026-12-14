@@ -154,6 +154,11 @@ pub(crate) fn set_saved_api_token(token: Option<&crate::secret_store::Secret>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = token;
 }
 
+/// Whether a saved token is in use by this process's GitHub clients.
+pub(crate) fn saved_api_token_in_use() -> bool {
+    saved_api_token().is_some()
+}
+
 /// The saved token in use, for tests.
 #[cfg(test)]
 pub(crate) fn saved_api_token_value() -> Option<String> {

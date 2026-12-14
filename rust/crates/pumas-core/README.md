@@ -546,7 +546,9 @@ alternatives; nothing falls back to a file. The plain-text
 startup. Test builds (`cfg(test)` or the `isolated-secrets` feature, which
 `test-support` implies and this crate's integration tests enable) default to
 an in-memory store that reports no keychain;
-`PumasApiBuilder::with_secret_store` supplies another. See
+`PumasApiBuilder::with_secret_store` supplies another. Examples run with
+`cargo run --example` are built with dev-dependencies, so they are test
+builds too: they read no saved token, `HF_TOKEN` or Hugging Face CLI login. See
 [ADR 0016](../../../docs/adr/0016-one-secret-store.md).
 
 ### Files, index and downloads

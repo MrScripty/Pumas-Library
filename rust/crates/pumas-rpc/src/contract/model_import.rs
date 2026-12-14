@@ -767,6 +767,7 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
                 token_source: Some("pumas_keychain".into()),
                 token_store: Some(pumas_library::secret_store::SecretStoreStatus::Available),
                 legacy_token_file: None,
+                pumas_token_saved: true,
             },
         ))?,
     );
@@ -786,6 +787,7 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
                     path: "/home/example/.config/pumas/hf_token".into(),
                     reason: "this plain-text token could not be moved into the OS keychain".into(),
                 }),
+                pumas_token_saved: false,
             },
         ))?,
     );

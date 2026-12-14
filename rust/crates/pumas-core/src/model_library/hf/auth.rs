@@ -60,6 +60,11 @@ pub struct HfAuthStatus {
     /// disk, with why it is still there.
     #[serde(default)]
     pub legacy_token_file: Option<HfLegacyTokenFile>,
+    /// Whether Pumas keeps a token (in the OS keychain, or in the plain-text
+    /// file of an earlier Pumas) that signing out removes, whether or not
+    /// Hugging Face accepts it.
+    #[serde(default)]
+    pub pumas_token_saved: bool,
 }
 
 /// A plain-text token file of an earlier Pumas that is still on disk.
@@ -97,6 +102,49 @@ impl HfTokenSource {
 pub(crate) struct HfTokenProvenance {
     pub(crate) source: Option<HfTokenSource>,
     pub(crate) legacy_token_file: Option<HfLegacyTokenFile>,
+    /// Whether a token can be saved here, as last found by reading the
+    /// keychain; `None` until the saved token has been resolved.
+    pub(crate) token_store: Option<SecretStoreStatus>,
+}
+
+impl HfTokenProvenance {
+    /// Whether the token in use is one Pumas keeps and signing out removes.
+    pub(crate) fn pumas_token_saved(&self) -> bool {
+        matches!(
+            self.source,
+            Some(HfTokenSource::PumasKeychain | HfTokenSource::PumasLegacyFile)
+        )
+    }
+}
+
+/// Serializes token resolution (and its migration), saving and signing out:
+/// within this process, and with other Pumas processes through an advisory
+/// lock on the config directory that holds the legacy token file. The lock
+/// writes nothing; where a directory cannot be locked (Windows), only this
+/// process is serialized.
+static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Fields drop in order: the file lock is released before the process lock,
+/// so the next holder in this process never waits on a stale file lock.
+struct ChangeGuard {
+    _file: Option<std::fs::File>,
+    _process: std::sync::MutexGuard<'static, ()>,
+}
+
+fn changes(c: &HfCredentials) -> ChangeGuard {
+    let process = CHANGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = c.legacy_file.as_deref().and_then(|path| {
+        let dir = path.parent().filter(|dir| dir.is_dir())?;
+        let file = std::fs::File::open(dir).ok()?;
+        fs2::FileExt::lock_exclusive(&file).ok()?;
+        Some(file)
+    });
+    ChangeGuard {
+        _file: file,
+        _process: process,
+    }
 }
 
 /// The token a client starts with and how it was obtained.
@@ -165,9 +213,14 @@ impl HfCredentials {
         }
     }
 
-    /// Whether a token can be saved here. Reads the entry, because on Linux a
-    /// Secret Service that is not running is only found when it is used.
-    pub(crate) fn store_status(&self) -> SecretStoreStatus {
+    /// Whether a token can be saved here, without reading the keychain.
+    pub(crate) fn configured_store_status(&self) -> SecretStoreStatus {
+        self.store.status(KIND)
+    }
+
+    /// Whether a token can be saved here. Reads the entry, because a keychain
+    /// that is configured can still refuse (locked, or not reachable).
+    fn store_status(&self) -> SecretStoreStatus {
         match self.store.load(KIND, ACCOUNT) {
             Err(refusal) => SecretStoreStatus::Unavailable {
                 reason: refusal.into_reason(),
@@ -399,6 +452,7 @@ fn resolved(
         provenance: HfTokenProvenance {
             source,
             legacy_token_file,
+            token_store: None,
         },
     }
 }
@@ -406,6 +460,7 @@ fn resolved(
 /// Resolve the token, moving a legacy plain-text file into the keychain
 /// first. Blocking: run on a blocking thread.
 pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
+    let _changes = changes(c);
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_staging(path);
     }
@@ -414,7 +469,23 @@ pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
     if let Some((_, source)) = &token {
         info!("HuggingFace auth token found from {}", source.label());
     }
-    resolved(token, legacy_token_file)
+    let mut resolved = resolved(token, legacy_token_file);
+    resolved.provenance.token_store = Some(c.store_status());
+    resolved
+}
+
+/// The token to start with before the keychain has been read: the legacy
+/// file of an earlier Pumas, `HF_TOKEN` or the Hugging Face CLI login. Reading
+/// the keychain can wait on an unlock prompt, so startup does not; `resolve`
+/// runs afterwards and replaces this. Test builds resolve in place instead.
+#[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
+pub(crate) fn resolve_without_keychain(c: &HfCredentials) -> ResolvedHfToken {
+    let legacy = c
+        .legacy_file
+        .as_deref()
+        .and_then(|path| read_token_file(path).ok().flatten())
+        .map(|token| (token, HfTokenSource::PumasLegacyFile));
+    resolved(legacy.or_else(|| external_token(c)), None)
 }
 
 /// Earlier versions staged the token in `.hf_token.*.tmp` next to the file
@@ -450,6 +521,7 @@ pub(crate) fn save(
     c: &HfCredentials,
     token: &Secret,
 ) -> Result<Option<HfLegacyTokenFile>, HfTokenChangeError> {
+    let _changes = changes(c);
     c.store
         .store(KIND, ACCOUNT, token)
         .map_err(|refusal| HfTokenChangeError::Keychain(refusal.into_reason()))?;
@@ -466,20 +538,21 @@ pub(crate) fn save(
     }))
 }
 
-/// Remove every token Pumas keeps: the legacy file first, then the keychain
-/// entry, so an interruption never leaves a file that would be migrated back.
-/// Blocking. Returns the token still available from `HF_TOKEN` or the
-/// Hugging Face CLI, which Pumas does not own.
 /// Signing out failed part way.
 #[derive(Debug)]
 pub(crate) struct ClearFailure {
     pub(crate) error: HfTokenChangeError,
     /// Set when the plain-text file is already gone and only the keychain
     /// refused: the token that remains without that file.
-    pub(crate) without_file: Option<ResolvedHfToken>,
+    pub(crate) without_file: Option<Box<ResolvedHfToken>>,
 }
 
+/// Remove every token Pumas keeps: the legacy file first, then the keychain
+/// entry, so an interruption never leaves a file that would be migrated back.
+/// Blocking. Returns the token still available from `HF_TOKEN` or the
+/// Hugging Face CLI, which Pumas does not own.
 pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> {
+    let _changes = changes(c);
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_file(path).map_err(|error| ClearFailure {
             error: HfTokenChangeError::LegacyFile(format!(
@@ -498,15 +571,15 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
         Err(refusal) if refusal.no_keychain() => Ok(remaining),
         // Never report a sign-out that may have left a saved token behind.
         Err(refusal) if refusal.unreachable() => Err(ClearFailure {
-            error: HfTokenChangeError::Keychain(format!(
-                "the OS keychain could not be reached, so a token saved there earlier was not removed and may be used again at the next start ({})",
-                refusal.reason()
-            )),
-            without_file: Some(remaining),
+            error: HfTokenChangeError::Keychain(
+                "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service was running when Pumas started), so a token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and sign out again"
+                    .into(),
+            ),
+            without_file: Some(Box::new(remaining)),
         }),
         Err(refusal) => Err(ClearFailure {
             error: HfTokenChangeError::Keychain(refusal.into_reason()),
-            without_file: Some(remaining),
+            without_file: Some(Box::new(remaining)),
         }),
     }
 }
@@ -559,6 +632,7 @@ mod tests {
             HfTokenProvenance {
                 source: Some(HfTokenSource::PumasKeychain),
                 legacy_token_file: None,
+                token_store: Some(SecretStoreStatus::Available),
             }
         );
         assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_legacy"));
@@ -783,7 +857,7 @@ mod tests {
             panic!("keychain refusal expected");
         };
         assert!(
-            reason.contains("may be used again at the next start"),
+            reason.contains("restart Pumas and sign out again"),
             "{reason}"
         );
         assert!(failure
@@ -814,6 +888,7 @@ mod tests {
             token_source: Some("pumas_keychain".to_string()),
             token_store: Some(SecretStoreStatus::Available),
             legacy_token_file: None,
+            pumas_token_saved: true,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["authenticated"], true);
@@ -833,5 +908,89 @@ mod tests {
         .unwrap();
         assert!(status.token_store.is_none());
         assert!(status.legacy_token_file.is_none());
+        assert!(!status.pumas_token_saved);
+    }
+
+    #[test]
+    fn a_background_resolution_never_replaces_a_token_set_meanwhile() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokio::sync::RwLock;
+        let f = fixture();
+        f.memory.put(KIND, ACCOUNT, "hf_saved");
+        let token = Arc::new(RwLock::new(None));
+        let provenance = Arc::new(RwLock::new(HfTokenProvenance::default()));
+        let generation = Arc::new(AtomicU64::new(0));
+
+        super::super::resolve_in_background(
+            f.credentials.clone(),
+            token.clone(),
+            provenance.clone(),
+            generation.clone(),
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+        assert_eq!(
+            token
+                .blocking_read()
+                .as_ref()
+                .map(|t| t.expose().to_owned())
+                .as_deref(),
+            Some("hf_saved")
+        );
+        assert!(provenance.blocking_read().pumas_token_saved());
+
+        // The user sets a token after the resolution started: it stays.
+        let _changes = changes(&f.credentials);
+        let pending = super::super::resolve_in_background(
+            f.credentials.clone(),
+            token.clone(),
+            provenance.clone(),
+            generation.clone(),
+        )
+        .unwrap();
+        {
+            let mut in_use = token.blocking_write();
+            generation.fetch_add(1, Ordering::SeqCst);
+            *in_use = Some(Secret::new("hf_set_by_user"));
+        }
+        drop(_changes);
+        pending.join().unwrap();
+        assert_eq!(
+            token
+                .blocking_read()
+                .as_ref()
+                .map(|t| t.expose().to_owned())
+                .as_deref(),
+            Some("hf_set_by_user")
+        );
+    }
+
+    #[test]
+    fn startup_uses_the_file_without_reading_the_keychain() {
+        let f = fixture();
+        std::fs::write(&f.legacy, "hf_legacy").unwrap();
+        f.memory.put(KIND, ACCOUNT, "hf_saved");
+        // A keychain read would fail: the startup value must not need one.
+        f.memory.set_unreachable(true);
+        let start = resolve_without_keychain(&f.credentials);
+        assert_eq!(token(&start), Some("hf_legacy"));
+        assert_eq!(
+            start.provenance.source,
+            Some(HfTokenSource::PumasLegacyFile)
+        );
+        assert!(start.provenance.token_store.is_none());
+        assert!(f.legacy.exists());
+    }
+
+    #[test]
+    fn resolution_reports_whether_a_token_can_be_saved() {
+        let f = fixture();
+        f.memory.set_unreachable(true);
+        let resolved = resolve(&f.credentials);
+        assert!(matches!(
+            resolved.provenance.token_store,
+            Some(SecretStoreStatus::Unavailable { .. })
+        ));
     }
 }

@@ -3,13 +3,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HuggingFaceAuthDialog } from './HuggingFaceAuthDialog';
 
-const { getAuthStatusMock } = vi.hoisted(() => ({
+const { getAuthStatusMock, clearTokenMock } = vi.hoisted(() => ({
   getAuthStatusMock: vi.fn(),
+  clearTokenMock: vi.fn(),
 }));
 
 vi.mock('../api/adapter', () => ({
   api: {
     get_hf_auth_status: getAuthStatusMock,
+    clear_hf_token: clearTokenMock,
   },
   isAPIAvailable: () => true,
 }));
@@ -27,6 +29,7 @@ function AuthDialogHarness() {
 describe('HuggingFaceAuthDialog', () => {
   beforeEach(() => {
     getAuthStatusMock.mockReset();
+    clearTokenMock.mockReset();
     getAuthStatusMock.mockResolvedValue({
       authenticated: false,
       success: true,
@@ -95,6 +98,7 @@ describe('HuggingFaceAuthDialog', () => {
       token_source: 'pumas_config',
       token_store: { status: 'unavailable', reason: 'no OS keychain' },
       legacy_token_file: { path: '/home/example/.config/pumas/hf_token', reason: 'it could not be moved' },
+      pumas_token_saved: true,
     });
     render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
     expect(await screen.findByRole('status')).toHaveTextContent(
@@ -112,9 +116,56 @@ describe('HuggingFaceAuthDialog', () => {
       token_source: 'env_var',
       token_store: { status: 'available' },
       legacy_token_file: null,
+      pumas_token_saved: false,
     });
     render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
     expect(await screen.findByText('Token from the HF_TOKEN environment variable')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Sign Out' })).not.toBeInTheDocument();
+  });
+
+  it('offers to remove a saved token Hugging Face does not accept', async () => {
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: false,
+      username: null,
+      token_source: null,
+      token_store: { status: 'available' },
+      legacy_token_file: null,
+      pumas_token_saved: true,
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByText('Pumas keeps a token that HuggingFace did not accept.'))
+      .toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove saved token' })).toBeInTheDocument();
+  });
+
+  it('shows the state the backend reports after a sign-out that failed part way', async () => {
+    getAuthStatusMock.mockResolvedValueOnce({
+      success: true,
+      authenticated: true,
+      username: 'example-user',
+      token_source: 'pumas_config',
+      token_store: { status: 'available' },
+      legacy_token_file: null,
+      pumas_token_saved: true,
+    });
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: false,
+      username: null,
+      token_source: null,
+      token_store: { status: 'available' },
+      legacy_token_file: null,
+      pumas_token_saved: false,
+    });
+    clearTokenMock.mockResolvedValue({
+      success: false,
+      error: 'the OS keychain could not be reached',
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign Out' }));
+    expect(await screen.findByText('the OS keychain could not be reached')).toBeInTheDocument();
+    expect(screen.getByText(/Not authenticated/)).toBeInTheDocument();
+    expect(getAuthStatusMock).toHaveBeenCalledTimes(2);
   });
 });

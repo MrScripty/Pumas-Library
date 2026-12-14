@@ -1314,6 +1314,9 @@ pub(crate) struct HfAuthOutcome {
     token_store: Option<SecretStoreStatusWire>,
     /// A plain-text token file of an earlier Pumas still on disk, and why.
     legacy_token_file: Option<LegacyTokenFileWire>,
+    /// Whether Pumas keeps a token that signing out removes, whether or not
+    /// Hugging Face accepts it.
+    pumas_token_saved: bool,
 }
 
 impl From<HfAuthStatus> for HfAuthOutcome {
@@ -1328,6 +1331,7 @@ impl From<HfAuthStatus> for HfAuthOutcome {
                 path: file.path,
                 reason: file.reason,
             }),
+            pumas_token_saved: status.pumas_token_saved,
         }
     }
 }
@@ -1365,7 +1369,8 @@ pub(crate) struct LegacyTokenFileWire {
 pub(crate) struct GitHubTokenOutcome {
     #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
     success: bool,
-    /// `env_var` (`PUMAS_GITHUB_TOKEN`), `pumas_keychain`, or none.
+    /// `env_var` (`PUMAS_GITHUB_TOKEN`), `env_var_unusable` (set but not a
+    /// usable token: requests are anonymous), `pumas_keychain`, or none.
     token_source: Option<String>,
     saved_token: bool,
     token_store: SecretStoreStatusWire,
@@ -9199,6 +9204,7 @@ mod tests {
                 path: "/home/user/.config/pumas/hf_token".into(),
                 reason: "kept".into(),
             }),
+            pumas_token_saved: true,
         })));
         assert_eq!(
             auth.into_value().unwrap(),
@@ -9212,6 +9218,7 @@ mod tests {
                     "path": "/home/user/.config/pumas/hf_token",
                     "reason": "kept",
                 },
+                "pumas_token_saved": true,
             })
         );
 

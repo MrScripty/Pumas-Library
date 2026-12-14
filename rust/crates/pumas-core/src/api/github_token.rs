@@ -19,7 +19,8 @@ const ACCOUNT: &str = "default";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubTokenStatus {
     /// The token GitHub requests use: `"env_var"` (`PUMAS_GITHUB_TOKEN`),
-    /// `"pumas_keychain"` (the saved token) or none (anonymous).
+    /// `"pumas_keychain"` (the saved token) or none (anonymous; also when a
+    /// saved entry is not a usable token).
     /// `"env_var_unusable"`: the variable is set but is not a single word,
     /// so requests are anonymous (the variable still wins over a saved token).
     pub token_source: Option<String>,
@@ -141,10 +142,13 @@ impl PumasApi {
                 (store.status(KIND), saved)
             })
             .await?;
-        let saved_token = matches!(saved, Ok(Some(_)));
+        // When the keychain cannot be read now, the token loaded earlier is
+        // still the one requests use; report it rather than "anonymous".
+        let in_use = crate::network::github::saved_api_token_in_use();
+        let saved_token = matches!(saved, Ok(Some(_))) || (saved.is_err() && in_use);
         let token_source = if env_token_set() {
             Some(env_source())
-        } else if saved_token {
+        } else if in_use {
             Some("pumas_keychain")
         } else {
             None

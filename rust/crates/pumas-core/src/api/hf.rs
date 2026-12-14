@@ -1701,6 +1701,7 @@ impl PumasApi {
                 username: None,
                 token_source: None,
                 token_store: None,
+                pumas_token_saved: false,
                 legacy_token_file: None,
             })
         }

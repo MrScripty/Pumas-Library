@@ -28,6 +28,9 @@ run_check() {
 
 run_clippy() {
   cargo clippy "${workspace_args[@]}" --all-targets --all-features -- -D warnings
+  # Test targets and --all-features enable isolated-secrets, which leaves the
+  # OS keychain backend out (ADR 0016); lint the product library too.
+  cargo clippy --manifest-path "${MANIFEST_PATH}" -p pumas-library --lib -- -D warnings
 }
 
 run_test() {

@@ -379,9 +379,11 @@ Field rules:
   - `requires` has two kinds of keys. Install requirements (`cpuFeatures`,
     `glibc`, `hostLibraries`) decide whether a build can run on the host
     at all, and gate install. `hostLibraries` lists the sonames a build
-    links but does not bundle. Pumas checks them with #235's ELF
-    `DT_NEEDED` check (section 7) and refuses a missing one with its name
-    and the usual distribution package; host libraries stay host-owned.
+    links but does not bundle. Before download, Pumas resolves each
+    declared soname on the host with the library lookup #235's ELF check
+    uses, and refuses a missing one with its name and the usual
+    distribution package; host libraries stay host-owned. After download,
+    #235's `DT_NEEDED` check (section 7) confirms the declared list.
     Driver requirements (`cudaDriverMajor`, `computeCapability`) are
     checked at launch, as trellis.cpp and ONNX Runtime do today. A
     driver too old for `cudaDriverMajor` is refused with the driver
@@ -522,15 +524,19 @@ Field rules:
     `verified-runtimes.json`, the plugin's evidence record). It is never
     surfaced as a status label: no "not yet verified" tag on a plugin,
     backend or platform in the UI or the API (owner decision, 2026-12-14).
-  - Torch shows such a label today, in two API fields and two GUI
+  - Torch shows such a label today, in two API fields and three GUI
     strings: `TorchRuntimePreview.qualification` (`contract.rs`) and
     `TorchInstalledRuntime.qualification` (`contract/torch_runtime.rs`) send
     `"unverified"`; the GUI shows "Unverified release · packages are
     resolved when installed" (`VersionListItemInfo.tsx`), and
     `torchInstalledSummary` (`torch-install.ts`) joins the qualification
-    into the installed summary. Phase 1 removes both GUI labels, and drops
-    the qualification from that summary entirely; a version with a
-    verified record shows that evidence and others show nothing. Both API
+    into the installed summary. The install preview also says the runtime
+    "is marked verified only if they match" (`TorchInstallPreview.tsx`).
+    Phase 1 removes both labels, drops the qualification from that
+    summary entirely, and rewords the preview sentence to say that the
+    evidence is shown only when the installed versions match the record.
+    A version with a verified record shows that evidence and others show
+    nothing. Both API
     fields stay required and are sent as `qualified` for every offered or
     installed version, matching `qualified`'s meaning here (supported:
     offered for install and launch). `unverified` is never sent. That uses
@@ -1627,7 +1633,7 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. Torch's qualification label removed from the GUI; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans and `out_of_scope` reasons kept; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans and `out_of_scope` reasons kept; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
 | 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
@@ -2023,7 +2029,7 @@ result as the plugin's evidence.
     "thinking": {"none": {"chat_template_kwargs": {"enable_thinking": false}},
                  "medium": {"chat_template_kwargs": {"enable_thinking": true}},
                  "explicitAliases": ["chat_template_kwargs.enable_thinking"]},
-    "reasoningField": "reasoning_content",
+    "reasoningField": "reasoning",
     "usage": {"source": "response_usage", "streamOption": "stream_options.include_usage"},
     "errors": [{"status": 400, "match": "maximum context length", "code": "request_limit"}]
   },

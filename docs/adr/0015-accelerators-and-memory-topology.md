@@ -74,7 +74,8 @@ from here are:
   this report's per-node host pools and free figure (section 1, phase 0),
   so the estimate and ADR 0014's launch check read the same node. This
   figure deliberately replaces the vLLM-derived definition in ADR 0014;
-  for a runtime that applies its own check (vLLM), the launch check uses
+  for a runtime that applies its own check (vLLM), the launch check and
+  the free figure ADR 0014 turns into that runtime's memory fraction use
   the stricter of the two.
 - An `env` `deviceSelection` naming a variable section 6 owns is that
   backend's entry and gets its id form and companions (UUIDs, or PCI-order
@@ -317,10 +318,11 @@ per node.
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], which has no
 `MemAvailable`: `host` free is shared out in proportion to each node's
-`MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`). Like
+`MemFree + Active(file) + Inactive(file) + SReclaimable`, and each share is
+capped at that node's own sum and its total, floored at 0). Like
 `MemAvailable`, `host` free counts page cache, including a running
-runtime's mapped weights. Node free figures are shares of
-the capped `host` free and sum to it; node totals are reported uncapped,
+runtime's mapped weights. Node free figures are shares of the capped
+`host` free and never exceed it; node totals are reported uncapped,
 so under a cgroup limit they need not sum to `host` total. Node pools
 partition `host`; they are not further pools. A runtime is bound to the
 nodes in its launch's effective `cpuset.mems` (its cgroup's) or an
@@ -344,7 +346,9 @@ with no local pool, `gpu`, `hybrid` and `cpu` draw from one pool, so
 `AcceleratorProbe` replaces `GpuMonitor` inside Pumas, one implementation
 per source; the public `GpuMonitor`, `GpuInfo`, `NvidiaSmiMonitor`,
 `GpuDeviceMemory`, `parse_device_memory` and `ResourceTracker::gpu_devices`
-stay as deprecated adapters over the report, so no public item is removed
+stay as deprecated adapters over the report (`GpuInfo`'s `usage` and
+`temp` keep today's `nvidia-smi` read, first NVIDIA GPU only), so no public
+item is removed
 (new struct fields are the accepted break of section 7). Each probe reports
 a state: `found` (devices and pools), `none_found` (it ran and saw no
 device), or `unavailable` with a reason ("`amd-smi` not on PATH", "parse
@@ -593,8 +597,7 @@ Selectors read the report instead of probing. Flavours map to backends:
   the version list the classifier's order, so a host whose Vulkan is only
   `unknown` (an embedding host without child probes, or a probe timeout)
   keeps Vulkan ahead of an accessible `sycl`, and of `rocm` until phase 3.
-  The
-  default build is the first ranked; when only tier 3 has builds
+  The default build is the first ranked; when only tier 3 has builds
   (trellis.cpp on a host with no matching GPU), the first is preselected
   with its warning, as trellis.cpp's Vulkan is today. When an OS's system
   probes exist and are themselves `unavailable` (sysfs unreadable in a
@@ -613,35 +616,36 @@ Selectors read the report instead of probing. Flavours map to backends:
   render node), moves to CUDA when the CUDA child probe finds a GPU; and
   from phase 3, Linux hosts whose default GPU is AMD (an AMD discrete GPU,
   or an APU with no other discrete GPU) move from Vulkan to ROCm (Ollama's
-  `-rocm` add-on included). Ranked lists also reorder other providers
-  (ONNX Runtime `+cuda*` above `+cpu` on NVIDIA hosts). So that ranking
-  never shows a variant of an installed version as an update,
-  `latestStable` is chosen by version and, among that version's variants,
-  prefers an installed one, else the classifier's unranked order;
-  `is_newer_than_installed` compares llama.cpp build numbers without the
-  `+flavour`; and EnginePage reads the backend's `newer_than_installed`
-  instead of comparing tags. From phase 0, `rocm` is established on Linux by
-  an amdgpu-bound PCI device plus an `access(2)` check on `/dev/kfd`
-  (stricter than `HostGpu`'s existence test today: a user without kfd
-  access, who cannot run ROCm, now gets Vulkan recommended with the
-  `permission` reason), so trellis.cpp keeps recommending its ROCm build
-  first wherever ROCm can run. From phase 3, llama.cpp and Ollama also rank
-  `rocm` above `vulkan` when an AMD device is one the runtime uses by
-  default (an AMD discrete GPU is present, or no other vendor's discrete GPU
-  is), with Vulkan the fallback when ROCm is unknown or refused; a host with
-  an AMD iGPU and an NVIDIA discrete GPU keeps today's order. Once an
-  installed ROCm build has recorded `unsupported_device` for a device, later
-  rankings for it put Vulkan first. The ROCm target check runs at launch:
-  the device's effective target (its `gfx` name from the KFD topology or
-  amdgpu sysfs, or `HSA_OVERRIDE_GFX_VERSION` when the launch environment
-  sets it) is compared with the targets compiled into the installed build's
-  code objects (offload bundles or per-`gfx` rocBLAS files), a generic
-  target (`gfx11-generic`) covering its family. A GPU the build lacks gets
+  `-rocm` add-on included). Ranked lists also reorder other providers (ONNX
+  Runtime `+cuda*` above `+cpu` on NVIDIA hosts). So that ranking never
+  shows a variant of an installed version as an update, `latestStable` is
+  chosen by version and, among that version's variants, prefers an installed
+  one, else the classifier's unranked order; `is_newer_than_installed`
+  compares llama.cpp build numbers without the `+flavour`; and EnginePage
+  reads the backend's `newer_than_installed` instead of comparing tags. From
+  phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device plus
+  an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s existence
+  test today: a user without kfd access, who cannot run ROCm, now gets
+  Vulkan recommended with the `permission` reason), so trellis.cpp keeps
+  recommending its ROCm build first wherever ROCm can run. From phase 3,
+  llama.cpp and Ollama also rank `rocm` above `vulkan` when an AMD device is
+  one the runtime uses by default (an AMD discrete GPU is present, or no
+  other vendor's discrete GPU is), with Vulkan the fallback when ROCm is
+  unknown or refused; a host with an AMD iGPU and an NVIDIA discrete GPU
+  keeps today's order. Once an installed ROCm build has recorded
+  `unsupported_device` for a device, later rankings for it put Vulkan first.
+  The ROCm target check runs at launch: the device's effective target (its
+  `gfx` name from the KFD topology or amdgpu sysfs, or
+  `HSA_OVERRIDE_GFX_VERSION` when the launch environment sets it) is
+  compared with the targets compiled into the installed build's code objects
+  (offload bundles or per-`gfx` rocBLAS files), a generic target
+  (`gfx11-generic`) covering its family. A GPU the build lacks gets
   `unsupported_device` for `rocm`; under the launch rule above, an explicit
-  `accelerator_ids` selection is refused and any other launch warns, each
-  offering the Vulkan build; when the check cannot decide, the state is
-  `unknown`; ranking before install does not use it. NVIDIA keeps today's
-  order.
+  `accelerator_ids` selection is refused, and a launch with no selection
+  uses an installed Vulkan build or is refused, each offering the Vulkan
+  build (a legacy-id launch warns, as above); when the check cannot decide,
+  the state is `unknown`; ranking before install does not use it. NVIDIA
+  keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -800,20 +804,21 @@ plugins.
   reports as `exceeds_gpu_memory` in the new fields. The pool rules above
   apply to `charges` and the new estimates; the existing `vram_bytes`,
   `ram_bytes`, `fit` and `placements` keep today's values (section 7).
-- The estimate stays advisory. At launch, today's planners re-run with
-  fresh readings and refuse only where they already refuse (llama.cpp's MoE
+- The estimate stays advisory. At launch, today's planners re-run with fresh
+  readings and refuse only where they already refuse (llama.cpp's MoE
   planner in `gpu` mode); no new memory-fit refusal is added, and the
-  planner never refuses a launch whose selection came from a legacy id
-  (llama.cpp places, with a warning). The MoE
-  planner receives only devices with a `local` pool and no `shared` role
-  (discrete GPUs, Ascend HBM); on a device with a shared role (Mac, APU
+  planner never refuses a launch whose legacy id never reached it before
+  (`cuda:N`, or an id newly mapped to a non-CUDA backend; llama.cpp places,
+  with a warning); a legacy id that resolves today keeps today's refusal.
+  The MoE planner receives only devices with a `local` pool and no `shared`
+  role (discrete GPUs, Ascend HBM); on a device with a shared role (Mac, APU
   even with its carve-out, DGX Spark, Jetson) moving experts to the CPU
   frees nothing, so llama.cpp always places on its own and the reason is
-  logged, as today where the planner has no GPU reading. The planner
-  refuses only on a device whose free figure is device-wide and from a
-  probe the support record lists as checked (today NVIDIA's); on any other
-  device (AMD, Intel, a Windows OS budget) it places the experts when they
-  fit and otherwise lets llama.cpp place, with the reason logged.
+  logged, as today where the planner has no GPU reading. The planner refuses
+  only on a device whose free figure is device-wide and from a probe the
+  support record lists as checked (today NVIDIA's); on any other device
+  (AMD, Intel, a Windows OS budget) it places the experts when they fit and
+  otherwise lets llama.cpp place, with the reason logged.
 
 ### 7. Contract and GUI
 
@@ -986,8 +991,8 @@ an existing field.
   a declared device appears with `"sources": ["user"]`, and a probed device
   marked unusable keeps its probe finding; Ollama and llama.cpp CPU mode
   launch on this host and on an AMD fixture as today, except that Ollama's
-  CUDA write becomes its hide-all `-1` and llama.cpp's Vulkan and SYCL
-  builds get `--device none`; a CPU launch writes
+  CUDA write becomes its hide-all `-1` and llama.cpp's Vulkan, SYCL, Metal
+  and ROCm builds get `--device none`; a CPU launch writes
   only its build's backends' variables, or today's writes where section 6
   keeps them; Ollama CPU mode sets its documented Vulkan hide-all value (and
   ROCm's once the `-rocm` add-on is installed, phase 3).
@@ -1032,7 +1037,9 @@ no symbol it needs is newer than glibc 2.35.
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
 a GPU outside the build's targets with `HSA_OVERRIDE_GFX_VERSION` set
-launches as today; a Ryzen APU with an NVIDIA discrete GPU keeps the
+launches as today; a GPU outside the targets without the override, with
+no selection, is not run on the CPU but offered the Vulkan build; a Ryzen
+APU with an NVIDIA discrete GPU keeps the
 Vulkan default; AMD-only and mixed AMD-discrete/NVIDIA fixtures give `rocm`
 above `vulkan`, with
 reasons; on the AMD-only fixture an Ollama `-rocm` selection is written as a
@@ -1065,10 +1072,11 @@ The changes to saved profiles below go in the release notes with section
   phase 2), the MoE planner places experts when they fit, adding its launch
   arguments (`--n-gpu-layers`, `--fit-target`, `--fit-ctx`,
   `--ubatch-size`) to profiles where llama.cpp placed them before.
-- CPU mode now hides the GPU from Vulkan and SYCL builds too (`--device
-  none` or the runtime's hide-all value), where today it passes `-ngl 0`
-  and hides only CUDA, HIP and ROCR; saved CPU-mode profiles stop touching
-  the GPU, which frees VRAM but can slow prompt processing.
+- CPU mode now hides the GPU from Vulkan, SYCL, Metal and llama.cpp ROCm
+  builds too (`--device none` or the runtime's hide-all value), where today
+  it passes `-ngl 0` and hides only CUDA, HIP and ROCR; saved CPU-mode
+  profiles stop touching the GPU, which frees VRAM but can slow prompt
+  processing.
 - Each probe is code with fixtures to maintain, and much of the hardware is
   checked by users, not CI.
 - Windows non-NVIDIA fit uses the OS budget, not device-wide use; the ANE

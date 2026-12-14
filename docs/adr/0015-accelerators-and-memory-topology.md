@@ -267,13 +267,15 @@ like the existing resource types):
 
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it: on Linux, `MemFree + Active(file) + Inactive(file) +
-SReclaimable`, capped by the process's cgroup v1 or v2 memory limit; the
-same fields exist per node, where `MemAvailable` does not.
+SReclaimable`; the same fields exist per node, where `MemAvailable` does
+not. The process's cgroup v1 or v2 memory limit caps `host` only, since it
+is not per node.
 
 **NUMA.** On a Linux host with more than one NUMA node, the host pool is
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], same figure), and `host`
-is their sum. A
+is their sum capped by the cgroup limit; a node-bound launch must fit both
+its node and `host`. A
 CPU charge goes to the node the runtime is bound to, or to `host` when it is
 unbound; a launch bound to several nodes (CPU tensor parallelism) charges
 each node its rank's share of the runtime's split. A shared role draws from
@@ -291,7 +293,8 @@ with no local pool, `gpu`, `hybrid` and `cpu` draw from one pool, so
 `AcceleratorProbe` replaces `GpuMonitor` inside Pumas, one implementation
 per source; the public `GpuMonitor`, `GpuInfo`, `NvidiaSmiMonitor`,
 `GpuDeviceMemory`, `parse_device_memory` and `ResourceTracker::gpu_devices`
-stay as deprecated adapters over the report, so the crate API only grows.
+stay as deprecated adapters over the report, so no public item is removed
+(new struct fields are the accepted break of section 7).
 Each probe reports a state: `found` (devices and pools), `none_found` (it
 ran and saw no device), or `unavailable` with a reason ("`amd-smi` not on
 PATH", "parse failed at line 3", "built without the `gpu-monitor`
@@ -414,7 +417,7 @@ Neural Engine is a `coreml` NPU (section 4).
   Supported" and gives it a shared role. NVIDIA suggests reading
   `/proc/meminfo` and considering swap reclamation, and free huge pages
   when huge pages are configured [N3]; the host pool uses section 1's
-  figure (free huge pages when configured) without swap, a stricter one.
+  figure, which counts neither swap nor free huge pages, a stricter one.
 - **Jetson (Orin, Thor; JetPack).** CPU and GPU share memory [N5]; the
   device comes from the CUDA driver probe, use from `tegrastats` when
   present.
@@ -489,11 +492,16 @@ Selectors read the report instead of probing. Flavours map to backends:
   establish it did not run or was `unavailable`; a capable probe's
   `none_found` wins over another's `unavailable` (such as `amd-smi` not on
   `PATH`). Vulkan, `cuda` on WSL2 and `openvino` have no system-source
-  probe, so their child or runtime probe alone decides.
+  probe: system access checks can still make them `not_accessible`, but
+  only their child or runtime probe makes them `accessible`.
 - **Ranking.** From phase 0: builds whose backend is accessible on some
   device first, then unknown backends, then backends that are `none_found`
   or only `not_accessible`, each tier in the selector's current order. From
-  phase 3, `rocm` also ranks above `vulkan` on AMD devices, with Vulkan the
+  phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
+  plus an `access(2)` check on `/dev/kfd`, the signal `HostGpu` uses today,
+  so trellis.cpp keeps recommending its ROCm build first. From phase 3,
+  llama.cpp and Ollama also rank `rocm` above `vulkan` on AMD devices, with
+  Vulkan the
   fallback when ROCm is unknown or refused. The ROCm target check runs at
   launch: the device's `gfx` name (KFD topology or amdgpu sysfs) is compared
   with the targets compiled into the installed build's code objects
@@ -524,7 +532,7 @@ plugins.
 | Backend | Variable | Id form | Hide all |
 | --- | --- | --- | --- |
 | `cuda` | `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER=PCI_BUS_ID` | UUID or index [N4] | empty [N4]; Ollama `-1` [OL1] |
-| `rocm` | `HIP_VISIBLE_DEVICES`, the only one written for a selection (`ROCR_VISIBLE_DEVICES` takes UUIDs) | index [A3] | Ollama: `ROCR_VISIBLE_DEVICES=-1` [OL1] |
+| `rocm` | `HIP_VISIBLE_DEVICES` (llama.cpp, Torch, trellis.cpp); Ollama: `ROCR_VISIBLE_DEVICES` [OL1] | HIP index; for ROCR a `GPU-` UUID [A3] | Ollama: `ROCR_VISIBLE_DEVICES=-1` [OL1] |
 | `sycl` | SYCL runtimes (llama.cpp): `ONEAPI_DEVICE_SELECTOR` | `level_zero:<n>` [I6] | none documented |
 | `sycl` | Level Zero, used for Torch `xpu`: `ZE_AFFINITY_MASK` | Level Zero device index [I2] | none documented |
 | `openvino` | llama.cpp `GGML_OPENVINO_DEVICE` [L4] | a name from the runtime's device list (`CPU`, `GPU`, `GPU.<n>`, `NPU`) [O1] | `CPU` |
@@ -534,8 +542,9 @@ plugins.
 | `bang` | `MLU_VISIBLE_DEVICES` [C4] | index | none documented |
 | `metal`, `coreml`, `xdna`, `cpu` | none | — | — |
 
-- A launch writes an entry for every backend in its build's backend set: the
-  selected device's id where the device has that backend, otherwise the
+- A launch with a selection, or in CPU mode, writes an entry for every
+  backend in its build's backend set: the selected device's id where the
+  device has that backend, otherwise the
   hide-all value, which may be per runtime (provider code carries it until
   ADR 0014's `deviceSelection` does). No launch writes a backend's variable
   that its build does not use, with two exceptions: the CPU-mode fallback
@@ -604,8 +613,10 @@ plugins.
 - `gpu` charges each device's local pool, then the host pool within its
   shared limit. `hybrid` splits between them; with no local pool it equals
   `gpu`. CPU builds and CPU mode charge the host pool.
-- `PlacementFit` keeps its values. `PlacementEstimate` gains `charges`
-  (`[{pool, bytes}]`, every pool it uses), `pool` (the pool or limit that
+- `PlacementFit` keeps its values. `PlacementEstimate` gains `pool_fit`
+  (the `PlacementFit` under the pool rules, beside today's `fit`),
+  `charges` (`[{pool, bytes}]`, every pool it uses), `pool` (the pool or
+  limit that
   did not fit) and `reason` (the limit, the setting that raises it, the "OS
   budget" basis, pressure, or that `hybrid` frees nothing). A shared limit
   reports as `exceeds_gpu_memory` in the new fields. The pool rules above
@@ -633,7 +644,7 @@ Additive in the JSON contract:
   the cache and returns the report, so a fix the user made on the host
   shows without a restart; the native binding gains the same function.
 - `ModelRunOptions` gains `pools` and per-accelerator estimates;
-  `PlacementEstimate` gains `charges`, `pool` and `reason`.
+  `PlacementEstimate` gains `pool_fit`, `charges`, `pool` and `reason`.
 - Existing fields keep today's values exactly: `gpu` and `vram_*` stay the
   first NVIDIA GPU as `nvidia-smi` reports it (DGX Spark and Jetson
   included), and existing estimate fields and `placements` are computed as
@@ -712,7 +723,8 @@ an existing field.
 **Phase 0, foundation.**
 - Work: report types and `AcceleratorProbe`; NUMA host pools; `nvidia-smi`,
   CUDA driver, sysfs PCI, accel, i915 and Vulkan probes merged by normalized
-  identity; integrated signals; access checks; `nvidia_driver.rs`,
+  identity; the amdgpu and `/dev/kfd` check for `rocm`; integrated
+  signals; access checks; `nvidia_driver.rs`,
   `HostGpu`, Torch's vendor scan and Windows driver probe, and the llama.cpp
   installer read the report; build mapping and ranking; per-backend
   visibility (Ollama included); `accelerator_ids` with legacy resolution;
@@ -728,7 +740,9 @@ an existing field.
   accessible, with both reasons; on this host and fixtures of a macOS arm64,
   a Windows AMD and a Linux Intel host every build offered today is still
   offered, in today's order within each tier, and any newly offered build
-  carries its warning; an AMD fixture with a legacy index profile launches
+  carries its warning; on a Linux AMD fixture with `/dev/kfd`, trellis.cpp's
+  ROCm build stays first and labelled; an AMD fixture with a legacy index
+  profile launches
   as before; on this host a Vulkan build with a saved `0` or `cuda:0` uses
   the RTX 5090; a declared device appears with `"sources": ["user"]`, and a
   probed device marked unusable keeps its probe finding; Ollama and
@@ -744,8 +758,10 @@ estimate charges a byte to two pools, over every topology; macOS arm64 CI
 as in section 8. MLX joins when ADR 0014 adds it, outside this exit.
 
 **Phase 2, other unified memory.** A Linux aarch64 Pumas artifact, built
-and smoke-tested on GitHub's `ubuntu-24.04-arm` runners [G1], so DGX Spark
-and Jetson can run Pumas at all; amdgpu VRAM and GTT; Windows DXGI and
+on GitHub's `ubuntu-22.04-arm` runners [G1] so its glibc floor is 2.35
+(JetPack 6 on Orin is Ubuntu 22.04; DGX Spark and JetPack 7 on Thor are
+24.04), and smoke-tested there, so DGX Spark and Jetson can run Pumas at
+all; amdgpu VRAM and GTT; Windows DXGI and
 DXCore with `IsIntegrated`; ROCm ordinals from HIP's own enumeration
 matched by PCI bus id (not `amd-smi`'s list index), so APU `rocm`
 selections work; XDNA detection; DGX Spark and Jetson; Ollama
@@ -753,11 +769,13 @@ selections work; XDNA detection; DGX Spark and Jetson; Ollama
 matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
 and a Jetson, each naming the failing limit; an APU `rocm` selection sets
-its HIP index; the aarch64 artifact passes the release smoke test.
+its HIP index; the aarch64 artifact passes the release smoke test, and
+no symbol it needs is newer than glibc 2.35.
 
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
 AMD-only and mixed AMD/NVIDIA fixtures give `rocm` above `vulkan`, with
+an Ollama `-rocm` selection written as a ROCR UUID,
 reasons; a mixed-host ROCm build with a legacy `0` keeps today's writes with
 a note.
 

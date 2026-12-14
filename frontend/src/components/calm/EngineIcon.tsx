@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { isMonochromeIcon } from './engines';
+import { monochromeMarkUrl } from './engines';
 
 interface EngineIconProps {
   src: string;
@@ -13,8 +13,9 @@ interface EngineIconProps {
  * it follows the theme; any other icon is an image in its own colours.
  */
 export function EngineIcon({ src, onError }: EngineIconProps) {
-  if (isMonochromeIcon(src)) {
-    const mask = `url("${src}")`;
+  const markUrl = monochromeMarkUrl(src);
+  if (markUrl) {
+    const mask = `url("${markUrl}")`;
     const style = { maskImage: mask, WebkitMaskImage: mask } as CSSProperties;
     return <span className="engine-mark" data-icon={src} style={style} aria-hidden="true" />;
   }

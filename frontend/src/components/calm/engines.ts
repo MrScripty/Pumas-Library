@@ -6,6 +6,9 @@ import type {
 import type { ServedModelStatus } from '../../types/api-serving';
 import type { AppIconState } from '../../types/apps';
 import type { EnginePip, EngineState } from './EngineGlyph';
+// The same files ship in public/ with their attribution; these copies become the masks.
+import ollamaMark from '../../../public/ollama-icon.svg?raw';
+import llamaCppMark from '../../../public/llama-cpp-icon.svg?raw';
 
 /** Display facts an engine's plugin manifest declares (`get_plugins`). */
 export interface EnginePluginInfo {
@@ -53,18 +56,28 @@ const SHIPPED_ICONS: Record<string, string> = {
 };
 
 /**
- * Shipped single-colour marks. They are drawn in the theme's text colour
- * through a CSS mask, because an `<img>` cannot inherit `currentColor` and a
- * black mark would vanish on the dark theme.
+ * Shipped single-colour marks, keyed by their icon path. They are drawn in the
+ * theme's text colour through a CSS mask, because an `<img>` cannot inherit
+ * `currentColor` and a black mark would vanish on the dark theme. The mask is
+ * a `data:` URL built into the bundle: Chromium fetches mask images in CORS
+ * mode, which a `file://` page may refuse, while `data:` needs no fetch.
  */
-const MONOCHROME_ICONS: ReadonlySet<string> = new Set([OLLAMA_ICON, LLAMA_CPP_ICON]);
+const MONOCHROME_MARKS: ReadonlyMap<string, string> = new Map([
+  [OLLAMA_ICON, svgDataUrl(ollamaMark)],
+  [LLAMA_CPP_ICON, svgDataUrl(llamaCppMark)],
+]);
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
 
 export function engineIconSrc(appId: string): string {
   return SHIPPED_ICONS[appId] ?? `./${appId}-icon.svg`;
 }
 
-export function isMonochromeIcon(src: string): boolean {
-  return MONOCHROME_ICONS.has(src);
+/** The mask for a shipped single-colour mark, or null for a full-colour icon. */
+export function monochromeMarkUrl(src: string): string | null {
+  return MONOCHROME_MARKS.get(src) ?? null;
 }
 
 /** Validates the subset of a `get_plugins` answer the shell reads. */

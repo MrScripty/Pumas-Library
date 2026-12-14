@@ -202,27 +202,29 @@ function HarnessContent() {
 
   return (
     <>
-    {/* Stands in for the rail's Library, a way back that is not the page's Back. */}
-    <button type="button" onClick={() => setMode('library')}>Rail library</button>
-    <ModelManager
-      mode={mode}
-      searchQuery=""
-      filter={filter}
-      onFilterChange={setFilter}
-      onShowDiscover={vi.fn()}
-      onShowMaintenance={() => setMode('maintenance')}
-      onShowLibrary={() => setMode('library')}
-      engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
-      modelGroups={modelGroups}
-      libraryLoadStatus={libraryLoadStatus}
-      starredModels={new Set()}
-      excludedModels={new Set()}
-      onToggleStar={vi.fn()}
-      onToggleLink={vi.fn()}
-      selectedAppId="ollama"
-      onChooseExistingLibrary={vi.fn()}
-      onModelsImported={fetchModels}
-    />
+      {/* Stands in for the rail's Library, a way back that is not the page's Back. */}
+      <button type="button" onClick={() => setMode('library')}>Rail library</button>
+      {/* Stands in for the title bar's Downloads, which also switches the filter. */}
+      <button type="button" onClick={() => { setFilter('downloads'); setMode('library'); }}>Bar downloads</button>
+      <ModelManager
+        mode={mode}
+        searchQuery=""
+        filter={filter}
+        onFilterChange={setFilter}
+        onShowDiscover={vi.fn()}
+        onShowMaintenance={() => setMode('maintenance')}
+        onShowLibrary={() => setMode('library')}
+        engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
+        modelGroups={modelGroups}
+        libraryLoadStatus={libraryLoadStatus}
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        selectedAppId="ollama"
+        onChooseExistingLibrary={vi.fn()}
+        onModelsImported={fetchModels}
+      />
     </>
   );
 }
@@ -328,6 +330,14 @@ describe('ModelManager integrity refresh acceptance', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Rail library' }));
     expect(screen.getByText('Qwen Test')).toBeVisible();
     expect(scrollTop).toBe(240);
+
+    // Coming back to a different list (Downloads) starts at its top.
+    await userEvent.click(screen.getByRole('button', { name: 'Library maintenance' }));
+    expect(scrollTop).toBe(0);
+    scrollTop = 50; // the maintenance page itself was scrolled
+    await userEvent.click(screen.getByRole('button', { name: 'Bar downloads' }));
+    expect(screen.getByRole('button', { name: 'Clear filter: Downloading' })).toBeVisible();
+    expect(scrollTop).toBe(0);
   });
 
   it('keeps Downloading in the filter menu while it is the filter, even with no downloads', async () => {

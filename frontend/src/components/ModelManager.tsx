@@ -147,8 +147,9 @@ export function ModelManager({
   const { chooseExistingLibrary, isChoosingExistingLibrary } = useExistingLibraryChooser({ onChooseExistingLibrary });
   const isDownloadMode = mode === 'discover';
 
-  // The list's scroll position while maintenance shows, restored on the way back.
-  const libraryScrollTopRef = useRef(0);
+  // The list's scroll position (and the filter it was for) while maintenance
+  // shows, restored on the way back.
+  const libraryScrollRef = useRef<{ top: number; filter: LibraryFilter }>({ top: 0, filter });
   const previousModeRef = useRef(mode);
 
   useEffect(() => {
@@ -159,16 +160,18 @@ export function ModelManager({
       // The page shares the library's scroll region; it opens at its top.
       region.scrollTop = 0;
     }
-    // Every way back to the list (Back, the rail, a search) returns to where it was.
+    // Every way back to the same list (Back, the rail, a search) returns to
+    // where it was; a different filter (the Downloads button) starts at the top.
     if (mode === 'library' && previousMode === 'maintenance' && region) {
-      region.scrollTop = libraryScrollTopRef.current;
+      const saved = libraryScrollRef.current;
+      region.scrollTop = saved.filter === filter ? saved.top : 0;
     }
     if (mode === 'library' && returnFocusToMaintenanceRef.current) {
       returnFocusToMaintenanceRef.current = false;
       // The wrench was on screen at that position when it opened the page.
       maintenanceButtonRef.current?.focus({ preventScroll: true });
     }
-  }, [mode]);
+  }, [mode, filter]);
 
   const {
     downloadStatusByRepo,
@@ -356,7 +359,7 @@ export function ModelManager({
               className="btn quiet icon"
               onClick={() => {
                 // Read before the switch; hiding the list clamps the region's scroll.
-                libraryScrollTopRef.current = libraryRegionRef.current?.scrollTop ?? 0;
+                libraryScrollRef.current = { top: libraryRegionRef.current?.scrollTop ?? 0, filter };
                 onShowMaintenance();
               }}
             >
@@ -582,6 +585,7 @@ export function ModelManager({
           // Both stay mounted while either shows, so a maintenance run (such as a
           // saved-source S3 import) keeps polling and refreshing the library
           // while the user watches the list, as it did when it sat below it.
+          // Find models and engine pages unmount both, as before.
           <>
             <div hidden={mode === 'maintenance'}>{libraryView}</div>
             <div hidden={mode !== 'maintenance'}>{maintenanceView}</div>

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { EngineIcon } from './EngineIcon';
-import { engineIconSrc, isMonochromeIcon } from './engines';
+import { engineIconSrc, monochromeMarkUrl } from './engines';
 
 const publicFile = (src: string) => path.resolve(__dirname, '../../../public', src.replace(/^\.\//, ''));
 
@@ -11,12 +11,15 @@ describe('EngineIcon', () => {
   it('paints the shipped single-colour marks through a mask so they follow the theme', () => {
     for (const appId of ['ollama', 'llama-cpp']) {
       const src = engineIconSrc(appId);
-      expect(isMonochromeIcon(src)).toBe(true);
+      const markUrl = monochromeMarkUrl(src);
+      // A data: URL needs no fetch, so a file:// page (the packaged app) paints it too.
+      expect(markUrl).toBe(`data:image/svg+xml,${encodeURIComponent(readFileSync(publicFile(src), 'utf8'))}`);
       const { container, unmount } = render(<EngineIcon src={src} />);
       expect(container.querySelector('img')).toBeNull();
-      const mark = container.querySelector('.engine-mark');
+      const mark = container.querySelector<HTMLElement>('.engine-mark');
       expect(mark).toHaveAttribute('data-icon', src);
       expect(mark).toHaveAttribute('aria-hidden', 'true');
+      expect(mark?.getAttribute('style')).toContain('data:image/svg+xml,');
       unmount();
     }
   });
@@ -29,7 +32,7 @@ describe('EngineIcon', () => {
     expect(image).toHaveAttribute('alt', '');
     fireEvent.error(image as HTMLImageElement);
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(isMonochromeIcon(engineIconSrc('some-plugin'))).toBe(false);
+    expect(monochromeMarkUrl(engineIconSrc('some-plugin'))).toBeNull();
   });
 
   it('ships each monochrome mark as an attributed currentColor SVG', () => {

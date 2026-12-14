@@ -340,9 +340,11 @@ Field rules:
   `auth.guards`. Without it, review confirms that the key guards every
   route that runs or controls the engine. Review records each route
   outside `guards` that runs or controls the engine in `auth.unguarded`,
-  citing the engine's docs. Such a route is as open as a `loopback_only`
-  port. Routes that exist only behind flags or variables Pumas never sets
-  are left out, and review keeps the launch free of those flags.
+  citing the engine's docs and source. The review covers every release
+  from the variant floors, not only the newest. Such a route is as open
+  as a `loopback_only` port. Routes that exist only behind flags or
+  variables Pumas never sets are left out, and review keeps the launch
+  free of those flags.
 
   Tier 2 workers keep today's per-backend-process token, which reaches them
   only through the environment. A worker left running by an earlier backend
@@ -568,9 +570,11 @@ Field rules:
   works, such as Basalt's 0.5.6 floor or the ONNX C API floor in ADR 0009.
   Newer releases are listed without a ceiling unless the manifest records
   why one exists. A variant may carry its own floor when its builds
-  differ. vLLM's do: its CUDA variant starts at 0.20.0, the first release
-  whose default PyPI wheel targets CUDA 13 (earlier ones defaulted to CUDA
-  12), and its CPU variants start at 0.24.0, the first release with the
+  differ. vLLM's do: its CUDA variants start at 0.22.0. The default PyPI
+  wheel targets CUDA 13 from 0.20.0 (earlier ones defaulted to CUDA 12),
+  and its API key guards `/v2` and `/inference` as well as `/v1` only from
+  0.22.0, so the manifest's `auth.guards` holds from there. Its CPU
+  variants start at 0.24.0, the first release with the
   CPU memory model Pumas relies on (section 8): the reservation from
   `--gpu-memory-utilization` times the node total came in 0.20.0 (earlier
   releases sized the KV cache from `VLLM_CPU_KVCACHE_SPACE` or half of
@@ -735,8 +739,8 @@ loopback HTTP otherwise, still as private workers.**
 
 - An engine that can serve HTTP on a Unix socket runs managed on
   `private_socket`, with the same directory, custody (`SO_PEERCRED`) and
-  client rules as Tier 2. vLLM does, through `--uds` (present from before
-  its 0.20.0 floor), so its managed form has no TCP port: programs of
+  client rules as Tier 2. vLLM does, through `--uds` (present before all
+  of its variant floors), so its managed form has no TCP port: programs of
   other users, and Windows programs under WSL2, cannot reach it. The
   per-launch key stays as defense in depth. The manifest's `listen` maps
   each transport to its arguments, so direct access (section 3) and the
@@ -1456,7 +1460,7 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host offers one (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host offers one (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1` and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |
@@ -1988,11 +1992,11 @@ result as the plugin's evidence.
     {"id": "linux-x86_64-cuda", "os": "linux", "arch": "x86_64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
      "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5"},
-     "compatibleVersions": ">=0.20.0",
+     "compatibleVersions": ">=0.22.0",
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
-     "compatibleVersions": ">=0.20.0",
+     "compatibleVersions": ">=0.22.0",
      "qualification": "planned",
      "reason": "CUDA on AArch64 (such as GH200 and DGX Spark) comes later"},
     {"id": "linux-x86_64-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
@@ -2150,9 +2154,12 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
   own definitions
   (`get_memory_node_info`): available is MemFree plus Active(file),
   Inactive(file) and SReclaimable from the node's meminfo; when the cgroup
-  limit (v2 `memory.max` and `memory.current`, or v1
-  `memory.limit_in_bytes` and `usage_in_bytes`) is below the node total,
-  total is the limit and available is `min(node available, limit -
+  limit is below the node total (read, as vLLM does, from the fixed
+  cgroupfs root: v2 `/sys/fs/cgroup/memory.max` and `memory.current`, or
+  v1 `/sys/fs/cgroup/memory/memory.limit_in_bytes` and
+  `memory.usage_in_bytes`, never from the process's own cgroup in
+  `/proc/self/cgroup`, and in the worker's cgroup namespace, which is
+  Pumas's), total is the limit and available is `min(node available, limit -
   usage)`; and hosts without NUMA sysfs fall back to system-wide
   `MemTotal` and `MemAvailable` as one node, with no cgroup clamp (vLLM
   returns before it) and no `CPU_VISIBLE_MEMORY_NODES`. Also the worker's CPU

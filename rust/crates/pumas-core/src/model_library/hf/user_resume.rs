@@ -1,11 +1,12 @@
 //! A user's resume queues behind other library work instead of failing on it.
 //!
 //! Library scans, metadata edits, companion backfills and other library work
-//! take the library root's execution grant for each change they make. A
-//! resume that finds the root held waits for it to be released, then resumes
+//! take the library root's execution grant, mostly for one change at a time
+//! (a scan's duplicate cleanup holds it for its whole pass). A resume that finds the root held waits for it to be released, then resumes
 //! the paused download in place, keeping its acquisition and its bytes. Only
 //! a root still held when the wait ends refuses, naming what held it.
 
+use super::lifecycle::TaskRole;
 use super::{DownloadInvocationContext, HuggingFaceClient};
 use crate::model_library::library_activity::{
     describe_root_holder, user_action_waiting, ANOTHER_PROCESS,
@@ -16,9 +17,10 @@ use crate::{PumasError, Result};
 use std::time::{Duration, Instant};
 
 /// How long a user's resume request waits in all, retry included, for other
-/// library work to release the library root. Library work holds the root for
-/// one change at a time, so a resume normally gets it within moments; the
-/// desktop gives a request 60 s, so this leaves the refusal time to arrive.
+/// library work to release the library root. Library work mostly holds the
+/// root for one change at a time, so a resume normally gets it within
+/// moments, and the wait also covers a duplicate cleanup pass; the desktop
+/// gives a request 60 s, so this leaves the refusal time to arrive.
 pub(super) const USER_RESUME_ROOT_WAIT: Duration = Duration::from_secs(20);
 
 /// How often a waiting resume rechecks the root. A holder in this process
@@ -34,6 +36,15 @@ pub(super) enum ResumeProtection {
     /// running, or, for the library's own resume, still pausing), so there
     /// is nothing to resume.
     NotResumable,
+}
+
+enum WorkerState {
+    /// No task runs for the download, or its worker has finished.
+    Gone,
+    /// The download's worker is still exiting after a pause.
+    WindingDown,
+    /// Another task owns the download.
+    Other,
 }
 
 enum Resumability {
@@ -93,23 +104,37 @@ impl HuggingFaceClient {
             .to_string()
     }
 
-    /// After a user's resume found nothing to resume: whether that was a
-    /// pause still settling, which has now settled resumable within the
-    /// resume's wait from `started`. Only then does the caller try the
-    /// resume once more; any other refusal stands.
-    pub(super) async fn resumable_after_pausing(
-        &self,
-        download_id: &str,
-        started: Instant,
-    ) -> bool {
+    /// Where the download's own task stands after a refused resume.
+    fn worker_state(&self, download_id: &str) -> WorkerState {
+        match self.download_tasks.snapshot(download_id) {
+            None => WorkerState::Gone,
+            Some(task) if task.role == TaskRole::Worker && task.finished => WorkerState::Gone,
+            Some(task) if task.role == TaskRole::Worker => WorkerState::WindingDown,
+            // A recovery transition or terminal projection owns the
+            // download; the resume's refusal stands.
+            Some(_) => WorkerState::Other,
+        }
+    }
+
+    /// After a user's resume found nothing to resume: whether the download
+    /// has settled resumable, paused or failed with its worker gone, within
+    /// the resume's wait from `started`. A resume sent while a pause was
+    /// settling (still pausing, or paused with its worker not yet exited) is
+    /// then tried once more. A download that was already resumable with no
+    /// worker was refused for another reason, which the one retry meets
+    /// again; one owned by another task is not retried.
+    pub(super) async fn resumable_once_settled(&self, download_id: &str, started: Instant) -> bool {
         let wait = self.user_resume_root_wait();
-        let mut was_pausing = false;
         loop {
             // Subscribed before the check, so a change in between wakes the wait.
             let mut updates = self.download_updates.subscribe();
             match self.resumability(download_id).await {
-                Resumability::Pausing => was_pausing = true,
-                Resumability::Resumable => return was_pausing,
+                Resumability::Pausing => {}
+                Resumability::Resumable => match self.worker_state(download_id) {
+                    WorkerState::Gone => return true,
+                    WorkerState::WindingDown => {}
+                    WorkerState::Other => return false,
+                },
                 Resumability::Absent | Resumability::NotResumable => return false,
             }
             let remaining = wait.saturating_sub(started.elapsed());
@@ -159,9 +184,9 @@ impl HuggingFaceClient {
     /// The uncontended path reads no download state, so it keeps the resume's
     /// lock order. Nothing is held while waiting. While waiting, background
     /// work on the library root gives way to this resume between its changes.
-    /// A download that is absent keeps the immediate busy refusal; one that
-    /// is neither paused, failed nor still pausing is not resumable, busy
-    /// root or not.
+    /// A download that is absent keeps the immediate busy refusal, and one
+    /// that goes away during the wait is not resumable; one that is neither
+    /// paused, failed nor still pausing is not resumable, busy root or not.
     async fn protect_user_resume(
         &self,
         context: &DownloadInvocationContext,
@@ -194,7 +219,10 @@ impl HuggingFaceClient {
             // state can change while waiting (cancelled, or resumed by
             // another request).
             match self.resumability(download_id).await {
-                Resumability::Absent => return Err(PumasError::DownloadRootBusy),
+                Resumability::Absent if _waiting.is_none() => {
+                    return Err(PumasError::DownloadRootBusy)
+                }
+                Resumability::Absent => return Ok(ResumeProtection::NotResumable),
                 Resumability::NotResumable => return Ok(ResumeProtection::NotResumable),
                 Resumability::Pausing | Resumability::Resumable => {}
             }

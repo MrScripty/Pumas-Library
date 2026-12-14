@@ -1935,8 +1935,6 @@ impl DownloadMutationOutcome {
         }
     }
 
-    /// A resume that found nothing to resume, saying why from the
-    /// download's state when it answered.
     /// A resume that found nothing to resume, when the download's state
     /// could not be read to say why.
     pub(crate) const fn not_resumed_unread() -> Self {
@@ -1949,6 +1947,8 @@ impl DownloadMutationOutcome {
         }
     }
 
+    /// A resume that found nothing to resume, saying why from the
+    /// download's state when it answered.
     pub(crate) fn not_resumed(progress: Option<&ModelDownloadProgress>) -> Self {
         let Some(progress) = progress else {
             return Self {
@@ -1969,7 +1969,11 @@ impl DownloadMutationOutcome {
                 "download_pausing",
                 format!("{name} is still pausing. Resume it once it shows as paused."),
             ),
-            DownloadStatus::Queued | DownloadStatus::Downloading => {
+            DownloadStatus::Queued => (
+                "download_active",
+                format!("{name} is already queued to download."),
+            ),
+            DownloadStatus::Downloading => {
                 ("download_active", format!("{name} is already downloading."))
             }
             DownloadStatus::Completed => (
@@ -10297,7 +10301,7 @@ mod tests {
             (
                 "queued",
                 "download_active",
-                "FLUX.3 is already downloading.",
+                "FLUX.3 is already queued to download.",
             ),
             (
                 "completed",

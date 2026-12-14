@@ -7147,11 +7147,11 @@ impl HuggingFaceClient {
             })
         };
         // A resume sent while the pause was still settling follows it: once
-        // the pause settles resumable, it is tried once more.
+        // the download settles resumable, it is tried once more.
         if resume().await? {
             return Ok(true);
         }
-        if !self.resumable_after_pausing(download_id, started).await {
+        if !self.resumable_once_settled(download_id, started).await {
             return Ok(false);
         }
         resume().await

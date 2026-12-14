@@ -409,10 +409,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   waits for that work to finish (up to 20 seconds in all), and a background
   library scan or backfill gives way to it between changes. The download
   continues from the bytes it already has, under the same acquisition. When
-  the library is still busy
-  after that wait, the refusal names the work using the library ("Could not
-  resume FLUX.3: a library scan is still using the model library. Try again
-  when it finishes.") or says that another Pumas process holds it. A resume
+  the library is still busy after that wait, the refusal names the work using
+  the library ("Could not resume FLUX.3: a library scan is still using the
+  model library. Try again when it finishes.") or says that another Pumas
+  process holds it. A resume
   sent while the pause is still settling now waits for the pause. When there
   is nothing to resume, the answer says why ("still pausing", "already
   downloading", "already finished", "was cancelled") instead of "Download not

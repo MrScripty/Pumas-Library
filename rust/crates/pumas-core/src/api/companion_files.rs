@@ -60,10 +60,13 @@ impl PumasApi {
             model_id.to_string(),
         )
         .await;
-        let _activity = crate::model_library::library_activity::begin_on(
-            crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
-            &primary.model_library,
-        );
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+                &primary.model_library,
+            )
+        });
         let report = execute(&primary.model_library, planned, dry_run).await;
         Ok(CompanionBackfillReport::from_models(dry_run, vec![report]))
     }
@@ -113,10 +116,13 @@ impl PumasApi {
                 (!plan.files.is_empty()).then(|| companion_plan_key(&planned.report.model_id, plan))
             })
             .collect::<BTreeSet<_>>();
-        let _activity = crate::model_library::library_activity::begin_on(
-            crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
-            &primary.model_library,
-        );
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+                &primary.model_library,
+            )
+        });
         let mut reports = Vec::with_capacity(plans.len());
         for planned in plans {
             reports.push(execute(&primary.model_library, planned, dry_run).await);

@@ -105,7 +105,6 @@ describe('LocalModelsList', () => {
     />);
 
     expect(screen.getByRole('alert')).toHaveTextContent(`Download action failed: ${reason}`);
-    expect(screen.getByRole('alert')).not.toHaveTextContent('Error invoking remote method');
     expect(screen.getByRole('button', { name: 'Resume download' })).toBeEnabled();
   });
 

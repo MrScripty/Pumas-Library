@@ -101,6 +101,7 @@ import {
   decodeModelImportPlansOutcome,
   decodeModelOperationReply,
   decodeModelRunOptionsOutcome,
+  decodeModelRunOptionsParams,
   decodeModelServeValidationResponse,
   decodeModelsOutcome,
   decodeOllamaConnectionParams,
@@ -274,7 +275,7 @@ export const RPC_METHOD_CONTRACTS = {
 
   // Runtime profiles, serving and model operations
   get_runtime_providers: contract(decodeEmptyParams, decodeRuntimeProvidersOutcome),
-  get_model_run_options: contract(decodeModelIdParams, decodeModelRunOptionsOutcome),
+  get_model_run_options: contract(decodeModelRunOptionsParams, decodeModelRunOptionsOutcome),
   get_runtime_profiles_snapshot: contract(decodeEmptyParams, decodeRuntimeProfilesSnapshotResponse),
   upsert_runtime_profile: contract(decodeUpsertRuntimeProfileParams, decodeRuntimeProfileMutationResponse),
   delete_runtime_profile: contract(decodeDeleteRuntimeProfileParams, decodeRuntimeProfileMutationResponse),

@@ -9,6 +9,7 @@ import {
   initialProfileFor,
   nearestStepPosition,
   parseContextEntry,
+  parseParallelEntry,
   placementChoices,
   requestControlsFor,
   runControls,
@@ -36,6 +37,7 @@ const draft: RunDraft = {
   gpuLayers: '12',
   tensorSplit: '1,1',
   contextSize: '8192',
+  parallelRequests: '3',
   keepLoaded: false,
   modelAlias: ' alias ',
 };
@@ -91,6 +93,33 @@ describe('request controls', () => {
   });
 });
 
+describe('parallel requests', () => {
+  it('are sent only where the backend lists the control', () => {
+    const llama = testRuntimeProvider('llama_cpp');
+    const dedicated = profile({ provider_mode: 'llama_cpp_dedicated' });
+    const perRun = runControls(requestControlsFor(llama, dedicated), 'gpu');
+    expect(perRun.parallelRequests).toBe(true);
+    expect(buildServingConfig(dedicated, draft, perRun)?.parallel_requests).toBe(3);
+    expect(buildServingConfig(dedicated, { ...draft, parallelRequests: '' }, perRun)?.parallel_requests).toBeNull();
+    // The router's slots belong to its preset: a typed count is not sent.
+    const router = profile({});
+    const preset = runControls(requestControlsFor(llama, router), 'gpu');
+    expect(preset.parallelRequests).toBe(false);
+    expect(buildServingConfig(router, draft, preset)?.parallel_requests).toBeNull();
+  });
+
+  it('refuse what is not a count of at least one, and build no request from it', () => {
+    expect(parseParallelEntry('')).toEqual({ kind: 'default' });
+    expect(parseParallelEntry(' 4 ')).toEqual({ kind: 'count', count: 4 });
+    for (const text of ['0', '-1', '1.5', 'two']) {
+      expect(parseParallelEntry(text).kind).toBe('invalid');
+    }
+    const dedicated = profile({ provider_mode: 'llama_cpp_dedicated' });
+    const controls = runControls(requestControlsFor(testRuntimeProvider('llama_cpp'), dedicated), 'gpu');
+    expect(buildServingConfig(dedicated, { ...draft, parallelRequests: '0' }, controls)).toBeNull();
+  });
+});
+
 describe('placement choices', () => {
   it('offer every device mode when the request may choose, ordered GPU, split, CPU', () => {
     const choices = placementChoices(testRuntimeProvider('ollama'), [], 'ollama', true);
@@ -130,6 +159,7 @@ describe('initial preset and block reasons', () => {
       runnable: false,
       refusal: { code: 'invalid_format', severity: 'non_critical', message: 'no onnx here' },
       placements: [],
+      parallel_requests: null,
     };
     const base = { profileError: null, profilesLoading: false, statuses: [], descriptor: llama };
     expect(serveBlockReason({ ...base, profile: profiles[0], runOption: refused })).toBe('no onnx here');

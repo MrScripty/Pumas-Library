@@ -424,6 +424,28 @@ describe('RuntimeProfileSettingsSection', () => {
     );
   });
 
+  it('offers requests at once with the backend description and saves the count', async () => {
+    const user = userEvent.setup();
+
+    render(<RuntimeProfileSettingsSection provider="llama_cpp" />);
+
+    expect(await screen.findByDisplayValue('llama.cpp Router')).toBeInTheDocument();
+    const slots = screen.getByRole('spinbutton', { name: /requests at once/i });
+    expect(slots).toHaveAttribute('placeholder', '4');
+    expect(screen.getByText('Requests the router serves at once for each model.')).toBeInTheDocument();
+    await user.type(slots, '6');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(upsertRuntimeProfileMock).toHaveBeenCalledTimes(1);
+    });
+    expect(upsertRuntimeProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduler: expect.objectContaining({ parallel_requests: 6 }) as RuntimeProfileConfig['scheduler'],
+      })
+    );
+  });
+
   describe('runtime version', () => {
     const withLlamaRouter = (
       profile: Partial<RuntimeProfileConfig>,

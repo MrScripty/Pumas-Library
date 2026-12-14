@@ -58,6 +58,8 @@ export interface ModelServingConfig {
   gpu_layers?: number | null;
   tensor_split?: number[] | null;
   context_size?: number | null;
+  /** Requests served at once, where the provider mode takes them per run. */
+  parallel_requests?: number | null;
   keep_loaded: boolean;
   model_alias?: string | null;
 }
@@ -108,6 +110,19 @@ export interface ServingStatusSnapshot {
   served_models: ServedModelStatus[];
   last_errors: ModelServeError[];
   router_profiles?: RouterProfileSyncStatus[];
+  /** Read when the status is requested; absent from update events. */
+  request_capacity?: ServedRequestCapacity[];
+}
+
+/** How many requests one served model's runtime takes at once, and from where that is known. */
+export interface ServedRequestCapacity {
+  model_id: string;
+  profile_id: string;
+  model_alias?: string | null;
+  slots?: number | null;
+  busy?: number | null;
+  context_per_request?: number | null;
+  source: 'runtime' | 'launch' | 'runtime_design' | 'unknown';
 }
 
 export interface ServingStatusResponse extends BaseResponse {

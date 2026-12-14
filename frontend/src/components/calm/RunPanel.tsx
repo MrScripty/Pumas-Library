@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ModelInfo } from '../../types/apps';
-import type { RuntimeDeviceMode } from '../../types/api-runtime-profiles';
+import type { ModelRunOptionsDraft, RuntimeDeviceMode } from '../../types/api-runtime-profiles';
 import { useRuntimeProfiles } from '../../hooks/useRuntimeProfiles';
 import { useServingStatus } from '../../hooks/useServingStatus';
 import { profileControlObservation } from '../../hooks/servingStatusProjection';
@@ -36,6 +36,7 @@ import {
   formatServeError,
   nearestStepPosition,
   parseContextEntry,
+  parseParallelEntry,
   requestedContextTokens,
   DEVICE_MODE_HINTS,
   DEVICE_MODE_LABELS,
@@ -148,13 +149,6 @@ export function RunPanel({
     .filter((row) => row.load_state === 'loaded')
     .map((row) => `${row.provider}:${row.model_id}`)
     .join('|');
-  const runOptions = useModelRunOptions(model.id, loadedKey);
-  const options = runOptions.options;
-  const runOptionFor = useCallback(
-    (provider: string) => options?.providers.find((entry) => entry.provider === provider),
-    [options]
-  );
-
   const [provider, setProvider] = useState<string | null>(initialProvider ?? null);
   const [profileId, setProfileId] = useState('');
   const [draft, setDraft] = useState<RunDraft>({
@@ -163,6 +157,7 @@ export function RunPanel({
     gpuLayers: '',
     tensorSplit: '',
     contextSize: '',
+    parallelRequests: '',
     keepLoaded: true,
     modelAlias: '',
   });
@@ -184,23 +179,6 @@ export function RunPanel({
   const sliderPressRef = useRef(false);
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
-
-  // Pick an engine once the backend has said which can run the model:
-  // a running one, then one with a preset that starts itself, then any runnable.
-  useEffect(() => {
-    if (provider || !options) {
-      return;
-    }
-    const runnable = engines.filter((engine) => runOptionFor(engine.provider)?.runnable && engine.state !== 'missing');
-    const pick =
-      runnable.find((engine) => engine.state === 'running' && engine.profiles.length) ??
-      runnable.find((engine) => engine.profiles.some((profile) => profileLaunchesOnServe(profile, engine.descriptor))) ??
-      runnable.find((engine) => engine.profiles.length) ??
-      runnable[0];
-    if (pick) {
-      setProvider(pick.provider);
-    }
-  }, [engines, options, provider, runOptionFor]);
 
   const engine = engines.find((candidate) => candidate.provider === provider);
   const descriptor = engine?.descriptor;
@@ -255,6 +233,7 @@ export function RunPanel({
       gpuLayers: selectedProfile.device.gpu_layers?.toString() ?? '',
       tensorSplit: selectedProfile.device.tensor_split?.join(',') ?? '',
       contextSize: '',
+      parallelRequests: '',
       keepLoaded: true,
       modelAlias: '',
     });
@@ -264,6 +243,43 @@ export function RunPanel({
   const effectiveMode: RuntimeDeviceMode = controls.deviceMode
     ? draft.deviceMode
     : (selectedProfile?.device.mode ?? 'auto');
+
+  // The run being set up, so the backend answers for its context and
+  // parallel requests; only values the run would request are sent.
+  const draftContext = controls.contextSize ? requestedContextTokens(parseContextEntry(draft.contextSize)) : null;
+  const draftParallel = controls.parallelRequests ? parseParallelEntry(draft.parallelRequests) : null;
+  // Read by value: a new object each render with the same fields is no change.
+  const runOptionsDraft: ModelRunOptionsDraft | undefined = selectedProfile
+    ? {
+        profile_id: selectedProfile.profile_id,
+        device_mode: effectiveMode,
+        context_size: draftContext,
+        parallel_requests: draftParallel?.kind === 'count' ? draftParallel.count : null,
+      }
+    : undefined;
+  const runOptions = useModelRunOptions(model.id, loadedKey, runOptionsDraft);
+  const options = runOptions.options;
+  const runOptionFor = useCallback(
+    (provider: string) => options?.providers.find((entry) => entry.provider === provider),
+    [options]
+  );
+
+  // Pick an engine once the backend has said which can run the model:
+  // a running one, then one with a preset that starts itself, then any runnable.
+  useEffect(() => {
+    if (provider || !options) {
+      return;
+    }
+    const runnable = engines.filter((engine) => runOptionFor(engine.provider)?.runnable && engine.state !== 'missing');
+    const pick =
+      runnable.find((engine) => engine.state === 'running' && engine.profiles.length) ??
+      runnable.find((engine) => engine.profiles.some((profile) => profileLaunchesOnServe(profile, engine.descriptor))) ??
+      runnable.find((engine) => engine.profiles.length) ??
+      runnable[0];
+    if (pick) {
+      setProvider(pick.provider);
+    }
+  }, [engines, options, provider, runOptionFor]);
 
   const observation = useMemo(
     () =>
@@ -384,7 +400,7 @@ export function RunPanel({
   const refresh = () =>
     Promise.all([runtimeProfiles.refreshRuntimeProfiles(), servingStatus.refreshServingStatus()]);
   const start = async () => {
-    if (aliasError || contextRefusal) return;
+    if (aliasError || contextRefusal || parallelRefusal) return;
     try {
       await actions.serveModel(buildServingConfig(selectedProfile, draft, controls));
     } finally {
@@ -407,6 +423,11 @@ export function RunPanel({
   // for a grouped count cut short ("1,048,") while the field has focus,
   // which every grouped entry passes through on the way to a valid count.
   const contextRefusal = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry : null;
+  // The backend's plan for this run's parallel requests, when it offers one.
+  const slotPlan = runOption?.parallel_requests ?? null;
+  const parallelRefusal = draftParallel?.kind === 'invalid' ? draftParallel : null;
+  const parallelNoteId = `par-note-${model.id}`;
+  const parallelIssueId = `par-issue-${model.id}`;
   const contextError =
     contextRefusal && !(contextRefusal.incomplete && contextFocused) ? contextRefusal.reason : null;
   const contextSummary =
@@ -733,7 +754,11 @@ export function RunPanel({
                         : effectiveMode === 'hybrid' || effectiveMode === 'auto'
                           ? 'Fits by sharing GPU and system memory.'
                           : 'Fits in GPU memory. Fastest option.'}{' '}
-                      Context memory comes on top.
+                      {estimate.context_bytes != null && slotPlan
+                        ? `Includes ${formatGb(estimate.context_bytes)} of context for ${
+                            slotPlan.slots === 1 ? 'one request' : `${slotPlan.slots} requests at once`
+                          }.`
+                        : 'Context memory comes on top.'}
                     </span>
                   </div>
                 ) : estimate && estimate.fit !== 'unknown' ? (
@@ -853,6 +878,45 @@ export function RunPanel({
               </fieldset>
             )}
 
+            {slotPlan && (
+              <fieldset className="step">
+                <legend className="step-h">
+                  <StepNumber n={controls.contextSize ? 4 : 3} done={!parallelRefusal} />
+                  Requests at once
+                  <span className="aside">{slotPlan.slots}</span>
+                </legend>
+                {controls.parallelRequests && (
+                  <input
+                    className="input ctx-tokens"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder={String(slotPlan.default_slots)}
+                    aria-label="Requests at once"
+                    aria-invalid={Boolean(parallelRefusal)}
+                    aria-describedby={parallelRefusal ? `${parallelIssueId} ${parallelNoteId}` : parallelNoteId}
+                    value={draft.parallelRequests}
+                    onChange={(event) => update({ parallelRequests: event.target.value })}
+                  />
+                )}
+                <div id={parallelIssueId} role="status">
+                  {parallelRefusal && (
+                    <p className="ctx-issue err">
+                      <TriangleAlert className="i sm" aria-hidden="true" />
+                      {parallelRefusal.reason}
+                    </p>
+                  )}
+                </div>
+                <p className="note" id={parallelNoteId} style={{ margin: '8px 0 0' }}>
+                  {slotPlan.context_per_request != null
+                    ? `Each request can use ${describeTokens(slotPlan.context_per_request)}. `
+                    : slotPlan.context_sharing === 'shared'
+                      ? 'The requests share the context. '
+                      : ''}
+                  {slotPlan.description}
+                </p>
+              </fieldset>
+            )}
+
             <details className="adv">
               <summary>
                 <span className="chev">
@@ -945,7 +1009,14 @@ export function RunPanel({
           type="button"
           className="btn big primary"
           onClick={() => void start()}
-          disabled={Boolean(blockReason) || Boolean(aliasError) || Boolean(contextRefusal) || startBlocked || !engine}
+          disabled={
+            Boolean(blockReason) ||
+            Boolean(aliasError) ||
+            Boolean(contextRefusal) ||
+            Boolean(parallelRefusal) ||
+            startBlocked ||
+            !engine
+          }
         >
           <Play className="i" aria-hidden="true" />
           {engine ? `Run on ${engine.name}` : 'Run'}

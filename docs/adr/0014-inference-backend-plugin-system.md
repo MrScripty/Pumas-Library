@@ -353,8 +353,11 @@ Field rules:
   in `process_owner.rs` (`platform_plan` reasons) and in the build lists of
   ADR 0009, ADR 0010 and #235.
   - Ids are unique within a manifest.
-  - A variant names its release `source` by id. Otherwise, its source is the
-    one whose assets match it.
+  - A variant names its release `source` by id, or an ordered list of ids
+    where the first source that lists a release is used (ONNX Runtime's
+    `cpu` variant: `["ort", "gh"]`, the package index first and GitHub
+    releases only when it lists nothing). Otherwise, its source is the one
+    whose assets match it.
   - `accelerator` is a closed set with a class: `cpu`; GPU class `cuda`,
     `rocm` (which also covers llama.cpp's Windows `hip` builds), `vulkan`,
     `sycl`, `metal`; NPU class `coreml`. Versions go only in `requires`.
@@ -393,8 +396,11 @@ Field rules:
     selection and refusal timing of their own ADRs (0011 and 0012) when
     they migrate, as the six existing providers do.
   - All six existing providers keep today's selection in phase 1:
-    llama.cpp and ONNX Runtime list their builds in today's order with no
-    recommendation; trellis.cpp keeps ROCm on AMD, Vulkan otherwise, and
+    ONNX Runtime lists its builds in today's order with no recommendation;
+    llama.cpp lists its builds in order and prefers a GPU build when
+    today's GPU-presence check passes (on Linux Vulkan, then ROCm, then
+    SYCL; on Windows CUDA 13, CUDA 12, Vulkan, HIP, SYCL), else the CPU
+    build; trellis.cpp keeps ROCm on AMD, Vulkan otherwise, and
     CUDA 13 or 12 by compute capability; Torch keeps its install strategy's
     choice; Basalt and Ollama have one build per platform. Phase 1 leaves
     today's selection code where it is (in `pumas-core` and
@@ -1385,7 +1391,10 @@ planned reasons of their variants.
   and never installs a driver inside WSL2. A phase 3 prerequisite moves any
   NVIDIA check that reads `/proc/driver/nvidia` or `/dev/nvidia*` (such as
   llama.cpp's asset preference in `installer.rs`) onto that probe, keeping
-  its AMD and Intel detection.
+  its AMD and Intel detection. llama.cpp keeps today's WSL2 outcome: an
+  NVIDIA GPU seen only through WSL's libcuda does not make it prefer the
+  Linux Vulkan build, so it picks the CPU build unless a render node
+  exists, as today.
 - WSL2 gives Linux half of the host's memory by default, which upstream's
   GPU page notes. Pumas shows that as a note on CPU variants.
 - Models on Windows drives (under `/mnt/`) load more slowly than models on
@@ -1743,7 +1752,7 @@ former number is in brackets.
 | --- | --- | --- |
 | Torch worker distribution [1] | As recommended, `torch-server/` gets its own release file: a `worker-torch-v*` release asset built from this repository (not a new repository), downloaded and verified like other plugins. For: the worker and Pumas update independently, several worker versions can sit side by side, and Torch is treated like every other plugin. Against: a second release stream, protocol-version matching (negotiation replaces "every runtime runs the sidecar of the running Pumas"), and signing (open question 3). | Sections 4 and 9, phase 4 |
 | Who may add plugins [2] | As recommended: only reviewed manifests in this repository. There is no developer mode and no third-party manifest index. | Section 9 |
-| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA now, ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
+| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA now, ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants |
@@ -1966,8 +1975,11 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
   is system-wide), the CPU node choice, and `free_memory_at_launch` for
   `cpu` variants (section 8). It uses vLLM's own definitions
   (`get_memory_node_info`): available is MemFree plus Active(file),
-  Inactive(file) and SReclaimable from the node's meminfo, both numbers
-  are clamped to the cgroup `memory.max`, and hosts without NUMA sysfs
+  Inactive(file) and SReclaimable from the node's meminfo; with a cgroup
+  limit (v2 `memory.max` and `memory.current`, or v1
+  `memory.limit_in_bytes` and `usage_in_bytes`), total is
+  `min(node total, limit)` and available is
+  `min(node available, limit - usage)`; and hosts without NUMA sysfs
   fall back to system-wide numbers;
 - a generic per-variant evidence harness in CI, to which a plugin adds
   matrix entries, including a headless Linux aarch64 build of `pumas-rpc`
@@ -2003,7 +2015,7 @@ The ONNX manifest's distinctive choices:
 | Identity | `id` `onnx-runtime`, `providerId` `onnx_runtime`, "ONNX Runtime", description "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings", `icon` `cpu`, `maintainer` `pumas`, MIT (`https://github.com/microsoft/onnxruntime`), `presentation` priority 22, enabled by default |
 | `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a listing fallback used only when the indexes list nothing, with assets `windows-x86_64+cpu` → `onnxruntime-win-x64-*.zip` and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`] (the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). |
 | `release` | `acquisitionConsumer` `runtime.onnx-runtime`, `compatibleVersions` at ADR 0009's C API floor, `versionTag` `v{upstream_tag}+{variant}`, `cudaLibraries` from the `onnxruntime-gpu` extras |
-| `variants` | `cpu` (any OS); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
+| `variants` | `cpu` (any OS, `source` `["ort", "gh"]`); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model. `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |
 | `access` | Managed only: no external profiles, no native API |
 | `adapter` | `pumas_protocol`, `library_model_id`. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
@@ -2011,9 +2023,9 @@ The ONNX manifest's distinctive choices:
 
 Notes:
 
-- ONNX Runtime keeps today's order between sources in its
-  `variant_selection` part: the package indexes first, then the `gh`
-  GitHub releases only when the indexes list nothing.
+- ONNX Runtime keeps today's order between sources as data: its `cpu`
+  variant's `source` is `["ort", "gh"]`, and its other variants list
+  their sources in today's order the same way.
 - Embeddings and rerank are short requests, so a disconnect simply closes the
   connection.
 - On Windows the telemetry switch is an API call (ADR 0009). The host makes
@@ -2034,7 +2046,7 @@ Notes:
 | Basalt | 1 + 3 | The settings and Thinking tables, with the `xhigh` alias, out of `inference_defaults.rs` and `serving_basalt.rs`. Launch, the version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`. The `reasoning_content` and vision special cases go into `pipeline` and modalities. The `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | The `--gpu-plan` computation (`prepare_launch`) |
 | Ollama | 1 + 3 | Chat on Tier 1. Launch, health (`/api/version`), the `keep_alive` load and unload templates (now `ollama.json` `api`), its native API as passthrough routes, and external profiles. A managed Ollama moves to a random port, and the persisted `11434` profile is honored as direct access. | Model registration (`/api/create`, `importCommand`) and the Ollama-name alias policy |
 | llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, `tts`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
-| ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes list nothing. The embedding client API stays in `pumas-core`. | `variant_selection` (build order, indexes before the GitHub listing, and the `osx-universal2` fallback); otherwise nothing in shared code, and the host program is Pumas's |
+| ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes list nothing. The embedding client API stays in `pumas-core`. | `variant_selection` (build order); otherwise nothing in shared code, and the host program is Pumas's |
 | Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port. `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, which is also its `variant_selection` |
 | trellis.cpp | 3 | Launch, variants, the driver check, readiness (log line, health and weight files), and `restart_process` cancellation | The log-line progress parser, the GLB check (`model_operations/mesh/`), and `variant_selection` (ROCm on AMD, Vulkan otherwise, CUDA 13 or 12 by compute capability) |
 | sd.cpp (#235) | 3 | The `oci_layer` source, the ELF host-library check, variants and component slots | The job API (`/sdcpp/v1/jobs`), the recipe catalog, progress, and the `ExtraRule` component hook |

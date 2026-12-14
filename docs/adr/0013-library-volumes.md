@@ -167,9 +167,11 @@ Registering a folder whose marker names this library, or a volume this library
 knows (in the registry or in its payload records), **adopts** it under its own
 volume ID instead of refusing. That recovers a lost registry, and a library
 restored from a backup or moved to another drive: the links and payload records
-stay valid. Adoption skips the checks for placing new files (writable, local,
-links): the volume already holds model files, which must be able to move
-home, and each move to it is checked on its own. Taking a volume from the library the marker names is decided by
+stay valid. Adoption skips the checks for placing new files (local, links,
+the probe write): the volume already holds model files, which must be able to
+move home, and each move to it is checked on its own. Adoption still rewrites
+the marker, so a volume that is read-only cannot be adopted until it is
+writable again. Taking a volume from the library the marker names is decided by
 evidence about that library, never assumed:
 
 - it exists at its recorded directory and still registers the volume: refused

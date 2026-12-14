@@ -502,8 +502,9 @@ impl VolumeRegistry {
             // gone. Adopt it under its own ID, so the links into it and the
             // payload records stay valid. It already holds model files, so
             // it is adopted even where new files could not be placed now
-            // (read-only, network, no links): its models must be able to
-            // move home. Each move to it is checked on its own.
+            // (network, no links): its models must be able to move home.
+            // Each move to it is checked on its own. Adopting still rewrites
+            // the marker, so a read-only volume cannot be adopted.
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -1204,17 +1205,17 @@ mod tests {
         .unwrap();
 
         // The registry is lost; registering the folder again restores it,
-        // even when the drive has since turned read-only: its models must be
-        // able to move home.
+        // even where new files could not be placed now (here: reached over
+        // a network): its models must be able to move home.
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let read_only = registry.clone().with_probe(FilesystemProbe {
+        let unplaceable = registry.clone().with_probe(FilesystemProbe {
             facts: |_| super::super::filesystem::FilesystemFacts {
-                read_only: true,
+                network: true,
                 ..Default::default()
             },
             ..FilesystemProbe::SYSTEM
         });
-        let adopted = read_only.register(&drive, None, false).unwrap().unwrap();
+        let adopted = unplaceable.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(adopted.volume_id, volume.volume_id);
         assert!(registry.resolve(&adopted).online_root().is_some());
 

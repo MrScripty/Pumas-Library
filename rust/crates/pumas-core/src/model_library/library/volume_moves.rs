@@ -1626,7 +1626,7 @@ impl ModelLibrary {
                     }
                     self.discard_unswitched(&journal);
                     return match source {
-                        Some(source) => unswitched_failure(&file.relative, source),
+                        Some(source) => unswitched_failure(&original, &file.relative, source),
                         None => MoveEnd::Failed(
                             VolumeRefusalCode::CopyFailed,
                             format!(
@@ -2565,9 +2565,10 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
 /// no longer allowed is `symlinks_unavailable`, a file that went away is
 /// `changed_during_move`, anything else `copy_failed`. The model was not
 /// changed in every case.
-fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
+fn unswitched_failure(original: &Path, relative: &Path, error: &std::io::Error) -> MoveEnd {
     let file = relative.display();
-    if let Some((code, reason)) = library_drive_failure(relative, error) {
+    let folder = original.parent().unwrap_or(original);
+    if let Some((code, reason)) = library_drive_failure(folder, error) {
         return MoveEnd::Failed(code, format!("{reason}. The model was not changed"));
     }
     if symlink_privilege_missing(error) {

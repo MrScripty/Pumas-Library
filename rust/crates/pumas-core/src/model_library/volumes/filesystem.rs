@@ -216,6 +216,10 @@ fn network_refusal(label: &str, facts: &FilesystemFacts) -> VolumeRefusal {
 #[cfg(windows)]
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
+/// Windows' answer for a folder the process may not create files in.
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
+
 /// The error Windows gives when Pumas may not create symbolic links
 /// (Developer Mode off, no privilege). Never on other platforms.
 pub(crate) fn symlink_privilege_missing(error: &std::io::Error) -> bool {
@@ -281,6 +285,21 @@ fn symlink_refusal(link_dir: &Path, label: &str, error: &std::io::Error) -> Volu
     if let Some((code, reason)) = library_drive_failure(link_dir, error) {
         return VolumeRefusal::new(code, reason);
     }
+    // A missing link privilege is its own error (1314), so access denied
+    // while making the probe link is the folder Pumas may not write. Not
+    // in `library_drive_failure`: at the switch, access denied can also be
+    // a rename over a file a program has mapped.
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) {
+        return VolumeRefusal::new(
+            VolumeRefusalCode::NotWritable,
+            format!(
+                "{} on the library's drive cannot be written ({error}); Pumas may not create \
+                 files there",
+                link_dir.display()
+            ),
+        );
+    }
     #[cfg(windows)]
     if symlink_privilege_missing(error) {
         return VolumeRefusal::new(
@@ -327,9 +346,10 @@ pub(crate) fn files_too_large<'a>(
     Some(VolumeRefusal::new(
         VolumeRefusalCode::FileTooLargeForVolume,
         format!(
-            "{} cannot be stored on {label}. {kind} holds files of at most {}. Nothing was copied",
+            "{} cannot be stored on {label}. {kind} holds only files smaller than {}. \
+             Nothing was copied",
             too_large.join(", "),
-            bytes_text(limit)
+            bytes_text(limit.saturating_add(1))
         ),
     ))
 }
@@ -881,6 +901,19 @@ mod tests {
         assert_eq!(
             symlink_refusal(library, "Drive", &eacces).code,
             VolumeRefusalCode::NotWritable
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_access_denied_on_the_probe_link_is_not_writable() {
+        let error = std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED);
+        let refusal = symlink_refusal(Path::new(r"C:\library"), "Second drive", &error);
+        assert_eq!(refusal.code, VolumeRefusalCode::NotWritable);
+        assert!(
+            refusal.reason.contains("cannot be written"),
+            "{}",
+            refusal.reason
         );
     }
 

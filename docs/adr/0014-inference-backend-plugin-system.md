@@ -353,11 +353,9 @@ Field rules:
   in `process_owner.rs` (`platform_plan` reasons) and in the build lists of
   ADR 0009, ADR 0010 and #235.
   - Ids are unique within a manifest.
-  - A variant names its release `source` by id, or an ordered list of ids
-    where the first source that lists a release is used (ONNX Runtime's
-    `cpu` variant: `["ort", "gh"]`, the package index first and GitHub
-    releases only when it lists nothing). Otherwise, its source is the one
-    whose assets match it.
+  - A variant names its release `source` by id. Otherwise, its source is
+    the one whose assets match it, or the plugin's `variant_selection` part
+    chooses it (ONNX Runtime, below).
   - `accelerator` is a closed set with a class: `cpu`; GPU class `cuda`,
     `rocm` (which also covers llama.cpp's Windows `hip` builds), `vulkan`,
     `sycl`, `metal`; NPU class `coreml`. Versions go only in `requires`.
@@ -466,7 +464,7 @@ Field rules:
   - Existing providers keep today's timing in phase 1: their `planned` and
     `out_of_scope` platforms are refused at managed launch, as
     `platform_launch_refusal` does today, and installs that work today
-    (such as Ollama's Windows and macOS archives) still work. A later
+    (such as Ollama's Windows archive) still work. A later
     manifest pull request may move a provider to install-time refusal.
     `planned` reasons copied from `process_owner.rs` are reworded as plans,
     without "not yet qualified"; `out_of_scope` reasons keep their
@@ -1412,9 +1410,10 @@ planned reasons of their variants.
 - ROCm under WSL2 depends on AMD's WSL support. It is recorded as
   evidence and notes only, never a refusal: without `/dev/kfd` the ROCm
   device is simply not observed, which is a warning.
-- The containerized form of vLLM (section 8) runs with any container engine
-  reachable from inside the distribution, including Docker Desktop's WSL
-  integration, subject to section 8's mount checks. Pumas does not drive
+- The containerized form of vLLM (section 8) runs with the container
+  engines open question 11 admits, reachable from inside the distribution,
+  including Docker Desktop's WSL integration if Docker is one, subject to
+  section 8's mount checks. Pumas does not drive
   containers from native Windows.
 
 Beyond the shared prerequisites ([Appendix A](#vllm-tier-1)), the Linux
@@ -2017,9 +2016,9 @@ The ONNX manifest's distinctive choices:
 | Section | Value |
 | --- | --- |
 | Identity | `id` `onnx-runtime`, `providerId` `onnx_runtime`, "ONNX Runtime", description "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings", `icon` `cpu`, `maintainer` `pumas`, MIT (`https://github.com/microsoft/onnxruntime`), `presentation` priority 22, enabled by default |
-| `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a listing fallback used only when the indexes list nothing, with an asset key for every platform and build today's `platform_names` covers, in its order (Linux `linux-x64`, `linux-x64-gpu_cuda12` then `linux-x64-gpu`, `linux-x64-gpu_cuda13`; the Windows CPU and GPU archives the same way; and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). The ordered-glob form carries the CUDA 12 rename. |
+| `release.sources` | `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a whole-listing fallback used only when the indexes cannot list, with an asset key for every platform and build today's `platform_names` covers, in its order (Linux `linux-x64`, `linux-x64-gpu_cuda12` then `linux-x64-gpu`, `linux-x64-gpu_cuda13`; the Windows CPU and GPU archives the same way; and `macos-arm64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged). The ordered-glob form carries the CUDA 12 rename. |
 | `release` | `acquisitionConsumer` `runtime.onnx-runtime`, `compatibleVersions` at ADR 0009's C API floor, `versionTag` `v{upstream_tag}+{variant}`, `cudaLibraries` from the `onnxruntime-gpu` extras |
-| `variants` | `cpu` (any OS, `source` `["ort", "gh"]`); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
+| `variants` | `cpu` (any OS); `cuda12` and `cuda13` (Linux x86_64, accelerator `cuda`, from `ort-gpu`, requiring `cudaDriverMajor` 12 and 13). All are `qualified`. The real list carries every build ADR 0009 lists, with its reasons: Windows, the macOS `cpu` build (whose `gpu` device mode uses the CoreML provider) and the arm64 wheels, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model. `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |
 | `access` | Managed only: no external profiles, no native API |
 | `adapter` | `pumas_protocol`, `library_model_id`. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
@@ -2027,9 +2026,10 @@ The ONNX manifest's distinctive choices:
 
 Notes:
 
-- ONNX Runtime keeps today's order between sources as data: its `cpu`
-  variant's `source` is `["ort", "gh"]`, and its other variants list
-  their sources in today's order the same way.
+- ONNX Runtime keeps today's whole-listing fallback in its
+  `variant_selection` part: the package indexes list every build when the
+  CPU index answers, a CUDA feed that misses its deadline adds no builds,
+  and GitHub lists every build only when the indexes cannot.
 - Embeddings and rerank are short requests, so a disconnect simply closes the
   connection.
 - On Windows the telemetry switch is an API call (ADR 0009). The host makes
@@ -2050,8 +2050,8 @@ Notes:
 | Basalt | 1 + 3 | The settings and Thinking tables, with the `xhigh` alias, out of `inference_defaults.rs` and `serving_basalt.rs`. Launch, the version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`. The `reasoning_content` and vision special cases go into `pipeline` and modalities. The `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | The `--gpu-plan` computation (`prepare_launch`) |
 | Ollama | 1 + 3 | Chat on Tier 1. Launch, health (`/api/version`), the `keep_alive` load and unload templates (now `ollama.json` `api`), its native API as passthrough routes, and external profiles. A managed Ollama moves to a random port, and the persisted `11434` profile is honored as direct access. | Model registration (`/api/create`, `importCommand`) and the Ollama-name alias policy |
 | llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, `tts`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
-| ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes list nothing. The embedding client API stays in `pumas-core`. | `variant_selection` (build order); otherwise nothing in shared code, and the host program is Pumas's |
-| Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port. `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, which is also its `variant_selection` |
+| ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes cannot list. The embedding client API stays in `pumas-core`. | `variant_selection` (build order and the whole-listing fallback from the indexes to GitHub); otherwise nothing in shared code, and the host program is Pumas's |
+| Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port. `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, and the host checks in `torch_alternatives.rs`, which become its `variant_selection` hook in phase 3 |
 | trellis.cpp | 3 | Launch, variants, the driver check, readiness (log line, health and weight files), and `restart_process` cancellation | The log-line progress parser, the GLB check (`model_operations/mesh/`), and `variant_selection` (ROCm on AMD, Vulkan otherwise, CUDA 13 or 12 by compute capability) |
 | sd.cpp (#235) | 3 | The `oci_layer` source, the ELF host-library check, variants and component slots | The job API (`/sdcpp/v1/jobs`), the recipe catalog, progress, and the `ExtraRule` component hook |
 | Strata (#236) | 1 | Launch, readiness (`readyFile`), `source_build` (with an official release where one exists), the `prepare` pack step (`strata-packs`), the `loop_passes` serve option, and `STRATA_NO_PRESET` in the manifest env | Nothing beyond the shared `source_build` and `prepare` steps |

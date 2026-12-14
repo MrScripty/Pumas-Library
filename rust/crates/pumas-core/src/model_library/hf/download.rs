@@ -8947,7 +8947,8 @@ mod tests {
         MultiFile,
     }
 
-    /// Bytes a fixture body streams per tick, and the tick.
+    /// Bytes a fixture body streams per tick, and the least time between
+    /// two chunks the download takes in.
     const SPEED_CHUNK: usize = 64 * 1024;
     const SPEED_TICK: Duration = Duration::from_millis(50);
     /// Ticks streamed before the fixture holds the rest of a body.
@@ -9016,13 +9017,31 @@ mod tests {
             }
         };
 
-        // The source streams each body at a steady rate, then holds its last
-        // bytes until the test has read the speed, so nothing races.
+        // The source streams each body in lockstep with the download: it sends
+        // the next chunk only once the download has taken in the last one
+        // and a tick has passed. However loaded the machine, the download
+        // takes in at most one chunk per tick, over more than a second, so
+        // the window always has a figure and it is at most about the source
+        // rate (a slow machine only stretches the ticks). Socket buffers
+        // cannot deliver the chunks in one burst. The source then holds the
+        // last bytes until the test has read the speed.
         let (holding_sender, mut holding) = tokio::sync::mpsc::channel::<String>(1);
         let (release_sender, mut release) = tokio::sync::mpsc::channel::<()>(1);
-        let expected_requests = fetched.clone();
+        // Bytes before each fetched file: the files ahead of it in the model.
+        let expected_requests = fetched
+            .iter()
+            .map(|(name, bytes)| {
+                let before = files
+                    .iter()
+                    .take_while(|(other, _)| other != name)
+                    .map(|(_, other)| other.len() as u64)
+                    .sum::<u64>();
+                (name.clone(), bytes.clone(), before)
+            })
+            .collect::<Vec<_>>();
+        let downloads = client.downloads.clone();
         let server = tokio::spawn(async move {
-            for (name, bytes) in expected_requests {
+            for (name, bytes, before) in expected_requests {
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(10), listener.accept())
                         .await
@@ -9055,8 +9074,22 @@ mod tests {
                 socket.write_all(head.as_bytes()).await.unwrap();
                 let body = &bytes[start..];
                 let held = body.len() - 2 * SPEED_CHUNK;
+                let mut sent = before + start as u64;
                 for chunk in body[..held].chunks(SPEED_CHUNK) {
                     socket.write_all(chunk).await.unwrap();
+                    sent += chunk.len() as u64;
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        while downloads
+                            .read()
+                            .await
+                            .values()
+                            .all(|state| state.downloaded_bytes < sent)
+                        {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| panic!("{name}: the download took in no chunk"));
                     tokio::time::sleep(SPEED_TICK).await;
                 }
                 holding_sender.send(name).await.unwrap();
@@ -9107,8 +9140,9 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("{transfer:?}: no speed while {name} transferred"));
             let speed = progress.speed.unwrap();
-            // Fixture sleeps can only stretch, so the measured rate is at most
-            // about the source rate; resumed or present bytes would multiply it.
+            // One chunk per tick at most, so the measured rate is at most
+            // about the source rate; resumed or present bytes (16 MiB) would
+            // make it about eight times that.
             assert!(
                 speed <= rate * 3.0,
                 "{transfer:?}: {name} reported {speed:.0} B/s for a source of {rate:.0} B/s"

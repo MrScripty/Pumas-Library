@@ -1149,8 +1149,17 @@ impl ModelLibrary {
                 format!("{model_id} is still downloading or its download is unfinished"),
             );
         }
-        let scan = scan_model_payload(&model_dir)
-            .map_err(|error| PumasError::io_with_path(error, &model_dir))?;
+        // A file that cannot be read or have its links counted (an ACL that
+        // denies reading attributes on Windows) is a refusal naming it.
+        let scan = match scan_model_payload(&model_dir) {
+            Ok(scan) => scan,
+            Err(error) => {
+                return refusal(
+                    VolumeRefusalCode::NotMovable,
+                    format!("{model_id}'s files cannot be read to plan the move: {error}"),
+                );
+            }
+        };
         if scan.partial {
             return refusal(
                 VolumeRefusalCode::NotMovable,

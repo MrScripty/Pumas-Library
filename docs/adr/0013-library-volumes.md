@@ -469,8 +469,9 @@ link is resolved. That is left as a follow-up for the owner to decide.
 - What a volume's filesystem cannot do is found before anything is copied:
   symbolic links (a real probe link), writes (a probe file), the largest file
   (FAT), and network storage. Each is a refusal with a code and reason. The
-  links, writes and network checks run at registration and again at each
-  move's start, because a drive can be remounted read-only or fill up after
+  links, writes and network checks run at registration and again at the
+  start of each move to that volume (a move home checks writes and file
+  sizes on the primary volume), because a drive can be remounted read-only or fill up after
   it is registered; the largest-file check runs at each move's start, when
   the files are known.
 - Network filesystems cannot be library volumes. A share that should hold

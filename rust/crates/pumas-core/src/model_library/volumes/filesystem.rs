@@ -1222,6 +1222,15 @@ mod tests {
         let facts = discover_facts(temp.path());
         assert!(!facts.network, "{facts:?}");
         assert!(!facts.read_only, "{facts:?}");
+        // Discovery read the filesystem, rather than falling back to
+        // unknown facts (which would also be local and writable).
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        assert!(
+            facts.name.as_deref().is_some_and(|name| !name.is_empty()),
+            "{facts:?}"
+        );
+        #[cfg(windows)]
+        assert!(windows_volume_root(temp.path()).is_some());
     }
 
     #[cfg(target_os = "linux")]

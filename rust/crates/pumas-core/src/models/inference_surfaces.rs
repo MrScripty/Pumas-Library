@@ -330,10 +330,21 @@ pub fn saved_f64(settings: &[InferenceParamSchema], key: &str) -> Option<f64> {
     saved_value(settings, key).and_then(Value::as_f64)
 }
 
-/// Whether the saved settings ask a model to think: a Thinking Level
-/// other than Off.
-pub fn saved_thinking_requested(settings: &[InferenceParamSchema]) -> bool {
-    saved_value(settings, THINKING_KEY).is_some_and(|level| level.as_str() != Some("none"))
+/// Whether Ollama would receive a saved thinking effort for this request: a
+/// saved Low, Medium or High the request does not state itself. Only then
+/// does Ollama's own view of the model's thinking matter.
+pub fn ollama_thinking_effort_pending(
+    settings: &[InferenceParamSchema],
+    body: &Map<String, Value>,
+) -> bool {
+    saved_value(settings, THINKING_KEY)
+        .and_then(Value::as_str)
+        .is_some_and(|level| !matches!(level, "none" | "on"))
+        && !is_explicit(
+            GenerationDialect::Ollama { thinks: true },
+            body,
+            THINKING_KEY,
+        )
 }
 
 fn saved_value<'a>(settings: &'a [InferenceParamSchema], key: &str) -> Option<&'a Value> {
@@ -410,8 +421,11 @@ pub fn apply_saved_generation_settings(
             Projection::OllamaReasoningEffort if route == GenerationRoute::Chat => {
                 let level = match entry.default.as_str() {
                     Some("none") => json!("none"),
+                    // Ollama has no plain "on", and some versions refuse an
+                    // effort string for models without effort levels: the
+                    // model's own default applies.
+                    Some("on") => continue,
                     _ if dialect == (GenerationDialect::Ollama { thinks: false }) => continue,
-                    Some("on") => json!("medium"),
                     _ => entry.default.clone(),
                 };
                 body.insert(THINKING_KEY.into(), level);
@@ -452,7 +466,7 @@ impl Projection {
                 "Chat requests only, through the chat template's thinking variables",
             )),
             Self::OllamaReasoningEffort => applied(Some(
-                "Chat requests only, as reasoning_effort (On as medium); a level other than Off is sent only when Ollama reports the model can think",
+                "Chat requests only, as reasoning_effort. On is not sent, since Ollama has no plain on value; the model's own default applies. Low, Medium and High are sent only when Ollama reports the model can think",
             )),
             Self::NotAccepted(reason) => InferenceSettingRuntime {
                 provider,

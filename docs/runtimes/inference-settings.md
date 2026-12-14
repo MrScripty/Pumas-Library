@@ -33,10 +33,10 @@ Pumas offers a Thinking Level only for a model whose GGUF chat template reads `e
 | Level | llama.cpp (chat) | Ollama (chat) |
 | --- | --- | --- |
 | Off | `chat_template_kwargs.enable_thinking: false` | `reasoning_effort: "none"` |
-| On | `chat_template_kwargs.enable_thinking: true` | `reasoning_effort: "medium"` |
+| On | `chat_template_kwargs.enable_thinking: true` | Not sent; the model's own default applies |
 | Low, Medium, High | `chat_template_kwargs.enable_thinking: true` plus `chat_template_kwargs.reasoning_effort` | `reasoning_effort` at that level |
 
-Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama refuses a request to think for a model it does not report as thinking. So Pumas asks Ollama for the model's capabilities and sends a level other than Off only when they include `thinking`.
+Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama has no plain "on" value, and some Ollama versions refuse an effort level for a model without effort levels, so Pumas does not send On to Ollama. Ollama also refuses a thinking effort for a model it does not report as thinking. So for Low, Medium or High, Pumas asks Ollama for the model's capabilities and sends the level only when they include `thinking`, unless the request states its own level.
 
 Pumas reads the template's thinking variables again whenever the GGUF file changes. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason. Requests still get the other saved values but no Thinking Level.
 

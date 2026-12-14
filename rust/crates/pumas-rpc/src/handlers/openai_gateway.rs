@@ -901,11 +901,14 @@ async fn handle_image_generation(
     // A sidecar from before saved sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
-        let takes_sampling = torch_client.handshake().await.is_ok_and(|handshake| {
-            handshake.has_capability(pumas_app_manager::TORCH_IMAGE_SAMPLING_CAPABILITY)
-        });
-        if !takes_sampling {
-            return super::openai_gateway_images::sampling_not_taken_by_runtime();
+        match torch_client.handshake().await {
+            Ok(handshake)
+                if handshake.has_capability(pumas_app_manager::TORCH_IMAGE_SAMPLING_CAPABILITY) => {
+            }
+            Ok(_) => return super::openai_gateway_images::sampling_not_taken_by_runtime(),
+            Err(_) => {
+                return super::openai_gateway_images::provider_error(&TorchImageError::Transport)
+            }
         }
     }
     // Bind admission to the current process/profile identity: when serving
@@ -980,16 +983,29 @@ async fn apply_saved_settings(
             message: "Generation options must be a JSON object".into(),
         });
     }
-    let saved = state
+    let saved = match state
         .api
         .get_applied_inference_settings(&served.model_id)
-        .await?;
+        .await
+    {
+        Ok(saved) => saved,
+        // Basalt has always refused a request whose saved settings cannot
+        // be read. llama.cpp and Ollama served requests before they took
+        // saved settings; an unreadable record leaves them unchanged.
+        Err(error) if served.provider != RuntimeProviderId::Basalt => {
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let dialect = match served.provider {
         RuntimeProviderId::Basalt => GenerationDialect::Basalt,
         RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
         _ => GenerationDialect::Ollama {
             thinks: route == GenerationRoute::Chat
-                && pumas_library::models::saved_thinking_requested(&saved)
+                && body.as_object().is_some_and(|options| {
+                    pumas_library::models::ollama_thinking_effort_pending(&saved, options)
+                })
                 && ollama_reports_thinking(state, served, body).await,
         },
     };
@@ -1000,8 +1016,8 @@ async fn apply_saved_settings(
 }
 
 /// Whether Ollama reports that the requested model can think. Ollama refuses
-/// a thinking request for a model without that capability, so a saved level
-/// other than Off is sent only when it is reported. An Ollama that cannot be
+/// a thinking effort for a model without that capability, so a saved effort
+/// is sent only when it is reported. An Ollama that cannot be
 /// asked is taken not to report it; the reason is logged.
 async fn ollama_reports_thinking(
     state: &AppState,

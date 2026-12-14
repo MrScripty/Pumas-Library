@@ -433,6 +433,8 @@ fn ollama_gets_thinking_levels_only_for_a_model_it_reports_as_thinking() {
     };
     assert_eq!(level(false, "high"), json!({}));
     assert_eq!(level(false, "on"), json!({}));
+    // Ollama has no plain "on": the model's own default applies.
+    assert_eq!(level(true, "on"), json!({}));
     // Off is always accepted: Ollama refuses only a request to think.
     assert_eq!(level(false, "none"), json!({"reasoning_effort": "none"}));
     assert_eq!(level(true, "low"), json!({"reasoning_effort": "low"}));
@@ -444,7 +446,7 @@ fn ollama_receives_only_fields_its_openai_endpoint_takes() {
         GenerationDialect::Ollama { thinks: true },
         GenerationRoute::Chat,
         &[
-            (THINKING_KEY, json!("on")),
+            (THINKING_KEY, json!("high")),
             ("temperature", json!(0.3)),
             ("top_k", json!(20)),
             ("min_p", json!(0.05)),
@@ -458,7 +460,7 @@ fn ollama_receives_only_fields_its_openai_endpoint_takes() {
         body,
         json!({
             "messages": [],
-            "reasoning_effort": "medium",
+            "reasoning_effort": "high",
             "temperature": 0.3,
             "presence_penalty": 0.5,
             "seed": 3

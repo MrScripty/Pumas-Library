@@ -276,45 +276,51 @@ pub(super) async fn store_inference_settings_for_model(
     .await?;
     // Settings Pumas applies are checked against the surface and stored at
     // the current revision; settings kept for other apps are stored as given.
+    let Some(surface) = snapshot.surface else {
+        let settings = (!settings.is_empty()).then(|| models::persisted_form(settings));
+        let cleared = settings.is_none();
+        library
+            .update_metadata(&model_dir, move |metadata| {
+                metadata.inference_settings = settings;
+                if cleared {
+                    metadata.inference_settings_revision = None;
+                }
+                metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+            })
+            .await?;
+        return library.index_model_dir(&model_dir).await;
+    };
+    let owned: Vec<String> = surface
+        .settings()
+        .into_iter()
+        .map(|setting| setting.key)
+        .collect();
+    let chosen = if settings.is_empty() {
+        Vec::new()
+    } else {
+        models::persisted_form(surface.validate(settings)?)
+    };
     // Stored entries the surface does not list (values saved before it, such
     // as gpu_layers) are kept as they are: a save replaces only what the
-    // surface owns.
-    let (settings, revision) = match snapshot.surface {
-        Some(surface) => {
-            let owned = surface.settings();
-            let is_owned = |key: &str| owned.iter().any(|setting| setting.key == key);
-            let kept = snapshot
-                .metadata
-                .inference_settings
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|stored| !is_owned(&stored.key));
-            let settings: Vec<_> = if settings.is_empty() {
-                kept.collect()
-            } else {
-                surface
-                    .validate(settings)?
-                    .into_iter()
-                    .chain(kept)
-                    .collect()
-            };
-            let saved = settings.iter().any(|setting| is_owned(&setting.key));
-            (
-                (!settings.is_empty()).then_some(settings),
-                saved.then_some(models::INFERENCE_SETTINGS_REVISION),
-            )
-        }
-        None if settings.is_empty() => (None, None),
-        None => (
-            Some(settings),
-            snapshot.metadata.inference_settings_revision,
-        ),
-    };
-    let settings = settings.map(models::persisted_form);
+    // surface owns. The merge reads the record under the metadata update, so
+    // a concurrent change to those entries is not lost.
     library
         .update_metadata(&model_dir, move |metadata| {
-            metadata.inference_settings = settings;
-            metadata.inference_settings_revision = revision;
+            let saved = !chosen.is_empty();
+            let settings: Vec<_> = chosen
+                .into_iter()
+                .chain(
+                    metadata
+                        .inference_settings
+                        .take()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|stored| !owned.contains(&stored.key)),
+                )
+                .collect();
+            metadata.inference_settings = (!settings.is_empty()).then_some(settings);
+            metadata.inference_settings_revision =
+                saved.then_some(models::INFERENCE_SETTINGS_REVISION);
             metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
         })
         .await?;
@@ -556,9 +562,10 @@ impl PumasApi {
 
     /// Get inference settings schema for a model.
     ///
-    /// If the model has persisted settings, returns those. Otherwise,
-    /// lazily computes defaults from the model's type and file format
-    /// without persisting them.
+    /// For a model whose settings Pumas applies, the schema is its surface's
+    /// with the stored values. Otherwise it returns the stored settings, or
+    /// defaults computed from the model's type and file format without
+    /// persisting them.
     pub async fn get_inference_settings(
         &self,
         model_id: &str,

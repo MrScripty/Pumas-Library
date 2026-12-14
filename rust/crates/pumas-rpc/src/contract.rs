@@ -15,8 +15,9 @@ use pumas_library::{
         QuantOption,
     },
     model_library::{
-        issue_download_recovery_ticket, DownloadLocationReport, DownloadRecoveryModelId,
-        DownloadRecoveryTicket, DownloadRecoveryToken, DownloadResolutionRequest,
+        assess_download_recovery, DownloadLocationReport, DownloadRecoveryAssessment,
+        DownloadRecoveryModelId, DownloadRecoveryTicket, DownloadRecoveryToken,
+        DownloadRecoveryUnavailable, DownloadResolutionRequest,
     },
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
@@ -3859,7 +3860,135 @@ enum CatalogArtifactState {
             schemars(with = "CatalogRecoveryIdentity")
         )]
         recovery: Option<CatalogRecoveryIdentity>,
+        /// Present exactly when `recovery` is absent: why this partial
+        /// download cannot be resumed and what the user can do instead.
+        #[serde(
+            rename = "recoveryUnavailable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "export-contract",
+            schemars(with = "CatalogRecoveryUnavailable")
+        )]
+        recovery_unavailable: Option<Box<CatalogRecoveryUnavailable>>,
     },
+}
+
+/// Why a partial download has no recovery ticket, with what can be done.
+/// `reasonCode` and `actions` may gain values in later releases. The desktop
+/// decoder is generated from these lists at build time and ships with the
+/// backend, so it accepts exactly these values; other consumers should treat
+/// an unknown reason as "cannot be resumed", show `message`, and ignore an
+/// unknown action.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct CatalogRecoveryUnavailable {
+    /// The library's own stable code (`DownloadRecoveryUnavailable::code`).
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "CatalogRecoveryUnavailableReason")
+    )]
+    reason_code: &'static str,
+    /// What is wrong and what the user can do, for display.
+    message: String,
+    /// The actions the library offers for this partial download.
+    actions: Vec<CatalogPartialAction>,
+}
+
+/// The wire vocabulary of `reasonCode`, for the exported schema. A test
+/// keeps it equal to the library's `DownloadRecoveryUnavailable::ALL` codes.
+/// Its values are only described, never built, outside that test.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[allow(dead_code)]
+enum CatalogRecoveryUnavailableReason {
+    SourceNotRecorded,
+    FilesNotRecorded,
+    RevisionNotRecognized,
+    FilesNotPublished,
+    FilesOnAnotherDrive,
+    DownloadTrackedElsewhere,
+    DownloadFolderBusy,
+    SourceUnreachable,
+    LibraryNotConfirmed,
+    LibraryUnreadable,
+    DestinationNotManaged,
+    DestinationUnsafe,
+    DestinationUnreadable,
+}
+
+#[cfg(test)]
+impl CatalogRecoveryUnavailableReason {
+    const ALL: [Self; 13] = [
+        Self::SourceNotRecorded,
+        Self::FilesNotRecorded,
+        Self::RevisionNotRecognized,
+        Self::FilesNotPublished,
+        Self::FilesOnAnotherDrive,
+        Self::DownloadTrackedElsewhere,
+        Self::DownloadFolderBusy,
+        Self::SourceUnreachable,
+        Self::LibraryNotConfirmed,
+        Self::LibraryUnreadable,
+        Self::DestinationNotManaged,
+        Self::DestinationUnsafe,
+        Self::DestinationUnreadable,
+    ];
+}
+
+/// An action the library offers for a partial download.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+enum CatalogPartialAction {
+    /// Delete the partial model with `delete_model`.
+    Remove,
+    /// Fix what `message` names, then list the models again with
+    /// `get_models`, which assesses the partial download afresh.
+    Retry,
+}
+
+impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
+    fn from(reason: DownloadRecoveryUnavailable) -> Self {
+        Self {
+            reason_code: reason.code(),
+            message: reason.message().to_string(),
+            // Removal is offered only for a plain folder at its place in the
+            // library; a state the user can fix offers checking again.
+            actions: [
+                reason
+                    .offers_removal()
+                    .then_some(CatalogPartialAction::Remove),
+                reason.offers_retry().then_some(CatalogPartialAction::Retry),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        }
+    }
+}
+
+/// The recovery half of a catalog row's artifact state.
+enum CatalogRecovery {
+    NotPartial,
+    Available(CatalogRecoveryIdentity),
+    Unavailable(CatalogRecoveryUnavailable),
+}
+
+impl From<DownloadRecoveryAssessment> for CatalogRecovery {
+    fn from(assessment: DownloadRecoveryAssessment) -> Self {
+        match assessment {
+            DownloadRecoveryAssessment::NotPartial => Self::NotPartial,
+            DownloadRecoveryAssessment::Available(ticket) => Self::Available(ticket.into()),
+            DownloadRecoveryAssessment::Unavailable(reason) => Self::Unavailable(reason.into()),
+            // A case this projection does not know carries no recovery facts;
+            // a partial row then fails the catalog's one-of rule and is listed
+            // as unavailable with that reason instead of a guessed state.
+            _ => Self::NotPartial,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3913,7 +4042,7 @@ enum CatalogIntegrityState {
 impl CatalogModel {
     fn from_record(
         record: ModelRecord,
-        recovery: Option<DownloadRecoveryTicket>,
+        recovery: DownloadRecoveryAssessment,
     ) -> Result<Self, PumasError> {
         let model_id = required_record_text(&record.id, "id")?;
         if model_id != record.id {
@@ -3954,11 +4083,8 @@ impl CatalogModel {
                 invalid_catalog_record(&model_id, "related availability is not boolean")
             })?,
         };
-        let artifact = catalog_artifact_state(
-            metadata,
-            &model_id,
-            recovery.map(CatalogRecoveryIdentity::from),
-        )?;
+        let artifact =
+            catalog_artifact_state(metadata, &model_id, CatalogRecovery::from(recovery))?;
         let integrity = catalog_integrity_state(metadata, &model_id)?;
         let input_modalities = catalog_modalities(metadata, "input_modalities", &model_id)?;
         let output_modalities = catalog_modalities(metadata, "output_modalities", &model_id)?;
@@ -4145,7 +4271,7 @@ fn dependency_count(metadata: &Map<String, Value>, model_id: &str) -> Result<u32
 fn catalog_artifact_state(
     metadata: &Map<String, Value>,
     model_id: &str,
-    recovery: Option<CatalogRecoveryIdentity>,
+    recovery: CatalogRecovery,
 ) -> Result<CatalogArtifactState, PumasError> {
     let incomplete = required_metadata_bool(metadata, "download_incomplete", model_id)?;
     let has_part_files = required_metadata_bool(metadata, "download_has_part_files", model_id)?;
@@ -4173,10 +4299,21 @@ fn catalog_artifact_state(
                 "partial artifact has no partial reason",
             ));
         }
+        let (recovery, recovery_unavailable) = match recovery {
+            CatalogRecovery::Available(identity) => (Some(identity), None),
+            CatalogRecovery::Unavailable(unavailable) => (None, Some(Box::new(unavailable))),
+            CatalogRecovery::NotPartial => {
+                return Err(invalid_catalog_record(
+                    model_id,
+                    "partial artifact has no recovery assessment",
+                ));
+            }
+        };
         Ok(CatalogArtifactState::Partial {
             download_progress_fraction: progress,
             reasons,
             recovery,
+            recovery_unavailable,
         })
     } else {
         Ok(CatalogArtifactState::Complete)
@@ -4279,7 +4416,7 @@ impl ModelsOutcome {
         for record in records {
             let model_id = record.id.clone();
             let diagnosis = recorded_diagnosis(&record.metadata);
-            let projected = issue_download_recovery_ticket(library_root, &record)
+            let projected = assess_download_recovery(library_root, &record)
                 .and_then(|recovery| CatalogModel::from_record(record, recovery))
                 .and_then(|catalog_model| {
                     if catalog_model.id != model_id {
@@ -4424,6 +4561,14 @@ pub(crate) struct PartialDownloadOutcome {
     status: Option<DownloadStatus>,
     reason_code: Option<PartialDownloadReason>,
     error: Option<Cow<'static, str>>,
+    /// Why a refused resume (`reason_code: recovery_unavailable`) cannot
+    /// proceed and what can be done, as on a catalog row. Absent otherwise.
+    /// Its message is this outcome's `error`. The object is the catalog row's
+    /// `recoveryUnavailable` shape, so its keys are camelCase (`reasonCode`)
+    /// while this outcome's own fields are snake_case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    recovery_unavailable: Option<CatalogRecoveryUnavailable>,
 }
 
 impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
@@ -4502,14 +4647,36 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
             return Err(invalid_domain_outcome("partial download outcome"));
         }
 
+        // Free-form detail can carry paths or upstream errors, so only the
+        // library's own recovery reasons pass through to the caller. The
+        // library sets exactly one of its fixed reason texts on such a
+        // refusal, which identifies the reason.
+        let reason = (!success
+            && matches!(
+                reason_code,
+                Some(PartialDownloadReason::RecoveryUnavailable)
+            ))
+        .then(|| {
+            DownloadRecoveryUnavailable::ALL
+                .iter()
+                .copied()
+                .find(|reason| action.message.as_deref() == Some(reason.message()))
+        })
+        .flatten();
+        let error = (!success).then(|| {
+            Cow::Borrowed(reason.map_or(
+                "The partial download could not be resumed.",
+                DownloadRecoveryUnavailable::message,
+            ))
+        });
         Ok(Self {
             success,
             action: action_name,
             download_id,
             status: action.status,
             reason_code,
-            error: (!success)
-                .then_some(Cow::Borrowed("The partial download could not be resumed.")),
+            error,
+            recovery_unavailable: reason.map(CatalogRecoveryUnavailable::from),
         })
     }
 }
@@ -9426,6 +9593,80 @@ mod tests {
         assert!(PartialDownloadOutcome::try_from(tracked).is_err());
     }
 
+    /// The wire reason codes are exactly the library's, with its messages and
+    /// removal offers.
+    #[test]
+    fn catalog_recovery_reasons_match_the_library_vocabulary() {
+        let schema = CatalogRecoveryUnavailableReason::ALL
+            .iter()
+            .map(|reason| serde_json::to_value(reason).unwrap())
+            .collect::<Vec<_>>();
+        let library = DownloadRecoveryUnavailable::ALL
+            .iter()
+            .map(|reason| json!(reason.code()))
+            .collect::<Vec<_>>();
+        assert_eq!(schema, library);
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
+            let value = serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap();
+            assert_eq!(value["reasonCode"], reason.code());
+            assert_eq!(value["message"], reason.message());
+            assert_eq!(
+                value["actions"],
+                if reason.offers_removal() {
+                    json!(["remove"])
+                } else {
+                    json!(["retry"])
+                }
+            );
+        }
+    }
+
+    /// A ticket refused because its download cannot be resumed carries the
+    /// library's own reason; any other detail stays private.
+    #[test]
+    fn unavailable_recovery_outcome_carries_only_the_library_reason() {
+        let outcome = |reason_code: &str, message: String| {
+            RpcOutcome::PartialDownload(Box::new(
+                PartialDownloadAction {
+                    action: "none".into(),
+                    download_id: None,
+                    status: None,
+                    reason_code: Some(reason_code.into()),
+                    message: Some(message),
+                }
+                .try_into()
+                .unwrap(),
+            ))
+            .into_value()
+            .unwrap()
+        };
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
+            let value = outcome("recovery_unavailable", reason.message().to_string());
+            assert_eq!(value["reason_code"], "recovery_unavailable");
+            assert_eq!(value["error"], reason.message());
+            // The refusal names its reason and actions, as a catalog row does.
+            assert_eq!(
+                value["recovery_unavailable"],
+                serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap()
+            );
+        }
+        let generic = "The partial download could not be resumed.";
+        let private = outcome(
+            "recovery_unavailable",
+            format!("directory not found: {PRIVATE_PATH}"),
+        );
+        assert_eq!(private["error"], generic);
+        assert!(private.get("recovery_unavailable").is_none());
+        let stale = outcome(
+            "recovery_context_stale",
+            DownloadRecoveryUnavailable::DestinationUnsafe
+                .message()
+                .to_string(),
+        );
+        assert_eq!(stale["error"], generic);
+        assert!(stale.get("recovery_unavailable").is_none());
+    }
+
     #[test]
     fn download_commands_enforce_exact_bounded_params_before_dispatch() {
         let unknown_field = admission_error(&request(
@@ -10421,7 +10662,7 @@ mod tests {
     }
 
     #[test]
-    fn model_catalog_keeps_filesystem_ineligible_partial_rows_without_recovery() {
+    fn model_catalog_explains_partial_rows_it_cannot_resume() {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().join("library");
         let outside = temp.path().join("outside/llm/acme/model");
@@ -10451,7 +10692,12 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "destination_not_managed",
+                    "message": DownloadRecoveryUnavailable::DestinationNotManaged.message(),
+                    "actions": ["retry"]
+                }
             })
         );
 
@@ -10469,7 +10715,10 @@ mod tests {
                 "selected_artifact_files": ["weights.gguf"]
             }),
         );
-        no_provenance.path = managed_dir.display().to_string();
+        no_provenance.path = std::fs::canonicalize(&managed_dir)
+            .unwrap()
+            .display()
+            .to_string();
         let value = RpcOutcome::Models(Box::new(
             ModelsOutcome::from_records(vec![no_provenance], &root).unwrap(),
         ))
@@ -10480,9 +10729,68 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "source_not_recorded",
+                    "message": DownloadRecoveryUnavailable::SourceNotRecorded.message(),
+                    "actions": ["remove"]
+                }
             })
         );
+    }
+
+    /// A partial download pinned to a commit whose tracked download record
+    /// is gone gets a ticket bound to that commit.
+    #[test]
+    fn model_catalog_offers_recovery_for_a_pinned_partial_without_a_tracked_download() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let id = "vlm/acme/example__q4_k__revision_8da1bfa3";
+        let model_dir = root.join(id);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
+        std::fs::write(model_dir.join("README.md"), b"readme").unwrap();
+        let mut record = catalog_record(
+            id,
+            json!({
+                "dependency_bindings": [],
+                "download_incomplete": true,
+                "download_has_part_files": false,
+                "download_missing_expected_files": 1,
+                "download_progress": null,
+                "repo_id": "Acme/Example-Chat-GGUF",
+                "upstream_revision": "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c",
+                "expected_files": [
+                    "LICENSE", "README.md", "Example-Chat-Q4_K.gguf"
+                ],
+                "selected_artifact_id": "example__q4_k__revision_8da1bfa3",
+                "selected_artifact_files": [
+                    "Example-Chat-Q4_K.gguf", "LICENSE", "README.md"
+                ],
+                "selected_artifact_quant": "q4_k",
+                "files": null,
+                "import_state": null,
+                "validation_state": null
+            }),
+        );
+        record.path = std::fs::canonicalize(&model_dir)
+            .unwrap()
+            .display()
+            .to_string();
+        let value = RpcOutcome::Models(Box::new(
+            ModelsOutcome::from_records(vec![record], &root).unwrap(),
+        ))
+        .into_value()
+        .unwrap();
+        let artifact = &value["models"][id]["artifact"];
+        assert_eq!(artifact["state"], "partial", "{value}");
+        assert_eq!(artifact["reasons"], json!(["expected_files_missing"]));
+        assert!(artifact.get("recoveryUnavailable").is_none());
+        assert_eq!(artifact["recovery"]["repoId"], "Acme/Example-Chat-GGUF");
+        assert!(DownloadRecoveryToken::parse(
+            artifact["recovery"]["recoveryToken"].as_str().unwrap()
+        )
+        .is_some());
     }
 
     #[test]

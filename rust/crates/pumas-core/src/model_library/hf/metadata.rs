@@ -321,8 +321,16 @@ impl HuggingFaceClient {
             cause: None,
         })?;
 
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            // The repository or this revision no longer exists upstream.
+        // The Hub answers an unknown repository or revision with 404, and a
+        // repository the request cannot see (private, or removed) with 401
+        // and the same error code; both mean it does not find it.
+        let hub_error_code = response
+            .headers()
+            .get("x-error-code")
+            .and_then(|value| value.to_str().ok());
+        if response.status() == reqwest::StatusCode::NOT_FOUND
+            || matches!(hub_error_code, Some("RepoNotFound" | "RevisionNotFound"))
+        {
             return Err(PumasError::NotFound {
                 resource: format!(
                     "Hugging Face repository {repo_id} at revision {}",

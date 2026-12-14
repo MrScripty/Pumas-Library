@@ -82,7 +82,7 @@ pub(crate) fn open_pinned_directory(path: &std::path::Path) -> io::Result<Dir> {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "reserved directory is not a non-link directory",
+            LinkOrKindRefused("reserved directory is not a non-link directory"),
         ));
     }
     Ok(Dir::from_std_file(file))
@@ -94,7 +94,7 @@ pub(crate) fn open_pinned_directory_at(parent: &Dir, name: &std::ffi::OsStr) -> 
     if !observed.is_dir() || observed.is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "reserved directory name is not a non-link directory",
+            LinkOrKindRefused("reserved directory name is not a non-link directory"),
         ));
     }
     let mut options = OpenOptions::new();
@@ -116,7 +116,7 @@ pub(crate) fn open_pinned_directory_at(parent: &Dir, name: &std::ffi::OsStr) -> 
     if !metadata.is_dir() || metadata.is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "reserved directory is not a non-link directory",
+            LinkOrKindRefused("reserved directory is not a non-link directory"),
         ));
     }
     Ok(directory)
@@ -137,11 +137,25 @@ pub(crate) fn open_directory_nofollow(parent: &Dir, name: &std::ffi::OsStr) -> i
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "expected a directory without a reparse point",
+            LinkOrKindRefused("expected a directory without a reparse point"),
         ));
     }
     Ok(Dir::from_std_file(file))
 }
+
+/// A no-follow open refused its path because it is a link (a reparse point)
+/// or not a directory, rather than because the filesystem failed to answer.
+/// Unix reports the same refusal as `ELOOP` or `ENOTDIR`.
+#[derive(Debug)]
+pub(crate) struct LinkOrKindRefused(pub(crate) &'static str);
+
+impl std::fmt::Display for LinkOrKindRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for LinkOrKindRefused {}
 
 /// Flush directory metadata through a handle with the rights the OS requires.
 #[cfg(unix)]

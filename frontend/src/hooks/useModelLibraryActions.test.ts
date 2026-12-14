@@ -294,7 +294,9 @@ describe('useModelLibraryActions', () => {
     });
 
     const startDownload = vi.fn();
+    const onModelsImported = vi.fn();
     const { result } = renderLibraryActions({
+      onModelsImported,
       startDownload,
     });
 
@@ -306,7 +308,62 @@ describe('useModelLibraryActions', () => {
     expect(result.current.downloadErrors).toEqual({
       'llm/org-model': 'HuggingFace rate-limited the request. Try again shortly.',
     });
+    // A transient failure leaves the row's projection as it is.
+    expect(onModelsImported).not.toHaveBeenCalled();
     expect(result.current.recoveringPartialModelIds.size).toBe(0);
+  });
+
+  it('lists the models again when a ticket is refused, stale or gone', async () => {
+    for (const reasonCode of ['recovery_unavailable', 'recovery_context_stale', 'model_not_found']) {
+      resumePartialDownloadMock.mockResolvedValueOnce({
+        success: false,
+        action: 'none',
+        reason_code: reasonCode,
+        error: 'The model folder is missing.',
+      });
+      const onModelsImported = vi.fn();
+      const { result } = renderLibraryActions({ onModelsImported });
+
+      await act(async () => {
+        await result.current.handleRecoverPartialDownload(partialModel());
+      });
+
+      expect(onModelsImported).toHaveBeenCalledOnce();
+      // A stale ticket is replaced by the fresh one, not reported.
+      expect(Boolean(result.current.downloadErrors['llm/org-model']))
+        .toBe(reasonCode !== 'recovery_context_stale');
+    }
+  });
+
+  it('holds a reasoned refusal for the refused ticket instead of an error', async () => {
+    const unavailable = {
+      reasonCode: 'files_not_published',
+      message: 'The model\'s source no longer publishes the files this download needs. Remove it.',
+      actions: ['remove'],
+    };
+    resumePartialDownloadMock.mockResolvedValueOnce({
+      success: false,
+      action: 'none',
+      reason_code: 'recovery_unavailable',
+      error: unavailable.message,
+      recovery_unavailable: unavailable,
+    });
+    const onModelsImported = vi.fn();
+    const { result } = renderLibraryActions({ onModelsImported });
+
+    await act(async () => {
+      await result.current.handleRecoverPartialDownload(partialModel());
+    });
+
+    expect(result.current.recoveryRefusals).toEqual({
+      'llm/org-model': { recoveryToken: `v1:${'a'.repeat(64)}`, unavailable },
+    });
+    // The message also stands in should the refreshed row carry another ticket.
+    expect(result.current.downloadErrors).toEqual({ 'llm/org-model': unavailable.message });
+    expect(onModelsImported).toHaveBeenCalledOnce();
+
+    act(() => result.current.clearRecoveryRefusal('llm/org-model'));
+    expect(result.current.recoveryRefusals).toEqual({});
   });
 
   it('deletes the exact model without cancelling a download based on repository or quant labels', async () => {

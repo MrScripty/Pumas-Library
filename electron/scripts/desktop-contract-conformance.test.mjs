@@ -759,11 +759,44 @@ test('map identity, duplicate consistency and partial progress cannot be weakene
     value => { value.models['llm/example/partial'].artifact.recovery.selectedArtifactId = ' '; },
     value => { value.models['llm/example/partial'].artifact.recovery.selectedArtifactId = 'é'.repeat(2049); },
     value => { value.models['llm/example/partial'].artifact.recovery.repoId = 'owner/..'; },
+    // A partial row carries exactly one of a ticket or the reason it has none.
+    value => { delete value.models['llm/example/partial'].artifact.recovery; },
+    value => {
+      value.models['llm/example/partial'].artifact.recoveryUnavailable =
+        {reasonCode:'source_not_recorded', message:'Remove it.', actions:['remove']};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'source_not_recorded', message:' ', actions:['remove']};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'unknown_reason', message:'Remove it.', actions:[]};
+    },
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'source_not_recorded', message:'Remove it.', actions:['remove','remove']};
+    },
+    // Every reason offers a way forward.
+    value => {
+      const artifact = value.models['llm/example/partial'].artifact;
+      delete artifact.recovery;
+      artifact.recoveryUnavailable = {reasonCode:'source_not_recorded', message:'Remove it.', actions:[]};
+    },
   ]) {
     const changed = structuredClone(fixtures.models);
     mutate(changed);
     assert.equal(contract.decodeModelsOutcome(changed).status, 'invalid');
   }
+  // The reason alone, in place of the ticket, is a valid partial row.
+  const explained = structuredClone(fixtures.models);
+  delete explained.models['llm/example/partial'].artifact.recovery;
+  explained.models['llm/example/partial'].artifact.recoveryUnavailable =
+    {reasonCode:'library_not_confirmed', message:'Check that the library drive is connected, then check again.', actions:['retry']};
+  assert.equal(contract.decodeModelsOutcome(explained).status, 'valid');
 });
 
 test('decoder retains no mutable alias and refuses non-JSON effects', () => {
@@ -787,6 +820,21 @@ test('actual download and recovery outcomes preserve nulls, numeric bounds and a
     assert.equal(contract.decodeDownloadStatusOutcome({...fixtures.download_status,[key]:value}).status, 'invalid');
   }
   assert.equal(contract.decodePartialDownloadOutcome({...fixtures.recovery_outcome,status:'paused'}).status, 'invalid');
+  // A refused resume may name its reason and actions, as a catalog row does.
+  const refused = {
+    ...fixtures.recovery_busy_outcome, reason_code:'recovery_unavailable', error:'Remove it.',
+    recovery_unavailable:{reasonCode:'files_not_published', message:'Remove it.', actions:['remove']},
+  };
+  assert.equal(contract.decodePartialDownloadOutcome(refused).status, 'valid');
+  assert.equal(contract.decodePartialDownloadOutcome({
+    ...refused, recovery_unavailable:{...refused.recovery_unavailable, actions:[]},
+  }).status, 'invalid');
+  // The reason belongs to a refusal answering recovery_unavailable, with its error.
+  for (const mismatched of [
+    {...refused, reason_code:'download_root_busy'},
+    {...refused, error:'Something else.'},
+    {...fixtures.recovery_outcome, recovery_unavailable:refused.recovery_unavailable},
+  ]) assert.equal(contract.decodePartialDownloadOutcome(mismatched).status, 'invalid');
   const busy = contract.decodePartialDownloadOutcome(fixtures.recovery_busy_outcome);
   assert.equal(busy.value.reason_code, 'download_root_busy');
   assert.equal(busy.value.success, false);

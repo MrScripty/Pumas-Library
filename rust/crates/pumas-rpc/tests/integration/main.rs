@@ -10,3 +10,29 @@ mod local_enumeration_cli;
 mod s3_conditional_bundle_process;
 mod s3_conditional_process;
 mod stdin_eof_process;
+
+use std::path::{Path, PathBuf};
+
+/// The backend built for this test run (with the test-only secret store),
+/// never whatever binary happens to be at `target/debug`.
+pub(crate) fn rpc_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_pumas-rpc"))
+}
+
+/// Keep a spawned backend away from the developer's secrets even if it were
+/// a product build: a scratch home and config, no session bus (so no Secret
+/// Service), and no token variables.
+pub(crate) fn isolate_secrets(command: &mut tokio::process::Command, scratch: &Path) {
+    let home = scratch.join("isolated-home");
+    command
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/pumas-integration-test-bus",
+        )
+        .env_remove("HF_TOKEN")
+        .env_remove("PUMAS_GITHUB_TOKEN");
+}

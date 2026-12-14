@@ -785,11 +785,17 @@ impl HuggingFaceClient {
     /// keychain read can wait on an unlock prompt, and the status must not.
     /// A resolution still running then finishes on its own.
     async fn resolve_again_if_refused(&self) -> Result<()> {
-        let refused = matches!(
-            self.auth_provenance.read().await.token_store,
-            Some(SecretStoreStatus::Unavailable { .. })
-        );
-        if !refused || self.auth_resolving.swap(true, Ordering::SeqCst) {
+        // Retried when the keychain refused, or a legacy file could not be
+        // moved into it yet (a refused store or verify).
+        let retry = {
+            let provenance = self.auth_provenance.read().await;
+            provenance.token_store.is_some()
+                && (matches!(
+                    provenance.token_store,
+                    Some(SecretStoreStatus::Unavailable { .. })
+                ) || provenance.source == Some(auth::HfTokenSource::PumasLegacyFile))
+        };
+        if !retry || self.auth_resolving.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
         let auth = self.auth();
@@ -797,9 +803,18 @@ impl HuggingFaceClient {
         let resolution = tokio::spawn(async move {
             let generation = auth.generation.load(Ordering::SeqCst);
             let credentials = auth.credentials.clone();
-            let resolved =
-                crate::secret_store::off_runtime(move || auth::resolve(&credentials)).await;
-            if let Ok(resolved) = resolved {
+            // Only when a keychain is configured at all: a refusal from the
+            // store setup (no backend, a test build, or a Linux store that
+            // failed to start, which is kept for the process) cannot clear.
+            let resolved = crate::secret_store::off_runtime(move || {
+                matches!(
+                    credentials.configured_store_status(),
+                    SecretStoreStatus::Available
+                )
+                .then(|| auth::resolve(&credentials))
+            })
+            .await;
+            if let Ok(Some(resolved)) = resolved {
                 auth.replace_if_current(generation, resolved).await;
             }
             resolving.store(false, Ordering::SeqCst);
@@ -1059,6 +1074,45 @@ mod tests {
         let provenance = client.auth_provenance.read().await.clone();
         assert!(provenance.pumas_token_saved());
         assert_eq!(provenance.token_store, Some(SecretStoreStatus::Available));
+    }
+
+    #[tokio::test]
+    async fn a_migration_refused_at_startup_is_retried_on_status() {
+        let root = TempDir::new().unwrap();
+        let legacy = root.path().join("config").join("hf_token");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "hf_legacy").unwrap();
+        let (store, memory) = crate::secret_store::SecretStore::in_memory();
+        // The store of the migration is refused once (a dismissed prompt).
+        memory.fail_next(crate::secret_store::MemoryOperation::Store);
+        let credentials = auth::HfCredentials::with_files(
+            store,
+            legacy.clone(),
+            root.path().join("hf-cli-token"),
+        );
+        let client = HuggingFaceClient::new_with_options(
+            root.path().join("cache"),
+            DOWNLOAD_STALL_TIMEOUT,
+            credentials,
+        )
+        .unwrap();
+        assert_eq!(
+            client.auth_provenance.read().await.source,
+            Some(auth::HfTokenSource::PumasLegacyFile)
+        );
+        assert!(legacy.exists());
+
+        client.resolve_again_if_refused().await.unwrap();
+        let provenance = client.auth_provenance.read().await.clone();
+        assert_eq!(provenance.source, Some(auth::HfTokenSource::PumasKeychain));
+        assert!(provenance.legacy_token_file.is_none());
+        assert!(!legacy.exists());
+        assert_eq!(
+            memory
+                .get(crate::secret_store::SecretKind::HuggingFaceToken, "default")
+                .as_deref(),
+            Some("hf_legacy")
+        );
     }
 
     #[tokio::test]

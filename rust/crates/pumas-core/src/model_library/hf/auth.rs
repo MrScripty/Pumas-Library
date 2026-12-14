@@ -532,12 +532,21 @@ pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
 /// runs afterwards and replaces this. Test builds resolve in place instead.
 #[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
 pub(crate) fn resolve_without_keychain(c: &HfCredentials) -> ResolvedHfToken {
-    let legacy = c
-        .legacy_file
-        .as_deref()
-        .and_then(|path| read_token_file(path).ok().flatten())
-        .map(|token| (token, HfTokenSource::PumasLegacyFile));
-    resolved(legacy.or_else(|| external_token(c)), None)
+    let legacy = c.legacy_file.as_deref().and_then(|path| {
+        read_token_file(path).ok().flatten().map(|token| {
+            (
+                (token, HfTokenSource::PumasLegacyFile),
+                legacy_notice(
+                    path,
+                    "this plain-text token file of an earlier Pumas is in use until the OS keychain has been read; it is then moved into the keychain",
+                ),
+            )
+        })
+    });
+    match legacy {
+        Some((token, notice)) => resolved(Some(token), Some(notice)),
+        None => resolved(external_token(c), None),
+    }
 }
 
 /// Earlier versions staged the token in `.hf_token.*.tmp` next to the file
@@ -606,6 +615,7 @@ pub(crate) struct ClearFailure {
 pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> {
     let _changes = changes(c);
     if let Some(path) = c.legacy_file.as_deref() {
+        remove_legacy_staging(path);
         remove_legacy_file(path).map_err(|error| ClearFailure {
             error: HfTokenChangeError::LegacyFile(format!(
                 "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",

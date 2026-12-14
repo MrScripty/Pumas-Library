@@ -418,28 +418,7 @@ async fn start_rpc_server(launcher_root: &std::path::Path) -> Result<RpcServerHa
 }
 
 fn rpc_binary_path() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_pumas-rpc") {
-        return Ok(PathBuf::from(path));
-    }
-
-    let current_exe = std::env::current_exe()
-        .map_err(|error| format!("failed to resolve current_exe for fallback: {error}"))?;
-    let target_debug_dir = current_exe
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or_else(|| "failed to resolve target/debug directory for fallback".to_string())?;
-    let mut fallback = target_debug_dir.join("pumas-rpc");
-    if cfg!(target_os = "windows") {
-        fallback.set_extension("exe");
-    }
-    if fallback.exists() {
-        Ok(fallback)
-    } else {
-        Err(format!(
-            "CARGO_BIN_EXE_pumas-rpc not set and fallback binary not found at {}",
-            fallback.display()
-        ))
-    }
+    Ok(crate::rpc_binary())
 }
 
 async fn append_bounded(capture: &Arc<Mutex<String>>, line: &str) {
@@ -487,6 +466,7 @@ async fn start_rpc_server_with_debug(
         .arg(launcher_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::isolate_secrets(&mut command, launcher_root);
     if debug {
         command.arg("--debug");
     }

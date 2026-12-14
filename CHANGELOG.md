@@ -372,8 +372,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A partial download that cannot be resumed says why, with a reason code and
   a message from the library: no recorded repository or files, an unknown
   source version, files its source no longer publishes at that version, files
-  moved to another library drive, another download tracked for the same
-  folder, an unconfirmed or unreadable library folder,
+  moved to another library drive, another download tracked for or using the
+  same folder, a repository or version the source does not find, an
+  unconfirmed or unreadable library folder,
   a missing, linked or moved model folder, linked files, or a folder Pumas
   cannot read. When the folder is a plain folder in the library and the
   download cannot be resumed as it is, the row keeps its remove action in
@@ -385,7 +386,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `error`, with the same reason as `recovery_unavailable`. The Library then
   lists the models again, and a reason found only when resuming stays on the
   row (in place of its Resume) until its ticket changes or the user checks
-  again. Recovery tickets issued before this release read as stale
+  again. `reason_code: recovery_context_stale` now means only that the ticket
+  itself is out of date; refusals it used to cover (files no longer published,
+  another tracked download, a busy folder) answer `recovery_unavailable` with
+  their reason. Recovery tickets issued before this release read as stale
   once; the next library refresh issues current ones.
 - The run panel's context length reads correctly for long-context models and
   can be typed. Token counts use M for mebi-token multiples, so a model trained

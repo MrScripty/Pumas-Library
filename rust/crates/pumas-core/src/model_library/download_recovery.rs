@@ -2063,7 +2063,10 @@ pub(crate) enum DownloadRecoveryVerification {
     Verified(VerifiedDownloadRecovery),
 }
 
-/// What the library knows about resuming one model's download.
+/// What the library knows about resuming one model's download. Cases may
+/// be added; a consumer that does not know a case treats the download as
+/// having no recovery facts.
+#[non_exhaustive]
 pub enum DownloadRecoveryAssessment {
     /// The model is not a partial download, so there is nothing to resume.
     NotPartial,
@@ -2100,6 +2103,13 @@ pub enum DownloadRecoveryUnavailable {
     /// Another tracked download (a different source, version or file set)
     /// owns the model folder. Found only when resuming.
     DownloadTrackedElsewhere,
+    /// Another download operation is using the model folder right now.
+    /// Found only when resuming.
+    DownloadFolderBusy,
+    /// The source did not find the repository or the recorded revision: it
+    /// was removed, or the current sign-in cannot see it. Found only when
+    /// resuming.
+    SourceUnreachable,
     /// The library folder could not be confirmed as the same folder.
     LibraryNotConfirmed,
     /// The library folder or its identity file could not be read.
@@ -2122,6 +2132,8 @@ impl DownloadRecoveryUnavailable {
         Self::FilesNotPublished,
         Self::FilesOnAnotherDrive,
         Self::DownloadTrackedElsewhere,
+        Self::DownloadFolderBusy,
+        Self::SourceUnreachable,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,
@@ -2138,6 +2150,8 @@ impl DownloadRecoveryUnavailable {
             Self::FilesNotPublished => "files_not_published",
             Self::FilesOnAnotherDrive => "files_on_another_drive",
             Self::DownloadTrackedElsewhere => "download_tracked_elsewhere",
+            Self::DownloadFolderBusy => "download_folder_busy",
+            Self::SourceUnreachable => "source_unreachable",
             Self::LibraryNotConfirmed => "library_not_confirmed",
             Self::LibraryUnreadable => "library_unreadable",
             Self::DestinationNotManaged => "destination_not_managed",
@@ -2159,6 +2173,8 @@ impl DownloadRecoveryUnavailable {
             | Self::DestinationUnsafe => true,
             Self::FilesOnAnotherDrive
             | Self::DownloadTrackedElsewhere
+            | Self::DownloadFolderBusy
+            | Self::SourceUnreachable
             | Self::LibraryNotConfirmed
             | Self::LibraryUnreadable
             | Self::DestinationNotManaged
@@ -2203,6 +2219,16 @@ impl DownloadRecoveryUnavailable {
                 "Another download is tracked for this model's folder, so Pumas will not \
                  start a second one there. Resume, finish or cancel that download in \
                  Downloads, then check again."
+            }
+            Self::DownloadFolderBusy => {
+                "Another download operation is using this model's folder right now, so \
+                 Pumas will not start one there. Wait for it to finish, then check again."
+            }
+            Self::SourceUnreachable => {
+                "The model's source did not find its repository or the recorded version. \
+                 It may have been taken down, or your Hugging Face sign-in may not have \
+                 access to it. Check your sign-in, then check again; if it was taken down, \
+                 delete the download."
             }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
@@ -2256,6 +2282,9 @@ pub(crate) enum RecoveryDownloadAdmission {
     /// Another tracked download for a different source, version or file set
     /// owns the destination; a fresh ticket would meet it again.
     TrackedElsewhere,
+    /// The source answered that the repository or revision does not exist
+    /// (removed, or not visible to the current sign-in).
+    SourceNotFound,
     BoundFilesUnavailable,
     /// The destination failed its admission preflight for this reason.
     CapabilityUnavailable(DownloadRecoveryUnavailable),

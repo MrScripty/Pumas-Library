@@ -6286,10 +6286,10 @@ impl HuggingFaceClient {
             .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))?;
         let tree = match tree {
             Ok(tree) => tree,
-            // The repository or the recorded revision is gone upstream: the
-            // recorded files are not published there any more.
+            // The source did not find the repository or the recorded
+            // revision: removed, or not visible to the current sign-in.
             Err(PumasError::NotFound { .. }) => {
-                return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable);
+                return Ok(RecoveryDownloadAdmission::SourceNotFound);
             }
             Err(error) => return Err(error),
         };

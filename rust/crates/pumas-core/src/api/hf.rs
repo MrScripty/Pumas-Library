@@ -1307,8 +1307,19 @@ impl PumasApi {
                             message: Some("tracked download was cancelled".to_string()),
                         })
                     }
+                    // The ticket itself was current; another operation holds the
+                    // folder (a tracked download being admitted, a reservation,
+                    // or a racing recovery). A fresh ticket would meet it again
+                    // until it settles.
                     model_library::RecoveryDownloadAdmission::ContextMismatch => {
-                        Ok(partial_download_unavailable("recovery_context_stale"))
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::DownloadFolderBusy,
+                        ))
+                    }
+                    model_library::RecoveryDownloadAdmission::SourceNotFound => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::SourceUnreachable,
+                        ))
                     }
                     model_library::RecoveryDownloadAdmission::TrackedElsewhere => {
                         Ok(recovery_unavailable_action(
@@ -4796,6 +4807,57 @@ pub(super) mod tests {
             .list_downloads()
             .await
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn ticket_recovery_reports_a_source_that_does_not_find_the_repository() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = tempfile::TempDir::new().unwrap();
+        // The source answers every request with 404 Not Found.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") && header.len() < 8192 {
+                    match socket.read_u8().await {
+                        Ok(byte) => header.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        let api = recovery_api_fixture(root.path(), Some(format!("http://{address}"))).await;
+        let (model_id, token, _) = indexed_partial_ticket(&api).await;
+
+        let result = api
+            .resume_partial_download_with_ticket(&model_id, &token)
+            .await
+            .unwrap();
+        assert_eq!(result.action, "none");
+        assert_eq!(result.reason_code.as_deref(), Some("recovery_unavailable"));
+        assert_eq!(
+            result.message.as_deref(),
+            Some(model_library::DownloadRecoveryUnavailable::SourceUnreachable.message())
+        );
+        assert!(result.download_id.is_none());
+        assert!(api.list_hf_downloads().await.unwrap().is_empty());
+        // The failed source lookup stays recorded as a failed effect, as any
+        // failed fetch is, so shutdown reports it; nothing else was started.
+        assert!(matches!(
+            api.shutdown_downloads().await,
+            Err(PumasError::DownloadShutdownFailed { failures: 1 })
+        ));
+        server.abort();
     }
 
     #[tokio::test]

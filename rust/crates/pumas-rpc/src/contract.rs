@@ -3910,6 +3910,8 @@ enum CatalogRecoveryUnavailableReason {
     FilesNotPublished,
     FilesOnAnotherDrive,
     DownloadTrackedElsewhere,
+    DownloadFolderBusy,
+    SourceUnreachable,
     LibraryNotConfirmed,
     LibraryUnreadable,
     DestinationNotManaged,
@@ -3919,13 +3921,15 @@ enum CatalogRecoveryUnavailableReason {
 
 #[cfg(test)]
 impl CatalogRecoveryUnavailableReason {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::SourceNotRecorded,
         Self::FilesNotRecorded,
         Self::RevisionNotRecognized,
         Self::FilesNotPublished,
         Self::FilesOnAnotherDrive,
         Self::DownloadTrackedElsewhere,
+        Self::DownloadFolderBusy,
+        Self::SourceUnreachable,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,
@@ -3979,6 +3983,10 @@ impl From<DownloadRecoveryAssessment> for CatalogRecovery {
             DownloadRecoveryAssessment::NotPartial => Self::NotPartial,
             DownloadRecoveryAssessment::Available(ticket) => Self::Available(ticket.into()),
             DownloadRecoveryAssessment::Unavailable(reason) => Self::Unavailable(reason.into()),
+            // A case this projection does not know carries no recovery facts;
+            // a partial row then fails the catalog's one-of rule and is listed
+            // as unavailable with that reason instead of a guessed state.
+            _ => Self::NotPartial,
         }
     }
 }

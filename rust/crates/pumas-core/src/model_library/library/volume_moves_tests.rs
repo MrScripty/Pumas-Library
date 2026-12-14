@@ -4,168 +4,11 @@
 //! filesystem than the temp directory to run the real cross-device case.
 #![cfg(unix)]
 
+use super::volume_test_fixture::*;
 use super::*;
-use crate::api::RuntimeTasks;
 use crate::model_library::link_registry::create_link_entry;
 use crate::model_library::types::LinkType;
 use crate::model_library::volumes::{LibraryVolumeIssueCode, VolumeOfflineCode};
-use tempfile::TempDir;
-
-const MODEL: &str = "llm/acme/tiny";
-
-struct Fixture {
-    _temp: TempDir,
-    library_root: PathBuf,
-    downloads: PathBuf,
-    drive: PathBuf,
-    library: ModelLibrary,
-}
-
-async fn open_library(root: &Path, downloads: &Path) -> ModelLibrary {
-    let library = ModelLibrary::new(root).await.unwrap();
-    library
-        .install_mutation_authority(
-            RuntimeTasks::new(),
-            crate::model_library::DownloadDestinationRoot::open(library.library_root()).unwrap(),
-            Arc::new(crate::model_library::DownloadPersistence::new(downloads)),
-        )
-        .unwrap();
-    library
-}
-
-async fn fixture_in(drive_parent: Option<&Path>) -> Fixture {
-    let temp = tempfile::tempdir().unwrap();
-    let downloads = temp.path().join("downloads");
-    std::fs::create_dir(&downloads).unwrap();
-    let library_root = temp.path().join("library");
-    let library = open_library(&library_root, &downloads).await;
-    let drive = match drive_parent {
-        Some(parent) => parent.to_path_buf(),
-        None => {
-            library.allow_same_filesystem_volumes_for_tests();
-            let drive = temp.path().join("drive");
-            std::fs::create_dir(&drive).unwrap();
-            drive
-        }
-    };
-    Fixture {
-        library_root: library.library_root().to_path_buf(),
-        _temp: temp,
-        downloads,
-        drive,
-        library,
-    }
-}
-
-async fn fixture() -> Fixture {
-    fixture_in(None).await
-}
-
-fn weights(name: &str) -> Vec<u8> {
-    // Small and distinct per file, which is what verification compares.
-    format!("GGUF fake weights for {name}")
-        .repeat(64)
-        .into_bytes()
-}
-
-async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> PathBuf {
-    let dir = library.library_root().join(model_id);
-    std::fs::create_dir_all(&dir).unwrap();
-    for name in files {
-        let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, weights(name)).unwrap();
-    }
-    std::fs::write(dir.join("config.json"), br#"{"architectures":["Tiny"]}"#).unwrap();
-    let parts: Vec<&str> = model_id.split('/').collect();
-    let metadata = ModelMetadata {
-        schema_version: Some(2),
-        model_id: Some(model_id.to_string()),
-        model_type: Some(parts[0].to_string()),
-        family: Some(parts[1].to_string()),
-        cleaned_name: Some(parts[2].to_string()),
-        official_name: Some(parts[2].to_string()),
-        task_type_primary: Some("text-generation".into()),
-        task_classification_source: Some("fixture".into()),
-        task_classification_confidence: Some(1.0),
-        model_type_resolution_source: Some("fixture".into()),
-        model_type_resolution_confidence: Some(0.65),
-        input_modalities: Some(vec!["text".into()]),
-        output_modalities: Some(vec!["text".into()]),
-        ..Default::default()
-    };
-    library.save_metadata(&dir, &metadata).await.unwrap();
-    library.index_model_dir(&dir).await.unwrap();
-    dir
-}
-
-async fn register(fixture: &Fixture) -> String {
-    match fixture
-        .library
-        .register_library_volume(&fixture.drive, Some("Second drive".into()), false)
-        .await
-        .unwrap()
-    {
-        RegisterVolumeOutcome::Registered { volume } => volume.volume_id,
-        RegisterVolumeOutcome::Refused { code, reason } => panic!("{code:?}: {reason}"),
-    }
-}
-
-/// Wait on the in-memory move (not the report, which would run recovery).
-async fn wait_for_move(library: &ModelLibrary, model_id: &str) -> ModelMoveStatus {
-    loop {
-        let entry = lock(&library.volumes.moves).get(model_id).cloned();
-        if let Some(entry) = entry {
-            let status = entry.snapshot();
-            if (status.phase.is_terminal() || status.phase == ModelMovePhase::Interrupted)
-                && status.finished_at.is_some()
-            {
-                return status;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn move_and_wait(library: &ModelLibrary, model_id: &str, volume_id: &str) -> ModelMoveStatus {
-    match library
-        .move_model_to_volume(model_id, volume_id)
-        .await
-        .unwrap()
-    {
-        ModelMoveOutcome::Accepted { .. } => wait_for_move(library, model_id).await,
-        ModelMoveOutcome::Refused { code, reason } => panic!("{code:?}: {reason}"),
-    }
-}
-
-async fn refused(
-    library: &ModelLibrary,
-    model_id: &str,
-    volume_id: &str,
-) -> (VolumeRefusalCode, String) {
-    match library
-        .move_model_to_volume(model_id, volume_id)
-        .await
-        .unwrap()
-    {
-        ModelMoveOutcome::Refused { code, reason } => (code, reason),
-        ModelMoveOutcome::Accepted { .. } => panic!("the move was accepted"),
-    }
-}
-
-fn is_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .unwrap()
-        .file_type()
-        .is_symlink()
-}
-
-fn is_regular(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .unwrap()
-        .file_type()
-        .is_file()
-}
 
 /// Every payload path reads the complete original bytes: nothing partial
 /// is ever visible through a model path.
@@ -886,6 +729,102 @@ async fn a_volume_lost_before_the_switch_keeps_the_originals() {
     self::report(&fixture.library).await;
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert_eq!(payload_count(&fixture.drive), 0);
+}
+
+/// The first original cannot be replaced (on Windows: mapped by a runtime;
+/// here: the model directory refuses new entries). Nothing was switched, so
+/// the move fails with the model whole, and neither a journal nor the copy
+/// is left for recovery to roll forward.
+#[tokio::test]
+async fn a_switch_failing_on_its_first_file_leaves_the_model_whole() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let fixture = fixture().await;
+    if std::fs::metadata(&fixture.library_root).unwrap().uid() == 0 {
+        return; // Permissions do not stop root.
+    }
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let locked = dir.clone();
+    fixture.library.set_before_switch(Box::new(move |_| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    // The directory refused the link: the library's drive is not writable
+    // there, which is what the code says.
+    assert_eq!(status.reason_code, Some(VolumeRefusalCode::NotWritable));
+    assert!(
+        status
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not changed"),
+        "{status:?}"
+    );
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} must stay the original");
+    }
+    assert_complete(&dir, &files);
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
+    self::report(&fixture.library).await;
+    assert!(fixture.library.index().get(MODEL).unwrap().is_some());
+}
+
+/// When a first-file switch failure cannot discard the copy at once, the
+/// journal it leaves is stepped back to Verified, so recovery discards the
+/// copy rather than rolling the move forward.
+#[tokio::test]
+async fn a_failed_first_switch_that_cannot_discard_is_discarded_on_restart() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut fixture = fixture().await;
+    if std::fs::metadata(&fixture.library_root).unwrap().uid() == 0 {
+        return; // Permissions do not stop root.
+    }
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let payloads = payloads_root(&fixture.drive);
+    let (locked_dir, locked_payloads) = (dir.clone(), payloads.clone());
+    fixture.library.set_before_switch(Box::new(move |_| {
+        // The model folder refuses the link and the payload cannot be
+        // removed, so the discard leaves the journal for recovery.
+        for path in [&locked_dir, &locked_payloads] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    for path in [&dir, &payloads] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} must stay the original");
+    }
+    let moves = state_dir(&fixture.library_root).join("moves");
+    let journals: Vec<serde_json::Value> = std::fs::read_dir(&moves)
+        .unwrap()
+        .map(|entry| {
+            serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(journals.len(), 1, "the discard could not finish");
+    assert_eq!(journals[0]["phase"], "verified", "{:?}", journals[0]);
+    assert_eq!(payload_count(&fixture.drive), 1);
+
+    restart(&mut fixture).await;
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} is not rolled forward");
+    }
+    assert_complete(&dir, &files);
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(
+        payload_count(&fixture.drive),
+        0,
+        "recovery discards the copy"
+    );
 }
 
 /// A verified copy damaged on the volume before the switch is caught.

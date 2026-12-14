@@ -115,8 +115,8 @@ export interface ModelLocationView {
   volumeLabel: string;
   state: ModelPlacement['state'];
   reason: string | null;
-  /** Why the volume is offline, when it is. */
-  offlineCode: LibraryVolume['offline_code'] | null;
+  /** The backend's kind of offline (not connected, or unusable), when it is. */
+  offlineCategory: LibraryVolume['offline_category'] | null;
   /** The running move of this model, if any. */
   move: {
     direction: ModelMoveStatus['direction'];
@@ -136,32 +136,28 @@ export function primaryVolumeLabel(report: LibraryVolumesReport): string {
   return volumeLabel(report, PRIMARY_VOLUME_ID);
 }
 
-/**
- * Offline codes meaning the volume's drive is not there: unplugged, or
- * unmounted (its mount point left behind, empty or holding another
- * filesystem).
- */
-const NOT_CONNECTED_CODES: ReadonlyArray<LibraryVolume['offline_code']> = [
-  'root_missing',
-  'different_filesystem',
-  'marker_missing',
-];
+type OfflineCategory = LibraryVolume['offline_category'] | null | undefined;
 
-function isNotConnected(code: LibraryVolume['offline_code'] | null | undefined): boolean {
-  return code == null || NOT_CONNECTED_CODES.includes(code);
+/**
+ * The backend decides which kind of offline a volume is (`offline_category`);
+ * this only words it. A volume reported offline without a category (an older
+ * backend) reads as not connected.
+ */
+function isUnusable(category: OfflineCategory): boolean {
+  return category === 'unusable';
 }
 
 /**
  * The short line for a model whose volume is offline. The backend's reason,
  * which says more, is shown beside it.
  */
-export function offlineHeadline(label: string, code: LibraryVolume['offline_code'] | null | undefined): string {
-  return isNotConnected(code) ? `Offline: ${label} isn't connected` : `Offline: ${label} can't be used right now`;
+export function offlineHeadline(label: string, category: OfflineCategory): string {
+  return isUnusable(category) ? `Offline: ${label} can't be used right now` : `Offline: ${label} isn't connected`;
 }
 
 /** The state of an offline volume where its name is already shown. */
-export function offlineState(code: LibraryVolume['offline_code'] | null | undefined): string {
-  return isNotConnected(code) ? 'Offline: not connected' : "Offline: can't be used right now";
+export function offlineState(category: OfflineCategory): string {
+  return isUnusable(category) ? "Offline: can't be used right now" : 'Offline: not connected';
 }
 
 function percentOf(status: ModelMoveStatus): number {
@@ -184,7 +180,7 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       volumeLabel: volumeLabel(report, running.volume_id),
       state: 'moving',
       reason: null,
-      offlineCode: null,
+      offlineCategory: null,
       move: {
         direction: running.direction,
         phase: running.phase,
@@ -203,7 +199,7 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       volumeLabel: volumeLabel(report, interrupted.volume_id),
       state: 'interrupted',
       reason: interrupted.reason ?? null,
-      offlineCode: null,
+      offlineCategory: null,
       move: null,
     };
   }
@@ -213,9 +209,9 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
     volumeLabel: volumeLabel(report, placement.volume_id),
     state: placement.state,
     reason: placement.reason ?? null,
-    offlineCode:
+    offlineCategory:
       placement.state === 'offline'
-        ? (report.volumes.find((volume) => volume.volume_id === placement.volume_id)?.offline_code ?? null)
+        ? (report.volumes.find((volume) => volume.volume_id === placement.volume_id)?.offline_category ?? null)
         : null,
     move: null,
   };

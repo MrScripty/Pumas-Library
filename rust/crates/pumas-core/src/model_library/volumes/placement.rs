@@ -86,6 +86,16 @@ pub(crate) fn valid_payload_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Whether two paths name the same directory or file, as a registered volume
+/// root and a link's target record them. On Windows a registered root is
+/// canonical (verbatim `\\?\C:\...`), while a link's target reads back
+/// without that prefix whenever it fits in `MAX_PATH`, so both are compared
+/// with it removed. Elsewhere this is plain equality.
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || crate::platform::child_process_path(left) == crate::platform::child_process_path(right)
+}
+
 /// The placed target of `path` when it is a placed payload link.
 pub(crate) fn placed_payload(path: &Path) -> Option<PlacedTarget> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
@@ -171,8 +181,10 @@ impl PayloadScan {
 /// extensions). Descriptors (configs, tokenizers, cards) stay on the primary
 /// volume so the model can still be listed and classified while its volume is
 /// away. An ONNX model resolves external data next to its resolved file, so
-/// every visible file in a directory holding an ONNX weight moves with it.
-/// Already placed links are always payload.
+/// every visible file in a directory holding an ONNX weight moves with it,
+/// except native libraries (`.so`, `.dll`, `.dylib`, `.pyd`): they are loaded
+/// as code, and a volume may be mounted `noexec`, so they stay on the primary
+/// volume. Already placed links are always payload.
 pub(crate) fn scan_model_payload(model_dir: &Path) -> std::io::Result<PayloadScan> {
     let mut scan = PayloadScan::default();
     let mut files: Vec<(PathBuf, std::fs::Metadata)> = Vec::new();
@@ -203,7 +215,7 @@ pub(crate) fn scan_model_payload(model_dir: &Path) -> std::io::Result<PayloadSca
             scan.partial = true;
             continue;
         }
-        if is_record_file(&name) {
+        if is_record_file(&name) || super::filesystem::is_native_library(&name) {
             continue;
         }
         let extension = weight_extension(&relative);
@@ -216,10 +228,17 @@ pub(crate) fn scan_model_payload(model_dir: &Path) -> std::io::Result<PayloadSca
         let in_onnx_dir =
             onnx_dirs.contains(&relative.parent().map(Path::to_path_buf).unwrap_or_default());
         if weight_extension(&relative).is_some() || in_onnx_dir {
+            let links = super::filesystem::hard_link_count(&model_dir.join(&relative), &metadata)
+                .map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("cannot count the links of {}: {error}", relative.display()),
+                )
+            })?;
             scan.entries.push(PayloadEntry::Regular {
                 relative,
                 size: metadata.len(),
-                links: link_count(&metadata),
+                links,
             });
         }
     }
@@ -241,17 +260,6 @@ fn is_record_file(name: &str) -> bool {
         || name == "metadata.json.bak"
         || (name.starts_with("metadata.json.") && name.ends_with(".tmp"))
         || name == "overrides.json"
-}
-
-#[cfg(unix)]
-fn link_count(metadata: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    metadata.nlink()
-}
-
-#[cfg(not(unix))]
-fn link_count(_metadata: &std::fs::Metadata) -> u64 {
-    1
 }
 
 #[cfg(test)]
@@ -283,6 +291,28 @@ mod tests {
                 parse_placed_target(Path::new(&rejected)).is_none(),
                 "{rejected}"
             );
+        }
+    }
+
+    #[test]
+    fn volume_roots_match_links_read_back_in_either_form() {
+        let root = std::env::temp_dir().join("drive");
+        assert!(same_path(&root, &root));
+        assert!(!same_path(&root, &root.join("other")));
+        #[cfg(windows)]
+        {
+            assert!(same_path(
+                Path::new(r"\\?\D:\models\drive"),
+                Path::new(r"D:\models\drive")
+            ));
+            assert!(same_path(
+                Path::new(r"\\?\UNC\server\share\drive"),
+                Path::new(r"\\server\share\drive")
+            ));
+            assert!(!same_path(
+                Path::new(r"\\?\D:\models\drive"),
+                Path::new(r"E:\models\drive")
+            ));
         }
     }
 
@@ -324,13 +354,16 @@ mod tests {
     }
 
     #[test]
-    fn onnx_directories_move_whole() {
+    fn onnx_directories_move_whole_except_native_libraries() {
         let temp = tempfile::tempdir().unwrap();
         let model = temp.path().join("model");
         std::fs::create_dir_all(model.join("onnx")).unwrap();
         std::fs::write(model.join("onnx/model.onnx"), b"graph").unwrap();
         std::fs::write(model.join("onnx/model.onnx_data"), b"data").unwrap();
         std::fs::write(model.join("tokenizer.json"), b"{}").unwrap();
+        // Custom-op libraries are code: they stay on the primary volume.
+        std::fs::write(model.join("onnx/libcustom_ops.so"), b"elf").unwrap();
+        std::fs::write(model.join("onnx/custom_ops.dll"), b"pe").unwrap();
         let scan = scan_model_payload(&model).unwrap();
         let relatives: Vec<_> = scan
             .entries

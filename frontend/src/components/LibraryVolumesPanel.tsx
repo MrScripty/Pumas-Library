@@ -113,7 +113,7 @@ export function LibraryVolumesPanel() {
                 <span>{spaceText(volume)}</span>
               ) : (
                 <span className="text-[hsl(var(--accent-warning))]">
-                  {offlineState(volume.offline_code)}
+                  {offlineState(volume.offline_category)}
                   {volume.offline_reason && (
                     <span className="ml-1 text-[hsl(var(--text-muted))]">({volume.offline_reason})</span>
                   )}

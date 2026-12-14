@@ -91,7 +91,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
     : location.state === 'moving'
       ? `Moving to ${location.move?.targetLabel ?? location.volumeLabel}`
       : location.state === 'offline'
-        ? offlineHeadline(location.volumeLabel, location.offlineCode)
+        ? offlineHeadline(location.volumeLabel, location.offlineCategory)
         : location.state === 'interrupted'
           ? `A move to or from ${location.volumeLabel} stopped part way`
           : `Stored on ${location.volumeLabel}`;

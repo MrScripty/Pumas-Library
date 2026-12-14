@@ -7,6 +7,7 @@
 //! UUID-derived identity where the platform has one) and carries the marker:
 //! an unmounted mount point left on the root filesystem is never written to.
 
+use super::filesystem::{admit_volume, FilesystemProbe};
 use super::types::{
     LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
     VolumeRefusalCode,
@@ -123,6 +124,8 @@ pub(crate) struct VolumeRegistry {
     identity: Option<LibraryIdentity>,
     /// Tests run both roots on one filesystem; production never does.
     allow_same_filesystem: bool,
+    /// How registration reads filesystem facts and proves links work.
+    probe: FilesystemProbe,
 }
 
 /// What can be proven about the library a marker names, seen from another
@@ -154,7 +157,58 @@ impl VolumeRegistry {
             library_root: library_root.to_path_buf(),
             identity,
             allow_same_filesystem,
+            probe: FilesystemProbe::SYSTEM,
         }
+    }
+
+    pub(crate) fn with_probe(mut self, probe: FilesystemProbe) -> Self {
+        self.probe = probe;
+        self
+    }
+
+    /// Prove, before the folder is marked, that model files can be placed
+    /// there: it is local, takes writes, and the library's drive can hold a
+    /// link into it. The link is made in the library's state directory, on
+    /// the same filesystem as every model directory.
+    fn admit(&self, root: &Path, label: Option<&str>) -> Option<VolumeRefusal> {
+        let state = self.state_dir();
+        if let Err(error) = std::fs::create_dir_all(&state) {
+            return Some(VolumeRefusal::new(
+                VolumeRefusalCode::NotWritable,
+                format!(
+                    "the library's state directory {} cannot be created: {error}",
+                    state.display()
+                ),
+            ));
+        }
+        // Probe where Pumas writes on a volume: its state directory (on
+        // Windows, creating folders and files are separate rights). One
+        // made only for the probe is removed when the folder is refused.
+        let label = volume_label(label, root);
+        if (self.probe.facts)(root).network {
+            // Refused before anything is written to the share.
+            return admit_volume(&self.probe, root, &state, &label).err();
+        }
+        let volume_state = root.join(VOLUME_STATE_DIR);
+        let created = match std::fs::create_dir(&volume_state) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => {
+                return Some(VolumeRefusal::new(
+                    super::filesystem::write_failure_code(&error)
+                        .unwrap_or(VolumeRefusalCode::NotWritable),
+                    format!(
+                        "{label} cannot be written ({error}); it may be mounted read-only, \
+                         full or failing"
+                    ),
+                ));
+            }
+        };
+        let refused = admit_volume(&self.probe, &volume_state, &state, &label).err();
+        if refused.is_some() && created {
+            let _ = std::fs::remove_dir(&volume_state);
+        }
+        refused
     }
 
     /// Whether this library owns the volume `marker` belongs to. A marker
@@ -446,7 +500,11 @@ impl VolumeRegistry {
             // A volume of this library: its registration was lost, or the
             // library moved or was restored and the library that owned it is
             // gone. Adopt it under its own ID, so the links into it and the
-            // payload records stay valid.
+            // payload records stay valid. It already holds model files, so
+            // it is adopted even where new files could not be placed now
+            // (network, no links): its models must be able to move home.
+            // Each move to it is checked on its own. Adopting still rewrites
+            // the marker, so a read-only volume cannot be adopted.
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -458,6 +516,9 @@ impl VolumeRegistry {
                     existing.label
                 ),
             );
+        }
+        if let Some(refusal) = self.admit(&root, label) {
+            return Ok(Err(refusal));
         }
         let volume_id = uuid::Uuid::new_v4().to_string();
         if let Err(error) = write_marker(&root, &volume_id, self) {
@@ -661,6 +722,7 @@ impl VolumeRegistry {
             label: volume.label.clone(),
             root: crate::platform::platform_display_path(&root),
             state,
+            offline_category: offline_code.map(VolumeOfflineCode::category),
             offline_code,
             offline_reason,
             total_bytes,
@@ -843,19 +905,48 @@ fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
 /// `/proc/self/mountinfo` (the longest mount point containing it).
 #[cfg(target_os = "linux")]
 fn mount_source(path: &Path) -> Option<String> {
+    mount_entry(path)
+        .map(|entry| entry.source)
+        .filter(|source| source.starts_with('/'))
+}
+
+/// The mount holding a path, as `/proc/self/mountinfo` lists it.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MountEntry {
+    /// The filesystem type, with a FUSE subtype (`fuse.sshfs`).
+    pub fstype: String,
+    /// What is mounted: a device, or for network filesystems `host:/path`.
+    pub source: String,
+    /// Where the path lies inside the mount (empty at its mount point).
+    /// gvfs and kio-fuse name the share's backend here, not in `source`.
+    pub inner: PathBuf,
+}
+
+/// The mount holding `path`: the longest mount point containing it.
+#[cfg(target_os = "linux")]
+pub(super) fn mount_entry(path: &Path) -> Option<MountEntry> {
     let path = path.canonicalize().ok()?;
     let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     text.lines()
         .filter_map(|line| {
             let point = PathBuf::from(unescape_mountinfo(line.split(' ').nth(4)?));
             let (_, after) = line.split_once(" - ")?;
-            let source = after.split(' ').nth(1)?;
-            Some((point, unescape_mountinfo(source)))
+            let mut fields = after.split(' ');
+            let fstype = unescape_mountinfo(fields.next()?);
+            let source = unescape_mountinfo(fields.next()?);
+            Some((point, fstype, source))
         })
-        .filter(|(point, _)| path.starts_with(point))
-        .max_by_key(|(point, _)| point.as_os_str().len())
-        .map(|(_, source)| source)
-        .filter(|source| source.starts_with('/'))
+        .filter(|(point, _, _)| path.starts_with(point))
+        .max_by_key(|(point, _, _)| point.as_os_str().len())
+        .map(|(point, fstype, source)| MountEntry {
+            inner: path
+                .strip_prefix(&point)
+                .unwrap_or(Path::new(""))
+                .to_path_buf(),
+            fstype,
+            source,
+        })
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -863,7 +954,18 @@ fn mount_source(_path: &Path) -> Option<String> {
     None
 }
 
-#[cfg(not(unix))]
+/// Windows: one volume exactly when both paths have the same volume root, so
+/// a second disk mounted into a folder of `C:` is another volume.
+#[cfg(windows)]
+fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
+    use super::filesystem::windows_volume_root;
+    match (windows_volume_root(left), windows_volume_root(right)) {
+        (Some(left), Some(right)) => Ok(left == right),
+        _ => Ok(left.components().next() == right.components().next()),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
     Ok(left.components().next() == right.components().next())
 }
@@ -949,6 +1051,20 @@ mod tests {
         std::fs::create_dir_all(&library).unwrap();
         let library = library.canonicalize().unwrap();
         (VolumeRegistry::new(&library, true), library)
+    }
+
+    /// Windows: folders on one volume are one filesystem (compared by the
+    /// volume root, so a disk mounted into a folder would be another).
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_on_one_volume_are_one_filesystem() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = temp.path().join("left");
+        let right = temp.path().join("right");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        assert!(same_filesystem(&left, &right).unwrap());
+        assert!(same_filesystem(&left.canonicalize().unwrap(), &right).unwrap());
     }
 
     #[test]
@@ -1098,9 +1214,18 @@ mod tests {
         )
         .unwrap();
 
-        // The registry is lost; registering the folder again restores it.
+        // The registry is lost; registering the folder again restores it,
+        // even where new files could not be placed now (here: reached over
+        // a network): its models must be able to move home.
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let adopted = registry.register(&drive, None, false).unwrap().unwrap();
+        let unplaceable = registry.clone().with_probe(FilesystemProbe {
+            facts: |_| super::super::filesystem::FilesystemFacts {
+                network: true,
+                ..Default::default()
+            },
+            ..FilesystemProbe::SYSTEM
+        });
+        let adopted = unplaceable.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(adopted.volume_id, volume.volume_id);
         assert!(registry.resolve(&adopted).online_root().is_some());
 

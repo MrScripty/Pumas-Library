@@ -46,6 +46,33 @@ pub enum VolumeOfflineCode {
     LibraryMismatch,
 }
 
+/// What an offline volume means for a person: its drive is not there, or it
+/// is there but cannot be used. Derived from [`VolumeOfflineCode`] by the
+/// backend, so views never sort codes themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum VolumeOfflineCategory {
+    /// The drive is unplugged or unmounted (its mount point may be left
+    /// behind, empty or holding another filesystem).
+    NotConnected,
+    /// The drive is there, but Pumas cannot use it now (see the reason).
+    Unusable,
+}
+
+impl VolumeOfflineCode {
+    pub fn category(self) -> VolumeOfflineCategory {
+        match self {
+            Self::RootMissing | Self::DifferentFilesystem | Self::MarkerMissing => {
+                VolumeOfflineCategory::NotConnected
+            }
+            Self::MarkerMismatch | Self::Unreadable | Self::LibraryMismatch => {
+                VolumeOfflineCategory::Unusable
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct LibraryVolume {
@@ -59,6 +86,10 @@ pub struct LibraryVolume {
     pub offline_code: Option<VolumeOfflineCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_reason: Option<String>,
+    /// Whether an offline volume is not connected or cannot be used now;
+    /// present exactly when `offline_code` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_category: Option<VolumeOfflineCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +195,20 @@ pub enum VolumeRefusalCode {
     /// (its drive is away, or its records cannot be read). Registering again
     /// with `take_over` adopts it anyway.
     OwnerUnconfirmed,
+    /// Symbolic links cannot be made on the library's drive pointing into
+    /// the volume (on Windows: Developer Mode is off and Pumas lacks the
+    /// symbolic-link privilege). Placed files are reached through them.
+    SymlinksUnavailable,
+    /// A file is larger than the volume's filesystem can hold (FAT32: 4 GiB
+    /// less one byte). The reason names the files.
+    FileTooLargeForVolume,
+    /// The volume is reached over a network (NFS, SMB/CIFS and similar).
+    /// A lost connection can hang every read of a placed file, so model
+    /// files are not placed there.
+    NetworkFilesystem,
+    /// A model file is open in another program in a way that stops it being
+    /// replaced (Windows). The reason names the file; nothing was changed.
+    FileInUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

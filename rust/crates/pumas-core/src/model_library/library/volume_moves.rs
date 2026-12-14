@@ -7,20 +7,26 @@
 //! the library's held mutation lock, after proving that the model is
 //! unchanged since the copy began.
 use super::*;
+use crate::model_library::volumes::filesystem::{
+    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint,
+    library_drive_failure, read_only_file, replace_blocked, replaceable, symlink_privilege_missing,
+    write_failure_code, FilesystemProbe,
+};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
     replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError, FileIdentity, JournalKind,
     JournalPhase, JournalStore, MoveJournal, PayloadManifest,
 };
 use crate::model_library::volumes::placement::{
-    payload_dir, payloads_root, placed_payload, scan_model_payload, PayloadEntry, PlacedTarget,
+    payload_dir, payloads_root, placed_payload, same_path, scan_model_payload, PayloadEntry,
+    PlacedTarget,
 };
 use crate::model_library::volumes::registry::{
     library_identity, lock_registry, space, LibraryIdentity, RegisteredVolume, VolumeRegistry,
     VolumeResolution,
 };
 use crate::model_library::volumes::{
-    LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    bytes_text, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
     LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
     ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
     UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
@@ -55,6 +61,9 @@ pub(crate) struct VolumeService {
     recovery_failures: StdMutex<HashMap<String, Instant>>,
     /// The library root's identity, kept once known.
     library_identity: StdMutex<Option<LibraryIdentity>>,
+    /// How volume checks read filesystem facts and make links; tests stand
+    /// in other filesystems.
+    probe: StdMutex<FilesystemProbe>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
     /// Runs once under the switch's lock, before the switch is checked.
@@ -108,6 +117,7 @@ impl VolumeService {
             moves: StdMutex::new(HashMap::new()),
             recovery_failures: StdMutex::new(HashMap::new()),
             library_identity: StdMutex::new(None),
+            probe: StdMutex::new(FilesystemProbe::SYSTEM),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
             #[cfg(test)]
@@ -128,6 +138,11 @@ impl VolumeService {
             self.allow_same_filesystem.load(Ordering::Acquire),
             identity,
         )
+        .with_probe(self.probe())
+    }
+
+    fn probe(&self) -> FilesystemProbe {
+        *lock(&self.probe)
     }
 
     fn running_on_volume(&self, volume_id: &str) -> bool {
@@ -269,21 +284,6 @@ fn directory_identity(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-fn bytes_text(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
 fn refusal<T>(
     code: VolumeRefusalCode,
     reason: impl Into<String>,
@@ -409,12 +409,19 @@ impl ModelLibrary {
             .store(true, Ordering::Release);
     }
 
+    /// Stand in another filesystem (FAT, a network share, no symbolic links)
+    /// for the volume checks.
+    #[cfg(test)]
+    pub(crate) fn set_filesystem_probe(&self, probe: FilesystemProbe) {
+        *lock(&self.volumes.probe) = probe;
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn set_volume_crash_point(&self, point: Option<(JournalPhase, usize)>) {
         *lock(&self.volumes.crash_point) = point;
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn set_before_switch(&self, hook: SwitchHook) {
         *lock(&self.volumes.before_switch) = Some(hook);
     }
@@ -656,6 +663,7 @@ impl ModelLibrary {
             state: LibraryVolumeState::Online,
             offline_code: None,
             offline_reason: None,
+            offline_category: None,
             total_bytes: primary_space.0,
             available_bytes: primary_space.1,
             model_count: local_models,
@@ -900,7 +908,7 @@ impl ModelLibrary {
         }
         registered
             .iter()
-            .find(|volume| volume.root == target.volume_root)
+            .find(|volume| same_path(&volume.root, &target.volume_root))
             .map(|volume| volume.volume_id.clone())
     }
 
@@ -1141,8 +1149,17 @@ impl ModelLibrary {
                 format!("{model_id} is still downloading or its download is unfinished"),
             );
         }
-        let scan = scan_model_payload(&model_dir)
-            .map_err(|error| PumasError::io_with_path(error, &model_dir))?;
+        // A file that cannot be read or have its links counted (an ACL that
+        // denies reading attributes on Windows) is a refusal naming it.
+        let scan = match scan_model_payload(&model_dir) {
+            Ok(scan) => scan,
+            Err(error) => {
+                return refusal(
+                    VolumeRefusalCode::NotMovable,
+                    format!("{model_id}'s files cannot be read to plan the move: {error}"),
+                );
+            }
+        };
         if scan.partial {
             return refusal(
                 VolumeRefusalCode::NotMovable,
@@ -1258,8 +1275,46 @@ impl ModelLibrary {
                 });
             }
         }
+        // Space first, so a full volume is refused with both numbers.
         let bytes_total: u64 = files.iter().map(|file| file.size).sum();
         if let Some(refused) = insufficient_space(&volume_root, bytes_total, &volume.label) {
+            return Ok(Err(refused));
+        }
+        // Before anything is copied: the volume takes writes, and the model
+        // directory can hold a link into it (Windows needs Developer Mode).
+        let facts = match admit_volume(
+            &self.volumes.probe(),
+            &volume_root.join(VOLUME_STATE_DIR),
+            model_dir,
+            &volume.label,
+        ) {
+            Ok(facts) => facts,
+            Err(refused) => {
+                // A drive unmounted since it was resolved is offline, not
+                // unwritable.
+                if let VolumeResolution::Offline { reason, .. } = registry.resolve(&volume) {
+                    return refusal(
+                        VolumeRefusalCode::VolumeOffline,
+                        format!("{} is offline: {reason}", volume.label),
+                    );
+                }
+                return Ok(Err(refused));
+            }
+        };
+        if let Some(refused) = files_too_large(
+            &facts,
+            files
+                .iter()
+                .map(|file| (file.relative.as_path(), file.size)),
+            &volume.label,
+        ) {
+            return Ok(Err(refused));
+        }
+        // Windows: a read-only or held original would only fail at the
+        // switch, after the whole copy.
+        if let Some(refused) =
+            originals_blocked(model_dir, files.iter().map(|file| file.relative.as_path()))
+        {
             return Ok(Err(refused));
         }
         let payload_id = uuid::Uuid::new_v4().to_string();
@@ -1368,8 +1423,24 @@ impl ModelLibrary {
                 link_target: std::fs::read_link(model_dir.join(relative)).ok(),
             });
         }
+        // The copies are staged under the library's state directory on the
+        // primary volume: it must take writes now, and hold each file.
         let bytes_total: u64 = files.iter().map(|file| file.size).sum();
         if let Some(refused) = insufficient_space(&self.library_root, bytes_total, "the library") {
+            return Ok(Err(refused));
+        }
+        let state_dir = registry.state_dir();
+        let facts = match admit_writes(&self.volumes.probe(), &state_dir, PRIMARY_VOLUME_LABEL) {
+            Ok(facts) => facts,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        if let Some(refused) = files_too_large(
+            &facts,
+            files
+                .iter()
+                .map(|file| (file.relative.as_path(), file.size)),
+            PRIMARY_VOLUME_LABEL,
+        ) {
             return Ok(Err(refused));
         }
         Ok(Ok(MovePlan {
@@ -1444,7 +1515,8 @@ impl ModelLibrary {
         let journals = &self.volumes.journals;
         let mut journal = plan.journal.clone();
         if let Err(error) = journals.write(&journal) {
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            let (code, reason) = self.copy_failure(&journal, &error);
+            return MoveEnd::Failed(code, reason);
         }
         let staging = match self.prepare_volume_staging(plan) {
             Ok(staging) => staging,
@@ -1510,11 +1582,23 @@ impl ModelLibrary {
             self.discard_unswitched(&journal);
             return MoveEnd::Failed(code, reason);
         }
+        // On Windows a file another program holds open cannot be renamed
+        // over; finding that now leaves the model whole, not half switched.
+        // Checked when the move was planned too; again now, since a program
+        // may have opened a file during the copy.
+        if let Some(refused) = originals_blocked(
+            plan.model_dir(),
+            journal.files.iter().map(|file| file.relative.as_path()),
+        ) {
+            self.discard_unswitched(&journal);
+            return MoveEnd::Failed(refused.code, refused.reason);
+        }
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
         if let Err(error) = journals.write(&journal) {
+            let (code, reason) = self.copy_failure(&journal, &error);
             self.discard_unswitched(&journal);
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            return MoveEnd::Failed(code, reason);
         }
         let payload = plan.payload_dir();
         for (index, file) in journal.files.iter().enumerate() {
@@ -1526,8 +1610,56 @@ impl ModelLibrary {
                 &payload.join(&file.relative),
                 &journal.move_id,
             ) {
+                let source = match &error {
+                    PumasError::Io {
+                        source: Some(source),
+                        ..
+                    } => Some(source),
+                    _ => None,
+                };
+                let original = plan.model_dir().join(&file.relative);
+                let untouched = std::fs::symlink_metadata(&original)
+                    .is_ok_and(|metadata| metadata.file_type().is_file());
+                if index == 0 && untouched {
+                    // Nothing is switched yet (a file mapped by a runtime
+                    // passes the check above but cannot be renamed over on
+                    // Windows): the move ends with the model whole. The
+                    // journal steps back to Verified first, so whatever
+                    // the discard cannot finish now, recovery discards too
+                    // rather than rolling the move forward.
+                    journal.phase = JournalPhase::Verified;
+                    if let Err(write) = journals.write(&journal) {
+                        return MoveEnd::Interrupted(format!(
+                            "switching {} failed ({error}) and the move could not be \
+                             stepped back ({write}); recovery finishes it",
+                            file.relative.display()
+                        ));
+                    }
+                    self.discard_unswitched(&journal);
+                    return match source {
+                        Some(source) => unswitched_failure(&original, &file.relative, source),
+                        None => MoveEnd::Failed(
+                            VolumeRefusalCode::CopyFailed,
+                            format!(
+                                "{} could not be replaced ({error}); the model was not changed",
+                                file.relative.display()
+                            ),
+                        ),
+                    };
+                }
+                let hint = match source {
+                    Some(source) if symlink_privilege_missing(source) => {
+                        "; Windows no longer lets Pumas create symbolic links, turn on \
+                         Developer Mode"
+                            .to_string()
+                    }
+                    Some(source) => in_use_hint(source)
+                        .map(|hint| format!("; {hint}"))
+                        .unwrap_or_default(),
+                    None => String::new(),
+                };
                 return MoveEnd::Interrupted(format!(
-                    "switching {} failed ({error}); recovery finishes the move",
+                    "switching {} failed ({error}){hint}; recovery finishes the move",
                     file.relative.display()
                 ));
             }
@@ -1544,7 +1676,8 @@ impl ModelLibrary {
         let journals = &self.volumes.journals;
         let mut journal = plan.journal.clone();
         if let Err(error) = journals.write(&journal) {
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            let (code, reason) = self.copy_failure(&journal, &error);
+            return MoveEnd::Failed(code, reason);
         }
         let staging = journals.primary_staging(&journal.move_id);
         if let Err(error) = std::fs::create_dir_all(&staging) {
@@ -1626,8 +1759,9 @@ impl ModelLibrary {
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
         if let Err(error) = journals.write(&journal) {
+            let (code, reason) = self.copy_failure(&journal, &error);
             self.discard_unswitched(&journal);
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            return MoveEnd::Failed(code, reason);
         }
         for (index, file) in journal.files.iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Switching, index) {
@@ -1761,10 +1895,10 @@ impl ModelLibrary {
             .and_then(|()| sync_dir(&staging_root));
         match created {
             Ok(()) => Ok(staging),
-            Err(error) => Err(MoveEnd::Failed(
-                VolumeRefusalCode::CopyFailed,
-                error.to_string(),
-            )),
+            Err(error) => {
+                let (code, reason) = self.copy_failure(&plan.journal, &error);
+                Err(MoveEnd::Failed(code, reason))
+            }
         }
     }
 
@@ -1812,8 +1946,7 @@ impl ModelLibrary {
     /// End a move before its switch: the source is untouched, so everything
     /// the move wrote is discarded.
     fn abandon_copy(&self, journal: &MoveJournal, error: CopyError) -> MoveEnd {
-        self.discard_unswitched(journal);
-        match error {
+        let end = match error {
             CopyError::Cancelled => MoveEnd::Cancelled,
             CopyError::SourceChanged(reason) => {
                 MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason)
@@ -1822,8 +1955,70 @@ impl ModelLibrary {
                 MoveEnd::Failed(VolumeRefusalCode::VerificationFailed, reason)
             }
             CopyError::Io(error) => {
-                MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string())
+                let (code, reason) = self.copy_failure(journal, &error);
+                MoveEnd::Failed(code, reason)
             }
+        };
+        self.discard_unswitched(journal);
+        end
+    }
+
+    /// Why a copy failed, in the terms of the refusals a move starts with:
+    /// a volume that went away is `volume_offline`, and a filesystem that
+    /// stopped taking writes, filled up or cannot hold a file says so. Only
+    /// other errors stay `copy_failed`.
+    fn copy_failure(
+        &self,
+        journal: &MoveJournal,
+        error: &PumasError,
+    ) -> (VolumeRefusalCode, String) {
+        let unchanged = "the model was not changed";
+        if let Err(reason) = self.volume_still_online(journal) {
+            return (
+                VolumeRefusalCode::VolumeOffline,
+                format!("{reason}; the copy stopped ({error}) and {unchanged}"),
+            );
+        }
+        let code = match error {
+            PumasError::Io {
+                source: Some(source),
+                ..
+            } => write_failure_code(source),
+            _ => None,
+        };
+        // The drive the failing write was on: the move's records (journal,
+        // manifest) and a move home are written to the primary volume.
+        let on_primary = match error {
+            PumasError::Io {
+                path: Some(path), ..
+            } => path.starts_with(&self.library_root),
+            _ => false,
+        };
+        let target = match journal.kind {
+            _ if on_primary => PRIMARY_VOLUME_LABEL.to_string(),
+            JournalKind::ToPrimary => PRIMARY_VOLUME_LABEL.to_string(),
+            JournalKind::ToVolume | JournalKind::DeletePayload => self
+                .volumes
+                .registry()
+                .find(&journal.volume_id)
+                .ok()
+                .flatten()
+                .map_or_else(|| "the volume".to_string(), |volume| volume.label),
+        };
+        match code {
+            Some(VolumeRefusalCode::NotWritable) => (
+                VolumeRefusalCode::NotWritable,
+                format!("{target} stopped accepting writes ({error}); {unchanged}"),
+            ),
+            Some(VolumeRefusalCode::InsufficientSpace) => (
+                VolumeRefusalCode::InsufficientSpace,
+                format!("{target} ran out of space ({error}); {unchanged}"),
+            ),
+            Some(VolumeRefusalCode::FileTooLargeForVolume) => (
+                VolumeRefusalCode::FileTooLargeForVolume,
+                format!("{target} cannot hold a file this large ({error}); {unchanged}"),
+            ),
+            _ => (VolumeRefusalCode::CopyFailed, error.to_string()),
         }
     }
 
@@ -2198,7 +2393,7 @@ impl ModelLibrary {
         for record in records {
             let model_dir = self.library_root.join(&record.id);
             for (relative, target) in placed_links(&model_dir) {
-                if target.volume_root != old_root {
+                if !same_path(&target.volume_root, old_root) {
                     continue;
                 }
                 let moved = payload_dir(new_root, &target.payload_id).join(&target.relative);
@@ -2378,6 +2573,68 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
     })
 }
 
+/// How a move ends when an original could not be replaced before anything
+/// was switched (the original is still there): the library's drive full or
+/// not writable is `insufficient_space` or `not_writable`, in use elsewhere
+/// (Windows) is `file_in_use`, symbolic links no longer allowed is
+/// `symlinks_unavailable`, anything else `copy_failed`. The model was not
+/// changed in every case.
+fn unswitched_failure(original: &Path, relative: &Path, error: &std::io::Error) -> MoveEnd {
+    let file = relative.display();
+    let folder = original.parent().unwrap_or(original);
+    if let Some((code, reason)) = library_drive_failure(folder, error) {
+        return MoveEnd::Failed(code, format!("{reason}. The model was not changed"));
+    }
+    if symlink_privilege_missing(error) {
+        return MoveEnd::Failed(
+            VolumeRefusalCode::SymlinksUnavailable,
+            format!(
+                "Windows no longer lets Pumas create symbolic links ({error}), so {file} \
+                 could not be replaced. Turn on Developer Mode (Settings > System > For \
+                 developers) and try again. The model was not changed"
+            ),
+        );
+    }
+    if let Some(hint) = in_use_hint(error) {
+        return MoveEnd::Failed(
+            VolumeRefusalCode::FileInUse,
+            format!(
+                "{file} cannot be replaced now ({error}); {hint} and try again. \
+                 The model was not changed"
+            ),
+        );
+    }
+    MoveEnd::Failed(
+        VolumeRefusalCode::CopyFailed,
+        format!("{file} could not be replaced ({error}); the model was not changed"),
+    )
+}
+
+/// The first original that cannot be replaced by a link now (Windows: the
+/// read-only attribute, or held by another program), as a refusal.
+fn originals_blocked<'a>(
+    model_dir: &Path,
+    relatives: impl IntoIterator<Item = &'a Path>,
+) -> Option<VolumeRefusal> {
+    for relative in relatives {
+        let original = model_dir.join(relative);
+        if read_only_file(&original) {
+            return Some(VolumeRefusal::new(
+                VolumeRefusalCode::NotMovable,
+                format!(
+                    "{} is marked read-only, so it cannot be replaced by a link; clear its \
+                     read-only attribute and try again. The model was not changed",
+                    relative.display()
+                ),
+            ));
+        }
+        if let Err(error) = replaceable(&original) {
+            return Some(replace_blocked(relative, &error));
+        }
+    }
+    None
+}
+
 /// Prove the model is as it was planned: the same directory, and each file
 /// to switch unchanged.
 fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
@@ -2415,7 +2672,7 @@ fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
                     && file
                         .identity
                         .is_none_or(|identity| file_identity(&metadata) == Some(identity))
-                    && link_count(&metadata) == 1
+                    && hard_link_count(&path, &metadata).is_ok_and(|links| links == 1)
             }
         };
         if !unchanged {
@@ -2428,17 +2685,14 @@ fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn link_count(metadata: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    metadata.nlink()
-}
-
-#[cfg(not(unix))]
-fn link_count(_metadata: &std::fs::Metadata) -> u64 {
-    1
-}
+#[cfg(test)]
+#[path = "volume_test_fixture.rs"]
+mod volume_test_fixture;
 
 #[cfg(test)]
 #[path = "volume_moves_tests.rs"]
 mod volume_moves_tests;
+
+#[cfg(test)]
+#[path = "volume_platform_tests.rs"]
+mod volume_platform_tests;

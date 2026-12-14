@@ -8,10 +8,13 @@
 //! - [`placement`] owns the placed-payload convention every walker shares.
 //! - [`registry`] owns volume registration, identity and online state.
 //! - [`journal`] owns move journals, payload manifests and verified copies.
+//! - [`filesystem`] owns what a volume's filesystem can hold, discovered from
+//!   the operating system, and the probe a volume passes before a copy.
 //!
 //! The library-facing orchestration (held mutation, recovery, projection)
 //! lives with `ModelLibrary` in `library/volumes.rs`.
 
+pub(crate) mod filesystem;
 pub(crate) mod journal;
 pub(crate) mod placement;
 pub(crate) mod registry;
@@ -45,3 +48,19 @@ pub(crate) const PRIMARY_VOLUME_LABEL: &str = "Main volume";
 
 /// The current report shape of [`LibraryVolumesReport`].
 pub const LIBRARY_VOLUMES_CONTRACT_VERSION: u32 = 1;
+
+/// A byte count as reasons show it (`5.1 GiB`).
+pub(crate) fn bytes_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}

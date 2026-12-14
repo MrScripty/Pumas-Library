@@ -603,9 +603,15 @@ Field rules:
     its evidence record. Each
     `accelerator` is in the closed set, asset keys are unique per source,
     `preload` appears only on Linux variants, and `directUrlOrigins` only
-    with the `python_index` installer. A manifest whose `transport` is not
+    with the `python_index` installer. When `listen` is present it has an
+    entry for `worker.transport`, and a manifest whose `transport` is not
     `loopback_http` and that allows direct access or a container declares
-    `listen.loopback_http`. Ids are unique.
+    `listen.loopback_http`. A transport's address variables (`{socket_path}`
+    for `private_socket`; `{host}` and `{port}` for `loopback_http`) appear
+    exactly once across `launch.args` and that transport's `listen` entry,
+    and `launch.args` never names a variable `listen` supplies, so an
+    engine can never fall back to its own default address. Ids are
+    unique.
   - CI fails on any violation.
   - The runtime decoder applies the same checks. A defect that slips through
     disables only that plugin, with its reason, and never yields a partial
@@ -1210,7 +1216,10 @@ dangling links. So plugins never receive a path that depends on a symlink.
     Windows and macOS). There Pumas checks each directory first, and refuses
     with the directory named and the setting to change.
   - The port is published on `127.0.0.1` only, at the random port of section
-    2, and the privacy and offline variables are passed in.
+    2, and the privacy and offline variables are passed in. Inside the
+    container, `{host}` is the container-side bind address (all interfaces
+    of the container's own network namespace), so the published port
+    reaches the engine; only the host side is limited to `127.0.0.1`.
   - The process owner names each container for its instance, stops it
     through the engine, and removes orphaned Pumas-labeled containers at
     startup, as it does stale instances. The kill-on-close Job and

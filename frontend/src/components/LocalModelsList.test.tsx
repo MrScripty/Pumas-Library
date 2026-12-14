@@ -264,7 +264,7 @@ describe('LocalModelsList', () => {
       expect(bar).not.toHaveAttribute('aria-valuenow');
       expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, progress unknown');
       expect(container.querySelector('.prog .fill')).toBeNull();
-      expect(container.querySelector('.prog > span:not(.sr)')).toBeNull();
+      expect(container.querySelector('.prog > span:not([hidden])')).toBeNull();
       expect(screen.getByRole('button', { name: 'Resume partial download' })).toBeInTheDocument();
     });
 

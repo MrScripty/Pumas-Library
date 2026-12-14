@@ -891,7 +891,10 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     expect(screen.getByText('complete', { exact: true })).toBeVisible();
     expect(screen.getByText('partial', { exact: true })).toBeVisible();
-    expect(screen.getByText('Partial download, 50%')).toBeVisible();
+    const partialBar = screen.getByRole('progressbar', { name: 'partial download' });
+    expect(partialBar).toHaveAttribute('aria-valuenow', '50');
+    expect(partialBar).toHaveAttribute('aria-valuetext', 'Partial download, 50%');
+    expect(screen.getByText('50%')).toBeVisible();
     expect(screen.getAllByText('Damaged file')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Show related models' })).toBeEnabled();
     const resume = screen.getByRole('button', { name: 'Resume partial download (50%)' });

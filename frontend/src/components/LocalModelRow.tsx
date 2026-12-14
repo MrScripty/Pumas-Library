@@ -183,9 +183,8 @@ function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState
   const reason = rowState.partialError ?? 'Some expected files are missing.';
   const percent = progress.kind === 'percent' ? progress.percent : undefined;
   return (
-    // The bar spans the status cell near the window's right edge; a long
-    // reason centred over it would run past that edge.
-    <Tooltip content={reason} className="partial" position="left">
+    // The reason is a sentence; it wraps so it stays within the window.
+    <Tooltip content={reason} className="partial" wraps>
       <div className="prog paused">
         <div
           className="track"
@@ -199,8 +198,9 @@ function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState
         >
           {percent !== undefined && <div className="fill" style={{ width: `${percent}%` }} />}
         </div>
-        {/* The tooltip is for the pointer; the bar itself carries the reason. */}
-        <span id={reasonId} className="sr">{reason}</span>
+        {/* The tooltip is for the pointer; the bar itself carries the reason.
+            Hidden, so it is heard once, as the bar's description. */}
+        <span id={reasonId} hidden>{reason}</span>
         {text && <span>{text}</span>}
         {rowState.recoveryUnavailable && (
           // The reason is in the tooltip and the note under the row; the

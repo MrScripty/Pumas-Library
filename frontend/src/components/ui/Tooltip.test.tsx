@@ -91,4 +91,17 @@ describe('Tooltip', () => {
     expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Plain' })).not.toHaveAttribute('aria-describedby');
   });
+
+  it('wraps long content at a bounded width only when asked', () => {
+    render(
+      <>
+        <Tooltip content="A label"><button type="button">Short</button></Tooltip>
+        <Tooltip content="A whole sentence explaining why." wraps><button type="button">Long</button></Tooltip>
+      </>
+    );
+    const [label, sentence] = screen.getAllByRole('tooltip', { hidden: true });
+    expect(label).toHaveClass('whitespace-nowrap');
+    expect(sentence).toHaveClass('whitespace-normal', 'max-w-xs');
+    expect(sentence).not.toHaveClass('whitespace-nowrap');
+  });
 });

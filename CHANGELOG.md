@@ -414,7 +414,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   restored download no longer reports its retained bytes as received (it read
   hundreds of MB/s for a 20 MB/s source after a resume), files already on
   disk do not count, and a download reports none while it verifies a file it
-  received, waits to retry, is pausing or has completed. Before the first second of bytes no speed is shown.
+  received, waits to retry, is pausing or has completed. Before the first
+  second of bytes, and again for a second after such a pause, no speed is
+  shown.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

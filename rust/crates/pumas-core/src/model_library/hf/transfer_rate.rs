@@ -30,13 +30,15 @@ pub(super) struct TransferRate {
 
 impl TransferRate {
     /// A response body starts `position` bytes into its file: after the bytes
-    /// it resumes, or at zero. History older than the window is dropped, so a
-    /// gap between files or attempts does not drag the next figure down.
+    /// it resumes, or at zero. After a pause in bytes of a second or more (a
+    /// received file verified, a retry's wait) the measurement starts afresh,
+    /// so the next figure is the rate bytes arrive, not dragged down by the
+    /// pause. A shorter hand-over between bodies continues it.
     pub(super) fn body_started(&mut self, now: Instant, position: u64) {
         if self
             .samples
             .back()
-            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= TRANSFER_RATE_WINDOW)
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= TRANSFER_RATE_MIN_SPAN)
         {
             self.samples.clear();
         }
@@ -143,6 +145,24 @@ mod tests {
         rate.body_started(next, 0);
         let speed = rate.observe(next + Duration::from_millis(100), 2 * MIB);
         assert!(speed > (15 * MIB) as f64, "{speed}");
+    }
+
+    #[test]
+    fn a_pause_to_verify_a_file_does_not_drag_the_next_figure_down() {
+        let start = Instant::now();
+        let mut rate = TransferRate::default();
+        rate.body_started(start, 0);
+        transfer(&mut rate, start, 0, 20 * MIB, 2);
+        // Three seconds with no bytes while the received file is verified.
+        let next = start + Duration::from_secs(5);
+        rate.body_started(next, 0);
+        assert_eq!(
+            rate.observe(next + Duration::from_millis(100), 2 * MIB),
+            0.0
+        );
+        transfer(&mut rate, next, 0, 20 * MIB, 2);
+        let speed = rate.observe(next + Duration::from_millis(2100), 42 * MIB);
+        assert!((speed - (20 * MIB) as f64).abs() < MIB as f64, "{speed}");
     }
 
     #[test]

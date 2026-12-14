@@ -268,13 +268,14 @@ like the existing resource types):
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it: on Linux, `MemFree + Active(file) + Inactive(file) +
 SReclaimable`; the same fields exist per node, where `MemAvailable` does
-not. The process's cgroup v1 or v2 memory limit caps `host` only, since it
-is not per node.
+not. Under a cgroup v1 or v2 memory limit, `host` total is at most the
+limit and `host` free at most the limit minus the cgroup's current usage;
+the cap applies to `host` only, since it is not per node.
 
 **NUMA.** On a Linux host with more than one NUMA node, the host pool is
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], same figure), and `host`
-is their sum capped by the cgroup limit; a node-bound launch must fit both
+is their sum under that cap; a node-bound launch must fit both
 its node and `host`. A
 CPU charge goes to the node the runtime is bound to, or to `host` when it is
 unbound; a launch bound to several nodes (CPU tensor parallelism) charges
@@ -425,8 +426,11 @@ Neural Engine is a `coreml` NPU (section 4).
   builds [L2] and Ollama a `jetpack6` archive; Pumas's ONNX Runtime CUDA,
   trellis.cpp and Basalt builds are x86_64 only. PyTorch publishes Linux
   aarch64 CUDA wheels [PT1], so phase 2 discovers Torch for DGX Spark from
-  the index as on x86_64; Jetson needs JetPack-specific wheels and stays
-  refused. Each refusal says so; the support record lists the rest.
+  the index as on x86_64. Jetson Orin (JetPack 6) needs JetPack-specific
+  wheels and stays refused; Jetson Thor (JetPack 7, CUDA 13) uses the same
+  index, and a wheel whose architecture list (`torch.cuda.get_arch_list()`)
+  lacks its compute capability is refused at launch with that reason. Each
+  refusal says so; the support record lists the rest.
 
 **Fit.** The local pool first when the runtime puts weights there, then the
 host pool within the shared limit. The reason names the failing limit ("GTT
@@ -498,8 +502,11 @@ Selectors read the report instead of probing. Flavours map to backends:
   device first, then unknown backends, then backends that are `none_found`
   or only `not_accessible`, each tier in the selector's current order. From
   phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
-  plus an `access(2)` check on `/dev/kfd`, the signal `HostGpu` uses today,
-  so trellis.cpp keeps recommending its ROCm build first. From phase 3,
+  plus an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s
+  existence test today: a user without kfd access, who cannot run ROCm,
+  now gets Vulkan recommended with the `permission` reason), so
+  trellis.cpp keeps recommending its ROCm build first wherever ROCm can
+  run. From phase 3,
   llama.cpp and Ollama also rank `rocm` above `vulkan` on AMD devices, with
   Vulkan the
   fallback when ROCm is unknown or refused. The ROCm target check runs at
@@ -556,16 +563,20 @@ plugins.
   selection, never for an OpenVINO NPU launch. When a build has both `cuda`
   and `rocm` and an AMD GPU is selected, the `cuda` hide-all value is not
   written, because HIP also reads `CUDA_VISIBLE_DEVICES` [A3]; the NVIDIA
-  GPU is left out through the runtime's device flag (`--device` [L3]) or
-  the selection is refused with that reason. Phase 3's mixed fixture
-  covers it.
+  GPU is left out through the runtime's device flag (`--device` [L3]) or,
+  for a runtime without one (Ollama), the selection is refused with that
+  reason. Phase 3's mixed fixture covers it.
 - A selection on a backend whose ordinal no probe establishes uses the
   runtime's own device name from its self-report (llama-server
   `--list-devices`, `--device` [L3]) or is refused with that reason.
 - With a selection, Pumas's entries replace inherited values, and other
   allowlisted visibility variables are removed (ROCm honours
   `CUDA_VISIBLE_DEVICES` [A3]). With no selection, inherited values pass
-  through as today and the report notes them. New variables join the child
+  through as today and the report notes them; the MoE planner, fit and
+  `memory_bands` resolve them through the report to the device subset the
+  runtime will see, as the planner does today, and an inherited value that
+  does not resolve keeps today's behaviour (the reason is logged and
+  llama.cpp places on its own). New variables join the child
   environment's allowlist in the phase that adds their backend.
 - ADR 0014's `deviceSelection` names the entry it uses, or its own
   variable or flag.
@@ -596,14 +607,17 @@ plugins.
   selected device is NVIDIA, a new Pumas writes their `GPU-` UUIDs,
   comma-separated, to `device_id`, which an older Pumas resolves; otherwise
   it omits `device_id` (never an empty string, which an older Pumas
-  rejects), so an older Pumas never sends its id to CUDA variables. Request
+  rejects), so an older Pumas never sends its id to CUDA variables. A
+  profile re-saved from the new picker may thus change its `device_id`
+  from `0` to UUIDs, which consumers of `ServedModelStatus` see. Request
   matching in `serving/placement.rs` resolves both sides to a device, legacy
   ids as above, and compares the devices.
 
 **Placement and fit** read pools:
 
 - With no selection, `gpu` and `hybrid` use the accessible devices that
-  list the build's backend and that the runtime uses by default: llama.cpp
+  list the build's backend, inherited visibility allows, and the runtime
+  uses by default: llama.cpp
   adds integrated GPUs only when no discrete GPU is found [L5], so on this
   host its Vulkan build uses the RTX 5090 alone under the default split.
   `get_model_run_options` gains an optional `profile_id` (additive); with
@@ -740,18 +754,23 @@ an existing field.
   accessible, with both reasons; on this host and fixtures of a macOS arm64,
   a Windows AMD and a Linux Intel host every build offered today is still
   offered, in today's order within each tier, and any newly offered build
-  carries its warning; on a Linux AMD fixture with `/dev/kfd`, trellis.cpp's
+  carries its warning; on a Linux AMD fixture with `/dev/kfd` accessible,
+  trellis.cpp's
   ROCm build stays first and labelled; an AMD fixture with a legacy index
   profile launches
   as before; on this host a Vulkan build with a saved `0` or `cuda:0` uses
-  the RTX 5090; a declared device appears with `"sources": ["user"]`, and a
+  the RTX 5090; on a two-GPU fixture with no selection and an inherited
+  `CUDA_VISIBLE_DEVICES=1`, the planner and fit use GPU 1 only; a declared
+  device appears with `"sources": ["user"]`, and a
   probed device marked unusable keeps its probe finding; Ollama and
   llama.cpp CPU mode launch on this host and on an AMD fixture as today; a
   CPU launch writes only its build's backends' variables, or today's writes
   where section 6 keeps them; Ollama CPU mode sets its documented Vulkan
   hide-all value (and ROCm's once the `-rocm` add-on is installed, phase 3).
 
-**Phase 1, Apple Silicon.** macOS probe, shared-pool fit, `mps` on the host
+**Phase 1, Apple Silicon.** (Until then, phase 0 marks `metal` accessible
+on `apple:gpu` for every macOS arm64 host, so today's macOS builds carry no
+new warning.) macOS probe, shared-pool fit, `mps` on the host
 pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
 builds. Exit: a property test that no
 estimate charges a byte to two pools, over every topology; macOS arm64 CI
@@ -775,9 +794,10 @@ no symbol it needs is newer than glibc 2.35.
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
 AMD-only and mixed AMD/NVIDIA fixtures give `rocm` above `vulkan`, with
-an Ollama `-rocm` selection written as a ROCR UUID,
-reasons; a mixed-host ROCm build with a legacy `0` keeps today's writes with
-a note.
+reasons; on the AMD-only fixture an Ollama `-rocm` selection is written as a
+ROCR UUID; on the mixed fixture an Ollama AMD selection, which has no device
+flag to leave the NVIDIA GPU out, is refused with that reason; a mixed-host
+ROCm build with a legacy `0` keeps today's writes with a note.
 
 **Phase 4, Intel and other accelerators.** xe query, `xpu-smi`, `sycl`;
 Torch `xpu` (`valid_torch_channel`, `supported_torch_build`, `BUILDS`,
@@ -827,7 +847,7 @@ that.
   non-NVIDIA GPUs.
 - Apple publishes an API for Neural Engine memory or placement, or for
   device-wide GPU memory use.
-- PyTorch publishes Jetson (JetPack) wheels on its index.
+- PyTorch publishes JetPack 6 (Orin) wheels on its index.
 
 ## References
 

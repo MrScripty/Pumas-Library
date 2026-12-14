@@ -1,13 +1,55 @@
 use crate::models::{
     ModelServeError, ModelServeErrorCode, RuntimeDeviceMode, RuntimeProviderMode, ServeModelRequest,
 };
-use crate::providers::{ProviderBehavior, ProviderServingPlacementPolicy};
+use crate::providers::{ProviderBehavior, ProviderServingPlacementPolicy, ServingRequestControl};
+
+use super::parallel_requests::{self, SlotRuntime};
 
 use super::{
     served_model_reserves_gateway_alias, ServingValidationContext, ServingValidationProfile,
 };
 
 pub(super) fn validate_provider_placement(
+    model_id: &str,
+    request: &ServeModelRequest,
+    profile: &ServingValidationProfile,
+    context: &ServingValidationContext,
+    behavior: &ProviderBehavior,
+) -> Vec<ModelServeError> {
+    let mut errors = validate_parallel_requests(model_id, request, profile, behavior);
+    errors.extend(validate_placement_fields(
+        model_id, request, profile, context, behavior,
+    ));
+    errors
+}
+
+/// A run may set its slots only where the runtime takes them per run; the
+/// refusal names where they are set instead.
+fn validate_parallel_requests(
+    model_id: &str,
+    request: &ServeModelRequest,
+    profile: &ServingValidationProfile,
+    behavior: &ProviderBehavior,
+) -> Vec<ModelServeError> {
+    if request.config.parallel_requests.is_none()
+        || behavior
+            .serving_placement_policy
+            .request_controls(profile.provider_mode)
+            .contains(&ServingRequestControl::ParallelRequests)
+    {
+        return Vec::new();
+    }
+    let runtime = SlotRuntime::of(
+        behavior.serving_adapter_kind,
+        profile.provider_mode,
+        profile.management_mode,
+    );
+    let reason = parallel_requests::per_run_refusal(runtime)
+        .unwrap_or("selected provider does not take parallel requests per run");
+    vec![unsupported_placement(model_id, request, reason)]
+}
+
+fn validate_placement_fields(
     model_id: &str,
     request: &ServeModelRequest,
     profile: &ServingValidationProfile,

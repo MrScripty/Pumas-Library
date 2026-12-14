@@ -13,6 +13,9 @@ use crate::models::{
     RuntimePort, RuntimeProfileConfig, RuntimeProfileId,
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
+use crate::serving::parallel_requests::{
+    basalt_slot_args, llama_cpp_slot_args, AGENT_CLIENT_SLOTS, OLLAMA_NUM_PARALLEL_ENV,
+};
 use crate::{PumasError, Result};
 
 use super::{
@@ -143,6 +146,7 @@ pub(super) fn derive_managed_profile_launch_specs(
                 launch_strategy,
             )?,
             env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
+            parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
             log_file: runtime_dir.join("runtime.log"),
             // trellis.cpp answers `/health` while it listens, whatever its
@@ -247,6 +251,9 @@ fn profile_runtime_env_vars(
                 "OLLAMA_HOST".to_string(),
                 runtime_host_port(endpoint_url, port)?,
             );
+            if let Some(slots) = launched_parallel_requests(profile, launch_strategy) {
+                env_vars.insert(OLLAMA_NUM_PARALLEL_ENV.to_string(), slots.to_string());
+            }
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost) => {
             #[cfg(feature = "onnx-runtime")]
@@ -307,6 +314,11 @@ fn profile_runtime_extra_args(
                     .to_string(),
             ]);
             apply_llama_cpp_device_args(&mut args, profile);
+            if let Some(slots) = launched_parallel_requests(profile, launch_strategy) {
+                // Each model's context comes from its preset entry, so the
+                // router's slots share it (see `parallel_requests`).
+                args.extend(llama_cpp_slot_args(slots, None));
+            }
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -337,6 +349,11 @@ fn profile_runtime_extra_args(
                 "--vision".into(),
                 "dynamic".into(),
             ]);
+            // Unset keeps Basalt's own default of one slot and passes nothing,
+            // so a Basalt without `--parallel` still starts.
+            if let Some(slots) = profile.scheduler.parallel_requests {
+                args.extend(basalt_slot_args(slots));
+            }
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -350,6 +367,31 @@ fn profile_runtime_extra_args(
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::ExternalOnly => Ok(Vec::new()),
+    }
+}
+
+/// The slots a managed profile's runtime is launched with per model: the
+/// preset's setting, else the runtime's default (see `parallel_requests`).
+/// A dedicated llama.cpp launch keeps the preset's setting here and settles
+/// the count when its model and context are known. `None` where Pumas does
+/// not set the slots.
+fn launched_parallel_requests(
+    profile: &RuntimeProfileConfig,
+    launch_strategy: RuntimeProfileLaunchStrategy,
+) -> Option<u32> {
+    let preset = profile.scheduler.parallel_requests;
+    match launch_strategy {
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
+        ) => Some(preset.unwrap_or(AGENT_CLIENT_SLOTS)),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
+        ) => preset,
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OllamaServe
+            | RuntimeProfileBinaryLaunchKind::BasaltServe,
+        ) => Some(preset.unwrap_or(1)),
+        _ => None,
     }
 }
 
@@ -952,3 +994,7 @@ mod onnx_host_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "launch_specs_parallel_tests.rs"]
+mod parallel_request_tests;

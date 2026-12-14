@@ -350,6 +350,7 @@ mod tests {
                 tensor_split: None,
                 cpu_moe_layers: None,
                 context_size: Some(18000),
+                parallel_requests: None,
                 keep_loaded: true,
                 model_alias: Some(alias.into()),
             },

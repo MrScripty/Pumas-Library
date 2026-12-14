@@ -5,6 +5,7 @@
 //! provider registry. Adding a provider or a field is additive.
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
+use pumas_library::serving::parallel_requests::{preset_parallel_requests, PresetParallelRequests};
 use pumas_library::serving::ModelRunOptions;
 use pumas_library::{
     ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingRequestControl,
@@ -46,6 +47,10 @@ pub(crate) struct RuntimeProviderDescriptor {
     /// For each provider mode, the serve-request fields that may differ from
     /// the selected profile. Every other placement field must be left unset.
     request_controls: Vec<ProviderModeRequestControls>,
+    /// For each provider mode whose managed presets set their runtime's
+    /// parallel requests, what the setting means and its default. A mode
+    /// absent here takes no such setting.
+    preset_parallel_requests: Vec<PresetParallelRequests>,
 }
 
 /// The serve-request fields one provider mode accepts per load.
@@ -81,6 +86,11 @@ impl RuntimeProviderDescriptor {
                     provider_mode: *mode,
                     controls: behavior.serving_placement_policy.request_controls(*mode),
                 })
+                .collect(),
+            preset_parallel_requests: behavior
+                .provider_modes
+                .iter()
+                .filter_map(|mode| preset_parallel_requests(behavior.serving_adapter_kind, *mode))
                 .collect(),
         }
     }
@@ -159,7 +169,11 @@ pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Valu
 
 #[cfg(feature = "export-contract")]
 fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOptions {
-    use pumas_library::serving::{plan_model_run_options, FreeMemoryObservation, RunOptionFacts};
+    use pumas_library::models::{RuntimeManagementMode, RuntimeProfileId};
+    use pumas_library::serving::{
+        plan_model_run_options, FreeMemoryObservation, RunOptionFacts, RunOptionProfile,
+        RunOptionsDraft,
+    };
     const GIB: u64 = 1 << 30;
     let some = |bytes: u64| sampled.then_some(bytes);
     plan_model_run_options(
@@ -169,12 +183,28 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
             reranker_without_ranking_head: false,
             package_bytes: Some(5 * GIB),
             trained_context_tokens: sampled.then_some(32_768),
+            kv_bytes_per_token: some(128 * 1024),
             memory: FreeMemoryObservation {
                 ram_free_bytes: some(40 * GIB),
                 ram_total_bytes: some(64 * GIB),
                 vram_free_bytes: some(20 * GIB),
                 vram_total_bytes: some(24 * GIB),
             },
+            // A dedicated llama.cpp run with a context, so the fixture carries
+            // a slot plan and context bytes.
+            draft: RunOptionsDraft {
+                profile_id: RuntimeProfileId::parse("llama-dedicated").ok(),
+                device_mode: Some(RuntimeDeviceMode::Gpu),
+                context_size: Some(8192),
+                parallel_requests: None,
+            },
+            draft_profile: Some(RunOptionProfile {
+                provider: RuntimeProviderId::LlamaCpp,
+                provider_mode: RuntimeProviderMode::LlamaCppDedicated,
+                management_mode: RuntimeManagementMode::Managed,
+                device_mode: RuntimeDeviceMode::Gpu,
+                parallel_requests: None,
+            }),
         },
         registry,
     )
@@ -224,6 +254,7 @@ mod tests {
                 "serving_tasks": ["embedding", "reranking"],
                 "launch_on_serve_modes": [],
                 "request_controls": [{"provider_mode": "onnx_serve", "controls": []}],
+                "preset_parallel_requests": [],
             })
         );
         let llama = &providers[1];
@@ -236,8 +267,20 @@ mod tests {
             serde_json::json!([
                 {"provider_mode": "llama_cpp_router", "controls": ["context_size"]},
                 {"provider_mode": "llama_cpp_dedicated",
-                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size", "cpu_moe_layers"]},
+                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size", "cpu_moe_layers", "parallel_requests"]},
             ])
+        );
+        // Presets of both llama.cpp modes take parallel requests: the
+        // router's for every model, the dedicated one's as a run default.
+        let presets = llama["preset_parallel_requests"].as_array().unwrap();
+        assert_eq!(presets[0]["provider_mode"], "llama_cpp_router");
+        assert_eq!(presets[0]["scope"], "preset");
+        assert_eq!(presets[0]["default_slots"], 4);
+        assert_eq!(presets[1]["scope"], "per_run");
+        assert_eq!(presets[1]["default_slots"], serde_json::Value::Null);
+        assert_eq!(
+            providers[0]["preset_parallel_requests"][0]["default_slots"],
+            1
         );
         assert_eq!(providers[1]["app_id"], "llama-cpp");
         assert_eq!(providers[1]["version_managed"], false);

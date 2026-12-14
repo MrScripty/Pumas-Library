@@ -273,7 +273,7 @@ fn keychain_refused(reason: String) -> PumasError {
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    crate::secret_store::off_runtime(work)
         .await
         .map_err(|_| PumasError::Other("S3 source keychain task failed".into()))
 }

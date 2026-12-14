@@ -178,6 +178,101 @@ impl std::fmt::Debug for HuggingFaceClient {
     }
 }
 
+/// The token in use and how it is changed, apart from the rest of the client.
+#[derive(Clone)]
+struct AuthHandles {
+    token: Arc<RwLock<Option<crate::secret_store::Secret>>>,
+    provenance: Arc<RwLock<auth::HfTokenProvenance>>,
+    generation: Arc<AtomicU64>,
+    changes: Arc<Mutex<()>>,
+    credentials: auth::HfCredentials,
+}
+
+impl AuthHandles {
+    /// Use `token`, unless the user set or cleared one since `generation`.
+    async fn replace_if_current(&self, generation: u64, resolved: auth::ResolvedHfToken) {
+        let mut in_use = self.token.write().await;
+        if self.generation.load(Ordering::SeqCst) == generation {
+            *in_use = resolved.token;
+            *self.provenance.write().await = resolved.provenance;
+        }
+    }
+
+    /// Use `token` as set by the user now.
+    async fn replace(
+        &self,
+        token: Option<crate::secret_store::Secret>,
+        provenance: auth::HfTokenProvenance,
+    ) {
+        {
+            let mut in_use = self.token.write().await;
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            *in_use = token;
+        }
+        *self.provenance.write().await = provenance;
+    }
+
+    async fn set(self, token: crate::secret_store::Secret) -> Result<()> {
+        let _changes = self.changes.lock().await;
+        let credentials = self.credentials.clone();
+        let stored = token.clone();
+        let legacy_token_file =
+            crate::secret_store::off_runtime(move || auth::save(&credentials, &stored))
+                .await?
+                .map_err(auth::HfTokenChangeError::into_error)?;
+        self.replace(
+            Some(token),
+            auth::HfTokenProvenance {
+                source: Some(auth::HfTokenSource::PumasKeychain),
+                legacy_token_file,
+                token_store: Some(SecretStoreStatus::Available),
+            },
+        )
+        .await;
+        info!("HuggingFace auth token saved in the OS keychain");
+        Ok(())
+    }
+
+    async fn clear(self) -> Result<()> {
+        let _changes = self.changes.lock().await;
+        let credentials = self.credentials.clone();
+        let cleared = crate::secret_store::off_runtime(move || auth::clear(&credentials)).await?;
+        let previous = self.provenance.read().await.clone();
+        let remaining = match cleared {
+            Ok(remaining) => remaining,
+            Err(failure) => {
+                if let Some(without_file) = failure.without_file.map(|rest| *rest) {
+                    // The plain-text file is gone even though the keychain
+                    // refused: a token read from it is no longer in use.
+                    if previous.source == Some(auth::HfTokenSource::PumasLegacyFile) {
+                        self.replace(
+                            without_file.token,
+                            auth::HfTokenProvenance {
+                                token_store: previous.token_store,
+                                ..without_file.provenance
+                            },
+                        )
+                        .await;
+                    } else {
+                        self.provenance.write().await.legacy_token_file = None;
+                    }
+                }
+                return Err(failure.error.into_error());
+            }
+        };
+        self.replace(
+            remaining.token,
+            auth::HfTokenProvenance {
+                token_store: previous.token_store,
+                ..remaining.provenance
+            },
+        )
+        .await;
+        info!("HuggingFace auth token cleared");
+        Ok(())
+    }
+}
+
 /// Resolve the saved token (and migrate a legacy file) on its own thread, and
 /// use it unless the user set or cleared a token meanwhile.
 #[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
@@ -661,73 +756,47 @@ impl HuggingFaceClient {
             });
         }
         let token = crate::secret_store::Secret::new(token);
-        let _changes = self.auth_changes.lock().await;
-        let credentials = self.credentials.clone();
-        let stored = token.clone();
-        let legacy_token_file =
-            tokio::task::spawn_blocking(move || auth::save(&credentials, &stored))
-                .await
-                .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
-                .map_err(auth::HfTokenChangeError::into_error)?;
-        {
-            let mut in_use = self.auth_token.write().await;
-            self.auth_generation.fetch_add(1, Ordering::SeqCst);
-            *in_use = Some(token);
-        }
-        *self.auth_provenance.write().await = auth::HfTokenProvenance {
-            source: Some(auth::HfTokenSource::PumasKeychain),
-            legacy_token_file,
-            token_store: Some(crate::secret_store::SecretStoreStatus::Available),
-        };
-        info!("HuggingFace auth token saved in the OS keychain");
-        Ok(())
+        // A task of its own, so a caller that stops waiting cannot leave the
+        // keychain changed but the token in use unchanged.
+        tokio::spawn(self.auth().set(token))
+            .await
+            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
     }
 
     /// Remove every Hugging Face token Pumas keeps (the keychain entry and a
     /// plain-text file of an earlier Pumas). The session then uses `HF_TOKEN`
     /// or the Hugging Face CLI login if present; Pumas does not own those.
     pub async fn clear_auth_token(&self) -> Result<()> {
-        let _changes = self.auth_changes.lock().await;
-        let credentials = self.credentials.clone();
-        let cleared = tokio::task::spawn_blocking(move || auth::clear(&credentials))
+        tokio::spawn(self.auth().clear())
             .await
-            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?;
-        let remaining = match cleared {
-            Ok(remaining) => remaining,
-            Err(failure) => {
-                if let Some(without_file) = failure.without_file.map(|rest| *rest) {
-                    // The plain-text file is gone even though the keychain
-                    // refused: a token read from it is no longer in use.
-                    let previous = self.auth_provenance.read().await.clone();
-                    if previous.source == Some(auth::HfTokenSource::PumasLegacyFile) {
-                        {
-                            let mut in_use = self.auth_token.write().await;
-                            self.auth_generation.fetch_add(1, Ordering::SeqCst);
-                            *in_use = without_file.token;
-                        }
-                        *self.auth_provenance.write().await = auth::HfTokenProvenance {
-                            token_store: previous.token_store,
-                            ..without_file.provenance
-                        };
-                    } else {
-                        self.auth_provenance.write().await.legacy_token_file = None;
-                    }
-                }
-                return Err(failure.error.into_error());
-            }
-        };
-        let token_store = self.auth_provenance.read().await.token_store.clone();
-        {
-            let mut in_use = self.auth_token.write().await;
-            self.auth_generation.fetch_add(1, Ordering::SeqCst);
-            *in_use = remaining.token;
+            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
+    }
+
+    /// Resolve the saved token again when the keychain refused last time.
+    async fn resolve_again_if_refused(&self) -> Result<()> {
+        let refused = matches!(
+            self.auth_provenance.read().await.token_store,
+            Some(SecretStoreStatus::Unavailable { .. })
+        );
+        if refused {
+            let auth = self.auth();
+            let generation = auth.generation.load(Ordering::SeqCst);
+            let credentials = auth.credentials.clone();
+            let resolved =
+                crate::secret_store::off_runtime(move || auth::resolve(&credentials)).await?;
+            auth.replace_if_current(generation, resolved).await;
         }
-        *self.auth_provenance.write().await = auth::HfTokenProvenance {
-            token_store,
-            ..remaining.provenance
-        };
-        info!("HuggingFace auth token cleared");
         Ok(())
+    }
+
+    fn auth(&self) -> AuthHandles {
+        AuthHandles {
+            token: self.auth_token.clone(),
+            provenance: self.auth_provenance.clone(),
+            generation: self.auth_generation.clone(),
+            changes: self.auth_changes.clone(),
+            credentials: self.credentials.clone(),
+        }
     }
 
     /// Get current authentication status by calling the HF whoami endpoint.
@@ -738,28 +807,18 @@ impl HuggingFaceClient {
     /// a token can be saved here and any plain-text token file of an earlier
     /// Pumas still on disk.
     pub async fn get_auth_status(&self) -> Result<HfAuthStatus> {
-        let provenance = self.auth_provenance.read().await.clone();
         // The status found when the token was resolved, set or cleared, so
-        // the keychain is not read (and cannot prompt) for every status. A
-        // refusal is checked again, so a keychain unlocked since is seen.
+        // the keychain is not read (and cannot prompt) for every status. When
+        // the keychain refused, the saved token is resolved again, so one
+        // unlocked since is used (and a legacy file migrated) this session.
+        self.resolve_again_if_refused().await?;
+        let provenance = self.auth_provenance.read().await.clone();
         let token_store = match provenance.token_store.clone() {
-            Some(SecretStoreStatus::Available) => SecretStoreStatus::Available,
-            Some(SecretStoreStatus::Unavailable { .. }) => {
-                let credentials = self.credentials.clone();
-                let status = tokio::task::spawn_blocking(move || credentials.store_status())
-                    .await
-                    .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?;
-                let mut current = self.auth_provenance.write().await;
-                if current.token_store.is_some() {
-                    current.token_store = Some(status.clone());
-                }
-                status
-            }
+            Some(status) => status,
             None => {
                 let credentials = self.credentials.clone();
-                tokio::task::spawn_blocking(move || credentials.configured_store_status())
-                    .await
-                    .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
+                crate::secret_store::off_runtime(move || credentials.configured_store_status())
+                    .await?
             }
         };
         let unauthenticated = HfAuthStatus {
@@ -940,6 +999,69 @@ mod tests {
         memory.set_unreachable(false);
         let status = client.get_auth_status().await.unwrap();
         assert_eq!(status.token_store, Some(SecretStoreStatus::Available));
+    }
+
+    #[tokio::test]
+    async fn a_saved_token_is_used_once_the_keychain_is_unlocked() {
+        let root = TempDir::new().unwrap();
+        let (store, memory) = crate::secret_store::SecretStore::in_memory();
+        memory.put(
+            crate::secret_store::SecretKind::HuggingFaceToken,
+            "default",
+            "hf_saved",
+        );
+        memory.set_unreachable(true);
+        let credentials = auth::HfCredentials::with_files(
+            store,
+            root.path().join("hf_token"),
+            root.path().join("hf-cli-token"),
+        );
+        let client = HuggingFaceClient::new_with_options(
+            root.path().join("cache"),
+            DOWNLOAD_STALL_TIMEOUT,
+            credentials,
+        )
+        .unwrap();
+        assert!(client.auth_token.read().await.is_none());
+        assert!(!client.auth_provenance.read().await.pumas_token_saved());
+
+        memory.set_unreachable(false);
+        client.resolve_again_if_refused().await.unwrap();
+        assert_eq!(
+            client
+                .auth_token
+                .read()
+                .await
+                .as_ref()
+                .map(|token| token.expose().to_owned())
+                .as_deref(),
+            Some("hf_saved")
+        );
+        let provenance = client.auth_provenance.read().await.clone();
+        assert!(provenance.pumas_token_saved());
+        assert_eq!(provenance.token_store, Some(SecretStoreStatus::Available));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_sign_out_still_stops_using_the_token() {
+        let root = TempDir::new().unwrap();
+        let (client, memory) = client_with_memory_store(&root);
+        client.set_auth_token("hf_saved").await.unwrap();
+        // The caller stops waiting after the first poll; the sign-out, which
+        // started then, still completes.
+        let cleared = client.clear_auth_token();
+        futures::FutureExt::now_or_never(Box::pin(cleared));
+        for _ in 0..500 {
+            if client.auth_token.read().await.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(client.auth_token.read().await.is_none());
+        assert_eq!(
+            memory.get(crate::secret_store::SecretKind::HuggingFaceToken, "default"),
+            None
+        );
     }
 
     #[tokio::test]

@@ -257,10 +257,10 @@ test('cross-owner acquisition gates reject zero matches on every native host', (
   assert.ok(job('headless').includes('-p pumas-library --no-default-features --features hf-client'));
 });
 
-test('release build commands never enable test-support or all-features', () => {
+test('release build commands never enable test-support, isolated-secrets or all-features', () => {
   for (const name of ['headless-rpc', 'build-rust', 'windows-release', 'windows-no-inference']) {
     for (const line of job(name).split('\n').filter(line => line.includes('cargo build'))) {
-      assert.doesNotMatch(line, /--all-features|test-support/);
+      assert.doesNotMatch(line, /--all-features|test-support|isolated-secrets/);
     }
   }
   const manager = fs.readFileSync(path.join(root, 'rust/crates/pumas-app-manager/Cargo.toml'), 'utf8');

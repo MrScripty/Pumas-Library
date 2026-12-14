@@ -210,7 +210,13 @@ impl OsKeychain {
     fn classify(error: &keyring::Error) -> Failure {
         match error {
             keyring::Error::NoDefaultStore => Failure::NoStore,
+            // On Linux a platform failure means no Secret Service could be
+            // reached; elsewhere it covers any keychain error, including a
+            // cancelled or denied prompt.
+            #[cfg(target_os = "linux")]
             keyring::Error::PlatformFailure(_) => Failure::Unreachable,
+            #[cfg(not(target_os = "linux"))]
+            keyring::Error::PlatformFailure(_) => Failure::Other,
             keyring::Error::NoStorageAccess(_) => Failure::Locked,
             // Kept as before the shared store: the value is never formatted.
             keyring::Error::BadEncoding(_) => Failure::Other,
@@ -350,16 +356,41 @@ impl SecretStore {
             .map_err(|failure| failure.refusal(kind))
     }
 
-    /// Run keychain work on a blocking thread.
+    /// Run keychain work on a thread of its own; see [`off_runtime`].
     pub async fn blocking<T: Send + 'static>(
         &self,
         work: impl FnOnce(&SecretStore) -> T + Send + 'static,
     ) -> Result<T> {
         let store = self.clone();
-        tokio::task::spawn_blocking(move || work(&store))
-            .await
-            .map_err(|_| PumasError::Other("the secret store task failed".into()))
+        off_runtime(move || work(&store)).await
     }
+}
+
+/// Run blocking keychain work on a thread of its own and await its result.
+///
+/// A keychain call can wait indefinitely on an unlock prompt. On a runtime
+/// blocking thread that would hold runtime shutdown (a runtime waits for its
+/// blocking tasks when dropped); a thread of its own is simply abandoned when
+/// the process exits.
+pub(crate) async fn off_runtime<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("pumas-keychain".into())
+        .spawn(move || {
+            // The caller may have stopped waiting; the result is then dropped.
+            let _ = sender.send(work());
+        })
+        .map_err(|error| {
+            PumasError::Other(format!(
+                "the secret store thread could not start ({})",
+                error.kind()
+            ))
+        })?;
+    receiver
+        .await
+        .map_err(|_| PumasError::Other("the secret store task failed".into()))
 }
 
 #[cfg(any(test, feature = "isolated-secrets"))]

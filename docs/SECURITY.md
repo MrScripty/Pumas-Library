@@ -76,8 +76,8 @@ Earlier versions wrote the Hugging Face token to `~/.config/pumas/hf_token`
 only then deletes the file. Saved tokens are read in the background after the
 backend is up, so a keychain unlock prompt never holds up startup; until then
 the file, `HF_TOKEN` or the CLI login is used. Resolution, saving and signing
-out are serialized across Pumas processes by an advisory lock on the config
-directory (Linux and macOS; nothing is written for it). When the keychain is unavailable the file is left
+out are serialized across Pumas processes by an advisory lock on an empty
+file, `.hf_token.lock`, in the config directory. When the keychain is unavailable the file is left
 in place and still used, and `get_hf_auth_status` reports it with the reason
 (`legacy_token_file`). Pumas never writes that file again.
 

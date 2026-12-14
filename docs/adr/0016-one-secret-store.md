@@ -78,8 +78,10 @@ Startup never waits on the keychain, which can show an unlock prompt: the
 backend starts with the legacy file, `HF_TOKEN` or the CLI login, and the
 saved Hugging Face token (with the migration) and the saved GitHub token are
 read in the background, then used. Resolution, saving and signing out are
-serialized within the process and, through an advisory lock on the config
-directory (Linux and macOS), with other Pumas processes.
+serialized within the process and, through an advisory lock on an empty
+file `.hf_token.lock` in the config directory, with other Pumas processes.
+When the keychain refused at startup, the next status request resolves the
+saved token again, so a keychain unlocked since is used without a restart.
 
 The order store, verify, delete makes the migration crash-safe: killed before
 the delete, the next start finds case 1. It is idempotent and runs at every

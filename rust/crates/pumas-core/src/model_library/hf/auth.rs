@@ -119,16 +119,26 @@ impl HfTokenProvenance {
 
 /// Serializes token resolution (and its migration), saving and signing out:
 /// within this process, and with other Pumas processes through an advisory
-/// lock on the config directory that holds the legacy token file. The lock
-/// writes nothing; where a directory cannot be locked (Windows), only this
-/// process is serialized.
+/// lock on an empty lock file next to the legacy token file.
 static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Fields drop in order: the file lock is released before the process lock,
-/// so the next holder in this process never waits on a stale file lock.
+/// The lock file, which holds nothing; it only orders Pumas processes.
+const LOCK_FILENAME: &str = ".hf_token.lock";
+
+/// Releases the file lock before the process lock (`Drop` runs before the
+/// fields drop), so the next holder in this process never waits on it, and
+/// unlocks explicitly so a child that inherited the descriptor cannot hold it.
 struct ChangeGuard {
-    _file: Option<std::fs::File>,
+    file: Option<std::fs::File>,
     _process: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ChangeGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = fs2::FileExt::unlock(&file);
+        }
+    }
 }
 
 fn changes(c: &HfCredentials) -> ChangeGuard {
@@ -137,12 +147,19 @@ fn changes(c: &HfCredentials) -> ChangeGuard {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = c.legacy_file.as_deref().and_then(|path| {
         let dir = path.parent().filter(|dir| dir.is_dir())?;
-        let file = std::fs::File::open(dir).ok()?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(dir.join(LOCK_FILENAME)).ok()?;
         fs2::FileExt::lock_exclusive(&file).ok()?;
         Some(file)
     });
     ChangeGuard {
-        _file: file,
+        file,
         _process: process,
     }
 }
@@ -222,13 +239,8 @@ impl HfCredentials {
         self.store.status(KIND)
     }
 
-    /// Whether a token can be saved here. Reads the entry, because a keychain
-    /// that is configured can still refuse (locked, or not reachable).
-    pub(crate) fn store_status(&self) -> SecretStoreStatus {
-        self.status_after(&self.store.load(KIND, ACCOUNT))
-    }
-
-    /// Whether a token can be saved here, given a read of the entry.
+    /// Whether a token can be saved here, given a read of the entry: a
+    /// keychain that is configured can still refuse (locked, not reachable).
     fn status_after(&self, read: &Result<Option<Secret>, SecretStoreRefusal>) -> SecretStoreStatus {
         match read {
             Err(refusal) => SecretStoreStatus::Unavailable {
@@ -279,7 +291,8 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
     }
 }
 
-/// Remove the legacy file durably. A missing file is already removed.
+/// Remove the legacy file durably. A missing file is already removed. Once
+/// the file is unlinked it is gone; a failed directory sync is only logged.
 fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
@@ -288,7 +301,12 @@ fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
+        if let Err(error) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+            warn!(
+                "The removal of the plain-text Hugging Face token file could not be synced ({})",
+                error.kind()
+            );
+        }
     }
     Ok(())
 }
@@ -823,10 +841,14 @@ mod tests {
         assert!(reason.contains("HF_TOKEN"));
         assert!(reason.contains("hf auth login"));
         assert!(!f.legacy.exists());
-        assert!(std::fs::read_dir(f.legacy.parent().unwrap())
+        // Only the empty lock file that orders Pumas processes.
+        let written: Vec<_> = std::fs::read_dir(f.legacy.parent().unwrap())
             .unwrap()
-            .next()
-            .is_none());
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(written, [std::ffi::OsString::from(LOCK_FILENAME)]);
+        let lock = f.legacy.parent().unwrap().join(LOCK_FILENAME);
+        assert_eq!(std::fs::metadata(lock).unwrap().len(), 0);
     }
 
     #[test]

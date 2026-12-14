@@ -47,10 +47,11 @@ from here are:
 
 - `variants[].accelerator` and `placement.controls[].accelerators` use the
   backend set of section 1, whose classes give ADR 0014's order. A build
-  needing several backends is several variants sharing one asset; the
-  build's backend set is the union of their accelerators, and section 6
-  uses it. `asset` gains a form for several archives installed as one set
-  (Ollama's base plus an add-on).
+  needing several backends is several variants sharing one asset, which
+  are one install under one version tag (the asset key's build). Ollama's
+  add-ons are `companions` of the base asset. A build's backend set is the
+  union of the accelerators of every variant whose asset is in the
+  installed set, and section 6 uses it.
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
   and llama.cpp probes, become this report, delivered in this ADR's phase 0.
   Observations still rank variants and never gate install (section 5). A
@@ -219,12 +220,13 @@ like the existing resource types):
 - **Host** facts: `glibc`, `cpu_features`, and `wsl`, which ADR 0014 uses
   for notes only.
 - **Identity** survives a reboot: the PCI address (on Windows from
-  `DEVPKEY_Device_LocationPaths` [W6]) or a vendor UUID. The Windows LUID
-  and Metal `registryID` join probes within one observation and are never
-  stored; an Apple Silicon Mac's one GPU is `apple:gpu`. PCI domains are
-  parsed as numbers and printed with at least four hex digits, so
-  `nvidia-smi`'s `00000000:02:00.0` and sysfs's `0000:02:00.0` merge, and a
-  VMD domain `10000` keeps five.
+  `DEVPKEY_Device_BusNumber` and `DEVPKEY_Device_Address` [W8], with
+  `DEVPKEY_Device_LocationPaths` [W6] as a fallback key) or a vendor UUID.
+  The Windows LUID and Metal `registryID` join probes within one observation
+  and are never stored; an Apple Silicon Mac's one GPU is `apple:gpu`. PCI
+  domains are parsed as numbers and printed with at least four hex digits,
+  so `nvidia-smi`'s `00000000:02:00.0` and sysfs's `0000:02:00.0` merge, and
+  a VMD domain `10000` keeps five.
 - **Memory** roles: `local` (a discrete GPU's VRAM, an APU's carve-out,
   Ascend HBM) or `shared` (allocates from the host pool, up to `limit_bytes`
   when known).
@@ -296,6 +298,10 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
   memory [X1].
 - `user_override`: the user marked the backend unusable; the probe's own
   state is shown beside it.
+- `unsupported_device`: the device cannot run the backend's builds, such as
+  a Metal device without the GPU family runtimes need (the paravirtual
+  device of macOS VMs [G2]) or a GPU whose `gfx` target a ROCm build lacks
+  (section 5).
 
 Guidance quotes the vendor (for Intel's NPU: membership of `render` or
 `video`, and the driver packages [IN1]).
@@ -347,8 +353,11 @@ and native). Status, fit and build matching see them; their devices carry
 Neural Engine is a `coreml` NPU (section 4).
 
 - Host total from `hw.memsize` [P2], free from the OS's available memory
-  through `sysinfo`. GPU limit from `recommendedMaxWorkingSetSize`, use
-  from `currentAllocatedSize` [P1].
+  through `sysinfo`. `recommendedMaxWorkingSetSize` [P1] is the limit for
+  one runtime process: a model's bytes are checked against it, and
+  system-wide headroom against host-pool free memory, with the reason
+  naming both. `currentAllocatedSize` covers only the calling process, so
+  device-wide Metal use is `unavailable`, as on Windows.
 - The memory-pressure dispatch source [P3] refreshes the report; while
   pressure is warning or critical, the estimate's `reason` names it.
 - `iogpu.wired_limit_mb` raises the limit, as MLX documents [P4]; a refusal
@@ -397,7 +406,7 @@ pool's.
 
 For builds that can also target a GPU or CPU (`openvino`, `coreml`), an
 NPU is chosen explicitly through `specific_device` with its
-`accelerator_id`, and `gpu` and `hybrid` never include NPUs. `auto` keeps
+`accelerator_ids`, and `gpu` and `hybrid` never include NPUs. `auto` keeps
 each runtime's own default: CoreML's includes the ANE, OpenVINO's is the
 CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
 `gpu` or `hybrid` mode with no selection writes `GGML_OPENVINO_DEVICE` with
@@ -440,7 +449,7 @@ Selectors read the report instead of probing. Flavours map to backends:
   phase 3, `rocm` also ranks above `vulkan` on AMD devices, with Vulkan the
   fallback when ROCm is unknown or refused. A GPU the ROCm build does not
   target (its `gfx` name absent from the runtime's self-report, e.g. older
-  APUs) refuses ROCm with that reason and falls back to Vulkan. NVIDIA
+  APUs) gets `unsupported_device` for `rocm` and falls back to Vulkan. NVIDIA
   keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
@@ -449,10 +458,11 @@ Selectors read the report instead of probing. Flavours map to backends:
   selected device, or with no selection every device the build would use. A
   build's CUDA major comes from its archive name; upstream llama.cpp
   archives declare no compute capability, so on Jetson and DGX Spark they
-  are offered with that note. trellis.cpp keeps its own minimum. The Linux
-  CUDA-library repair download gains aarch64 (sbsa) libraries in phase 2;
-  until then an arm64 CUDA build is refused at launch with
-  `missing_cuda_libraries`.
+  are offered with that note. trellis.cpp keeps its own minimum. Today an
+  arm64 CUDA build of llama.cpp is refused at install, because Pumas
+  supplies CUDA libraries for Linux x64 and Windows x64 only
+  (`llama_cpp_cuda_selection`); that stays until phase 2 adds aarch64
+  libraries (sbsa wheels or upstream's arm64 `cudart` companion).
 
 When ADR 0014's manifests land, `variants` replace these mappings and the
 manifest's order replaces the fixed order, matched by the same code. New
@@ -496,27 +506,31 @@ plugins.
   variable or flag.
 - **Saved selections.** Profiles, per-model serve overrides, the serve
   request (`ModelServingConfig`) and served status (`ServedModelStatus`)
-  gain an optional `accelerator_id`; the GUI picks it from the report's
-  devices instead of a free-text id, and status and `memory_bands` use it;
+  gain optional `accelerator_ids` (a list, so multi-device selections and
+  `tensor_split` keep working); the GUI picks them from the report's devices
+  instead of a free-text id, and status and `memory_bands` use them;
   `device_id` is kept, so an older Pumas launches them as before. A legacy
-  `device_id` with no `accelerator_id` is read in the namespace it was
-  written for: a CUDA index in PCI order, a `GPU-` UUID or `cuda:N`, or on a
-  host with no NVIDIA GPU a HIP index. It resolves through the report to a
-  device, which then gets the build's backend ordinal (on this host, `0`
-  with a Vulkan build gives the RTX 5090's Vulkan index). An id that does
-  not resolve, or resolves to a device without the build's backend (a ROCm
-  build with a saved `0` that names an NVIDIA GPU on a mixed host), keeps
-  today's exact CUDA, HIP and ROCR writes, with a note; this is the one
-  exception to writing only the build's variables. A legacy id is never
-  written into a Vulkan, oneAPI or OpenVINO variable. llama.cpp's MoE
-  planner takes its devices from the resolved selection. A selection saved
-  with an `accelerator_id` that resolves to no device is refused, never
-  launched on all devices; a `specific_device` profile with neither id shows
-  a note. For an NVIDIA device a new Pumas writes the `GPU-` UUID to
-  `device_id`, which an older Pumas resolves; for a non-NVIDIA device it
-  leaves `device_id` empty, so an older Pumas never sends its id to CUDA
-  variables. Request matching in
-  `serving/placement.rs` resolves both sides to a device, legacy ids as
+  `device_id` with no `accelerator_ids` is read entry by entry (comma lists
+  included) in the namespace it was written for: a CUDA index in PCI order,
+  a `GPU-` UUID or `cuda:N`, or on a host with no NVIDIA GPU a HIP index.
+  Basalt's override indices were written without
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so they are treated as not resolving. It
+  resolves through the report to a device, which then gets the build's
+  backend ordinal (on this host, `0` with a Vulkan build gives the RTX
+  5090's Vulkan index). If any entry does not resolve, or resolves to a
+  device without the build's backend (a ROCm build with a saved `0` that
+  names an NVIDIA GPU on a mixed host), keeps today's exact CUDA, HIP and
+  ROCR writes, with a note; this is the one exception to writing only the
+  build's variables. A legacy id is never written into a Vulkan, oneAPI or
+  OpenVINO variable. llama.cpp's MoE planner takes its devices from the
+  resolved selection. A selection saved with `accelerator_ids` that resolve
+  to no device is refused, never launched on all devices; a
+  `specific_device` profile with neither field shows a note. For NVIDIA
+  devices a new Pumas writes their `GPU-` UUIDs, comma-separated, to
+  `device_id`, which an older Pumas resolves; for any non-NVIDIA device it
+  omits `device_id` (never an empty string, which an older Pumas rejects),
+  so an older Pumas never sends its id to CUDA variables. Request matching
+  in `serving/placement.rs` resolves both sides to a device, legacy ids as
   above, and compares the devices.
 
 **Placement and fit** read pools:
@@ -555,7 +569,7 @@ Additive in the JSON contract:
   ("Memory" for the host pool, with a marker for each integrated device's
   shared limit; one bar per local pool, an APU's carve-out labelled as
   reserved for it), each with its segments (served models and their bytes,
-  attributed from placement and `accelerator_id`). An integrated GPU's
+  attributed from placement and `accelerator_ids`). An integrated GPU's
   shared use never gets its own bar. On this host: Memory and the RTX
   5090's VRAM.
 - A JSON-RPC method `get_accelerator_report` returns a fresh report; the
@@ -567,7 +581,9 @@ Additive in the JSON contract:
   stay `0` or `null` and are never filled with a budget, and where
   device-wide use is unavailable (Windows non-NVIDIA) `memory_total` stays
   `0` too, so an old client never shows a full card as free. With no discrete
-  GPU they are `0` and `null`, so an old client shows RAM only. Release
+  GPU the memory figures are `0` and `null`, so an old client shows RAM
+  only; an integrated NVIDIA GPU (DGX Spark, Jetson) still fills `gpu`
+  usage and temperature, as today. Release
   notes list the value changes: non-NVIDIA discrete GPUs now fill these
   fields; on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
   Jetson, iGPU only) a `gpu` placement's bytes move from `vram_bytes` to
@@ -613,8 +629,9 @@ CI proves:
   pressure events, Core ML devices), the budget arithmetic on the runner's
   values, the ANE option reaching ONNX Runtime, and llama.cpp Metal and
   Torch installs. These runners are VMs whose Metal device is "Apple
-  Paravirtual device" [G2], and MPS failed in a GitHub larger macOS runner
-  VM [G3], so GPU inference is not counted on there; llama.cpp and MLX test
+  Paravirtual device" [G2], which the probe reports as `not_accessible`
+  (`unsupported_device`), and MPS failed in a GitHub larger macOS runner VM
+  [G3], so GPU inference is not counted on there; llama.cpp and MLX test
   Metal on self-hosted Macs [G4];
 - Windows DXGI and DXCore calls against the runner's adapters.
 
@@ -649,12 +666,15 @@ an existing field.
   vendor scan and Windows driver probe, and the llama.cpp installer read
   the report;
   build mapping and ranking; per-backend visibility (Ollama included);
-  `accelerator_id` with legacy resolution; the user override store and
+  `accelerator_ids` with legacy resolution; the user override store and
   methods;
   `get_accelerator_report`, `memory_bands` and `MemoryBand.tsx`, including
-  "present, not accessible"; fresh free-memory reads; support record.
+  "present, not accessible"; run options' `profile_id`, per-build device
+  modes, `charges` and per-accelerator estimates; fresh free-memory reads;
+  support record.
 - Exit: existing resource, observation and run-options fields unchanged on
-  this host (contract fixture); a multi-GPU fixture shows every GPU; this
+  this host (contract fixture, with each provider's active build installed
+  and supporting all its modes); a multi-GPU fixture shows every GPU; this
   host reports `mixed` with the RTX 5090 local, the iGPU shared and no byte
   counted twice; the NPU is present, not accessible, with both reasons; on
   this host and fixtures of a macOS arm64, a Windows AMD and a Linux Intel
@@ -706,14 +726,15 @@ that.
 
 - One device and memory model serves every vendor; unified-memory machines
   get a real fit, and present-but-unusable hardware says why.
-- No launch sends CUDA ids to another vendor's variables.
+- No launch sends CUDA ids to another vendor's variables, except section
+  6's legacy fallback, which keeps today's writes with a note.
 - Each probe is code with fixtures to maintain, and much of the hardware is
   checked by users, not CI.
 - Windows non-NVIDIA fit uses the OS budget, not device-wide use; the ANE
   can be requested, not placed on.
-- An older Pumas drops `accelerator_id` and launches a non-NVIDIA selection
-  with every device visible; a newer Pumas then finds neither id and shows
-  a note rather than guessing.
+- An older Pumas drops `accelerator_ids` and launches a non-NVIDIA selection
+  with every device visible; a newer Pumas then finds neither field and
+  shows a note rather than guessing.
 
 ## Alternatives considered
 
@@ -735,7 +756,8 @@ that.
 - Xiaomi ships an XRING O100 SDK or product.
 - Microsoft or a GPU vendor documents device-wide memory use on Windows for
   non-NVIDIA GPUs.
-- Apple publishes an API for Neural Engine memory or placement.
+- Apple publishes an API for Neural Engine memory or placement, or for
+  device-wide GPU memory use.
 
 ## References
 
@@ -775,6 +797,8 @@ Read 2026-12-14.
   https://learn.microsoft.com/en-us/windows/win32/dxcore/dxcore-enum-adapters
 - [W6] https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-locationpaths
 - [W7] https://learn.microsoft.com/en-us/windows/win32/api/dxcore_interface/ne-dxcore_interface-dxcoreadapterproperty
+- [W8] https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-busnumber,
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/install/devpkey-device-address
 - [I1] https://github.com/intel/xpumanager
 - [I2] https://oneapi-src.github.io/level-zero-spec/level-zero/latest/core/PROG.html
 - [I3] https://oneapi-src.github.io/level-zero-spec/level-zero/1.11/sysman/api.html

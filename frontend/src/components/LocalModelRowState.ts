@@ -1,5 +1,15 @@
 import type { ModelInfo, RelatedModelsState } from '../types/apps';
 
+/**
+ * How far a retained partial download got, as the backend reports it: a
+ * percentage when the total is known, otherwise the bytes on disk, otherwise
+ * nothing.
+ */
+export type PartialProgress =
+  | { kind: 'percent'; percent: number }
+  | { kind: 'bytes'; bytes: number }
+  | { kind: 'unknown' };
+
 export interface LocalModelRowState {
   downloadError?: string;
   canPause: boolean;
@@ -21,6 +31,7 @@ export interface LocalModelRowState {
   isRecoveringPartial: boolean;
   isStarred: boolean;
   partialError?: string;
+  partialProgress: PartialProgress;
   /** The backend reports this retained partial download cannot be resumed. */
   recoveryUnavailable: boolean;
   relatedModels: RelatedModelsState['models'];
@@ -63,6 +74,19 @@ function getRingDegrees(model: ModelInfo, isQueued: boolean): number {
   const progressValue = Math.min(maximumProgress, Math.max(0, model.downloadProgress ?? 0));
   const progressDegrees = Math.round(progressValue * 360);
   return isQueued ? 60 : Math.min(360, Math.max(0, progressDegrees));
+}
+
+function getPartialProgress(model: ModelInfo): PartialProgress {
+  const fraction = model.downloadProgress;
+  if (typeof fraction === 'number' && Number.isFinite(fraction)) {
+    // A partial download never reads as complete.
+    return { kind: 'percent', percent: Math.min(99, Math.round(Math.max(0, fraction) * 100)) };
+  }
+  const bytes = model.downloadedBytes;
+  if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0) {
+    return { kind: 'bytes', bytes };
+  }
+  return { kind: 'unknown' };
 }
 
 function getDownloadCapabilities({
@@ -201,6 +225,7 @@ export function getLocalModelRowState({
     isRecoveringPartial: partial.isRecoveringPartial,
     isStarred: model.provenance !== 'cached' && starredModels.has(model.id),
     partialError: partial.partialError,
+    partialProgress: getPartialProgress(model),
     recoveryUnavailable: partial.recoveryUnavailable,
     relatedModels: relatedState?.models ?? [],
     relatedStatus: relatedState?.status ?? 'idle',

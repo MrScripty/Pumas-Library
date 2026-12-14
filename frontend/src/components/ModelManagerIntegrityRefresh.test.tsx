@@ -489,7 +489,8 @@ describe('ModelManager integrity refresh acceptance', () => {
 
     expect(screen.getByText('Saved partial model')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('Showing previously loaded models');
-    expect(screen.getAllByText('Partial download').length).toBeGreaterThan(0);
+    expect(screen.getByRole('progressbar', { name: 'Saved partial model download' }))
+      .toHaveAttribute('aria-valuetext', 'Partial download, progress unknown');
     expect(screen.getByText('Count unavailable')).toBeInTheDocument();
     expect(screen.queryByText('No library models found')).not.toBeInTheDocument();
   });

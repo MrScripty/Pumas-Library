@@ -26,6 +26,7 @@ export function projectCatalogModel(model: CatalogModel): ModelInfo {
     relatedAvailable: model.relatedAvailable,
     isPartialDownload: Boolean(partial),
     downloadProgress: partial?.downloadProgressFraction,
+    downloadedBytes: partial?.downloadedBytes,
     recovery: partial?.recovery,
     recoveryUnavailable: partial?.recoveryUnavailable,
     hasDependencies: model.dependencyCount > 0,

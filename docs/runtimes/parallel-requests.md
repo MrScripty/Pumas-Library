@@ -44,7 +44,7 @@ The router runs every model of a preset in one process. Its slots are set on the
 
 Ollama reads `OLLAMA_NUM_PARALLEL` once, when `ollama serve` starts. It applies to every model that process loads. Each parallel request reserves its own context, so a model's context memory grows N times. Ollama 0.23.1 reports a default of 1 and queues up to `OLLAMA_MAX_QUEUE` (512) requests.
 
-Pumas sets `OLLAMA_NUM_PARALLEL` for a managed Ollama preset: the preset's value, else the `OLLAMA_NUM_PARALLEL` Pumas itself was started with, else 1. The default stays at Ollama's own because the preset starts before any model is chosen, so the memory of more contexts cannot be checked. A change applies when the preset's Ollama next starts. Pumas does not change an external Ollama; its capacity is reported as unknown.
+Pumas sets `OLLAMA_NUM_PARALLEL` for a managed Ollama preset that sets a count. Otherwise it writes nothing. Ollama then inherits the `OLLAMA_NUM_PARALLEL` Pumas itself was started with, or keeps its own default of 1, and status reports that count. The default stays at Ollama's own because the preset starts before any model is chosen, so the memory of more contexts cannot be checked. A change applies when the preset's Ollama next starts. Pumas does not change an external Ollama; its capacity is reported as unknown.
 
 ### Basalt
 

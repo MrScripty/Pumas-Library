@@ -37,16 +37,13 @@ fn ollama_gets_its_slots_through_the_environment() {
         None,
     )
     .unwrap();
-    // Pumas' own OLLAMA_NUM_PARALLEL, else Ollama's own default of 1, made
-    // explicit so status can report it.
-    let unset = inherited_ollama_slots().unwrap_or(1);
+    // Unset, nothing is written: Ollama keeps its own default, or inherits
+    // Pumas' own OLLAMA_NUM_PARALLEL, and status reports that count.
+    assert_eq!(spec.env_vars.get(OLLAMA_NUM_PARALLEL_ENV), None);
     assert_eq!(
-        spec.env_vars
-            .get(OLLAMA_NUM_PARALLEL_ENV)
-            .map(String::as_str),
-        Some(unset.to_string().as_str())
+        spec.parallel_requests,
+        Some(inherited_ollama_slots().unwrap_or(1))
     );
-    assert_eq!(spec.parallel_requests, Some(unset));
     let spec = spec_for(
         RuntimeProviderId::Ollama,
         RuntimeProviderMode::OllamaServe,

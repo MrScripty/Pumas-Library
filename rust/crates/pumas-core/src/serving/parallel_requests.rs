@@ -465,12 +465,17 @@ fn memory_aware_default(
         return (AGENT_CLIENT_SLOTS, true);
     };
     let needs = |slots: u32| weights.saturating_add(kv_bytes(per_token, context, slots));
-    // An upper-bound figure may only lower the count: it must not decide
-    // that a model which fits the GPU is split.
-    let budget = if needs(1) <= placement || memory.kv_overstated {
-        placement
+    // An upper-bound figure may only lower the count: whether the model is
+    // split is then decided by its weights alone.
+    let split = if memory.kv_overstated {
+        weights > placement
     } else {
+        needs(1) > placement
+    };
+    let budget = if split {
         total_budget(device_mode, memory.memory).unwrap_or(placement)
+    } else {
+        placement
     };
     match (1..=AGENT_CLIENT_SLOTS)
         .rev()

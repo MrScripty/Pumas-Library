@@ -252,7 +252,10 @@ fn profile_runtime_env_vars(
                 "OLLAMA_HOST".to_string(),
                 runtime_host_port(endpoint_url, port)?,
             );
-            if let Some(slots) = launched_parallel_requests(profile, launch_strategy) {
+            // Only a preset's count is written: unset, Ollama keeps its own
+            // default, or the OLLAMA_NUM_PARALLEL it inherits from Pumas
+            // (`OLLAMA_*` passes to owned children).
+            if let Some(slots) = profile.scheduler.parallel_requests {
                 env_vars.insert(OLLAMA_NUM_PARALLEL_ENV.to_string(), slots.to_string());
             }
         }

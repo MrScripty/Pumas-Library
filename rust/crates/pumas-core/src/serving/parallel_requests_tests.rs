@@ -336,6 +336,16 @@ fn slots_that_outgrow_free_memory_are_refused_with_what_fits() {
         plan.description
     );
     assert!(!plan.description.contains("not even one"));
+    // Weights alone over the GPU are split anyway, bound or not, so the
+    // slots are checked against both memories.
+    let mut heavy = memory(40 * GIB, 3 * GIB);
+    heavy.kv_overstated = true;
+    let plan = plan_slots(
+        SlotRuntime::LlamaCppDedicated,
+        request(Some(32_768), RuntimeDeviceMode::Gpu),
+        &heavy,
+    );
+    assert_eq!(plan.default_slots, AGENT_CLIENT_SLOTS);
     // A CPU run is checked against system memory alone.
     let cpu =
         slot_memory_refusal(4, 8192, RuntimeDeviceMode::Cpu, &memory(6 * GIB, 40 * GIB)).unwrap();

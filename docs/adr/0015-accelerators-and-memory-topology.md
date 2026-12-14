@@ -36,8 +36,10 @@ Runtime, Basalt, trellis.cpp) use the new model directly.
 
 On acceptance it amends [ADR 0009](0009-onnx-runtime-downloaded-runtime.md)
 (ONNX Runtime's execution provider reads the report; it gains the
-`specific_device` mode on macOS builds, with a row "Specific device: CoreML
-with `MLComputeUnits` from the selected accelerator"; `auto` keeps today's
+`specific_device` mode on macOS builds, an added element in its
+`device_modes` and run options' `placements` there, with a row "Specific
+device: CoreML with `MLComputeUnits` from the selected accelerator";
+`auto` keeps today's
 CoreML default (all compute units, ANE included), and so does `gpu`, so
 saved profiles launch as before; CPU and GPU only is `specific_device` on
 the Metal GPU; section 4) and
@@ -56,13 +58,13 @@ from here are:
   whose asset is in the installed set, and section 6 uses it.
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
   and llama.cpp probes, become this report, delivered in this ADR's phase 0.
-  Observations still rank variants and never gate install (section 5).
-  ADR 0014's default follows section 5's tiers exactly: a backend
-  accessible, or `unknown` on a device the system probes found, counts as
-  observed, so no default moves when the manifests land; one that is only
-  `not_accessible`, `none_found`, or `unknown` with no such device is never
-  the default (a render node whose `sycl` is `not_accessible` no longer
-  observes `sycl`); it is listed with its warning.
+  Observations still rank variants and never gate install (section 5). ADR
+  0014's default follows section 5's tiers exactly: a backend accessible, or
+  `unknown` on a device the system probes found, counts as observed, so no
+  default moves when the manifests land; one that is only `not_accessible`,
+  `none_found`, or `unknown` with no such device is never the default while
+  a higher tier has a build (a render node whose `sycl` is `not_accessible`
+  no longer observes `sycl`); it is listed with its warning.
 - `requires` keys read this report (section 5).
 - `deviceSelection` gains `{"kind": "backend", "entry": "<id>"}`, applying
   one of section 6's entries (`sycl` has two), and can carry a runtime's
@@ -284,8 +286,9 @@ per node.
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], which has no
 `MemAvailable`: `host` free is shared out in proportion to each node's
-`MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`), so
-no running model's pages count as free. Node free figures are shares of
+`MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`). Like
+`MemAvailable`, `host` free counts page cache, including a running
+runtime's mapped weights. Node free figures are shares of
 the capped `host` free and sum to it; node totals are reported uncapped,
 so under a cgroup limit they need not sum to `host` total. Node pools
 partition `host`; they are not further pools. A CPU charge goes to the node
@@ -307,16 +310,16 @@ with no local pool, `gpu`, `hybrid` and `cpu` draw from one pool, so
 per source; the public `GpuMonitor`, `GpuInfo`, `NvidiaSmiMonitor`,
 `GpuDeviceMemory`, `parse_device_memory` and `ResourceTracker::gpu_devices`
 stay as deprecated adapters over the report, so no public item is removed
-(new struct fields are the accepted break of section 7).
-Each probe reports a state: `found` (devices and pools), `none_found` (it
-ran and saw no device), or `unavailable` with a reason ("`amd-smi` not on
-PATH", "parse failed at line 3", "built without the `gpu-monitor`
-feature"). `gpu-monitor` gates only vendor-tool runs (`nvidia-smi`,
-`amd-smi`, `xpu-smi`, `tegrastats`), as documented today; system sources
-stay ungated, and the CUDA driver probe stays under `nvidia-driver`;
-phase 0 updates `rust/README.md` to say so. A missing source is never a
-silent zero. Sources, in order of
-preference:
+(new struct fields are the accepted break of section 7). Each probe reports
+a state: `found` (devices and pools), `none_found` (it ran and saw no
+device), or `unavailable` with a reason ("`amd-smi` not on PATH", "parse
+failed at line 3", "built without the `gpu-monitor` feature"). `gpu-monitor`
+gates only vendor-tool runs (`nvidia-smi`, `amd-smi`, `xpu-smi`,
+`tegrastats`), as documented today; system sources stay ungated, the CUDA
+driver probe stays under `nvidia-driver`, and the Vulkan child probe, which
+loads every driver, runs only under `process-manager`; phase 0 updates
+`rust/README.md` to say so. A missing source is never a silent zero.
+Sources, in order of preference:
 
 1. **System sources without a vendor SDK**: Linux sysfs (PCI, DRM, accel
    [K1]) and DRM queries, Windows DXGI and DXCore, macOS `sysctl`, Metal
@@ -525,41 +528,49 @@ Selectors read the report instead of probing. Flavours map to backends:
   only their child or runtime probe makes them `accessible`.
 - **Ranking.** From phase 0, three tiers: accelerator builds whose backend
   is accessible, or `unknown` on a device the system probes found; then
-  `cpu` builds, followed by every other `unknown` build (an OS with no
-  system GPU probe yet, Windows before phase 2, keeps its CPU default); then
-  builds whose backend is `none_found` or only `not_accessible`, or whose
-  `requires` the report already fails on every device (`cudaDriverMajor`,
-  `computeCapability`), each with its reason and still installable. Within a
-  tier, the install default follows the installer's flavour order (Linux
-  gains `cuda` after `vulkan`; on Windows upstream's `rocm` archive takes
-  `hip`'s place) and the version list the classifier's order, so a host
-  whose Vulkan is only `unknown` (an embedding host without child probes, or
-  a probe timeout) keeps Vulkan ahead of an accessible `rocm` or `sycl`
-  until phase 3. The default build is the first ranked. When the system
-  probes themselves are `unavailable` (sysfs unreadable in a sandbox), the
-  installer keeps today's heuristic (device nodes, then its flavour order)
-  and says so. These defaults change on purpose, and the release notes list
-  them: on Windows, llama.cpp's installer today picks the CPU archive and
-  now picks the first GPU build the driver can run (a CUDA 12 driver gets
-  `cuda-12`); on Linux, a host whose Vulkan is `none_found` or
-  `not_accessible` (an NVIDIA server with no Vulkan ICD) moves from the
-  Vulkan archive to its accessible backend's build, or to CPU when none is;
-  trellis.cpp without `/dev/kfd` access moves from ROCm to Vulkan (below).
-  From phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
-  plus an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s
-  existence test today: a user without kfd access, who cannot run ROCm, now
-  gets Vulkan recommended with the `permission` reason), so trellis.cpp
-  keeps recommending its ROCm build first wherever ROCm can run. From phase
-  3, llama.cpp and Ollama also rank `rocm` above `vulkan` on AMD devices,
-  with Vulkan the fallback when ROCm is unknown or refused. The ROCm target
-  check runs at launch: the device's effective target (its `gfx` name from
-  the KFD topology or amdgpu sysfs, or `HSA_OVERRIDE_GFX_VERSION` when the
-  launch environment sets it) is compared with the targets compiled into the
-  installed build's code objects (offload bundles or per-`gfx` rocBLAS
-  files), a generic target (`gfx11-generic`) covering its family. A GPU the
-  build lacks gets `unsupported_device` for `rocm`, and the refusal offers
-  the Vulkan build; when the check cannot decide, the state is `unknown`;
-  ranking before install does not use it. NVIDIA keeps today's order.
+  `cpu` builds, followed by every other `unknown` build (so on Windows
+  before phase 2 a build that is only `unknown` does not displace the CPU
+  default); then builds whose backend is `none_found` or only
+  `not_accessible`, or whose `requires` the report already fails on every
+  device (`cudaDriverMajor`, `computeCapability`), each with its reason and
+  still installable. Within a tier, the install default follows the
+  installer's flavour order (Linux gains `cuda` after `vulkan`; on Windows
+  upstream's `rocm` archive takes `hip`'s place) and the version list the
+  classifier's order, so a host whose Vulkan is only `unknown` (an embedding
+  host without child probes, or a probe timeout) keeps Vulkan ahead of an
+  accessible `rocm` or `sycl` until phase 3. The default build is the first
+  ranked; when only tier 3 has builds (trellis.cpp on a host with no
+  matching GPU), the first is preselected with its warning, as trellis.cpp's
+  Vulkan is today. When the system probes themselves are `unavailable`
+  (sysfs unreadable in a sandbox), the installer keeps today's heuristic
+  (device nodes, then its flavour order) and says so. These defaults change
+  on purpose, and the release notes list them: on Windows, llama.cpp's
+  installer today picks the CPU archive and now picks the first GPU build
+  the driver can run (a CUDA 12 driver gets `cuda-12`); on Linux, a host
+  whose Vulkan is `none_found` or `not_accessible` (an NVIDIA server with no
+  Vulkan ICD) moves from the Vulkan archive to its accessible backend's
+  build, or to CPU when none is; trellis.cpp without `/dev/kfd` access moves
+  from ROCm to Vulkan (below); WSL2, which has no device node today's check
+  reads and so gets the CPU archive, moves to CUDA when the CUDA child probe
+  finds a GPU; and from phase 3, AMD Linux hosts move from Vulkan to ROCm
+  (Ollama's `-rocm` add-on included). From phase 0, `rocm` is established on
+  Linux by an amdgpu-bound PCI device plus an `access(2)` check on
+  `/dev/kfd` (stricter than `HostGpu`'s existence test today: a user without
+  kfd access, who cannot run ROCm, now gets Vulkan recommended with the
+  `permission` reason), so trellis.cpp keeps recommending its ROCm build
+  first wherever ROCm can run. From phase 3, llama.cpp and Ollama also rank
+  `rocm` above `vulkan` on AMD devices, with Vulkan the fallback when ROCm
+  is unknown or refused. The ROCm target check runs at launch: the device's
+  effective target (its `gfx` name from the KFD topology or amdgpu sysfs, or
+  `HSA_OVERRIDE_GFX_VERSION` when the launch environment sets it) is
+  compared with the targets compiled into the installed build's code objects
+  (offload bundles or per-`gfx` rocBLAS files), a generic target
+  (`gfx11-generic`) covering its family. A GPU the build lacks gets
+  `unsupported_device` for `rocm`; under the launch rule above, an explicit
+  `accelerator_ids` selection is refused and any other launch warns, each
+  offering the Vulkan build; when the check cannot decide, the state is
+  `unknown`; ranking before install does not use it. NVIDIA keeps today's
+  order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -650,12 +661,18 @@ plugins.
   with a note. A legacy id is never written into a Vulkan, oneAPI or
   OpenVINO variable. llama.cpp's MoE planner takes its devices from the
   resolved selection. A selection saved with `accelerator_ids` that resolve
-  to no device is refused, never launched on all devices; a
+  to no device is refused, never launched on all devices, but only when a
+  probe able to establish that id form ran (`found` or `none_found`); when
+  those probes are `unavailable` (an `nvidia-smi` timeout), the launch uses
+  the stored `device_id` as today, with a note; a
   `specific_device` profile with neither field shows a note. When every
   selected device is NVIDIA, a new Pumas writes their `GPU-` UUIDs,
   comma-separated, to `device_id`, which an older Pumas resolves; otherwise
-  it omits `device_id` (never an empty string, which an older Pumas
-  rejects), so an older Pumas never sends its id to CUDA variables. A
+  it keeps the profile's previous `device_id` while the selection still
+  resolves to the same device (so legacy requests keep matching), and
+  omits it for a new selection (never an empty string, which an older
+  Pumas rejects), so an older Pumas never sends a new id to CUDA
+  variables. A
   profile re-saved from the new picker may thus change its `device_id` from
   `0` to UUIDs, which consumers of `ServedModelStatus` see. Request matching
   in `serving/placement.rs` resolves both sides to a device, legacy ids as
@@ -720,7 +737,8 @@ Additive in the JSON contract:
 - Existing fields keep today's values exactly: `gpu` and `vram_*` stay the
   first NVIDIA GPU as `nvidia-smi` reports it (DGX Spark and Jetson
   included), and existing estimate fields and `placements` are computed as
-  today. Every new meaning (other vendors, shared pools, splits, carve-outs,
+  today (on macOS, ONNX Runtime's `placements` gain one `specific_device`
+  element). Every new meaning (other vendors, shared pools, splits, carve-outs,
   per-build modes) appears only in new fields, so no computed value
   changes; the one user-initiated change is a profile re-saved from the new
   picker, whose `device_id` may become UUIDs (section 6).
@@ -826,6 +844,8 @@ an existing field.
   default), and a Windows NVIDIA fixture picks `cuda-13`, or `cuda-12` on a
   CUDA 12 driver; an NVIDIA Linux fixture without a Vulkan ICD picks the
   CUDA build; an AMD legacy-index profile still accepts a matching request;
+  with `nvidia-smi` and the CUDA child probe unavailable, a UUID-saved
+  profile launches; a WSL2 fixture with a CUDA GPU picks the CUDA build;
   a declared device appears with `"sources": ["user"]`, and a probed device
   marked unusable keeps its probe finding; Ollama and llama.cpp CPU mode
   launch on this host and on an AMD fixture as today; a CPU launch writes

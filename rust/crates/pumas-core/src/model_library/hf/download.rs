@@ -7134,6 +7134,10 @@ impl HuggingFaceClient {
     }
 
     /// Resume a paused or errored download from its `.part` file.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`] naming the holder.
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let started = std::time::Instant::now();
@@ -7154,7 +7158,8 @@ impl HuggingFaceClient {
         if !self.resumable_once_settled(download_id, started).await {
             return Ok(false);
         }
-        resume().await
+        let answer = resume().await;
+        self.retried_resume_answer(download_id, answer).await
     }
 
     async fn interrupted_resume_is_authorized(

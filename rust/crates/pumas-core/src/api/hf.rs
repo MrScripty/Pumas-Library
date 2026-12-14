@@ -975,6 +975,11 @@ impl PumasApi {
     }
 
     /// Resume a paused or errored HuggingFace download.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`](crate::PumasError::LibraryRootHeld)
+    /// naming the holder. `Ok(false)` means there was nothing to resume.
     pub async fn resume_hf_download(&self, download_id: &str) -> Result<bool> {
         self.try_primary()?;
         super::state_hf::resume_hf_download(self.primary(), download_id).await

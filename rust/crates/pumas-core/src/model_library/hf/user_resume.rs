@@ -32,16 +32,17 @@ const ROOT_RECHECK: Duration = Duration::from_millis(250);
 pub(super) enum ResumeProtection {
     /// The context holds the library root.
     Protected(DownloadInvocationContext),
-    /// The download exists but is not paused or failed (it is already
-    /// running, or, for the library's own resume, still pausing), so there
-    /// is nothing to resume.
+    /// There is nothing to resume: the download is neither paused nor
+    /// failed (it is already running, or, for the library's own resume,
+    /// still pausing), or it went away while a user's resume waited.
     NotResumable,
 }
 
 enum WorkerState {
     /// No task runs for the download, or its worker has finished.
     Gone,
-    /// The download's worker is still exiting after a pause.
+    /// The download's worker is still exiting after a pause, or its exit is
+    /// still being settled.
     WindingDown,
     /// Another task owns the download.
     Other,
@@ -104,14 +105,39 @@ impl HuggingFaceClient {
             .to_string()
     }
 
+    /// The answer of a user's resume retried after its download settled. A
+    /// download gone by then has nothing to resume; the immediate busy
+    /// refusal of an absent download belongs to the request's first try.
+    pub(super) async fn retried_resume_answer(
+        &self,
+        download_id: &str,
+        answer: Result<bool>,
+    ) -> Result<bool> {
+        match answer {
+            Err(PumasError::DownloadRootBusy)
+                if matches!(self.resumability(download_id).await, Resumability::Absent) =>
+            {
+                Ok(false)
+            }
+            answer => answer,
+        }
+    }
+
     /// Where the download's own task stands after a refused resume.
     fn worker_state(&self, download_id: &str) -> WorkerState {
         match self.download_tasks.snapshot(download_id) {
             None => WorkerState::Gone,
-            Some(task) if task.role == TaskRole::Worker && task.finished => WorkerState::Gone,
-            Some(task) if task.role == TaskRole::Worker => WorkerState::WindingDown,
-            // A recovery transition or terminal projection owns the
-            // download; the resume's refusal stands.
+            // A paused worker that exited is settled by a terminal
+            // projection, which the next resume observes.
+            Some(task) if matches!(task.role, TaskRole::Worker | TaskRole::TerminalProjection) => {
+                if task.finished {
+                    WorkerState::Gone
+                } else {
+                    WorkerState::WindingDown
+                }
+            }
+            // A recovery, cancel or admission transition owns the download;
+            // the resume's refusal stands.
             Some(_) => WorkerState::Other,
         }
     }
@@ -122,7 +148,8 @@ impl HuggingFaceClient {
     /// settling (still pausing, or paused with its worker not yet exited) is
     /// then tried once more. A download that was already resumable with no
     /// worker was refused for another reason, which the one retry meets
-    /// again; one owned by another task is not retried.
+    /// again; one owned by a recovery, cancel or admission transition is not
+    /// retried.
     pub(super) async fn resumable_once_settled(&self, download_id: &str, started: Instant) -> bool {
         let wait = self.user_resume_root_wait();
         loop {
@@ -234,13 +261,20 @@ impl HuggingFaceClient {
                 // Named right after the refused grant, while its holder most
                 // likely still has it. A holder here marks the root just after
                 // locking it and unmarks it just before unlocking, so an
-                // unmarked root is looked at once more before it is blamed on
-                // another process.
+                // unmarked root is looked at once more, and tried once more,
+                // before it is blamed on another process: a holder here may
+                // just have released it.
                 let mut holder = describe_root_holder(&busy_root);
                 if holder == ANOTHER_PROCESS {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     if busy_root.held_in_this_process() {
                         holder = describe_root_holder(&busy_root);
+                    } else {
+                        match self.protect_download_mutation(context).await {
+                            Ok(protected) => return Ok(ResumeProtection::Protected(protected)),
+                            Err(PumasError::DownloadRootBusy) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
                 return Err(PumasError::LibraryRootHeld {

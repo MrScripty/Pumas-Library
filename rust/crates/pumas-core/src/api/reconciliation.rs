@@ -612,9 +612,29 @@ async fn execute_reconciliation(
         crate::model_library::library_activity::LibraryActivity::Scan,
         &inputs.model_library,
     );
+    // A background full scan gives way to a user action waiting for the
+    // library root, before it starts and again before its intent phase: it
+    // ends as a busy root ends it, and runs again after the root's release.
+    let background_full_scan =
+        run.intent == ReconcileIntent::Opportunistic && matches!(scope, ReconcileScope::AllModels);
+    let yield_to_user = || {
+        background_full_scan
+            && inputs
+                .model_library
+                .mutation_authority()
+                .is_ok_and(|authority| {
+                    crate::model_library::library_activity::should_yield_to_user(authority.root())
+                })
+    };
     // The token stays outside the caught future until registered effects settle.
     let outcome = AssertUnwindSafe(async {
+        if yield_to_user() {
+            return Err(PumasError::DownloadRootBusy);
+        }
         let changes = run_scope(&inputs, &context, &scope).await?;
+        if yield_to_user() {
+            return Err(PumasError::DownloadRootBusy);
+        }
         let needs_retry = inputs.intent_service.reconcile(context.clone()).await?;
         Ok((changes, needs_retry))
     })

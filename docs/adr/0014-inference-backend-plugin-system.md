@@ -437,10 +437,12 @@ Field rules:
     `variant_selection` keeps reading today's native device nodes
     (`/proc/driver/nvidia`, `/dev/nvidia*`, `/dev/kfd`, render nodes), not
     the libcuda probe, so its defaults on native Windows and under WSL2 stay
-    as they are. `cpuFeatures`
-    names are Pumas-defined and mapped from the kernel's CPU flags (`avx2`,
-    `avx512f`; on AArch64, `dotprod` from `asimddp` and `fp16` from
-    `asimdhp`).
+    as they are. `cpuFeatures` names are Pumas-defined and mapped from the
+    kernel's CPU flags (`avx2`, `f16c`, `avx512f`; on AArch64, `dotprod`
+    from `asimddp` and `fp16` from `asimdhp`). The manifest pull request
+    takes a floor from the release build's baseline flags; optionally
+    dispatched libraries (such as vLLM's AVX-512 and AMX ones) do not
+    count.
   - A CPU variant's `cpuFeatures` floor is checked per release, as glibc
     is. The scheduled CI job (section 9) compares each new release's
     compile flags with the variant's `cpuFeatures`; when they differ it
@@ -1358,7 +1360,7 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`. That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2`, and the glibc of the asset's manylinux tag (2.39 for 0.35.0); preloads `libiomp5.so`. Its floor is never below 0.17.0, the first release upstream documents x86 wheels with AVX2 support for, though GitHub assets exist from 0.13.0. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`. That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`), and the glibc of the asset's manylinux tag (2.39 for 0.35.0); preloads `libiomp5.so`. Its floor is never below 0.17.0, the first release upstream documents x86 wheels with AVX2 support for, though GitHub assets exist from 0.13.0. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2 to use vLLM" |
@@ -1389,7 +1391,10 @@ planned reasons of their variants.
   On CPU, vLLM reserves `--gpu-memory-utilization` times the total memory
   of the NUMA node its worker binds to (`vllm/v1/worker/cpu_worker.py`),
   0.92 by default, and aborts when that node has less free. So Pumas
-  chooses the node itself (the one with the most free memory) and passes
+  chooses the node itself, among nodes in its `Mems_allowed_list` that
+  have at least one CPU in its affinity mask (so never a memory-only CXL
+  or HBM node), taking the one with the most free memory, and refuses with
+  that reason when none qualifies. It passes
   its id through `CPU_VISIBLE_MEMORY_NODES`, vLLM's CPU device-control
   variable (`vllm/utils/cpu_resource_utils.py`), as a CPU-variant
   `deviceSelection`. vLLM's `auto` thread binding then uses that node's
@@ -1862,6 +1867,7 @@ result as the plugin's evidence.
      "compatibleVersions": ">=0.20.0",
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
+     "deviceModes": ["gpu", "specific_device"], "compatibleVersions": ">=0.20.0",
      "qualification": "planned",
      "reason": "CUDA on AArch64 (such as GH200 and DGX Spark) comes later"},
     {"id": "linux-x86_64-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
@@ -1869,7 +1875,7 @@ result as the plugin's evidence.
      "qualification": "planned", "reason": "ROCm support comes later"},
     {"id": "linux-x86_64-cpu", "os": "linux", "arch": "x86_64", "accelerator": "cpu",
      "source": "cpu-wheel", "deviceModes": ["cpu"],
-     "requires": {"cpuFeatures": ["avx2"]}, "preload": ["libiomp5.so"],
+     "requires": {"cpuFeatures": ["avx2", "f16c"]}, "preload": ["libiomp5.so"],
      "deviceSelection": {"kind": "env", "var": "CPU_VISIBLE_MEMORY_NODES"},
      "qualification": "qualified", "evidence": "vllm-linux-x86_64-cpu",
      "compatibleVersions": ">=<oldest release its evidence covers, never below 0.17.0>"},
@@ -1989,8 +1995,9 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
 - `github_release` wheels through `python_index`, with digest-verified
   assets and declared direct-URL origins (sections 7 and 9);
 - per-NUMA-node free-memory observation (today's `FreeMemoryObservation`
-  is system-wide), the CPU node choice, and `free_memory_at_launch` for
-  `cpu` variants (section 8). It uses vLLM's own definitions
+  is system-wide), the CPU node choice among allowed nodes with CPUs, and
+  `free_memory_at_launch` for `cpu` variants (section 8). It uses vLLM's
+  own definitions
   (`get_memory_node_info`): available is MemFree plus Active(file),
   Inactive(file) and SReclaimable from the node's meminfo; when the cgroup
   limit (v2 `memory.max` and `memory.current`, or v1

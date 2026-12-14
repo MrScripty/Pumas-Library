@@ -19,9 +19,9 @@ pub(crate) fn rpc_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_pumas-rpc"))
 }
 
-/// Keep a spawned backend away from the developer's secrets even if it were
-/// a product build: a scratch home and config, no session bus (so no Secret
-/// Service), and no token variables.
+/// Defence in depth for the spawns that exercise credentials, beyond the
+/// test-build secret store of [`rpc_binary`]: a scratch home and config, no
+/// session bus (so no Secret Service), and no token variables.
 pub(crate) fn isolate_secrets(command: &mut tokio::process::Command, scratch: &Path) {
     let home = scratch.join("isolated-home");
     command

@@ -249,7 +249,13 @@ impl AuthHandles {
                 if let Some(without_file) = failure.without_file.map(|rest| *rest) {
                     // The plain-text file is gone even though the keychain
                     // refused: a token read from it is no longer in use.
-                    if previous.source == Some(auth::HfTokenSource::PumasLegacyFile) {
+                    if matches!(
+                        previous.source,
+                        Some(
+                            auth::HfTokenSource::PumasLegacyFile
+                                | auth::HfTokenSource::PumasLegacyFileUnverified
+                        )
+                    ) {
                         self.replace(
                             without_file.token,
                             auth::HfTokenProvenance {

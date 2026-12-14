@@ -82,6 +82,10 @@ pub(crate) enum HfTokenSource {
     PumasKeychain,
     /// The legacy plain-text file, used while it cannot be migrated.
     PumasLegacyFile,
+    /// The legacy file, kept because its copy in the keychain read back
+    /// different. Not retried this session: a retry would take that
+    /// unverified entry for a newer token.
+    PumasLegacyFileUnverified,
     EnvVar,
     HfCliCache,
 }
@@ -90,7 +94,7 @@ impl HfTokenSource {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::PumasKeychain => "pumas_keychain",
-            Self::PumasLegacyFile => "pumas_config",
+            Self::PumasLegacyFile | Self::PumasLegacyFileUnverified => "pumas_config",
             Self::EnvVar => "env_var",
             Self::HfCliCache => "hf_cache",
         }
@@ -112,7 +116,11 @@ impl HfTokenProvenance {
     pub(crate) fn pumas_token_saved(&self) -> bool {
         matches!(
             self.source,
-            Some(HfTokenSource::PumasKeychain | HfTokenSource::PumasLegacyFile)
+            Some(
+                HfTokenSource::PumasKeychain
+                    | HfTokenSource::PumasLegacyFile
+                    | HfTokenSource::PumasLegacyFileUnverified
+            )
         )
     }
 }
@@ -296,7 +304,10 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
 /// A symbolic link is refused: unlinking it would leave the plain-text file
 /// it points to while reporting the token as moved.
 fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    // A link whose target is gone holds no token: it is removed like a file.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        && std::fs::metadata(path).is_ok()
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "the legacy token file is a symbolic link",
@@ -442,9 +453,12 @@ fn migrate(
             // a keychain entry Pumas did not verify as its own copy. The
             // file stays and is used this session.
             warn!("The Hugging Face token copied into the OS keychain could not be verified");
-            return kept(
-                "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both"
-                    .into(),
+            return (
+                Some((legacy.clone(), HfTokenSource::PumasLegacyFileUnverified)),
+                Some(legacy_notice(
+                    path,
+                    "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both",
+                )),
             );
         }
     }
@@ -780,8 +794,10 @@ mod tests {
         assert_eq!(token(&resolved), Some("hf_legacy"));
         assert_eq!(
             resolved.provenance.source,
-            Some(HfTokenSource::PumasLegacyFile)
+            Some(HfTokenSource::PumasLegacyFileUnverified)
         );
+        assert_eq!(resolved.provenance.source.unwrap().label(), "pumas_config");
+        assert!(resolved.provenance.pumas_token_saved());
         assert!(resolved
             .provenance
             .legacy_token_file
@@ -1059,6 +1075,11 @@ mod tests {
         // Signing out refuses rather than leave the target behind silently.
         assert!(clear(&f.credentials).is_err());
         assert!(target.exists());
+
+        // With the target deleted, the dangling link no longer blocks it.
+        std::fs::remove_file(&target).unwrap();
+        clear(&f.credentials).unwrap();
+        assert!(std::fs::symlink_metadata(&f.legacy).is_err());
     }
 
     #[test]

@@ -1658,6 +1658,8 @@ impl AcquisitionService {
                     if host.pause_requested_now() {
                         return Err(PumasError::DownloadPaused);
                     }
+                    // Outside the transfer deadline: the body is whole.
+                    host.body_finished().await?;
                     return self
                         .publish_acquired_part(
                             context,
@@ -3375,6 +3377,8 @@ mod tests {
     struct RecordingHost {
         retry_notifications: Arc<Mutex<Vec<Option<String>>>>,
         progress_bytes: Arc<Mutex<Vec<u64>>>,
+        /// The progress count when each body was reported finished.
+        finished_bodies: Arc<Mutex<Vec<usize>>>,
     }
 
     struct AbortOnDrop<T> {
@@ -3425,6 +3429,11 @@ mod tests {
         }
         async fn record_progress(&mut self, bytes: u64) -> Result<()> {
             self.progress_bytes.lock().unwrap().push(bytes);
+            Ok(())
+        }
+        async fn body_finished(&mut self) -> Result<()> {
+            let progress = self.progress_bytes.lock().unwrap().len();
+            self.finished_bodies.lock().unwrap().push(progress);
             Ok(())
         }
     }
@@ -6444,6 +6453,12 @@ mod tests {
             .unwrap()
             .iter()
             .all(|bytes| *bytes <= 4));
+        // The one whole body is reported finished after its last progress, so
+        // a speed is not left standing while the file is verified.
+        assert_eq!(
+            *host.finished_bodies.lock().unwrap(),
+            vec![host.progress_bytes.lock().unwrap().len()]
+        );
 
         let final_records = store.acquisitions().unwrap();
         assert_eq!(final_records.len(), 1);

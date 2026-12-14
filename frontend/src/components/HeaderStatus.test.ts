@@ -55,14 +55,15 @@ describe('getHeaderStatusInfo', () => {
     expect(header({ totalBytes: null, speed: null }, 2).detail).toBeUndefined();
   });
 
+  const installationProgress: InstallationProgress = {
+    tag: 'v1.1.1+cuda-13', started_at: '2026-12-10T10:00:00Z', stage: 'download',
+    stage_progress: 40, overall_progress: 20, current_item: null, download_active: true,
+    download_speed: 2 * 1024 ** 2, eta_seconds: 30, total_size: 200_000_000,
+    downloaded_bytes: 50_000_000, dependency_count: null, completed_dependencies: 0,
+    completed_items: [], error: null,
+  };
+
   it('keeps the summed speed of a model download and a runtime install out of the announced text', () => {
-    const installationProgress: InstallationProgress = {
-      tag: 'v1.1.1+cuda-13', started_at: '2026-12-10T10:00:00Z', stage: 'download',
-      stage_progress: 40, overall_progress: 20, current_item: null, download_active: true,
-      download_speed: 2 * 1024 ** 2, eta_seconds: 30, total_size: 200_000_000,
-      downloaded_bytes: 50_000_000, dependency_count: null, completed_dependencies: 0,
-      completed_items: [], error: null,
-    };
     const status = getHeaderStatusInfo({
       appId: 'llama-cpp',
       installingTag: 'v1.1.1+cuda-13',
@@ -74,6 +75,21 @@ describe('getHeaderStatusInfo', () => {
     });
     expect(status.text).toBe('Downloading 1 model & 1 runtime');
     expect(status.detail).toBe('20.0 MB/s');
+  });
+
+  it('keeps a Torch install rate beside a queued model download out of the announced text', () => {
+    const status = getHeaderStatusInfo({
+      appId: 'torch',
+      installingTag: '2.11.0',
+      installationProgress: { ...installationProgress, stage: 'dependencies' },
+      networkAvailable: true,
+      modelLibraryLoaded: true,
+      activeModelDownload: { ...active, status: 'queued', speed: null },
+      activeModelDownloadCount: 1,
+    });
+    expect(status.text).toMatch(/^Queued model download · flux · Torch runtime: /);
+    expect(status.text).not.toMatch(/\/s/);
+    expect(status.detail).toBe('Torch download 2.0 MB/s');
   });
 
   it('keeps the pausing wording and shows no figures', () => {

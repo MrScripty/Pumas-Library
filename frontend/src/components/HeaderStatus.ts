@@ -251,12 +251,18 @@ export function getHeaderStatusInfo({
     const downloadPresentation = appId === 'torch'
       ? getInstallationDownloadPresentation(appId, installationProgress)
       : null;
-    const downloadStatus = downloadPresentation
+    // A measured rate changes every update: it is a detail, not announced.
+    const measured = downloadPresentation?.kind === 'measured';
+    const downloadStatus = downloadPresentation && !measured
       ? ` · Torch download: ${downloadPresentation.label}`
       : '';
+    const detail = [modelStatus.detail, measured ? `Torch download ${downloadPresentation.label}` : null]
+      .filter(Boolean)
+      .join(' · ');
     return {
       ...modelStatus,
       text: `${modelStatus.text}${downloadStatus} · ${appId === 'torch' ? 'Torch ' : ''}runtime: ${activity.phase}`,
+      ...(detail ? { detail } : {}),
     };
   }
   const runtimeDownloadActive = installationProgress?.download_active === true ||

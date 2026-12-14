@@ -348,14 +348,19 @@ pub(crate) async fn health_ok(state: &AppState, endpoint: &str) -> bool {
 /// answered, `ok` when the answer is `ok`.
 pub(crate) async fn health_answer(state: &AppState, endpoint: &str) -> Option<bool> {
     let url = format!("{}/health", endpoint.trim_end_matches('/'));
-    let response = state
+    let response = match state
         .trellis_runtimes
         .client(endpoint)
         .get(url)
         .timeout(HEALTH_TIMEOUT)
         .send()
         .await
-        .ok()?;
+    {
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy server.
+        Err(error) if error.is_connect() => return Some(false),
+        Err(_) => return None,
+    };
     if !response.status().is_success() {
         return Some(false);
     }

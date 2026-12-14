@@ -407,15 +407,26 @@ async fn bounded_json(
             .flatten();
     };
     // A cache key only: the exact URL and query pairs this read sends.
-    let question = format!("{url}?{query:?}");
+    // The load is part of the question: a model unloaded and loaded again in
+    // the same router is described by its new load only.
+    let question = format!("{url}?{query:?}@{:?}", served.loaded_at);
     let key =
         crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &session, question);
-    state
+    let (document, provenance) = state
         .runtime_probes
         .llama_cpp
         .answer(key, PROBE_BUDGET, read)
-        .await
-        .and_then(|(document, _)| document)
+        .await?;
+    // A retained answer stands only while the session still owns its listener.
+    if provenance == crate::handlers::runtime_probes::Provenance::Retained
+        && !state
+            .api
+            .owned_runtime_profile_has_listener(&served.profile_id, &session)
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    document
 }
 
 /// `None`: no answer arrived. `Some(None)`: the runtime answered with a
@@ -432,7 +443,12 @@ async fn read_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Optio
             .expect("modality declaration client")
         })
         .for_url(url);
-    let mut response = client.get(url).query(query).send().await.ok()?;
+    let mut response = match client.get(url).query(query).send().await {
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy runtime.
+        Err(error) if error.is_connect() => return Some(None),
+        Err(_) => return None,
+    };
     if !response.status().is_success()
         || response
             .content_length()

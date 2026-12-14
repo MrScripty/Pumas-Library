@@ -35,8 +35,13 @@ pub(crate) enum HttpRejection {
     HandlerLost,
     RouteNotFound,
     MethodNotAllowed,
-    ConnectionCapacity { limit: usize },
-    GatewayCapacity { limit: usize },
+    ConnectionCapacity {
+        limit: usize,
+    },
+    #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+    GatewayCapacity {
+        limit: usize,
+    },
 }
 
 impl HttpRejection {

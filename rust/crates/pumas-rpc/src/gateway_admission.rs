@@ -4,11 +4,13 @@
 //! Every HTTP/1.1 request in flight occupies one of the listener's open
 //! connections, which the desktop and gateway clients share. The gateway holds
 //! an admission permit from the moment a request is routed until its response
-//! body is fully delivered (a streamed generation included), so the gateway can
-//! never occupy more connections with work than its bound, and the desktop's
-//! own bounds (its `/rpc` requests, event streams and owner-retention bodies)
-//! always fit in what remains. A request beyond the bound is refused at once
-//! with a reason and `Retry-After`; it is never queued silently.
+//! body is fully delivered (a streamed generation included), so gateway work
+//! in flight can never occupy more connections than its bound, and the
+//! desktop's own bounded work (its `/rpc` requests, event streams and
+//! owner-retention bodies) always fits in what remains. Idle keep-alive
+//! connections are bounded separately by the transport's header timeout. A
+//! request beyond the bound is refused at once with a reason and
+//! `Retry-After`; it is never queued silently.
 
 use crate::http_rejection::HttpRejection;
 use axum::body::Body;
@@ -21,11 +23,20 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Gateway requests in flight at once. It equals the gateway's bound on
-/// active generations, so a full set of streaming generations is admissible,
-/// and it stays well inside the listener's open-connection bound beside the
-/// desktop's own bounded work (see `http_transport::MAX_OPEN_CONNECTIONS`).
-pub(crate) const GATEWAY_IN_FLIGHT: usize = crate::handlers::ACTIVE_GENERATIONS;
+/// Event streams the desktop holds open: one per `/events/*` route.
+const DESKTOP_EVENT_STREAMS: usize = 5;
+
+/// Gateway requests in flight at once: the listener's open connections less
+/// everything the desktop may hold at once (its in-flight `/rpc` requests,
+/// owner-retention bodies and event streams).
+pub(crate) const GATEWAY_IN_FLIGHT: usize = crate::http_transport::MAX_OPEN_CONNECTIONS
+    - crate::server::MAX_IN_FLIGHT_RPC_REQUESTS
+    - crate::owner_retention::MAX_ACTIVE_RETENTIONS
+    - DESKTOP_EVENT_STREAMS;
+
+// A full set of active generations (each holding its stream open) must leave
+// room for the short requests a client sends beside them.
+const _: () = assert!(GATEWAY_IN_FLIGHT > crate::handlers::ACTIVE_GENERATIONS);
 
 /// A permit frees as soon as any gateway response completes, so a client is
 /// told to retry after the smallest whole-second interval `Retry-After` has.
@@ -158,10 +169,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn short_requests_beside_a_stream_are_all_admitted() {
+    async fn short_requests_beside_every_active_generation_are_admitted() {
         let app = app(GatewayAdmission::new(GATEWAY_IN_FLIGHT));
-        let stream = call(&app, "/v1/stream").await;
-        let answers = futures::future::join_all((0..GATEWAY_IN_FLIGHT - 1).map(|_| {
+        // Every generation slot is streaming.
+        let mut streams = Vec::new();
+        for _ in 0..crate::handlers::ACTIVE_GENERATIONS {
+            streams.push(call(&app, "/v1/stream").await);
+        }
+        let headroom = GATEWAY_IN_FLIGHT - crate::handlers::ACTIVE_GENERATIONS;
+        let answers = futures::future::join_all((0..headroom).map(|_| {
             let app = app.clone();
             async move {
                 let response = call(&app, "/v1/models").await;
@@ -174,6 +190,6 @@ mod tests {
         }))
         .await;
         assert!(answers.iter().all(|status| *status == 200), "{answers:?}");
-        drop(stream);
+        drop(streams);
     }
 }

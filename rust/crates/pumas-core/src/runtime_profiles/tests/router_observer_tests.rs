@@ -396,11 +396,13 @@ async fn owned_sse_observes_external_load_unload_reconnect_and_drains_before_rep
         .is_none());
 }
 
-/// Short liveness windows for the synthetic router; the production values
-/// keep the same proportions (several probes per lease).
+/// Short liveness windows for the synthetic router. As in production, a read
+/// times out well inside the lease, so several unanswered reads can happen
+/// before the router is declared lost.
 const TEST_LIVENESS: RouterLiveness = RouterLiveness {
     probe_after: Duration::from_millis(100),
     lost_after: Duration::from_millis(1500),
+    read_budget: Duration::from_millis(200),
 };
 
 #[tokio::test]
@@ -422,7 +424,7 @@ async fn silent_sse_of_an_answering_router_keeps_the_observation_current() {
 }
 
 #[tokio::test]
-async fn one_slow_probe_answer_does_not_make_the_router_unavailable() {
+async fn unanswered_reads_inside_the_lease_keep_the_router_current() {
     let fixture = Fixture::new();
     let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
     wait_snapshot(&serving, |s| {
@@ -440,9 +442,11 @@ async fn one_slow_probe_answer_does_not_make_the_router_unavailable() {
     })
     .await
     .expect("the observer should probe the quiet router");
-    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
+    // Several reads time out (each after `read_budget`) while the router is
+    // busy, but it was heard within the lease: it stays current throughout.
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2 / 3).await;
     assert_eq!(seen, ["Current".to_string()].into());
-    // It answers late but within the probe budget: still current, no flap.
+    // It answers again: still current, no flap.
     std::fs::remove_file(root.join("hold_snapshot")).unwrap();
     std::fs::write(root.join("release_snapshot"), b"").unwrap();
     let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2).await;
@@ -472,8 +476,13 @@ async fn a_change_announced_while_the_router_is_busy_is_sampled_once_it_answers(
     })
     .await
     .expect("the observer should sample after the change event");
-    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
+    // The sample times out (more than one `read_budget`) and is owed.
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2 / 3).await;
     assert_eq!(seen, ["Current".to_string()].into());
+    assert_eq!(
+        serving.status().await.snapshot.served_models[0].load_state,
+        ServedModelLoadState::Loaded
+    );
     std::fs::remove_file(root.join("hold_snapshot")).unwrap();
     std::fs::write(root.join("release_snapshot"), b"").unwrap();
     // The owed sample is taken once the router answers again.

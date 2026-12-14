@@ -56,14 +56,19 @@ async fn probe_health(
         "{}/health",
         owned.endpoint_url.as_str().trim_end_matches('/')
     );
-    let response = state
+    let response = match state
         .gateway_http_client
         .for_url(&url)
         .get(&url)
         .timeout(HEALTH_BUDGET)
         .send()
         .await
-        .ok()?;
+    {
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy runtime.
+        Err(error) if error.is_connect() => return Some(None),
+        Err(_) => return None,
+    };
     if response.status() != reqwest::StatusCode::OK
         || !response
             .headers()

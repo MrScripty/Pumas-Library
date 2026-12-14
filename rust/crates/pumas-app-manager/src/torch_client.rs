@@ -42,7 +42,7 @@ fn default_base_url() -> &'static str {
 }
 
 /// Timeout for short API calls (list, status, devices).
-const API_TIMEOUT: Duration = Duration::from_secs(10);
+pub const API_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Timeout for model loading (can take minutes for large models).
 const LOAD_TIMEOUT: Duration = Duration::from_secs(600);

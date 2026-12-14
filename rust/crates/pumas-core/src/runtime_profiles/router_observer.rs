@@ -36,9 +36,28 @@ enum Refresh {
     Unanswered { sample: bool },
 }
 
-/// How long a reconnecting router observation stays unavailable before the
-/// observer tries again. Clients refused meanwhile may retry after it.
+/// The earliest a lost router observation can be current again: the observer
+/// waits this long before it reconnects (connecting and sampling then take
+/// at most one HTTP budget each). Clients refused meanwhile may retry after it.
 pub const ROUTER_OBSERVATION_RETRY_AFTER: Duration = RECONNECT;
+
+/// Why a read of the router's model list did not produce a list.
+enum ReadFailure {
+    /// No answer arrived: a timeout or a transport failure. A busy router
+    /// may do this; the observer's liveness rules decide what it means.
+    Unanswered(String),
+    /// The router answered with a refusal or a list that cannot be used.
+    Answered(PumasError),
+}
+
+impl From<ReadFailure> for PumasError {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Unanswered(reason) => error(&reason),
+            ReadFailure::Answered(error) => error,
+        }
+    }
+}
 
 /// When the observer asks a quiet router whether it is still there.
 ///
@@ -47,14 +66,16 @@ pub const ROUTER_OBSERVATION_RETRY_AFTER: Duration = RECONNECT;
 /// loaded router, busy or idle, not a sign of loss. After `probe_after` of
 /// silence the observer reads the router's model list; it declares the
 /// observation lost only when nothing has been heard from the router for
-/// `lost_after`. The production values leave room for at least two probes,
-/// each bounded by the HTTP budget, before the lease ends, so one slow or busy
-/// answer never makes a loaded model unroutable. An owned process that exited,
-/// or a listener it no longer owns, still ends the observation at once.
+/// `lost_after`. Each read is bounded by `read_budget`; the production values
+/// leave room for at least two reads before the lease ends, so one slow or
+/// busy answer never makes a loaded model unroutable. An owned process that
+/// exited, or a listener it no longer owns, still ends the observation at
+/// once, and so does an answer that is a refusal or cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RouterLiveness {
     pub probe_after: Duration,
     pub lost_after: Duration,
+    pub read_budget: Duration,
 }
 
 impl Default for RouterLiveness {
@@ -62,6 +83,7 @@ impl Default for RouterLiveness {
         Self {
             probe_after: Duration::from_secs(10),
             lost_after: Duration::from_secs(30),
+            read_budget: HTTP_BUDGET,
         }
     }
 }
@@ -346,9 +368,10 @@ impl Observer {
             }
         } else {
             self.current()?;
-            match self.read_models(false).await {
+            match self.read_model_list(false).await {
                 Ok(_) => return Ok(Refresh::Answered),
-                Err(failure) => failure.to_string(),
+                Err(ReadFailure::Unanswered(failure)) => failure,
+                Err(ReadFailure::Answered(error)) => return Err(error),
             }
         };
         if heard.elapsed() >= lost_after {
@@ -371,9 +394,10 @@ impl Observer {
         for _ in 0..8 {
             let receipt = self.current()?;
             let cursor = self.context.serving.status().await.snapshot.cursor;
-            let response = match self.read_models(false).await {
+            let response = match self.read_model_list(false).await {
                 Ok(response) => response,
-                Err(failure) => return Ok(Sample::Unanswered(failure.to_string())),
+                Err(ReadFailure::Unanswered(failure)) => return Ok(Sample::Unanswered(failure)),
+                Err(ReadFailure::Answered(error)) => return Err(error),
             };
             let owner = self.owner()?;
             let (preset, busy, uncertain) =
@@ -472,39 +496,43 @@ impl Observer {
         Ok(true)
     }
     async fn read_models(&self, reload: bool) -> Result<serde_json::Value> {
+        Ok(self.read_model_list(reload).await?)
+    }
+    async fn read_model_list(
+        &self,
+        reload: bool,
+    ) -> std::result::Result<serde_json::Value, ReadFailure> {
         let url = format!(
             "{}/v1/models{}",
             self.spec.endpoint_url.as_str().trim_end_matches('/'),
             if reload { "?reload=1" } else { "" }
         );
-        tokio::time::timeout(HTTP_BUDGET, async {
-            let response = self
-                .client
-                .get(url)
-                .send()
-                .await
-                .map_err(http_error)?
+        let unanswered = |error: reqwest::Error| ReadFailure::Unanswered(error.to_string());
+        let answered = |message: &str| ReadFailure::Answered(error(message));
+        tokio::time::timeout(self.context.liveness.read_budget, async {
+            let response = self.client.get(url).send().await.map_err(unanswered)?;
+            let response = response
                 .error_for_status()
-                .map_err(http_error)?;
+                .map_err(|e| ReadFailure::Answered(http_error(e)))?;
             if response
                 .content_length()
                 .is_some_and(|n| n > 8 * 1024 * 1024)
             {
-                return Err(error("Router snapshot too large"));
+                return Err(answered("Router snapshot too large"));
             }
             let mut stream = response.bytes_stream();
             let mut bytes = Vec::new();
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(http_error)?;
+                let chunk = chunk.map_err(unanswered)?;
                 if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-                    return Err(error("Router snapshot too large"));
+                    return Err(answered("Router snapshot too large"));
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&bytes).map_err(|e| error(&e.to_string()))
+            serde_json::from_slice(&bytes).map_err(|e| answered(&e.to_string()))
         })
         .await
-        .map_err(|_| error("Router model read timed out"))?
+        .map_err(|_| ReadFailure::Unanswered("Router model read timed out".into()))?
     }
 }
 /// Router observation never follows redirects and, for a loopback router,

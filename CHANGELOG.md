@@ -330,6 +330,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keychain could not complete the request" instead of "no OS keychain is
   available", and a platform without keychain support is refused as having
   no OS keychain.
+- The OpenAI-compatible `/v1/*` routes have their own admission, separate from
+  the desktop's requests, so in-flight work on one cannot take the other's
+  share of the listener's connections. Up to 123 gateway requests run at once
+  (the 256 open connections less what the desktop may hold); a streamed
+  response counts until it ends. Beyond that a request gets 503
+  `gateway_capacity` with `Retry-After` at once. Before, each `/v1` route
+  queued its 65th concurrent request without saying so.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on
@@ -510,11 +517,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
   runtime session's last answer instead of removing the model's capabilities.
   Refusals while a router reconnects now carry `Retry-After`.
-- The OpenAI-compatible `/v1/*` routes have their own admission, separate from
-  the desktop's requests, so neither can starve the other. Beyond 64 gateway
-  requests in flight (a streamed response counts until it ends) a request gets
-  503 `gateway_capacity` with `Retry-After` at once instead of waiting in a
-  hidden queue.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

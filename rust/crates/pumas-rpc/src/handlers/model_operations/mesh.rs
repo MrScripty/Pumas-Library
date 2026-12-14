@@ -75,10 +75,10 @@ pub(super) async fn runtime_ready(state: &AppState, served: &ServedModelStatus) 
         return false;
     }
     // A server busy generating a mesh may answer `/health` late; that is not
-    // a lost runtime. The owned-process observation above decides whether
-    // the session is gone, so an unanswered probe keeps its last answer.
+    // a lost runtime. The owned process and its listener decide whether the
+    // session is gone, so an unanswered probe keeps its last answer.
     let key = crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &owned, "health");
-    state
+    let Some((ok, provenance)) = state
         .runtime_probes
         .trellis_health
         .answer(
@@ -87,7 +87,14 @@ pub(super) async fn runtime_ready(state: &AppState, served: &ServedModelStatus) 
             serving_trellis::health_answer(state, endpoint.as_str()),
         )
         .await
-        .is_some_and(|(ok, _)| ok)
+    else {
+        return false;
+    };
+    ok && (provenance != crate::handlers::runtime_probes::Provenance::Retained
+        || state
+            .api
+            .owned_runtime_profile_has_listener(&served.profile_id, &owned)
+            .unwrap_or(false))
 }
 
 /// The options the trellis.cpp adapter accepts, with the image bounds.

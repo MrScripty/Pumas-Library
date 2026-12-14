@@ -94,8 +94,11 @@ pub(crate) struct RuntimeProbes {
     pub(crate) llama_cpp: ProbeCache<Option<serde_json::Value>>,
     /// trellis.cpp `/health`.
     pub(crate) trellis_health: ProbeCache<bool>,
-    /// Torch handshake and ready-slot checks, keyed by model and work.
-    pub(crate) torch: ProbeCache<Result<(), super::openai_gateway::TorchLiveCheckError>>,
+    /// Torch handshake and ready-slot checks (the ready slot found), keyed by
+    /// model, work and load.
+    pub(crate) torch: ProbeCache<
+        Result<pumas_app_manager::ModelSlot, super::openai_gateway::TorchLiveCheckError>,
+    >,
 }
 
 /// Last answers per owned session, for one kind of probe.
@@ -123,18 +126,39 @@ pub(crate) enum Provenance {
     Retained,
 }
 
+/// How long one probe may take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProbeBudget {
+    /// While the session has no answer yet: nothing could stand in for one,
+    /// so the probe may take as long as a direct status read would.
+    pub(crate) first: Duration,
+    /// Once it has one: past this the session's last answer is used. It is
+    /// also the window in which a probe is not repeated.
+    pub(crate) again: Duration,
+}
+
+impl From<Duration> for ProbeBudget {
+    fn from(budget: Duration) -> Self {
+        Self {
+            first: budget,
+            again: budget,
+        }
+    }
+}
+
 impl<T: Clone> ProbeCache<T> {
     /// The session's answer to `key`. `probe` asks the runtime, bounded by
     /// `budget`; `None` from it means no usable answer arrived in time.
     pub(crate) async fn answer<F>(
         &self,
         key: ProbeKey,
-        budget: Duration,
+        budget: impl Into<ProbeBudget>,
         probe: F,
     ) -> Option<(T, Provenance)>
     where
         F: Future<Output = Option<T>>,
     {
+        let ProbeBudget { first, again } = budget.into();
         let arrived = Instant::now();
         let slot = self.slot(&key);
         // Held across the probe on purpose: it serializes only probes of this
@@ -146,10 +170,15 @@ impl<T: Clone> ProbeCache<T> {
                 // A probe ended while this caller waited: take its outcome.
                 return record.outcome(Provenance::Answered);
             }
-            if probed.elapsed() < budget {
+            if probed.elapsed() < again {
                 return record.outcome(Provenance::Recent);
             }
         }
+        let budget = if record.answer.is_some() {
+            again
+        } else {
+            first
+        };
         let answer = tokio::time::timeout(budget, probe).await.ok().flatten();
         let now = Instant::now();
         record.probed = Some(now);
@@ -227,6 +256,30 @@ mod tests {
         assert_eq!(
             cache.answer(key(1), BUDGET, async { None }).await,
             Some((7, Provenance::Retained))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_probe_may_take_longer_than_a_repeated_one() {
+        let cache = ProbeCache::<u32>::default();
+        let budget = ProbeBudget {
+            first: BUDGET * 4,
+            again: BUDGET,
+        };
+        let slow = |value| async move {
+            tokio::time::sleep(BUDGET * 2).await;
+            Some(value)
+        };
+        // No answer to fall back on: the slow first answer is awaited.
+        assert_eq!(
+            cache.answer(key(1), budget, slow(1)).await,
+            Some((1, Provenance::Answered))
+        );
+        tokio::time::sleep(BUDGET * 2).await;
+        // Now the last answer stands in for a slow one.
+        assert_eq!(
+            cache.answer(key(1), budget, slow(2)).await,
+            Some((1, Provenance::Retained))
         );
     }
 

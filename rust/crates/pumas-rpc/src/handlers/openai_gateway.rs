@@ -15,8 +15,8 @@ use axum::{
 };
 use futures::StreamExt;
 use pumas_app_manager::{
-    SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure, TorchImageError,
-    GENERATION_CONNECT_TIMEOUT,
+    ModelSlot, SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure,
+    TorchImageError, GENERATION_CONNECT_TIMEOUT,
 };
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
@@ -149,10 +149,15 @@ impl TorchWork {
     }
 }
 
-/// How long one Torch status read (handshake and slots) may take before the
-/// session's last answer is used. A local sidecar that can answer does so in
-/// milliseconds; a `/v1/models` listing waits on this, so it stays short.
-const TORCH_PROBE_BUDGET: Duration = Duration::from_secs(2);
+/// How long one Torch status read (handshake and slots) may take. Without an
+/// earlier answer it may take as long as the two direct reads would; once the
+/// session has answered, a read that takes longer than the short budget uses
+/// that answer. A sidecar that can answer does so in milliseconds, and a
+/// `/v1/models` listing waits on this, so the repeated budget stays short.
+const TORCH_PROBE_BUDGET: super::runtime_probes::ProbeBudget = super::runtime_probes::ProbeBudget {
+    first: Duration::from_secs(2 * pumas_app_manager::torch_client::API_TIMEOUT.as_secs()),
+    again: Duration::from_secs(2),
+};
 
 /// Observe one compatible, ready Torch runtime without crossing a process
 /// replacement. The process observation, protocol/capability handshake and
@@ -164,6 +169,18 @@ pub(super) async fn check_live_torch_runtime(
     endpoint: &RuntimeEndpointUrl,
     work: TorchWork,
 ) -> Result<TorchClient, TorchLiveCheckError> {
+    live_torch_slot(state, model, endpoint, work)
+        .await
+        .map(|(client, _)| client)
+}
+
+/// [`check_live_torch_runtime`], with the ready slot it found.
+async fn live_torch_slot(
+    state: &AppState,
+    model: &ServedModelStatus,
+    endpoint: &RuntimeEndpointUrl,
+    work: TorchWork,
+) -> Result<(TorchClient, ModelSlot), TorchLiveCheckError> {
     let before = state
         .api
         .observe_owned_runtime_profile(&model.profile_id)
@@ -188,43 +205,37 @@ pub(super) async fn check_live_torch_runtime(
             return Some(Err(TorchLiveCheckError::Slots));
         };
         Some(
-            if slots.iter().any(|slot| {
-                slot.model_name == model.model_id
-                    && slot.state == SlotState::Ready
-                    && work.supports(slot.model_type.as_deref())
-            }) {
-                Ok(())
-            } else {
-                Err(TorchLiveCheckError::ModelNotReady)
-            },
+            slots
+                .into_iter()
+                .find(|slot| {
+                    slot.model_name == model.model_id
+                        && slot.state == SlotState::Ready
+                        && work.supports(slot.model_type.as_deref())
+                })
+                .ok_or(TorchLiveCheckError::ModelNotReady),
         )
     };
-    let observed = match before.as_ref() {
-        Some(session) => {
-            let key = super::runtime_probes::ProbeKey::new(
-                &model.profile_id,
-                session,
-                format!("{}:{}", model.model_id, work.label()),
-            );
-            state
-                .runtime_probes
-                .torch
-                .answer(key, TORCH_PROBE_BUDGET, probe)
-                .await
-                .map(|(observed, _)| observed)
-        }
-        None => tokio::time::timeout(TORCH_PROBE_BUDGET, probe)
-            .await
-            .ok()
-            .flatten(),
+    let Some(session) = before.as_ref() else {
+        return Err(TorchLiveCheckError::ProcessIdentity);
     };
-    observed.unwrap_or_else(|| {
-        Err(TorchLiveCheckError::Handshake(
-            TorchHandshakeFailure::Unavailable(
+    // The load is part of the question: a model unloaded and loaded again
+    // in the same sidecar is described by its new slot only.
+    let key = super::runtime_probes::ProbeKey::new(
+        &model.profile_id,
+        session,
+        format!("{}:{}@{:?}", model.model_id, work.label(), model.loaded_at),
+    );
+    let (observed, provenance) = state
+        .runtime_probes
+        .torch
+        .answer(key, TORCH_PROBE_BUDGET, probe)
+        .await
+        .ok_or_else(|| {
+            TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(
                 "the Torch runtime did not answer its status check in time".into(),
-            ),
-        ))
-    })?;
+            ))
+        })?;
+    let slot = observed?;
 
     let after = state
         .api
@@ -233,7 +244,16 @@ pub(super) async fn check_live_torch_runtime(
     if !torch_process_is_stable(before.as_ref(), after.as_ref(), endpoint) {
         return Err(TorchLiveCheckError::ProcessIdentity);
     }
-    Ok(client)
+    // A retained answer stands only while the session still owns its listener.
+    if provenance == super::runtime_probes::Provenance::Retained
+        && !state
+            .api
+            .owned_runtime_profile_has_listener(&model.profile_id, session)
+            .unwrap_or(false)
+    {
+        return Err(TorchLiveCheckError::ProcessIdentity);
+    }
+    Ok((client, slot))
 }
 
 /// What a ready video pipeline slot declares, observed through the same live
@@ -243,15 +263,12 @@ pub(super) async fn torch_video_facts(
     model: &ServedModelStatus,
 ) -> Option<pumas_app_manager::torch_client::VideoGenerationFacts> {
     let endpoint = model.endpoint_url.as_ref()?;
-    let client = check_live_torch_runtime(state, model, endpoint, TorchWork::Video)
-        .await
-        .ok()?;
-    client
-        .list_slots()
+    // The slot the live check found (or, while the sidecar is busy, its last
+    // answer), so a busy runtime keeps its declared video facts.
+    live_torch_slot(state, model, endpoint, TorchWork::Video)
         .await
         .ok()?
-        .into_iter()
-        .find(|slot| slot.model_name == model.model_id && slot.state == SlotState::Ready)?
+        .1
         .generation
 }
 

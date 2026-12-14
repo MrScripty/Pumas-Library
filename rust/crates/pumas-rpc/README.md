@@ -24,9 +24,9 @@ project their outcomes.
   and is closed; a request head, including the next one on an idle keep-alive
   connection, must arrive within 30 seconds. Response streaming is not timed.
 - The OpenAI-compatible `/v1/*` routes have their own admission, apart from
-  `/rpc` and the event streams: up to 64 gateway requests (the gateway's
-  active-generation bound) are in flight at once, each until its response
-  body, a stream included, is delivered. Beyond that a request gets a
+  `/rpc` and the event streams: up to 123 gateway requests (the open
+  connections less what the desktop may hold) are in flight at once, each
+  until its response body, a stream included, is delivered. Beyond that a request gets a
   reasoned 503 (`gateway_capacity`) with `Retry-After` at once; it is never
   queued. A loaded model stays routable while its runtime is busy: runtime
   probes that go unanswered keep the session's last answer, and a quiet

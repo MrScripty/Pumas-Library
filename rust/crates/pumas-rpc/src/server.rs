@@ -47,7 +47,7 @@ use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
-const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
+pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -493,8 +493,8 @@ pub(crate) async fn start_server_with_startup(
         );
 
     // The desktop's routes keep their own per-route in-flight bound; the
-    // OpenAI-compatible gateway below has a separate admission, so neither
-    // can starve the other.
+    // OpenAI-compatible gateway below has a separate admission, so neither's
+    // in-flight work can take the other's share of the listener.
     let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
 
     #[cfg(feature = "inference-plugins")]
@@ -546,7 +546,7 @@ pub(crate) async fn start_server_with_startup(
         .with_state(state.clone());
 
     info!(
-        "Server listening on {} with max {} in-flight requests and {} byte request bodies",
+        "Server listening on {} with max {} in-flight requests per desktop route and {} byte request bodies",
         actual_addr, MAX_IN_FLIGHT_RPC_REQUESTS, MAX_REQUEST_BODY_BYTES
     );
 

@@ -9,6 +9,7 @@ import type { EnginePip, EngineState } from './EngineGlyph';
 // The same files ship in public/ with their attribution; these copies become the masks.
 import ollamaMark from '../../../public/ollama-icon.svg?raw';
 import llamaCppMark from '../../../public/llama-cpp-icon.svg?raw';
+import onnxRuntimeMark from '../../../public/onnx-runtime-icon.svg?raw';
 
 /** Display facts an engine's plugin manifest declares (`get_plugins`). */
 export interface EnginePluginInfo {
@@ -46,13 +47,14 @@ const RUNNING_STATES = new Set(['running', 'external']);
 
 const OLLAMA_ICON = './ollama-icon.svg';
 const LLAMA_CPP_ICON = './llama-cpp-icon.svg';
+const ONNX_RUNTIME_ICON = './onnx-runtime-icon.svg';
 
 /** Shipped icons; another engine uses `./{appId}-icon.svg` and falls back to a monogram. */
 const SHIPPED_ICONS: Record<string, string> = {
   ollama: OLLAMA_ICON,
   torch: './torch-icon.svg',
   'llama-cpp': LLAMA_CPP_ICON,
-  'onnx-runtime': './onnx-runtime-icon.svg',
+  'onnx-runtime': ONNX_RUNTIME_ICON,
 };
 
 /**
@@ -65,6 +67,7 @@ const SHIPPED_ICONS: Record<string, string> = {
 const MONOCHROME_MARKS: ReadonlyMap<string, string> = new Map([
   [OLLAMA_ICON, svgDataUrl(ollamaMark)],
   [LLAMA_CPP_ICON, svgDataUrl(llamaCppMark)],
+  [ONNX_RUNTIME_ICON, svgDataUrl(onnxRuntimeMark)],
 ]);
 
 function svgDataUrl(svg: string): string {

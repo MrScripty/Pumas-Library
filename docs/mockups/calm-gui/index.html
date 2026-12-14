@@ -168,10 +168,12 @@ svg.i.lg { width: 22px; height: 22px; }
 .engine.noimg img { display: none; }
 /* Single-colour marks (currentColor) draw black in an <img>; the app paints them in the text colour. */
 :root:not([data-theme="light"]) img[src$="ollama-icon.svg"],
-:root:not([data-theme="light"]) img[src$="llama-cpp-icon.svg"] { filter: invert(1); }
+:root:not([data-theme="light"]) img[src$="llama-cpp-icon.svg"],
+:root:not([data-theme="light"]) img[src$="onnx-runtime-icon.svg"] { filter: invert(1); }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) img[src$="ollama-icon.svg"],
-  :root:not([data-theme="dark"]) img[src$="llama-cpp-icon.svg"] { filter: none; }
+  :root:not([data-theme="dark"]) img[src$="llama-cpp-icon.svg"],
+  :root:not([data-theme="dark"]) img[src$="onnx-runtime-icon.svg"] { filter: none; }
 }
 .engine.noimg .mono-glyph { display: grid; }
 .engine svg.ring { position: absolute; inset: 0; width: 40px; height: 40px; overflow: visible; }

@@ -6,6 +6,8 @@ export interface LocalModelRowState {
   canRecoverPartial: boolean;
   /** The backend offers removal as the way out of an unresumable partial. */
   canRemovePartial: boolean;
+  /** The backend offers checking again once the user fixes what it names. */
+  canRetryRecovery: boolean;
   canResume: boolean;
   canShowRelated: boolean;
   hasRetainedProgressRing: boolean;
@@ -50,6 +52,7 @@ interface DownloadCapabilities {
 interface PartialDownloadState {
   canRecoverPartial: boolean;
   canRemovePartial: boolean;
+  canRetryRecovery: boolean;
   isRecoveringPartial: boolean;
   partialError?: string;
   recoveryUnavailable: boolean;
@@ -127,6 +130,7 @@ function getPartialDownloadState({
       canRecoverDownload &&
       hasRecovery,
     canRemovePartial: Boolean(unavailable?.actions.includes('remove')),
+    canRetryRecovery: Boolean(unavailable?.actions.includes('retry')),
     isRecoveringPartial: Boolean(recoveringPartialModelIds?.has(model.id)),
     // The current backend reason outranks an earlier attempt's error: once a row
     // cannot be resumed there is no Resume to clear that error with.
@@ -183,6 +187,7 @@ export function getLocalModelRowState({
     canPause: download.canPause,
     canRecoverPartial: partial.canRecoverPartial,
     canRemovePartial: partial.canRemovePartial,
+    canRetryRecovery: partial.canRetryRecovery,
     canResume: download.canResume,
     canShowRelated: Boolean(model.relatedAvailable) && !isDownloading && !isPartialDownload,
     hasRetainedProgressRing: download.hasRetainedProgressRing,

@@ -206,6 +206,15 @@ export function useModelLibraryActions({
           error: errorMsg,
         });
         setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
+        // A refused or stale ticket means the row's projection is out of
+        // date: list the models again so it shows the backend's current
+        // reason and actions, or a fresh ticket.
+        if (
+          result.reason_code === 'recovery_unavailable' ||
+          result.reason_code === 'recovery_context_stale'
+        ) {
+          onModelsImported?.();
+        }
         return;
       }
 
@@ -245,7 +254,7 @@ export function useModelLibraryActions({
         return next;
       });
     }
-  }, [setDownloadErrors, startDownload]);
+  }, [onModelsImported, setDownloadErrors, startDownload]);
 
   const handleDeleteModel = useCallback(async (modelId: string) => {
     if (pendingDeletionModelIds.current.has(modelId)) return;

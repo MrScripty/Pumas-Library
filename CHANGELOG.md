@@ -372,14 +372,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A partial download that cannot be resumed says why, with a reason code and
   a message from the library: no recorded repository or files, an unknown
   source version, an unconfirmed or unreadable library folder, a missing,
-  linked or moved model folder, linked files, or a folder Pumas cannot read. When the folder
-  is a plain folder in the library, the row keeps its remove action in view;
-  otherwise it says what to fix and offers no removal. `get_models` reports
+  linked or moved model folder, linked files, or a folder Pumas cannot read.
+  When the folder is a plain folder in the library, the row keeps its remove
+  action in view; otherwise it says what to fix and offers **Check again**,
+  which reassesses the download. `get_models` reports
   this additively as `artifact.recoveryUnavailable` (`reasonCode`, `message`,
-  `actions`) on partial rows that have no `artifact.recovery`, and a refused
-  `resume_partial_download` now returns the same message as its `error`.
-  Recovery tickets issued before this release read as stale once; the next
-  library refresh issues current ones.
+  `actions`: `remove` or `retry`) on partial rows that have no
+  `artifact.recovery`, and a refused `resume_partial_download` now returns the
+  same message as its `error`; the Library then lists the models again so the
+  row shows its current state. Recovery tickets issued before this release
+  read as stale once; the next library refresh issues current ones.
 - The run panel's context length reads correctly for long-context models and
   can be typed. Token counts use M for mebi-token multiples, so a model trained
   on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading and

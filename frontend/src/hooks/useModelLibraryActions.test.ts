@@ -309,6 +309,25 @@ describe('useModelLibraryActions', () => {
     expect(result.current.recoveringPartialModelIds.size).toBe(0);
   });
 
+  it('lists the models again when a ticket is refused or stale', async () => {
+    for (const reasonCode of ['recovery_unavailable', 'recovery_context_stale']) {
+      resumePartialDownloadMock.mockResolvedValueOnce({
+        success: false,
+        action: 'none',
+        reason_code: reasonCode,
+        error: 'The model folder is missing.',
+      });
+      const onModelsImported = vi.fn();
+      const { result } = renderLibraryActions({ onModelsImported });
+
+      await act(async () => {
+        await result.current.handleRecoverPartialDownload(partialModel());
+      });
+
+      expect(onModelsImported).toHaveBeenCalledOnce();
+    }
+  });
+
   it('deletes the exact model without cancelling a download based on repository or quant labels', async () => {
     const cancelDownload = vi.fn().mockResolvedValue(undefined);
     const onModelsImported = vi.fn();

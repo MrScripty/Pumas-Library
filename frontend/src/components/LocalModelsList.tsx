@@ -84,6 +84,8 @@ interface LocalModelsListProps {
   onResumeDownload?: (downloadKey: string) => void;
   onCancelDownload?: (downloadKey: string) => void;
   onRecoverPartialDownload?: (model: ModelInfo) => void;
+  /** Lists the models again, which reassesses every partial download. */
+  onCheckRecoveryAgain?: () => void | Promise<void>;
   recoveringPartialModelIds?: Set<string>;
   downloadErrors?: Record<string, string>;
   deletionStateByModelId?: Record<string, ModelDeletionState>;
@@ -124,6 +126,7 @@ export function LocalModelsList({
   onResumeDownload,
   onCancelDownload,
   onRecoverPartialDownload,
+  onCheckRecoveryAgain,
   recoveringPartialModelIds,
   downloadErrors,
   deletionStateByModelId,
@@ -240,6 +243,7 @@ export function LocalModelsList({
                   stopControl={served && renderStopControl ? renderStopControl(model, served) : undefined}
                   location={modelLocation(volumes.report, model.id)}
                   onCancelDownload={onCancelDownload}
+                  onCheckRecoveryAgain={onCheckRecoveryAgain}
                   onDeleteModel={onDeleteModel}
                   onConvertModel={onConvertModel}
                   onOpenMetadata={(modelId, modelName) => setMetadataModal({ modelId, modelName })}

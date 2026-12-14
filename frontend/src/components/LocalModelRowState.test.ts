@@ -123,16 +123,18 @@ describe('getLocalModelRowState', () => {
     expect(retryable.canRecoverPartial).toBe(true);
     expect(retryable.partialError).toBe('Disk full');
 
-    // A reason that offers no action keeps the remove control on hover only.
+    // A reason the user can fix offers checking again, not removal, and
+    // keeps the remove control on hover only.
     const transient = getLocalModelRowState({
       ...base,
       model: {
         ...model,
-        recoveryUnavailable: { reasonCode: 'library_not_confirmed', message, actions: [] },
+        recoveryUnavailable: { reasonCode: 'library_not_confirmed', message, actions: ['retry'] },
       },
     });
     expect(transient.recoveryUnavailable).toBe(true);
     expect(transient.canRemovePartial).toBe(false);
+    expect(transient.canRetryRecovery).toBe(true);
 
     // Cached rows are display-only and carry no current backend reason.
     const cached = getLocalModelRowState({ ...base, model: { ...model, provenance: 'cached' } });

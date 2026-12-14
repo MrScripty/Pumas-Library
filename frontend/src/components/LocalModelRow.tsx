@@ -11,6 +11,7 @@ import {
   Link2,
   Pause,
   Play,
+  RefreshCw,
   Split,
   Star,
   TriangleAlert,
@@ -55,6 +56,8 @@ interface LocalModelRowProps {
   /** Where the model's files are when not plainly in the library (ADR 0013). */
   location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
+  /** Lists the models again, which reassesses every partial download. */
+  onCheckRecoveryAgain?: () => void | Promise<void>;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onOpenMetadata: (modelId: string, modelName: string) => void;
@@ -365,6 +368,7 @@ export function LocalModelRow({
   stopControl,
   location = null,
   onCancelDownload,
+  onCheckRecoveryAgain,
   onDeleteModel,
   onConvertModel,
   onOpenMetadata,
@@ -525,6 +529,13 @@ export function LocalModelRow({
                   disabled={deletionState?.status === 'deleting'}
                   tooltip={rowState.canRemovePartial ? 'Hold to remove this partial download' : 'Hold to delete'}
                 />
+              )}
+              {rowState.canRetryRecovery && onCheckRecoveryAgain && (
+                // The backend names something the user can fix; this checks
+                // the download again once they have.
+                <Act label="Check again" onClick={() => void onCheckRecoveryAgain()}>
+                  <RefreshCw className="i sm" aria-hidden="true" />
+                </Act>
               )}
               {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && !rowState.recoveryUnavailable && (
                 <Act

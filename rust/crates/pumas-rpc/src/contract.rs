@@ -3875,9 +3875,11 @@ enum CatalogArtifactState {
 }
 
 /// Why a partial download has no recovery ticket, with what can be done.
-/// `reasonCode` and `actions` may gain values; the desktop contract is
-/// generated from this list at build time, and other consumers should treat
-/// an unknown reason as "cannot be resumed" and show `message`.
+/// `reasonCode` and `actions` may gain values in later releases. The desktop
+/// decoder is generated from these lists at build time and ships with the
+/// backend, so it accepts exactly these values; other consumers should treat
+/// an unknown reason as "cannot be resumed", show `message`, and ignore an
+/// unknown action.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -3933,6 +3935,9 @@ impl CatalogRecoveryUnavailableReason {
 enum CatalogPartialAction {
     /// Delete the partial model with `delete_model`.
     Remove,
+    /// Fix what `message` names, then list the models again with
+    /// `get_models`, which assesses the partial download afresh.
+    Retry,
 }
 
 impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
@@ -3941,12 +3946,16 @@ impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
             reason_code: reason.code(),
             message: reason.message().to_string(),
             // Removal is offered only for a plain folder at its place in the
-            // library; a transient or unreadable state offers nothing.
-            actions: reason
-                .offers_removal()
-                .then_some(CatalogPartialAction::Remove)
-                .into_iter()
-                .collect(),
+            // library; a state the user can fix offers checking again.
+            actions: [
+                reason
+                    .offers_removal()
+                    .then_some(CatalogPartialAction::Remove),
+                reason.offers_retry().then_some(CatalogPartialAction::Retry),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         }
     }
 }
@@ -9580,7 +9589,7 @@ mod tests {
                 if reason.offers_removal() {
                     json!(["remove"])
                 } else {
-                    json!([])
+                    json!(["retry"])
                 }
             );
         }
@@ -10658,7 +10667,7 @@ mod tests {
                 "recoveryUnavailable": {
                     "reasonCode": "destination_not_managed",
                     "message": DownloadRecoveryUnavailable::DestinationNotManaged.message(),
-                    "actions": []
+                    "actions": ["retry"]
                 }
             })
         );

@@ -198,6 +198,35 @@ describe('LocalModelsList', () => {
     }
   });
 
+  it('offers checking again when the backend names something the user can fix', () => {
+    const onCheckRecoveryAgain = vi.fn();
+    const message = 'The model folder is missing, is a link, or is not where the library '
+      + 'expects it, so Pumas will not resume it. Put the folder back in its place in the '
+      + 'library, then check again.';
+    const model = {
+      id: 'llm/llama/test-model', name: 'Test Model', category: 'llm',
+      provenance: 'catalog' as const, isPartialDownload: true, downloadProgress: 0.42,
+      recoveryUnavailable: {
+        reasonCode: 'destination_not_managed' as const, message, actions: ['retry' as const],
+      },
+    };
+    render(<LocalModelsList
+      modelGroups={[{ category: 'llm', models: [model] }]}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()} onRecoverPartialDownload={vi.fn()}
+      onCheckRecoveryAgain={onCheckRecoveryAgain} onDeleteModel={vi.fn()}
+    />);
+
+    expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Resume partial download/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hold to remove this partial download' }))
+      .not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(onCheckRecoveryAgain).toHaveBeenCalledOnce();
+  });
+
   it('offers a running model to try beside its stop control', () => {
     const onServeModel = vi.fn();
     render(<LocalModelsList

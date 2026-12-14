@@ -2081,7 +2081,7 @@ pub enum DownloadRecoveryAssessment {
 /// is a plain folder at its place in the library, so removing it deletes
 /// that folder and nothing it links to. Reasons may be added, so the enum
 /// is non-exhaustive; consumers project a reason through `code`,
-/// `message` and `offers_removal` rather than matching on it.
+/// `message`, `offers_removal` and `offers_retry` rather than matching on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DownloadRecoveryUnavailable {
@@ -2148,6 +2148,14 @@ impl DownloadRecoveryUnavailable {
         }
     }
 
+    /// Whether checking again can find the download resumable once the
+    /// user fixes what the message names (the library folder, or the model
+    /// folder's place or permissions). A consumer checks again by listing
+    /// the models again, which assesses every partial download afresh.
+    pub fn offers_retry(self) -> bool {
+        !self.offers_removal()
+    }
+
     /// What is wrong and what the user can do about it.
     pub fn message(self) -> &'static str {
         match self {
@@ -2165,17 +2173,18 @@ impl DownloadRecoveryUnavailable {
             }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
-                 resumed right now. Refresh the library and try again."
+                 resumed right now. Check that the library drive is connected, then \
+                 check again."
             }
             Self::LibraryUnreadable => {
                 "Pumas could not read the library folder or its identity file \
                  (.pumas-library-id.json), so this download cannot be resumed. Check that \
-                 the folder and that file can be read, then refresh the library."
+                 the folder and that file can be read, then check again."
             }
             Self::DestinationNotManaged => {
                 "The model folder is missing, is a link, or is not where the library \
                  expects it, so Pumas will not resume it. Put the folder back \
-                 in its place in the library, then refresh the library."
+                 in its place in the library, then check again."
             }
             Self::DestinationUnsafe => {
                 "Some of this download's files are links or not regular files, so Pumas \
@@ -2185,7 +2194,7 @@ impl DownloadRecoveryUnavailable {
             Self::DestinationUnreadable => {
                 "Pumas could not read this download's folder or files, so it cannot be \
                  resumed right now. Check that the folder can be read and written, then \
-                 refresh the library."
+                 check again."
             }
         }
     }
@@ -2369,6 +2378,53 @@ fn recorded_recovery_revision(
     })
 }
 
+/// The source facts a partial download's record names for its recovery.
+struct RecordedRecoverySource {
+    revision: DownloadRevision,
+    repo_id: String,
+    selected_artifact_id: Option<String>,
+    selected_artifact_quant: Option<String>,
+    files: Vec<String>,
+}
+
+/// Read the recorded source of a partial download: a reason when a fact is
+/// missing, or an error when the record names one in a form the library
+/// cannot use.
+fn recorded_recovery_source(
+    metadata: &Map<String, Value>,
+) -> Result<std::result::Result<RecordedRecoverySource, DownloadRecoveryUnavailable>> {
+    // A pinned download resumes under its recorded commit, never `main`.
+    let revision = match recorded_recovery_revision(metadata)? {
+        Ok(revision) => revision,
+        Err(reason) => return Ok(Err(reason)),
+    };
+
+    let Some(repo_id) = optional_text(metadata, "repo_id")? else {
+        return Ok(Err(DownloadRecoveryUnavailable::SourceNotRecorded));
+    };
+    validate_repo_id(&repo_id)?;
+
+    let selected_artifact_id = optional_text(metadata, "selected_artifact_id")?;
+    let selected_artifact_quant = optional_text(metadata, "selected_artifact_quant")?;
+    let selected_files = optional_file_set(metadata, "selected_artifact_files")?;
+    let expected_files = optional_file_set(metadata, "expected_files")?;
+    let files = if selected_files.is_empty() {
+        expected_files
+    } else {
+        selected_files
+    };
+    if files.is_empty() {
+        return Ok(Err(DownloadRecoveryUnavailable::FilesNotRecorded));
+    }
+    Ok(Ok(RecordedRecoverySource {
+        revision,
+        repo_id,
+        selected_artifact_id,
+        selected_artifact_quant,
+        files,
+    }))
+}
+
 fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<RecoverySnapshotOutcome> {
     use RecoverySnapshotOutcome::Unavailable;
     let metadata = record
@@ -2414,31 +2470,19 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         ));
     };
 
-    // A pinned download resumes under its recorded commit, never `main`.
-    let revision = match recorded_recovery_revision(metadata)? {
-        Ok(revision) => revision,
+    // A record that names its source or files in a form the library cannot
+    // use is an error: the catalog leaves it out with that reason.
+    let source = match recorded_recovery_source(metadata)? {
+        Ok(source) => source,
         Err(reason) => return Ok(Unavailable(reason)),
     };
-
-    let repo_id = optional_text(metadata, "repo_id")?;
-    let Some(repo_id) = repo_id else {
-        return Ok(Unavailable(DownloadRecoveryUnavailable::SourceNotRecorded));
-    };
-    validate_repo_id(&repo_id)?;
-
-    let selected_artifact_id = optional_text(metadata, "selected_artifact_id")?;
-    let selected_artifact_quant = optional_text(metadata, "selected_artifact_quant")?;
-    let selected_files = optional_file_set(metadata, "selected_artifact_files")?;
-    let expected_files = optional_file_set(metadata, "expected_files")?;
-    let files = if selected_files.is_empty() {
-        expected_files
-    } else {
-        selected_files
-    };
-
-    if files.is_empty() {
-        return Ok(Unavailable(DownloadRecoveryUnavailable::FilesNotRecorded));
-    }
+    let RecordedRecoverySource {
+        revision,
+        repo_id,
+        selected_artifact_id,
+        selected_artifact_quant,
+        files,
+    } = source;
 
     if let Some(reason) = destination.preflight_reason(&files) {
         return Ok(Unavailable(reason));
@@ -2630,12 +2674,13 @@ fn invalid_capability_path() -> io::Error {
 
 /// Whether a capability check refused the path as a link or as the wrong
 /// kind of file, rather than the filesystem failing to answer. A no-follow
-/// open of a link fails with `ELOOP` or `ENOTDIR`.
+/// open of a link fails with `ELOOP` or `ENOTDIR` on Unix and with
+/// `LinkOrKindRefused` on Windows.
 fn is_link_or_kind_refusal(error: &io::Error) -> bool {
-    if error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<OutsideCapabilityAuthority>())
-        || error.kind() == io::ErrorKind::NotADirectory
+    if error.get_ref().is_some_and(|inner| {
+        inner.is::<OutsideCapabilityAuthority>()
+            || inner.is::<crate::platform::capability_fs::LinkOrKindRefused>()
+    }) || error.kind() == io::ErrorKind::NotADirectory
     {
         return true;
     }
@@ -4035,6 +4080,21 @@ mod tests {
             DownloadRecoveryUnavailable::RevisionNotRecognized
         );
 
+        // A record that names its source or files in an unusable form is an
+        // error, which the catalog reports by leaving the record out.
+        for (field, value) in [
+            ("repo_id", json!("not a repository")),
+            ("upstream_revision", json!(7)),
+            ("selected_artifact_files", json!(["../outside.gguf"])),
+        ] {
+            let mut damaged = managed.clone();
+            damaged.metadata[field] = value;
+            assert!(
+                assess_download_recovery(&root, &damaged).is_err(),
+                "{field}"
+            );
+        }
+
         // A record whose path is not its place in the library is not managed,
         // even when it also lacks a source: removal is never offered for it.
         let mut moved = no_source.clone();
@@ -4107,12 +4167,14 @@ mod tests {
                 reason.offers_removal(),
                 "{message}"
             );
-            if !reason.offers_removal() {
-                assert!(
-                    message.to_lowercase().contains("refresh the library"),
-                    "{message}"
-                );
-            }
+            // Every reason offers exactly one way forward, and a reason
+            // that offers checking again says so.
+            assert_ne!(reason.offers_removal(), reason.offers_retry());
+            assert_eq!(
+                message.contains("check again"),
+                reason.offers_retry(),
+                "{message}"
+            );
         }
     }
 

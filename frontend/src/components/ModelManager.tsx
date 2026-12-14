@@ -397,6 +397,7 @@ export function ModelManager({
             onResumeDownload={resumeDownload}
             onCancelDownload={cancelDownload}
             onRecoverPartialDownload={handleRecoverPartialDownload}
+            onCheckRecoveryAgain={onModelsImported}
             recoveringPartialModelIds={recoveringPartialModelIds}
             downloadErrors={downloadErrors}
             onDeleteModel={handleDeleteModel}

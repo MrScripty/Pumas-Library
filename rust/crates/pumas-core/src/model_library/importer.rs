@@ -4934,6 +4934,85 @@ mod tests {
         assert_eq!(persisted.pipeline_tag, recorded.pipeline_tag);
     }
 
+    /// A recovered quant download finalizes under the artifact identity its
+    /// folder recorded, although recovery rebuilt its request as a file list.
+    #[tokio::test]
+    async fn a_recovered_quant_download_finalizes_with_its_recorded_identity() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("llm", "acme", "example-gguf");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let weights = "example-Q4_K.gguf".to_string();
+        std::fs::write(
+            model_dir.join(&weights),
+            crate::model_library::test_gguf_with_string_keys(
+                &[("general.architecture", "llama"), ("general.type", "model")],
+                64,
+            ),
+        )
+        .unwrap();
+        let files = vec![weights.clone()];
+        let original = crate::model_library::DownloadRequest {
+            repo_id: "Acme/Example-GGUF".to_string(),
+            family: "acme".to_string(),
+            official_name: "Example-GGUF".to_string(),
+            model_type: Some("llm".to_string()),
+            quant: Some("Q4_K".to_string()),
+            filename: None,
+            filenames: None,
+            pipeline_tag: None,
+            bundle_format: None,
+            pipeline_class: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+        };
+        let revision = DownloadRevision::legacy_main();
+        let mut recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some(original.repo_id.clone()),
+            expected_files: Some(files.clone()),
+            match_source: Some("download_partial".to_string()),
+            ..Default::default()
+        };
+        apply_download_artifact_metadata_at_revision(
+            &mut recorded,
+            &original,
+            Some(&HuggingFaceEvidence {
+                selected_filenames: Some(files.clone()),
+                ..Default::default()
+            }),
+            &revision,
+        );
+        let recorded_id = recorded.selected_artifact_id.clone().unwrap();
+        assert!(recorded_id.ends_with("__q4_k"), "{recorded_id}");
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = DownloadCompletionInfo {
+            download_id: "dl-recovered-quant".to_string(),
+            dest_dir: model_dir.clone(),
+            filename: weights.clone(),
+            filenames: files.clone(),
+            download_request: crate::model_library::DownloadRequest {
+                quant: None,
+                filenames: Some(files.clone()),
+                ..original
+            },
+            known_sha256: None,
+            huggingface_evidence: None,
+        };
+        let result = importer.finalize_downloaded_directory(&info).await.unwrap();
+        assert!(result.success);
+        let persisted = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(
+            persisted.selected_artifact_id.as_deref(),
+            Some(recorded_id.as_str())
+        );
+        assert_eq!(persisted.selected_artifact_quant.as_deref(), Some("q4_k"));
+        assert_eq!(persisted.selected_artifact_files, Some(files));
+    }
+
     #[tokio::test]
     async fn test_import_copies_diffusers_bundle_into_library_owned_model_dir() {
         let (temp_dir, library) = setup().await;

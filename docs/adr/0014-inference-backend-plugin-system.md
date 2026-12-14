@@ -341,7 +341,8 @@ Field rules:
   route that runs or controls the engine. Review records each route
   outside `guards` that runs or controls the engine in `auth.unguarded`,
   citing the engine's docs. Such a route is as open as a `loopback_only`
-  port.
+  port. Routes that exist only behind flags or variables Pumas never sets
+  are left out, and review keeps the launch free of those flags.
 
   Tier 2 workers keep today's per-backend-process token, which reaches them
   only through the environment. A worker left running by an earlier backend
@@ -712,7 +713,9 @@ request at a time and controls its output may choose it.
   `/score`, tokenizer and control routes stay open to local programs (its
   security guide). Under WSL2 that may include Windows programs, through
   WSL's localhost forwarding.
-- Health endpoints that engines leave unauthenticated reveal only liveness.
+- Liveness-only health endpoints that engines leave unauthenticated reveal
+  nothing else. A health route that runs the engine, such as vLLM's
+  `/health_generate`, is in `auth.unguarded` like any other.
 
 Why workers stay separate processes, and why the Torch worker stays Python,
 is under [Alternatives considered](#alternatives-considered).
@@ -775,8 +778,8 @@ default).**
   the shared generation lifetime.
 - When the key is partial, the status and the GUI also list the routes in
   `auth.unguarded` that it leaves open (for vLLM, `/invocations`,
-  `/pooling`, `/update_weights` and the rest its security guide lists), as
-  they say for an engine with no key channel.
+  `/pooling`, `/update_weights` and the rest of its `auth.unguarded`
+  list), as they say for an engine with no key channel.
 - Pumas keeps lifecycle control. Restarts, unloads, model swaps and version
   changes still happen, and direct clients see dropped connections. Pumas
   records each such event with its time and reason, on the profile's status
@@ -830,8 +833,7 @@ adapter in Pumas, driven by the manifest, does the following:
 
 It covers vLLM and SGLang, MLX (`mlx_lm.server`), Basalt, Strata's server,
 the OpenAI part of `llama-server`, and LM Studio-like servers that the user
-runs, as external
-profiles.
+runs, as external profiles.
 
 **Tier 2: the Pumas provider protocol (a manifest plus a worker program that
 speaks it).** This tier is for runtimes that Pumas wraps itself, because the
@@ -1351,7 +1353,9 @@ runtime adds no library code unless it needs a code rule.
   `TorchInstalledRuntime.qualification` stay required and are always sent
   as `qualified`, never `unverified` (section 1), so their shape does not
   change. A new optional `evidence` field carries a version's evidence
-  record. Both `qualification` fields are deprecated in phase 1 and
+  record. `qualified` no longer implies a verified record, so the phase 1
+  release notes announce that change of meaning and point readers to
+  `evidence`. Both `qualification` fields are deprecated in phase 1 and
   removed in phase 5 with the other deprecated aliases, by the announced
   route above.
 - **Rust library API.** Native consumers (Pantograph, Eidetic) link
@@ -1395,7 +1399,7 @@ v0.35.0, the latest release (2026-12-08).
 
 | Variant | Qualification, source and requirements |
 | --- | --- |
-| `linux-x86_64-cuda` | `planned`; "CUDA support is enabled once its live tests on NVIDIA hardware pass". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
+| `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
 | `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`. That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`), and the glibc of the asset's manylinux tag (2.39 for 0.35.0); preloads `libiomp5.so`. Its floor is never below 0.17.0, the first release upstream documents x86 wheels with AVX2 support for, though GitHub assets exist from 0.13.0. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
@@ -1819,7 +1823,7 @@ former number is in brackets.
 | vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
-| Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants |
+| Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
 | Order of #235 and #236 [5] | As recommended: #235 (sd.cpp) merges first, then #236 (Strata), and both migrate in phase 3. #235 stays on hold until downloads resume, because the owner has paused bandwidth. | [The open pull requests](#the-open-pull-requests) |
 | Branch integration [6] | As recommended: the plugin branch merges to `main` at each phase exit. | [Phases](#phases) |
 
@@ -1907,7 +1911,7 @@ result as the plugin's evidence.
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
      "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5"},
      "compatibleVersions": ">=0.20.0",
-     "qualification": "planned", "reason": "CUDA support is enabled once its live tests on NVIDIA hardware pass"},
+     "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
      "compatibleVersions": ">=0.20.0",
@@ -1947,7 +1951,8 @@ result as the plugin's evidence.
                              "/classify", "/score", "/rerank", "/pause", "/resume",
                              "/abort_requests", "/scale_elastic_ep",
                              "/init_weight_transfer_engine", "/update_weights",
-                             "/tokenize", "/detokenize", "/metrics", "/load"]}
+                             "/tokenize", "/detokenize", "/metrics", "/load",
+                             "/health_generate"]}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}},
                   "modelListed": {"path": "/v1/models", "field": "$.data[*].id"}},

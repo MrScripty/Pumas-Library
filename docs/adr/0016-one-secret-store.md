@@ -63,11 +63,13 @@ starts and the file exists:
 
 1. If the keychain already holds the same token, the file is the remainder of
    an interrupted migration: it is deleted.
-2. If the keychain holds a different token, that token is used (it was saved
-   later); the file is left in place and reported.
+2. If the keychain holds a different token, that token is used (usually it
+   was saved later); the file is left in place and reported.
 3. If the keychain holds none, the token is stored, read back and compared.
-   Only a verified copy leads to deleting the file; an unverified copy is
-   removed again so it cannot win over the file.
+   Only a verified copy leads to deleting the file. An entry that does not
+   match is never deleted (it may be a token another Pumas process saved
+   meanwhile); the file is kept, used this session and reported. A file that
+   disappeared since it was read is not stored again.
 4. If the keychain cannot be read or written, the file is left in place and
    still used for this session, and `get_hf_auth_status` reports
    `legacy_token_file` with its path and the reason.
@@ -76,7 +78,12 @@ The order store, verify, delete makes the migration crash-safe: killed before
 the delete, the next start finds case 1. It is idempotent and runs at every
 start until the file is gone. A failed delete is reported. Pumas never writes
 the file again: saving a token stores it in the keychain and removes the
-file; signing out removes the file and the keychain entry.
+file; signing out removes the file and the keychain entry. Signing out is
+never reported as done while a saved entry may remain: when the keychain
+cannot be reached (on Linux, no Secret Service on this session's bus) the
+file is still removed, and the refusal says a token saved there earlier may
+be used again at the next start. Only a host with no keychain backend at
+all, where nothing can have been saved, counts as signed out.
 
 **GitHub token.** A saved token is used for GitHub API requests while
 `PUMAS_GITHUB_TOKEN` is unset; the variable wins, even when its value is
@@ -97,8 +104,11 @@ and which `pumas-core`'s own integration tests enable through a dev-dependency
 on the crate itself) default to an in-memory store that reports no keychain,
 and the Hugging Face client in those builds reads no legacy file, `HF_TOKEN`
 or CLI login. Tests that need a working store or files supply an in-memory
-store and scratch paths. Guard tests in each test target assert this. A
-backend built that way logs a warning at startup.
+store and scratch paths. Guard tests in each test target assert this, the
+OS keychain backend is not compiled into those builds, and their refusals say
+"this is a test build of Pumas". A backend built that way also logs a warning
+at startup. Release qualification scripts that run the product binary point
+the session bus at an unreachable address on Linux.
 
 Earlier versions staged a save in `.hf_token.*.tmp` next to the file; such
 plain-text leftovers of a killed save are removed at startup.

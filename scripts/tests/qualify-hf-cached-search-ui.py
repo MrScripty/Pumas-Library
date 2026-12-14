@@ -144,6 +144,11 @@ def main():
                        HTTPS_PROXY=proxy_url, ALL_PROXY=proxy_url, NO_PROXY="127.0.0.1,localhost",
                        ORT_SKIP_DOWNLOAD="1")
     environment.pop("HF_TOKEN", None)
+    environment.pop("PUMAS_GITHUB_TOKEN", None)
+    if os.name == "posix" and os.uname().sysname == "Linux":
+        # The product binary reads saved tokens from the OS keychain (ADR
+        # 0016); an unreachable session bus keeps this fixture anonymous.
+        environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-qualification-bus"
     for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
         environment.pop(name, None)
     environment.update(http_proxy=proxy_url, https_proxy=proxy_url, all_proxy=proxy_url, no_proxy="127.0.0.1,localhost")

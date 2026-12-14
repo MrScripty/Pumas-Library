@@ -110,7 +110,11 @@ impl PumasApi {
         self.secret_store()
             .blocking(|store| {
                 let _changes = token_changes();
-                store.delete(KIND, ACCOUNT)?;
+                match store.delete(KIND, ACCOUNT) {
+                    // Without a keychain nothing can have been saved in it.
+                    Err(refusal) if !refusal.no_keychain() => return Err(refusal),
+                    _ => {}
+                }
                 set_saved_api_token(None);
                 Ok(())
             })

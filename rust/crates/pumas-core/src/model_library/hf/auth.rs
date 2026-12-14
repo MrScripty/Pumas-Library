@@ -279,9 +279,10 @@ fn pumas_token(c: &HfCredentials) -> (Option<(Secret, HfTokenSource)>, Option<Hf
             (Some((saved, HfTokenSource::PumasKeychain)), notice)
         }
         Ok(Some(saved)) => {
-            // The keychain entry was saved after this file was written, by
-            // this Pumas; it is the token in use. The file is not the same
-            // token, so it is left for the user rather than destroyed.
+            // A different token is saved in the keychain: usually saved by
+            // this Pumas after the file was written (after a downgrade the
+            // file can be the newer one). The keychain entry is the token in
+            // use; the file is not destroyed but reported, for the user.
             (
                 Some((saved, HfTokenSource::PumasKeychain)),
                 Some(legacy_notice(
@@ -317,6 +318,15 @@ fn migrate(
             Some(legacy_notice(path, reason)),
         )
     };
+    // Another process may have migrated the file or saved a new token since
+    // it was read; never overwrite that.
+    if !path.exists() {
+        let saved = c.store.load(KIND, ACCOUNT).ok().flatten();
+        return (
+            saved.map(|token| (token, HfTokenSource::PumasKeychain)),
+            None,
+        );
+    }
     if let Err(refusal) = c.store.store(KIND, ACCOUNT, &legacy) {
         warn!("The plain-text Hugging Face token could not be moved into the OS keychain");
         return kept(format!(
@@ -327,11 +337,12 @@ fn migrate(
     match c.store.load(KIND, ACCOUNT) {
         Ok(Some(copy)) if copy.expose() == legacy.expose() => {}
         _ => {
-            // Do not leave an unverified copy that would win over the file.
-            let _ = c.store.delete(KIND, ACCOUNT);
+            // The entry may be another process's newer token: never delete
+            // a keychain entry Pumas did not verify as its own copy. The
+            // file stays and is used this session.
             warn!("The Hugging Face token copied into the OS keychain could not be verified");
             return kept(
-                "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file"
+                "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both"
                     .into(),
             );
         }
@@ -481,13 +492,22 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
     }
     let remaining = resolved(external_token(c), None);
     match c.store.delete(KIND, ACCOUNT) {
+        Ok(()) => Ok(remaining),
         // Without a keychain nothing can have been saved in it: signing out
         // is done once the file is gone.
-        Err(refusal) if !refusal.no_keychain() => Err(ClearFailure {
+        Err(refusal) if refusal.no_keychain() => Ok(remaining),
+        // Never report a sign-out that may have left a saved token behind.
+        Err(refusal) if refusal.unreachable() => Err(ClearFailure {
+            error: HfTokenChangeError::Keychain(format!(
+                "the OS keychain could not be reached, so a token saved there earlier was not removed and may be used again at the next start ({})",
+                refusal.reason()
+            )),
+            without_file: Some(remaining),
+        }),
+        Err(refusal) => Err(ClearFailure {
             error: HfTokenChangeError::Keychain(refusal.into_reason()),
             without_file: Some(remaining),
         }),
-        _ => Ok(remaining),
     }
 }
 
@@ -614,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_copy_is_removed_and_the_file_kept() {
+    fn an_unverified_copy_is_never_deleted_and_the_file_is_kept() {
         let f = fixture();
         std::fs::write(&f.legacy, "hf_legacy").unwrap();
         f.memory.corrupt_stores(true);
@@ -633,7 +653,23 @@ mod tests {
             .reason
             .contains("could not be verified"));
         assert!(f.legacy.exists());
-        assert!(f.memory.get(KIND, ACCOUNT).is_none());
+        // What is in the keychain may be another process's token: kept.
+        assert!(f.memory.get(KIND, ACCOUNT).is_some());
+    }
+
+    #[test]
+    fn a_file_migrated_or_replaced_meanwhile_is_not_stored_again() {
+        let f = fixture();
+        // Another process saved a new token and removed the file after this
+        // one read it.
+        f.memory.put(KIND, ACCOUNT, "hf_new");
+        let (token, notice) = migrate(&f.credentials, &f.legacy, Secret::new("hf_old"));
+        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_new"));
+        assert_eq!(
+            token.map(|(t, _)| t.expose().to_owned()).as_deref(),
+            Some("hf_new")
+        );
+        assert!(notice.is_none());
     }
 
     #[test]
@@ -732,6 +768,27 @@ mod tests {
         assert!(remaining.token.is_none());
         assert_eq!(remaining.provenance.source, None);
         assert!(remaining.provenance.legacy_token_file.is_none());
+    }
+
+    #[test]
+    fn signing_out_with_an_unreachable_keychain_says_a_saved_token_may_remain() {
+        let f = fixture();
+        std::fs::write(&f.legacy, "hf_old").unwrap();
+        f.memory.set_unreachable(true);
+        let Err(failure) = clear(&f.credentials) else {
+            panic!("an unreachable keychain cannot confirm the sign-out");
+        };
+        assert!(!f.legacy.exists());
+        let HfTokenChangeError::Keychain(reason) = &failure.error else {
+            panic!("keychain refusal expected");
+        };
+        assert!(
+            reason.contains("may be used again at the next start"),
+            "{reason}"
+        );
+        assert!(failure
+            .without_file
+            .is_some_and(|rest| rest.token.is_none()));
     }
 
     #[test]

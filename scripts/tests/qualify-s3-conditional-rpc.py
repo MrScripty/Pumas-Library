@@ -153,8 +153,12 @@ class Process:
         env = dict(os.environ, XDG_CONFIG_HOME=str(config), XDG_CACHE_HOME=str(root / "cache"),
                    HF_HOME=str(root / "hf"), HF_TOKEN_PATH=str(root / "hf/token"), ORT_SKIP_DOWNLOAD="1", SSL_CERT_FILE=str(
                        ROOT / "rust/crates/pumas-core/tests/fixtures/http-tls/localhost.pem"))
-        for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN"]:
+        for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "PUMAS_GITHUB_TOKEN"]:
             env.pop(name, None)
+        if os.name == "posix" and os.uname().sysname == "Linux":
+            # The product binary reads saved tokens from the OS keychain (ADR
+            # 0016); an unreachable session bus keeps this fixture anonymous.
+            env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-qualification-bus"
         proxy_url = f"http://127.0.0.1:{proxy.server_port}"
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]:
             env[name] = proxy_url

@@ -27,3 +27,7 @@ thiserror = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Tests never reach the developer's keychain or token files (ADR 0016).
+pumas-library = { workspace = true, default-features = false, features = ["isolated-secrets"] }

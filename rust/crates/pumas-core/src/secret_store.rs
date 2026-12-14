@@ -113,6 +113,7 @@ pub enum SecretStoreStatus {
 pub struct SecretStoreRefusal {
     reason: String,
     no_keychain: bool,
+    unreachable: bool,
 }
 
 impl SecretStoreRefusal {
@@ -124,6 +125,12 @@ impl SecretStoreRefusal {
     /// nothing can have been saved in it.
     pub fn no_keychain(&self) -> bool {
         self.no_keychain
+    }
+
+    /// Whether the keychain could not be reached: an entry saved in another
+    /// session may still exist and was not changed.
+    pub fn unreachable(&self) -> bool {
+        self.unreachable
     }
 
     pub fn into_reason(self) -> String {
@@ -142,27 +149,39 @@ impl std::error::Error for SecretStoreRefusal {}
 /// A backend's failure class; the store turns it into a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
-    /// No keychain on this host, or none reachable (no Secret Service).
+    /// No keychain backend on this host at all.
     NoStore,
+    /// A keychain backend that could not be reached this session (on Linux,
+    /// no Secret Service on this session's bus). An entry saved in another
+    /// session may still exist.
+    Unreachable,
+    /// A test build, which never uses the OS keychain.
+    TestBuild,
     /// The keychain is there but refused access, usually because it is locked.
     Locked,
     /// Anything else.
+    #[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
     Other,
 }
 
 impl Failure {
     fn refusal(self, kind: SecretKind) -> SecretStoreRefusal {
         let reason = match self {
-            Self::NoStore => format!(
+            Self::NoStore | Self::Unreachable => format!(
                 "no OS keychain is available on this host (on Linux, a Secret Service such as GNOME Keyring or KWallet must be running); {}",
                 kind.alternatives()
             ),
+            Self::TestBuild => {
+                "this is a test build of Pumas, which never saves secrets in or reads them from the OS keychain"
+                    .to_string()
+            }
             Self::Locked => "the OS keychain refused access (it may be locked)".to_string(),
             Self::Other => "the OS keychain could not complete the request".to_string(),
         };
         SecretStoreRefusal {
             reason,
-            no_keychain: matches!(self, Self::NoStore),
+            no_keychain: matches!(self, Self::NoStore | Self::TestBuild),
+            unreachable: matches!(self, Self::Unreachable),
         }
     }
 }
@@ -180,13 +199,17 @@ trait Backend: Send + Sync {
     fn delete(&self, service: &str, account: &str) -> std::result::Result<(), Failure>;
 }
 
-/// The OS keychain through the `keyring` crate.
+/// The OS keychain through the `keyring` crate. Not compiled into test
+/// builds.
+#[cfg(not(any(test, feature = "isolated-secrets")))]
 struct OsKeychain;
 
+#[cfg(not(any(test, feature = "isolated-secrets")))]
 impl OsKeychain {
     fn classify(error: &keyring::Error) -> Failure {
         match error {
-            keyring::Error::NoDefaultStore | keyring::Error::PlatformFailure(_) => Failure::NoStore,
+            keyring::Error::NoDefaultStore => Failure::NoStore,
+            keyring::Error::PlatformFailure(_) => Failure::Unreachable,
             keyring::Error::NoStorageAccess(_) => Failure::Locked,
             // Kept as before the shared store: the value is never formatted.
             keyring::Error::BadEncoding(_) => Failure::Other,
@@ -200,6 +223,7 @@ impl OsKeychain {
     }
 }
 
+#[cfg(not(any(test, feature = "isolated-secrets")))]
 impl Backend for OsKeychain {
     fn status(&self) -> std::result::Result<(), Failure> {
         keyring::Entry::store_status()
@@ -248,7 +272,9 @@ impl std::fmt::Debug for SecretStore {
 }
 
 impl SecretStore {
-    /// The OS keychain.
+    /// The OS keychain. Not compiled into test builds, so no test can reach
+    /// the developer's keychain.
+    #[cfg(not(any(test, feature = "isolated-secrets")))]
     pub fn os() -> Self {
         Self {
             backend: Arc::new(OsKeychain),
@@ -263,7 +289,9 @@ impl SecretStore {
         #[cfg(any(test, feature = "isolated-secrets"))]
         {
             let (store, memory) = Self::in_memory();
-            memory.set_available(false);
+            memory
+                .test_build
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             store
         }
         #[cfg(not(any(test, feature = "isolated-secrets")))]
@@ -356,6 +384,8 @@ mod memory {
     pub struct MemorySecrets {
         entries: Mutex<HashMap<(String, String), String>>,
         unavailable: AtomicBool,
+        unreachable: AtomicBool,
+        pub(super) test_build: AtomicBool,
         fail_next: Mutex<Option<MemoryOperation>>,
         corrupt_stores: AtomicBool,
     }
@@ -364,6 +394,23 @@ mod memory {
         /// Report no keychain, as a host without a Secret Service does.
         pub fn set_available(&self, available: bool) {
             self.unavailable.store(!available, Ordering::SeqCst);
+        }
+
+        /// Behave as a keychain that is configured but cannot be reached this
+        /// session (Linux without a Secret Service on the bus): the status is
+        /// available, and every operation fails.
+        pub fn set_unreachable(&self, unreachable: bool) {
+            self.unreachable.store(unreachable, Ordering::SeqCst);
+        }
+
+        fn missing(&self) -> Option<Failure> {
+            if self.test_build.load(Ordering::SeqCst) {
+                Some(Failure::TestBuild)
+            } else if self.unavailable.load(Ordering::SeqCst) {
+                Some(Failure::NoStore)
+            } else {
+                None
+            }
         }
 
         /// Fail the next `operation` once, as a keychain that refuses it would.
@@ -399,8 +446,11 @@ mod memory {
         }
 
         fn check(&self, operation: MemoryOperation) -> Result<(), Failure> {
-            if self.unavailable.load(Ordering::SeqCst) {
-                return Err(Failure::NoStore);
+            if let Some(failure) = self.missing() {
+                return Err(failure);
+            }
+            if self.unreachable.load(Ordering::SeqCst) {
+                return Err(Failure::Unreachable);
             }
             let mut fail_next = self.fail_next.lock().unwrap();
             if *fail_next == Some(operation) {
@@ -414,8 +464,8 @@ mod memory {
 
     impl Backend for MemorySecrets {
         fn status(&self) -> Result<(), Failure> {
-            if self.unavailable.load(Ordering::SeqCst) {
-                Err(Failure::NoStore)
+            if let Some(failure) = self.missing() {
+                Err(failure)
             } else {
                 Ok(())
             }
@@ -545,7 +595,32 @@ mod tests {
         let store = SecretStore::platform_default();
         assert!(matches!(
             store.status(SecretKind::HuggingFaceToken),
-            SecretStoreStatus::Unavailable { .. }
+            SecretStoreStatus::Unavailable { ref reason } if reason.contains("test build")
         ));
+        let refusal = store
+            .store(SecretKind::HuggingFaceToken, "default", &"hf_x".into())
+            .unwrap_err();
+        assert!(refusal.no_keychain() && !refusal.unreachable());
+    }
+
+    #[test]
+    fn an_unreachable_keychain_is_told_apart_from_a_missing_one() {
+        let (store, memory) = SecretStore::in_memory();
+        memory.set_unreachable(true);
+        assert_eq!(
+            store.status(SecretKind::GitHubToken),
+            SecretStoreStatus::Available
+        );
+        let refusal = store
+            .delete(SecretKind::GitHubToken, "default")
+            .unwrap_err();
+        assert!(refusal.unreachable() && !refusal.no_keychain());
+        assert!(refusal.reason().contains("no OS keychain is available"));
+        memory.set_unreachable(false);
+        memory.set_available(false);
+        let refusal = store
+            .delete(SecretKind::GitHubToken, "default")
+            .unwrap_err();
+        assert!(refusal.no_keychain() && !refusal.unreachable());
     }
 }

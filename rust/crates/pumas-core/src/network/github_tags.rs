@@ -424,7 +424,7 @@ impl TagLookups<'_> {
         format!(
             "Pumas held back the rest of the {} version lookups to keep the {} GitHub API \
              requests left for the other runtimes' version lists{until}. Refresh the version \
-             list after that, or set {} to a GitHub token to raise the limit",
+             list after that, or save a GitHub token in Pumas (or set {}) to raise the limit",
             self.repo,
             self.reserve,
             super::GITHUB_API_TOKEN_ENV,

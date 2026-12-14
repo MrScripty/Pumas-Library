@@ -2,9 +2,10 @@
 //!
 //! Library scans, metadata edits, companion backfills and other library work
 //! take the library root's execution grant, mostly for one change at a time
-//! (a scan's duplicate cleanup holds it for its whole pass). A resume that finds the root held waits for it to be released, then resumes
-//! the paused download in place, keeping its acquisition and its bytes. Only
-//! a root still held when the wait ends refuses, naming what held it.
+//! (a scan's duplicate cleanup holds it for its whole pass). A resume that
+//! finds the root held waits for it to be released, then resumes the paused
+//! download in place, keeping its acquisition and its bytes. Only a root
+//! still held when the wait ends refuses, naming what held it.
 
 use super::lifecycle::TaskRole;
 use super::{DownloadInvocationContext, HuggingFaceClient};
@@ -36,6 +37,18 @@ pub(super) enum ResumeProtection {
     /// failed (it is already running, or, for the library's own resume,
     /// still pausing), or it went away while a user's resume waited.
     NotResumable,
+}
+
+/// Whether a user's resume that found nothing to resume is tried again.
+pub(super) enum ResumeRetry {
+    /// A pause was settling and has settled resumable.
+    Retry,
+    /// The download was already resumable when looked at, so the refusal
+    /// had another cause. One more try is made only while the root is free:
+    /// a refusal that stands is answered at once, not after a wait.
+    RetryIfFree,
+    /// The refusal stands.
+    No,
 }
 
 enum WorkerState {
@@ -105,17 +118,31 @@ impl HuggingFaceClient {
             .to_string()
     }
 
+    /// The start of a resume wait that is already spent: a try made with it
+    /// takes a free root but does not wait for a held one.
+    pub(super) fn spent_resume_wait(&self) -> Instant {
+        let now = Instant::now();
+        now.checked_sub(self.user_resume_root_wait()).unwrap_or(now)
+    }
+
     /// The answer of a user's resume retried after its download settled. A
     /// download gone by then has nothing to resume; the immediate busy
-    /// refusal of an absent download belongs to the request's first try.
+    /// refusal of an absent download belongs to the request's first try. A
+    /// try made only if the root was free stays a refusal when it was not.
     pub(super) async fn retried_resume_answer(
         &self,
         download_id: &str,
+        retry: &ResumeRetry,
         answer: Result<bool>,
     ) -> Result<bool> {
         match answer {
             Err(PumasError::DownloadRootBusy)
                 if matches!(self.resumability(download_id).await, Resumability::Absent) =>
+            {
+                Ok(false)
+            }
+            Err(PumasError::LibraryRootHeld { .. })
+                if matches!(retry, ResumeRetry::RetryIfFree) =>
             {
                 Ok(false)
             }
@@ -142,31 +169,33 @@ impl HuggingFaceClient {
         }
     }
 
-    /// After a user's resume found nothing to resume: whether the download
-    /// has settled resumable, paused or failed with its worker gone, within
-    /// the resume's wait from `started`. A resume sent while a pause was
-    /// settling (still pausing, or paused with its worker not yet exited) is
-    /// then tried once more. A download that was already resumable with no
-    /// worker was refused for another reason, which the one retry meets
-    /// again; one owned by a recovery, cancel or admission transition is not
-    /// retried.
-    pub(super) async fn resumable_once_settled(&self, download_id: &str, started: Instant) -> bool {
+    /// After a user's resume found nothing to resume: whether to try once
+    /// more. A resume sent while a pause was settling (still pausing, or
+    /// paused with its worker not yet exited) waits, within the resume's wait
+    /// from `started`, for the download to settle paused or failed with its
+    /// worker gone, and is tried again. A download already settled when
+    /// first looked at may have settled just after the first try looked, so
+    /// it is tried again only while the root is free. One owned by a
+    /// recovery, cancel or admission transition is not retried.
+    pub(super) async fn resume_retry(&self, download_id: &str, started: Instant) -> ResumeRetry {
         let wait = self.user_resume_root_wait();
+        let mut settling = false;
         loop {
             // Subscribed before the check, so a change in between wakes the wait.
             let mut updates = self.download_updates.subscribe();
             match self.resumability(download_id).await {
-                Resumability::Pausing => {}
+                Resumability::Pausing => settling = true,
                 Resumability::Resumable => match self.worker_state(download_id) {
-                    WorkerState::Gone => return true,
-                    WorkerState::WindingDown => {}
-                    WorkerState::Other => return false,
+                    WorkerState::Gone if settling => return ResumeRetry::Retry,
+                    WorkerState::Gone => return ResumeRetry::RetryIfFree,
+                    WorkerState::WindingDown => settling = true,
+                    WorkerState::Other => return ResumeRetry::No,
                 },
-                Resumability::Absent | Resumability::NotResumable => return false,
+                Resumability::Absent | Resumability::NotResumable => return ResumeRetry::No,
             }
             let remaining = wait.saturating_sub(started.elapsed());
             if remaining.is_zero() || self.download_tasks.is_closed() {
-                return false;
+                return ResumeRetry::No;
             }
             let _ = tokio::time::timeout(remaining.min(ROOT_RECHECK), updates.recv()).await;
         }
@@ -224,7 +253,7 @@ impl HuggingFaceClient {
         // Marks the library root as awaited by this resume once it is refused,
         // so background work on it gives way; dropped on return, once the
         // resume holds the root or gives up.
-        let mut _waiting = None;
+        let mut waiting_mark = None;
         loop {
             // Subscribed before each try, so a release in between wakes the wait.
             let library_release = self
@@ -246,15 +275,15 @@ impl HuggingFaceClient {
             // state can change while waiting (cancelled, or resumed by
             // another request).
             match self.resumability(download_id).await {
-                Resumability::Absent if _waiting.is_none() => {
+                Resumability::Absent if waiting_mark.is_none() => {
                     return Err(PumasError::DownloadRootBusy)
                 }
                 Resumability::Absent => return Ok(ResumeProtection::NotResumable),
                 Resumability::NotResumable => return Ok(ResumeProtection::NotResumable),
                 Resumability::Pausing | Resumability::Resumable => {}
             }
-            if _waiting.is_none() {
-                _waiting = Some(user_action_waiting(&busy_root));
+            if waiting_mark.is_none() {
+                waiting_mark = Some(user_action_waiting(&busy_root));
             }
             let remaining = wait.saturating_sub(started.elapsed());
             if remaining.is_zero() {

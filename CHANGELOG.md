@@ -406,8 +406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   operation is using this model library" while a library scan, companion file
   backfill or metadata change is running. Pausing a download starts a library
   scan, so a Resume clicked soon after a pause usually met one. Resume now
-  waits for that work to finish (up to 20 seconds in all), and a background
-  library scan or backfill gives way to it between changes. The download
+  waits for that work to finish (up to 20 seconds in all), and a library scan
+  or companion file backfill gives way to it between changes (a backfill
+  that then cannot place a model's files while the resumed download runs
+  reports that model as busy, for a later run). The download
   continues from the bytes it already has, under the same acquisition. When
   the library is still busy after that wait, the refusal names the work using
   the library ("Could not resume FLUX.3: a library scan is still using the

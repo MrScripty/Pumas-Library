@@ -7137,11 +7137,14 @@ impl HuggingFaceClient {
     ///
     /// While other library work holds the library root, this waits up to
     /// about 20 seconds for it, then fails with
-    /// [`PumasError::LibraryRootHeld`] naming the holder.
+    /// [`PumasError::LibraryRootHeld`] naming the holder. A download that is
+    /// not known, or whose destination is on another library volume whose
+    /// root is busy, still fails at once with
+    /// [`PumasError::DownloadRootBusy`].
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let started = std::time::Instant::now();
-        let resume = || {
+        let resume = |started: std::time::Instant| {
             let client = self.clone_for_invocation();
             let download_id = download_id.to_string();
             self.run_download_invocation(move |context| async move {
@@ -7150,16 +7153,20 @@ impl HuggingFaceClient {
                     .await
             })
         };
-        // A resume sent while the pause was still settling follows it: once
-        // the download settles resumable, it is tried once more.
-        if resume().await? {
+        if resume(started).await? {
             return Ok(true);
         }
-        if !self.resumable_once_settled(download_id, started).await {
-            return Ok(false);
-        }
-        let answer = resume().await;
-        self.retried_resume_answer(download_id, answer).await
+        // A resume sent while the pause was still settling follows it: once
+        // the download settles resumable, it is tried once more.
+        let retry = self.resume_retry(download_id, started).await;
+        let retry_started = match retry {
+            super::user_resume::ResumeRetry::No => return Ok(false),
+            super::user_resume::ResumeRetry::Retry => started,
+            super::user_resume::ResumeRetry::RetryIfFree => self.spent_resume_wait(),
+        };
+        let answer = resume(retry_started).await;
+        self.retried_resume_answer(download_id, &retry, answer)
+            .await
     }
 
     async fn interrupted_resume_is_authorized(

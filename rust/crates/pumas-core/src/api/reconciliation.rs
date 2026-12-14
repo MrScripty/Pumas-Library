@@ -239,6 +239,9 @@ pub(crate) struct ReconciliationCoordinator {
     state: StdMutex<ReconciliationState>,
     model_cooldown: Duration,
     all_cooldown: Duration,
+    /// One pass waits for the library root's release at a time; deferrals
+    /// while it waits are covered by the pass it starts.
+    after_release_pending: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     cleanup_observer: StdMutex<Option<CleanupObserver>>,
 }
@@ -249,6 +252,7 @@ impl ReconciliationCoordinator {
             state: StdMutex::new(ReconciliationState::default()),
             model_cooldown,
             all_cooldown,
+            after_release_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             cleanup_observer: StdMutex::new(None),
         }
@@ -743,13 +747,35 @@ fn schedule_dirty_followup(inputs: ReconciliationInputs) {
 /// A holder in another process gives no release signal, so the existing
 /// desired-state retry is armed as well.
 fn schedule_after_root_release(inputs: ReconciliationInputs) {
+    /// Clears the pending mark when the waiting pass ends, however it ends.
+    struct Pending(Arc<ReconciliationCoordinator>);
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0
+                .after_release_pending
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     let Ok(authority) = inputs.model_library.mutation_authority() else {
         return;
     };
     let mut released = authority.root().release_signal();
+    // A pass already waiting runs everything deferred so far once it starts,
+    // including what this deferral left: its follow-up begins after it
+    // stops waiting.
+    if inputs
+        .reconciliation
+        .after_release_pending
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let pending = Pending(inputs.reconciliation.clone());
     schedule_desired_retry(inputs.clone(), true);
     let runtime_tasks = inputs.runtime_tasks.clone();
     runtime_tasks.spawn(async move {
+        let pending = pending;
         loop {
             // A user action waiting for the root goes first; the pass would
             // only defer its models again. Its wait ends with a release (it
@@ -781,6 +807,9 @@ fn schedule_after_root_release(inputs: ReconciliationInputs) {
                 }
             }
         }
+        // Cleared before the follow-up is scheduled, so a deferral by that
+        // follow-up waits again.
+        drop(pending);
         inputs.reconciliation.lock_state().all.dirty = true;
         schedule_dirty_followup(inputs);
     });

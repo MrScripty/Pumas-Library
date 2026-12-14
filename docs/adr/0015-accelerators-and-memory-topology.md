@@ -289,8 +289,9 @@ like the existing resource types):
   `INTEGRATED_GPU` type [V4]. Among GPUs, only an integrated GPU gets a
   shared role. A
   discrete GPU's GTT or shared range is ignored. When no signal is readable
-  (no render-node access), `integrated` is `null` and the fit is `unknown`
-  with that reason.
+  (no render-node access), `integrated` is `null` and estimates involving
+  that device are `unknown` with that reason; other devices' fits, such as
+  a discrete GPU's local pool, are unaffected.
 - **Topology**: `discrete`, `unified` (every GPU shared), `mixed`, `none`,
   or `unknown` when a GPU's `integrated` is `null`. NPUs do not change it.
 - **Access** is per backend: `accessible`, or `not_accessible` with one
@@ -376,8 +377,10 @@ host bus id, so it is left out as above and the CUDA driver probe through
 
 **Access checks**, before a device is offered:
 
-- `permission`: the node (`/dev/accel/accelN`, `/dev/kfd`, `/dev/davinciN`,
-  or `/dev/dri/renderD*` for Vulkan, `sycl` and OpenVINO's GPU)
+- `permission`: the node the bound driver uses (`/dev/accel/accelN`,
+  `/dev/kfd`, `/dev/davinciN`; for Vulkan, `sycl` and OpenVINO's GPU,
+  `/dev/dri/renderD*` on Mesa and Intel drivers, or `/dev/nvidiactl` and
+  `/dev/nvidia<N>` on `nvidia`)
   fails `access(2)` for read and write, so nothing is opened; the detail
   names the node's group and mode, and the guidance says that joining the
   group takes effect after a new login and a Pumas restart. When the group
@@ -563,10 +566,11 @@ Selectors read the report instead of probing. Flavours map to backends:
   establish it did not run or was `unavailable`; a capable probe's
   `none_found` wins over another's `unavailable` (such as `amd-smi` not on
   `PATH`). Vulkan, `cuda` on WSL2 and `openvino` have no system-source
-  probe: system access checks can still make them `not_accessible`, but
-  only their child or runtime probe makes them `accessible`, and a child
-  or runtime probe that opened the device wins over a static check, whose
-  finding stays as a note.
+  probe: system access checks can still make them `not_accessible`, but only
+  their child or runtime probe makes them `accessible`, and a probe that
+  opened the device wins over a static check, whose finding stays as a note.
+  For Vulkan, whose ICDs may not need the checked node, a failed static
+  check with no probe result leaves it `unknown` with the finding as a note.
 - **Ranking.** From phase 0, three tiers: accelerator builds whose backend
   is accessible, or `unknown` on a device the system probes found; then
   `cpu` builds, followed by every other `unknown` build (so on Windows
@@ -652,7 +656,7 @@ plugins.
 | `sycl` | SYCL runtimes (llama.cpp): `ONEAPI_DEVICE_SELECTOR` | `level_zero:<n>` [I6] | none documented |
 | `sycl` | Level Zero, used for Torch `xpu`: `ZE_AFFINITY_MASK` | Level Zero device index [I2] | none documented |
 | `openvino` | llama.cpp `GGML_OPENVINO_DEVICE` [L4] | a name from the runtime's device list (`CPU`, `GPU`, `GPU.<n>`, `NPU`) [O1] | `CPU` |
-| `vulkan` | `GGML_VK_VISIBLE_DEVICES` (llama.cpp [V2], Ollama [OL1]) | raw enumeration index | Ollama: `-1` or `OLLAMA_VULKAN=0` [OL1] |
+| `vulkan` | `GGML_VK_VISIBLE_DEVICES` (llama.cpp [V2], Ollama [OL1], trellis.cpp, which is GGML-based) | raw enumeration index | Ollama: `-1` or `OLLAMA_VULKAN=0` [OL1] |
 | `musa` | `MUSA_VISIBLE_DEVICES` [C1] | index | none documented |
 | `cann` | `ASCEND_RT_VISIBLE_DEVICES` [C3] | device IDs, ascending | none documented |
 | `bang` | `MLU_VISIBLE_DEVICES` [C4] | index | none documented |
@@ -807,9 +811,12 @@ Additive in the JSON contract:
   included), and existing estimate fields and `placements` are computed as
   today (on macOS, ONNX Runtime's `placements` gain one `specific_device`
   element). Every new meaning (other vendors, shared pools, splits, carve-outs,
-  per-build modes) appears only in new fields, so no computed value
-  changes; the one user-initiated change is a profile re-saved from the new
-  picker, whose `device_id` may become UUIDs (section 6).
+  per-build modes) appears only in new fields, so no resource or
+  run-options value changes. Elsewhere: a profile re-saved from the new
+  picker may change its `device_id` to UUIDs (section 6); Torch
+  discovery's `status` (Windows `inconclusive` to `none`) and
+  `detectedGpuVendors` (`0x12xx` AMD Instinct cards, Windows from the
+  report); and the ranked build lists (section 5).
 - New fields are `Option<T>`; where `Deserialize` is derived they take
   `#[serde(default)]`, and under the `uniffi` feature `#[uniffi(default =
   None)]`, with each type deriving its UniFFI record. Sets that grow
@@ -921,10 +928,13 @@ an existing field.
   CUDA 12 driver; an NVIDIA Linux fixture without a Vulkan ICD picks the
   CUDA build; an AMD legacy-index profile still accepts a matching request;
   with `nvidia-smi` and the CUDA child probe unavailable, a UUID-saved
-  profile launches; a WSL2 fixture with a CUDA GPU picks the CUDA build;
+  profile launches; a WSL2 fixture with a CUDA GPU picks the CUDA build; a
+  headless NVIDIA fixture with an inaccessible render node and no child
+  probe keeps the Vulkan default;
   a declared device appears with `"sources": ["user"]`, and a probed device
   marked unusable keeps its probe finding; Ollama and llama.cpp CPU mode
-  launch on this host and on an AMD fixture as today; a CPU launch writes
+  launch on this host and on an AMD fixture as today, except that Ollama's
+  CUDA write becomes its hide-all `-1`; a CPU launch writes
   only its build's backends' variables, or today's writes where section 6
   keeps them; Ollama CPU mode sets its documented Vulkan hide-all value (and
   ROCm's once the `-rocm` add-on is installed, phase 3).
@@ -990,6 +1000,9 @@ When ADR 0014's manifests land, build matching and visibility read
 that.
 
 ## Consequences
+
+The changes to saved profiles below go in the release notes with section
+5's list of default changes.
 
 - One device and memory model serves every vendor; unified-memory machines
   get a real fit, and present-but-unusable hardware says why.

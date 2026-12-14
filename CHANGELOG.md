@@ -277,8 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   menu with **From files…** and **From S3…**. The header's **Find models**
   button is gone, since the rail already has it. **Library maintenance** moved
   from the bottom of the list to its own page, opened from the wrench on the
-  Library header. Ollama and llama.cpp show their own marks in the rail, drawn
-  in the theme's text colour.
+  Library header. Ollama, llama.cpp and ONNX Runtime show their own marks in
+  the rail, drawn in the theme's text colour.
 
 - Linking a model into an app no longer silently copies the whole file when
   neither a symbolic link nor a hard link works across filesystems: the link

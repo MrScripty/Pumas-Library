@@ -6,10 +6,12 @@ import { EngineIcon } from './EngineIcon';
 import { engineIconSrc, monochromeMarkUrl } from './engines';
 
 const publicFile = (src: string) => path.resolve(__dirname, '../../../public', src.replace(/^\.\//, ''));
+/** Engines whose shipped icon is a single-colour mark that follows the theme. */
+const MONOCHROME_ENGINES = ['ollama', 'llama-cpp', 'onnx-runtime'];
 
 describe('EngineIcon', () => {
   it('paints the shipped single-colour marks through a mask so they follow the theme', () => {
-    for (const appId of ['ollama', 'llama-cpp']) {
+    for (const appId of MONOCHROME_ENGINES) {
       const src = engineIconSrc(appId);
       const markUrl = monochromeMarkUrl(src);
       // A data: URL needs no fetch, so a file:// page (the packaged app) paints it too.
@@ -36,11 +38,23 @@ describe('EngineIcon', () => {
   });
 
   it('ships each monochrome mark as an attributed currentColor SVG', () => {
-    for (const appId of ['ollama', 'llama-cpp']) {
+    for (const appId of MONOCHROME_ENGINES) {
       const svg = readFileSync(publicFile(engineIconSrc(appId)), 'utf8');
-      expect(svg).toMatch(/^<!-- \S+ mark from https:\/\/github\.com\//);
+      expect(svg).toMatch(/^<!-- [^\n]+ mark from https:\/\/github\.com\//);
       expect(svg).toContain('fill="currentColor"');
       expect(svg).not.toMatch(/fill="#|fill="black"/);
+    }
+  });
+
+  it('ships each monochrome mark as inert drawing only', () => {
+    for (const appId of MONOCHROME_ENGINES) {
+      const svg = readFileSync(publicFile(engineIconSrc(appId)), 'utf8');
+      // The attribution comment names URLs; the drawing after it must not reference anything.
+      const drawing = svg.replace(/^<!--[\s\S]*?-->\s*/, '');
+      expect(drawing).toMatch(/^<svg [^>]*fill="currentColor"/);
+      // No script, external reference, embedded style or font: the mask carries shape only.
+      expect(drawing).not.toMatch(/<script|<style|<foreignObject|<image|<use|<font|href=|url\(|@import|\son[a-z]+=/i);
+      expect(drawing).not.toMatch(/(fill|stroke)="(?!currentColor")[^"]*"/);
     }
   });
 });

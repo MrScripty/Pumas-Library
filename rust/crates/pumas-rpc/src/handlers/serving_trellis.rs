@@ -341,21 +341,26 @@ async fn log_tail(log: &Path) -> String {
 
 /// `GET /health` answers `ok`.
 pub(crate) async fn health_ok(state: &AppState, endpoint: &str) -> bool {
+    health_answer(state, endpoint).await == Some(true)
+}
+
+/// `None`: `/health` did not answer within [`HEALTH_TIMEOUT`]. `Some(ok)`: it
+/// answered, `ok` when the answer is `ok`.
+pub(crate) async fn health_answer(state: &AppState, endpoint: &str) -> Option<bool> {
     let url = format!("{}/health", endpoint.trim_end_matches('/'));
-    match state
+    let response = state
         .trellis_runtimes
         .client(endpoint)
         .get(url)
         .timeout(HEALTH_TIMEOUT)
         .send()
         .await
-    {
-        Ok(response) if response.status().is_success() => response
-            .bytes()
-            .await
-            .is_ok_and(|body| body.as_ref().trim_ascii() == b"ok"),
-        _ => false,
+        .ok()?;
+    if !response.status().is_success() {
+        return Some(false);
     }
+    let body = response.bytes().await.ok()?;
+    Some(body.as_ref().trim_ascii() == b"ok")
 }
 
 pub(super) async fn unserve_trellis_model(

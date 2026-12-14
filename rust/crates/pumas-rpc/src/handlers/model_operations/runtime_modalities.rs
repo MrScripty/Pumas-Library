@@ -195,14 +195,14 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
     let (models, props) = tokio::join!(
         async {
             if read_models {
-                bounded_json(&models_url, &[], MAX_MODELS_BYTES).await
+                bounded_json(state, served, &models_url, &[], MAX_MODELS_BYTES).await
             } else {
                 None
             }
         },
         async {
             if read_props {
-                bounded_json(&props_url, &props_query, MAX_PROPS_BYTES).await
+                bounded_json(state, served, &props_url, &props_query, MAX_PROPS_BYTES).await
             } else {
                 None
             }
@@ -378,7 +378,49 @@ fn endpoint_base(served: &ServedModelStatus) -> Option<String> {
     Some(endpoint.as_str().trim_end_matches('/').to_owned())
 }
 
-async fn bounded_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Option<Value> {
+/// How long one declaration read may take.
+const PROBE_BUDGET: Duration = Duration::from_secs(5);
+
+/// A declaration document from the served model's runtime. For an owned
+/// session, a read that goes unanswered (the runtime is busy or slow) yields
+/// the session's last answer rather than an unknown declaration; a refusal or
+/// unreadable document is an answer and is not replaced.
+async fn bounded_json(
+    state: &AppState,
+    served: &ServedModelStatus,
+    url: &str,
+    query: &[(&str, &str)],
+    max_bytes: usize,
+) -> Option<Value> {
+    let read = read_json(url, query, max_bytes);
+    let session = state
+        .api
+        .observe_owned_runtime_profile(&served.profile_id)
+        .ok()
+        .flatten()
+        .filter(|session| served.endpoint_url.as_ref() == Some(&session.endpoint_url));
+    let Some(session) = session else {
+        return tokio::time::timeout(PROBE_BUDGET, read)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    };
+    // A cache key only: the exact URL and query pairs this read sends.
+    let question = format!("{url}?{query:?}");
+    let key =
+        crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &session, question);
+    state
+        .runtime_probes
+        .llama_cpp
+        .answer(key, PROBE_BUDGET, read)
+        .await
+        .and_then(|(document, _)| document)
+}
+
+/// `None`: no answer arrived. `Some(None)`: the runtime answered with a
+/// refusal or a document that is not a bounded JSON value.
+async fn read_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Option<Option<Value>> {
     static CLIENT: OnceLock<crate::provider_clients::ProviderHttp> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -390,28 +432,22 @@ async fn bounded_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Op
             .expect("modality declaration client")
         })
         .for_url(url);
-    let read = async {
-        let mut response = client.get(url).query(query).send().await.ok()?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|n| n > max_bytes as u64)
-        {
-            return None;
+    let mut response = client.get(url).query(query).send().await.ok()?;
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > max_bytes as u64)
+    {
+        return Some(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Some(None);
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if bytes.len().checked_add(chunk.len())? > max_bytes {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice::<Value>(&bytes).ok()
-    };
-    tokio::time::timeout(Duration::from_secs(5), read)
-        .await
-        .ok()
-        .flatten()
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(serde_json::from_slice::<Value>(&bytes).ok())
 }
 
 #[cfg(test)]

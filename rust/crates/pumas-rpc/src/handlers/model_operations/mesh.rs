@@ -71,7 +71,23 @@ pub(super) async fn runtime_ready(state: &AppState, served: &ServedModelStatus) 
         tokio::task::spawn_blocking(move || trellis::missing_model_files(&models_dir).is_empty())
             .await
             .unwrap_or(false);
-    complete && serving_trellis::health_ok(state, endpoint.as_str()).await
+    if !complete {
+        return false;
+    }
+    // A server busy generating a mesh may answer `/health` late; that is not
+    // a lost runtime. The owned-process observation above decides whether
+    // the session is gone, so an unanswered probe keeps its last answer.
+    let key = crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &owned, "health");
+    state
+        .runtime_probes
+        .trellis_health
+        .answer(
+            key,
+            serving_trellis::HEALTH_TIMEOUT,
+            serving_trellis::health_answer(state, endpoint.as_str()),
+        )
+        .await
+        .is_some_and(|(ok, _)| ok)
 }
 
 /// The options the trellis.cpp adapter accepts, with the image bounds.

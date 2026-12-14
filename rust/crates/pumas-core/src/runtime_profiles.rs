@@ -15,6 +15,7 @@ mod router_model_operation;
 #[path = "runtime_profiles/router_observer.rs"]
 pub(crate) mod router_observer;
 pub use router_model_operation::OwnedRouterModelOperation;
+pub use router_observer::ROUTER_OBSERVATION_RETRY_AFTER;
 #[path = "runtime_profiles/route_config.rs"]
 mod route_config;
 #[path = "runtime_profiles/torch_sidecar.rs"]

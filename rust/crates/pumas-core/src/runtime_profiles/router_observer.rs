@@ -19,14 +19,59 @@ mod catalog;
 #[path = "router_snapshot.rs"]
 mod snapshot;
 const HTTP_BUDGET: Duration = Duration::from_secs(5);
-const IDLE_LEASE: Duration = Duration::from_secs(30);
 const RECONNECT: Duration = Duration::from_secs(1);
+/// Outcome of sampling the router's model list.
+enum Sample {
+    Published,
+    /// The router did not answer the read; nothing was published.
+    Unanswered(String),
+}
+/// Outcome of one model read while the observation is current.
+enum Refresh {
+    /// A full sample was published.
+    Sampled,
+    /// A liveness probe was answered.
+    Answered,
+    /// The router did not answer in time; `sample` is still owed.
+    Unanswered { sample: bool },
+}
+
+/// How long a reconnecting router observation stays unavailable before the
+/// observer tries again. Clients refused meanwhile may retry after it.
+pub const ROUTER_OBSERVATION_RETRY_AFTER: Duration = RECONNECT;
+
+/// When the observer asks a quiet router whether it is still there.
+///
+/// llama-server's `/models/sse` sends nothing, not even a keepalive comment,
+/// while no model changes state, so a silent stream is the normal state of a
+/// loaded router, busy or idle, not a sign of loss. After `probe_after` of
+/// silence the observer reads the router's model list; it declares the
+/// observation lost only when nothing has been heard from the router for
+/// `lost_after`. The production values leave room for at least two probes,
+/// each bounded by the HTTP budget, before the lease ends, so one slow or busy
+/// answer never makes a loaded model unroutable. An owned process that exited,
+/// or a listener it no longer owns, still ends the observation at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RouterLiveness {
+    pub probe_after: Duration,
+    pub lost_after: Duration,
+}
+
+impl Default for RouterLiveness {
+    fn default() -> Self {
+        Self {
+            probe_after: Duration::from_secs(10),
+            lost_after: Duration::from_secs(30),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct RouterObserverContext {
     pub owner: Weak<RuntimeProfileProcessOwner>,
     pub library: Arc<ModelLibrary>,
     pub serving: Arc<ServingService>,
+    pub liveness: RouterLiveness,
 }
 impl RouterObserverContext {
     pub(super) fn spawn_terminal(
@@ -217,16 +262,37 @@ impl Observer {
             return Err(error("Router SSE content type invalid"));
         }
         let mut stream = response.bytes_stream();
-        self.sample().await?;
+        if let Sample::Unanswered(failure) = self.sample().await? {
+            return Err(error(&failure));
+        }
+        let liveness = self.context.liveness;
         let mut buffer = Vec::new();
-        let mut lease = tokio::time::Instant::now() + IDLE_LEASE;
+        // When the router last answered: stream bytes, a sample or a probe.
+        let mut heard = tokio::time::Instant::now();
+        // A model-list change the router has not yet answered for.
+        let mut sample_due = false;
+        // An unanswered read is retried no sooner than `probe_after` later,
+        // and the last retry lands on the lease end, which decides loss.
+        let mut next_probe = heard + liveness.probe_after;
         loop {
-            tokio::select! {
-                _event=library_events.recv()=> {self.catalog_dirty=true;self.sample().await?;},
-                event=serving_events.recv()=> {if event.is_err() {self.catalog_dirty=true;} self.sample().await?;},
-                _ = tokio::time::sleep_until(lease) => {return Err(error("Router SSE observation lease expired"));},
-                chunk=stream.next()=> {
+            let answered = tokio::select! {
+                _event = library_events.recv() => {
+                    self.catalog_dirty = true;
+                    self.refresh(true, heard, liveness.lost_after).await?
+                },
+                event = serving_events.recv() => {
+                    if event.is_err() {
+                        self.catalog_dirty = true;
+                    }
+                    self.refresh(true, heard, liveness.lost_after).await?
+                },
+                _ = tokio::time::sleep_until(next_probe) => {
+                    self.refresh(sample_due, heard, liveness.lost_after).await?
+                },
+                chunk = stream.next() => {
                     let chunk=chunk.ok_or_else(||error("Router SSE disconnected"))?.map_err(http_error)?;
+                    heard = tokio::time::Instant::now();
+                    next_probe = heard + liveness.probe_after;
                     buffer.extend_from_slice(&chunk);
                     if buffer.len()>1024*1024 {return Err(error("Router SSE event exceeds size limit"));}
                     let mut changed=false;
@@ -238,18 +304,77 @@ impl Observer {
                             changed=true;
                         }
                     }
-                    if changed {self.sample().await?;lease=tokio::time::Instant::now()+IDLE_LEASE;}
+                    if !changed && !sample_due {
+                        continue;
+                    }
+                    self.refresh(true, heard, liveness.lost_after).await?
                 }
+            };
+            let now = tokio::time::Instant::now();
+            match answered {
+                Refresh::Sampled => {
+                    sample_due = false;
+                    heard = now;
+                }
+                Refresh::Answered => heard = now,
+                Refresh::Unanswered { sample } => sample_due |= sample,
             }
+            next_probe = (now + liveness.probe_after)
+                .min(heard + liveness.lost_after)
+                .max(now);
         }
     }
-    async fn sample(&mut self) -> Result<()> {
+    /// Read the router's models: a full sample when the model list may have
+    /// changed (`sample`), otherwise a bare liveness probe that leaves the
+    /// published observation as it is.
+    ///
+    /// A busy router may answer late or not at all. That keeps the
+    /// observation while the owned process and its listener are current and
+    /// the router was heard within `lost_after`; the read is retried later.
+    /// An error ends the observation: the session is gone, the router has not
+    /// been heard for `lost_after`, or its answer cannot be trusted.
+    async fn refresh(
+        &mut self,
+        sample: bool,
+        heard: tokio::time::Instant,
+        lost_after: Duration,
+    ) -> Result<Refresh> {
+        let failure = if sample {
+            match self.sample().await? {
+                Sample::Published => return Ok(Refresh::Sampled),
+                Sample::Unanswered(failure) => failure,
+            }
+        } else {
+            self.current()?;
+            match self.read_models(false).await {
+                Ok(_) => return Ok(Refresh::Answered),
+                Err(failure) => failure.to_string(),
+            }
+        };
+        if heard.elapsed() >= lost_after {
+            return Err(error(&format!(
+                "Router has not answered for {}s: {failure}",
+                lost_after.as_secs()
+            )));
+        }
+        tracing::debug!(
+            profile = self.spec.profile_id.as_str(),
+            %failure,
+            "busy llama.cpp router did not answer a model read; keeping its observation"
+        );
+        self.current()?;
+        Ok(Refresh::Unanswered { sample })
+    }
+    async fn sample(&mut self) -> Result<Sample> {
         // A concurrent serving receipt settlement invalidates the complete sample.
         // Re-read rather than replaying a late external observation over it.
         for _ in 0..8 {
             let receipt = self.current()?;
             let cursor = self.context.serving.status().await.snapshot.cursor;
-            let response = self.read_models(false).await?;
+            let response = match self.read_models(false).await {
+                Ok(response) => response,
+                Err(failure) => return Ok(Sample::Unanswered(failure.to_string())),
+            };
             let owner = self.owner()?;
             let (preset, busy, uncertain) =
                 owner.router_observation_preset(&self.spec.profile_id, &receipt)?;
@@ -277,7 +402,7 @@ impl Observer {
                 rows,
                 self.sync.clone(),
             )? {
-                return Ok(());
+                return Ok(Sample::Published);
             }
         }
         Err(error(

@@ -1988,6 +1988,7 @@ mod tests {
             owner: Arc::downgrade(&fixture.owner),
             library,
             serving: serving.clone(),
+            liveness: Default::default(),
         };
 
         let (mut config, mut spec, guard) = listener_launch(&fixture, vacant_address());
@@ -2172,6 +2173,7 @@ mod tests {
             serving: Arc::new(ServingService::with_provider_registry(
                 crate::providers::ProviderRegistry::builtin(),
             )),
+            liveness: Default::default(),
         };
         session.state.lock().unwrap().terminal_observer = Some(observer.spawn_terminal(
             id.clone(),

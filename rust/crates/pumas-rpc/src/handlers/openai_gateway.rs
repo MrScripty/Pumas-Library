@@ -62,8 +62,8 @@ pub(super) fn generation_http_client() -> &'static ProviderHttp {
     })
 }
 
-#[derive(Debug)]
-pub(super) enum TorchLiveCheckError {
+#[derive(Clone, Debug)]
+pub(crate) enum TorchLiveCheckError {
     ProcessIdentity,
     Handshake(TorchHandshakeFailure),
     Slots,
@@ -149,6 +149,11 @@ impl TorchWork {
     }
 }
 
+/// How long one Torch status read (handshake and slots) may take before the
+/// session's last answer is used. A local sidecar that can answer does so in
+/// milliseconds; a `/v1/models` listing waits on this, so it stays short.
+const TORCH_PROBE_BUDGET: Duration = Duration::from_secs(2);
+
 /// Observe one compatible, ready Torch runtime without crossing a process
 /// replacement. The process observation, protocol/capability handshake and
 /// ready-slot check remain distinct facts, but all must describe one current
@@ -168,21 +173,58 @@ pub(super) async fn check_live_torch_runtime(
     }
 
     let client = TorchClient::for_owned_sidecar(endpoint.as_str());
-    client
-        .check_runtime(work.capability())
-        .await
-        .map_err(TorchLiveCheckError::Handshake)?;
-    let slots = client
-        .list_slots()
-        .await
-        .map_err(|_| TorchLiveCheckError::Slots)?;
-    if !slots.iter().any(|slot| {
-        slot.model_name == model.model_id
-            && slot.state == SlotState::Ready
-            && work.supports(slot.model_type.as_deref())
-    }) {
-        return Err(TorchLiveCheckError::ModelNotReady);
-    }
+    // A sidecar busy generating may answer its status reads late or not at
+    // all; that is not a lost model. The process observations around this
+    // read decide whether the session is gone, so an unanswered read keeps
+    // this session's last answer. Answers (an incompatible handshake, a slot
+    // that is not ready) are never replaced.
+    let probe = async {
+        match client.check_runtime(work.capability()).await {
+            Ok(_) => {}
+            Err(TorchHandshakeFailure::Unavailable(_)) => return None,
+            Err(failure) => return Some(Err(TorchLiveCheckError::Handshake(failure))),
+        }
+        let Ok(slots) = client.list_slots().await else {
+            return Some(Err(TorchLiveCheckError::Slots));
+        };
+        Some(
+            if slots.iter().any(|slot| {
+                slot.model_name == model.model_id
+                    && slot.state == SlotState::Ready
+                    && work.supports(slot.model_type.as_deref())
+            }) {
+                Ok(())
+            } else {
+                Err(TorchLiveCheckError::ModelNotReady)
+            },
+        )
+    };
+    let observed = match before.as_ref() {
+        Some(session) => {
+            let key = super::runtime_probes::ProbeKey::new(
+                &model.profile_id,
+                session,
+                format!("{}:{}", model.model_id, work.label()),
+            );
+            state
+                .runtime_probes
+                .torch
+                .answer(key, TORCH_PROBE_BUDGET, probe)
+                .await
+                .map(|(observed, _)| observed)
+        }
+        None => tokio::time::timeout(TORCH_PROBE_BUDGET, probe)
+            .await
+            .ok()
+            .flatten(),
+    };
+    observed.unwrap_or_else(|| {
+        Err(TorchLiveCheckError::Handshake(
+            TorchHandshakeFailure::Unavailable(
+                "the Torch runtime did not answer its status check in time".into(),
+            ),
+        ))
+    })?;
 
     let after = state
         .api
@@ -305,9 +347,7 @@ fn openai_models_snapshot_response_with(
         .iter()
         .any(|profile| !profile.is_observation_current())
     {
-        return openai_error_response_with_code(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ModelServeErrorCode::EndpointUnavailable,
+        return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
     }
@@ -447,9 +487,7 @@ pub(super) async fn dispatch_openai(
             );
         }
         Ok(OpenAiServedModelLookup::Unavailable) => {
-            return openai_error_response_with_code(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ModelServeErrorCode::EndpointUnavailable,
+            return router_observation_unavailable(
                 "Selected router model observation is unavailable",
             );
         }
@@ -545,12 +583,7 @@ pub(super) async fn dispatch_openai(
     let mut lifetime = if policy.generation {
         let permit = match gateway_stream::try_admit() {
             Ok(permit) => permit,
-            Err(()) => {
-                return openai_error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Generation capacity is occupied",
-                )
-            }
+            Err(()) => return generation_capacity_occupied(),
         };
         let session_stop = match generation_session_stop(&state, &served).await {
             Ok(stop) => stop,
@@ -805,9 +838,7 @@ async fn handle_image_generation(
             );
         }
         Ok(OpenAiServedModelLookup::Unavailable) => {
-            return openai_error_response_with_code(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ModelServeErrorCode::EndpointUnavailable,
+            return router_observation_unavailable(
                 "Selected router model observation is unavailable",
             );
         }
@@ -1316,6 +1347,38 @@ pub(crate) fn openai_error_response_with_code(
     message: impl Into<String>,
 ) -> Response {
     openai_error_response_body(status, message, Some(code))
+}
+
+/// A managed llama.cpp router's model observation is reconnecting: refuse with
+/// the reason and the observer's reconnect cadence as `Retry-After`, so a
+/// client retries instead of treating the loaded model as gone.
+fn router_observation_unavailable(message: &'static str) -> Response {
+    let mut response = openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        message,
+    );
+    let seconds = pumas_library::runtime_profiles::ROUTER_OBSERVATION_RETRY_AFTER
+        .as_secs()
+        .max(1);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    response
+}
+
+/// Every generation slot is in use. One frees as soon as any running
+/// generation completes, so the smallest whole-second `Retry-After` applies.
+fn generation_capacity_occupied() -> Response {
+    let mut response = openai_error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Generation capacity is occupied; retry when a running generation completes",
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(crate::gateway_admission::GATEWAY_RETRY_AFTER_SECONDS),
+    );
+    response
 }
 
 /// Upper bound for reading a provider's own error reason.

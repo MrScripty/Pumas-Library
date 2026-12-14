@@ -155,6 +155,10 @@ pub struct AppState {
     /// Admission and restart policy of the managed trellis.cpp runtimes.
     #[cfg(feature = "inference-plugins")]
     pub(crate) trellis_runtimes: crate::trellis_runtime::TrellisRuntimes,
+    /// Last answers of owned runtime sessions to read-only probes, so a busy
+    /// runtime is never described as having lost its loaded model.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) runtime_probes: crate::handlers::runtime_probes::RuntimeProbes,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -425,6 +429,8 @@ pub(crate) async fn start_server_with_startup(
         ollama_client_factory,
         #[cfg(feature = "inference-plugins")]
         onnx_session_manager,
+        #[cfg(feature = "inference-plugins")]
+        runtime_probes: Default::default(),
     });
 
     #[cfg(feature = "s3")]
@@ -484,7 +490,15 @@ pub(crate) async fn start_server_with_startup(
         .route(
             "/events/serving-status-updates",
             get(handle_serving_status_update_events),
-        )
+        );
+
+    // The desktop's routes keep their own per-route in-flight bound; the
+    // OpenAI-compatible gateway below has a separate admission, so neither
+    // can starve the other.
+    let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
+
+    #[cfg(feature = "inference-plugins")]
+    let gateway = Router::new()
         .route("/v1/served-models", get(handle_served_models))
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
@@ -504,14 +518,21 @@ pub(crate) async fn start_server_with_startup(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        );
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            crate::gateway_admission::GatewayAdmission::new(
+                crate::gateway_admission::GATEWAY_IN_FLIGHT,
+            ),
+            crate::gateway_admission::admit_gateway_request,
+        ));
+    #[cfg(feature = "inference-plugins")]
+    let app = app.merge(gateway);
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app
         .fallback(crate::http_rejection::route_not_found)
         .method_not_allowed_fallback(crate::http_rejection::method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-        .layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS))
         .layer(axum::middleware::from_fn_with_state(
             (state.clone(), route_identity),
             crate::discovery::enforce_generation_fence,

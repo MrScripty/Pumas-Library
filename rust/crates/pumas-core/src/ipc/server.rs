@@ -691,6 +691,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_request_on_the_ipc_port_is_closed_at_once_and_frees_its_slot() {
+        // The IPC port speaks length-framed JSON-RPC, not HTTP; an HTTP probe
+        // reads as an oversized frame. It must be closed promptly (a reset is
+        // expected: its request bytes stay unread) and never hold the slot.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Some(mut handle) = start_test_server_with(ConnectionLimits {
+            max_connections: 1,
+            ..ConnectionLimits::default()
+        })
+        .await
+        else {
+            return;
+        };
+        let mut http = TcpStream::connect(handle.addr()).await.unwrap();
+        http.write_all(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 64];
+        let closed = timeout(Duration::from_secs(2), http.read(&mut buffer))
+            .await
+            .expect("the IPC server must close an HTTP request at once");
+        assert!(matches!(closed, Ok(0) | Err(_)), "{closed:?}");
+        drop(http);
+        let client = timeout(Duration::from_secs(5), async {
+            loop {
+                let client = crate::ipc::IpcClient::connect(handle.addr(), std::process::id())
+                    .await
+                    .unwrap();
+                match client
+                    .call(
+                        LocalIpcOperation::ModelLibrarySelectorSnapshot,
+                        serde_json::json!({
+                            "request": { "limit": 25 },
+                            "connection_token": "test-connection-token",
+                        }),
+                    )
+                    .await
+                {
+                    Ok(result) => break result,
+                    // The closed HTTP connection's slot is released as its
+                    // task ends; capacity refusals before that are retried.
+                    Err(error) if error.to_string().contains("concurrent connections") => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .expect("a framed client is served after the HTTP probe");
+        assert!(client.get("cursor").is_some(), "{client}");
+        handle.shutdown();
+    }
+
+    #[tokio::test]
     async fn stalled_frame_is_closed_with_a_reason_but_idle_connections_stay_open() {
         let Some(mut handle) = start_test_server_with(ConnectionLimits {
             frame_completion: Duration::from_millis(200),

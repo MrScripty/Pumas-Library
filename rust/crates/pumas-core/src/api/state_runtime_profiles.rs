@@ -112,6 +112,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                     ),
                     library: primary.model_library.clone(),
                     serving: primary.serving_service.clone(),
+                    liveness: Default::default(),
                 },
             ),
         )

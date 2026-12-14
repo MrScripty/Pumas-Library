@@ -499,6 +499,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `LibraryRootHeld` variant (RPC code -32011, as `DownloadRootBusy`), and a
   refused Library-row resume (`resume_partial_download`) no longer reports a
   `download_id` or `status`, as the RPC contract already required.
+- The model gateway no longer drops a loaded model for a moment every 30
+  seconds. A managed llama.cpp router sends nothing on its model event stream
+  while no model changes state, and Pumas took that silence for a lost router:
+  `/v1/models` and requests for the router's models were refused with 503
+  until it reconnected, so agents such as OpenCode failed mid-task. Pumas now
+  asks a quiet router whether it still answers and drops it only when it has
+  not answered for 30 seconds or its process or listener is gone. While a
+  runtime is busy generating, an unanswered status probe (Basalt `/health`,
+  llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
+  runtime session's last answer instead of removing the model's capabilities.
+  Refusals while a router reconnects now carry `Retry-After`.
+- The OpenAI-compatible `/v1/*` routes have their own admission, separate from
+  the desktop's requests, so neither can starve the other. Beyond 64 gateway
+  requests in flight (a streamed response counts until it ends) a request gets
+  503 `gateway_capacity` with `Retry-After` at once instead of waiting in a
+  hidden queue.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

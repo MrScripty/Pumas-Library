@@ -21,7 +21,10 @@ maintainer explicitly announces otherwise.
   and concurrent requests. It also bounds open connections: each connection
   must send its request head within 30 seconds (which also bounds idle
   keep-alive), and beyond 256 open connections a new one receives a reasoned
-  `503` (`connection_capacity`) and is closed. Every pre-handler refusal
+  `503` (`connection_capacity`) and is closed. The `/v1/*` gateway has its
+  own in-flight bound, so gateway clients and the desktop cannot exhaust each
+  other's capacity; beyond it a request receives `503` (`gateway_capacity`)
+  with `Retry-After`. Every pre-handler refusal
   (fence, shutdown, retention, route and method) carries
   `{"error":{"code","message"}}`.
 - The desktop launches `pumas-rpc` on `--port 0` with a fresh launch nonce in

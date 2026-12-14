@@ -18,7 +18,7 @@ Ollama's OpenAI-compatible endpoint, which Pumas uses, has no fields for top K, 
 
 GPU layers and context length are load settings. Set them when you serve the model, not here.
 
-Pumas sends no saved settings for embedding, reranking or decision models.
+Pumas sends no saved settings for embedding, reranking or decision models; their settings are stored for other apps, like those below.
 
 Settings on other models are stored for other apps, and Pumas does not apply them. Those apps may add their own settings.
 
@@ -38,7 +38,7 @@ Pumas offers a Thinking Level only for a model whose GGUF chat template reads `e
 
 Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama has no plain "on" value, and some Ollama versions refuse an effort level for a model without effort levels, so Pumas does not send On to Ollama. Ollama also refuses a thinking effort for a model it does not report as thinking. So for Low, Medium or High, Pumas asks Ollama for the model's capabilities and sends the level only when they include `thinking`, unless the request states its own level. An older Ollama (such as 0.15) may still refuse an effort level for a thinking model whose Ollama renderer takes none; that request fails with Ollama's 400 and its reason. Choosing On or Off for that model avoids it.
 
-Pumas reads the template's thinking variables again whenever the GGUF file changes. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason. Requests still get the other saved values but no Thinking Level.
+Pumas reads the template's thinking variables again whenever the GGUF file changes. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason and a save is refused with it (a validation error, `-32005`). Requests still get the other saved values but no Thinking Level.
 
 ## API
 

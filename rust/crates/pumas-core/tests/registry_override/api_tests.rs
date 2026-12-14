@@ -854,6 +854,47 @@ fn gguf_with_string_keys(keys: &[(&str, &str)]) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn settings_of_a_gguf_model_that_takes_none_are_kept_for_other_apps() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "embedding/test/embedder-gguf";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(model_dir.join("model.gguf"), gguf_with_string_keys(&[])).unwrap();
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "embedding",
+            "inference_settings": [
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    // Pumas applies nothing to it, so its settings are edited as stored
+    // for other apps, and a save can remove them.
+    let view = api.get_inference_settings_view(model_id).await.unwrap();
+    assert!(!view.applied_by_pumas);
+    assert_eq!(view.settings.len(), 1);
+    api.update_inference_settings(model_id, Vec::new())
+        .await
+        .unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(model_dir.join("metadata.json")).unwrap())
+            .unwrap();
+    assert!(stored
+        .get("inference_settings")
+        .is_none_or(serde_json::Value::is_null));
+}
+
+#[tokio::test]
 async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revision() {
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());

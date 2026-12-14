@@ -23,12 +23,15 @@ interface ModelMetadataModalProps {
 }
 
 /**
- * The backend's refusal of a setting ("Inference setting <key> was refused:
- * <reason>") from a bridged error message, or null for any other failure,
- * whose outcome is unknown (a timeout may follow a completed write).
+ * The backend's refusal from a bridged error message: a refused setting
+ * ("Inference setting <key> was refused: <reason>") or a chat template it
+ * could not read. Null for any other failure, whose outcome is unknown (a
+ * timeout may follow a completed write).
  */
 function settingRefusal(message: string): string | null {
-  return /Inference setting \S+ was refused: .+$/.exec(message)?.[0].trim() ?? null;
+  const refusal = /(?:Inference setting .+? was refused|The chat template of .+? could not be read): .+$/
+    .exec(message);
+  return refusal?.[0].trim() ?? null;
 }
 
 export const ModelMetadataModal: React.FC<ModelMetadataModalProps> = (props) => (
@@ -164,7 +167,14 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
             },
           })));
         } else {
-          setInferenceSettingsError('Unable to load inference settings. Close and reopen this model to retry.');
+          // A chat template the backend could not read is named with its
+          // reason; reopening will not help until the file is readable.
+          const refusal = settingsRead.status === 'rejected' && settingsRead.reason instanceof Error
+            ? settingRefusal(settingsRead.reason.message)
+            : null;
+          setInferenceSettingsError(refusal
+            ? `Unable to load inference settings: ${refusal}`
+            : 'Unable to load inference settings. Close and reopen this model to retry.');
         }
       } catch (e) {
         if (!superseded) setError(e instanceof Error ? e.message : 'Unknown error');

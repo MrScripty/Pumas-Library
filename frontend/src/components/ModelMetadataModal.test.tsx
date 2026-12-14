@@ -209,6 +209,19 @@ describe('ModelMetadataModal', () => {
     expect(screen.queryByRole('button', { name: /Save/ })).not.toBeInTheDocument();
   });
 
+  it('names an unreadable chat template as the reason settings cannot load', async () => {
+    getLibraryModelMetadataMock.mockResolvedValue(metadata('model-1'));
+    getInferenceSettingsMock.mockRejectedValue(new Error(
+      "Error invoking remote method 'api:call': Error: Validation error for chat_template: The chat template of /m/model.gguf could not be read: unexpected end of file",
+    ));
+    render(<ModelMetadataModal modelId="model-1" modelName="Model" onClose={vi.fn()} />);
+    await screen.findByText('No embedded metadata available');
+    fireEvent.click(screen.getByRole('button', { name: 'Inference' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Unable to load inference settings: The chat template of /m/model.gguf could not be read: unexpected end of file',
+    );
+  });
+
   it.each(['success', 'failure'] as const)('does not apply superseded %s reads to a replacement model', async (outcome) => {
     const oldMetadata = deferred();
     const oldSettings = deferred();

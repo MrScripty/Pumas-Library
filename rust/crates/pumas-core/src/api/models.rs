@@ -148,6 +148,9 @@ async fn load_inference_snapshot(
             };
             surface = models::inference_surface(&metadata, &file_format, thinking);
         }
+        // A surface with no settings (embedding, reranking, decision) applies
+        // nothing: its stored settings are for other apps, edited as such.
+        let surface = surface.filter(|surface| !surface.settings().is_empty());
         Ok(InferenceSnapshot {
             metadata,
             file_format,

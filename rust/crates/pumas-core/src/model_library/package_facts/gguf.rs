@@ -63,11 +63,12 @@ pub(crate) fn gguf_chat_template_thinking(
         Mutex<HashMap<std::path::PathBuf, (Identity, crate::models::ChatTemplateThinking)>>,
     > = OnceLock::new();
 
-    let unreadable = |err: &dyn std::fmt::Display| {
-        PumasError::Other(format!(
+    let unreadable = |err: &dyn std::fmt::Display| PumasError::Validation {
+        field: "chat_template".into(),
+        message: format!(
             "The chat template of {} could not be read: {err}",
             path.display()
-        ))
+        ),
     };
     let mut file = File::open(path).map_err(|err| unreadable(&err))?;
     let metadata = file.metadata().map_err(|err| unreadable(&err))?;

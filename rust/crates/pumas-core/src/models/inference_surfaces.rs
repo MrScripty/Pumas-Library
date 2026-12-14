@@ -256,7 +256,8 @@ impl InferenceSurface {
                 Ok(value) => entry.default = value,
                 // The value stays stored; it is neither shown nor applied
                 // until the user saves a value this surface takes.
-                Err(err) => tracing::warn!("Reading a stored setting as blank: {err}"),
+                // Every request reads this; the editor shows it blank.
+                Err(err) => tracing::debug!("Reading a stored setting as blank: {err}"),
             }
         }
         settings

@@ -246,7 +246,12 @@ the volume went away; only other errors are `copy_failed`. The model is not
 changed either way. On Windows a file another program holds open without
 delete sharing (a runtime that loaded the model) cannot be renamed over, so
 just before the switch each original is opened for deletion; if one is held,
-the move fails with `file_in_use`, naming it, and the model stays whole.
+the move fails with `file_in_use`, naming it, and the model stays whole. A
+file only mapped (its handle closed, as llama.cpp keeps loaded weights)
+passes that check, but cannot be renamed over either: when the first file
+fails, nothing is switched and the move fails the same way. A later file
+failing leaves the move interrupted with that reason, and recovery finishes
+it once the program lets the file go.
 
 **Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, Coda, NCP,
 Lustre, remote FUSE mounts (sshfs, rclone and the like, or a `host:/path`

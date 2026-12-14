@@ -1569,15 +1569,7 @@ impl ModelLibrary {
         for file in &journal.files {
             if let Err(error) = replaceable(&plan.model_dir().join(&file.relative)) {
                 self.discard_unswitched(&journal);
-                let hint = in_use_hint(&error).unwrap_or("close any program using it");
-                return MoveEnd::Failed(
-                    VolumeRefusalCode::FileInUse,
-                    format!(
-                        "{} cannot be replaced now ({error}); {hint} and try again. \
-                         The model was not changed",
-                        file.relative.display()
-                    ),
-                );
+                return unswitched_failure(&file.relative, &error);
             }
         }
         entry.set_phase(ModelMovePhase::Switching);
@@ -1596,15 +1588,33 @@ impl ModelLibrary {
                 &payload.join(&file.relative),
                 &journal.move_id,
             ) {
-                let hint = match &error {
+                let source = match &error {
                     PumasError::Io {
                         source: Some(source),
                         ..
-                    } => in_use_hint(source)
-                        .map(|hint| format!("; {hint}"))
-                        .unwrap_or_default(),
-                    _ => String::new(),
+                    } => Some(source),
+                    _ => None,
                 };
+                if index == 0 {
+                    // Nothing is switched yet (a file mapped by a runtime
+                    // passes the check above but cannot be renamed over on
+                    // Windows): the move ends with the model whole.
+                    self.discard_unswitched(&journal);
+                    return match source {
+                        Some(source) => unswitched_failure(&file.relative, source),
+                        None => MoveEnd::Failed(
+                            VolumeRefusalCode::CopyFailed,
+                            format!(
+                                "{} could not be replaced ({error}); the model was not changed",
+                                file.relative.display()
+                            ),
+                        ),
+                    };
+                }
+                let hint = source
+                    .and_then(in_use_hint)
+                    .map(|hint| format!("; {hint}"))
+                    .unwrap_or_default();
                 return MoveEnd::Interrupted(format!(
                     "switching {} failed ({error}){hint}; recovery finishes the move",
                     file.relative.display()
@@ -2520,6 +2530,32 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
 
 /// Prove the model is as it was planned: the same directory, and each file
 /// to switch unchanged.
+/// How a move ends when an original could not be replaced before anything
+/// was switched: in use elsewhere (Windows) is `file_in_use`, a file that
+/// went away is `changed_during_move`, anything else `copy_failed`. The model
+/// was not changed in every case.
+fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
+    let file = relative.display();
+    if let Some(hint) = in_use_hint(error) {
+        return MoveEnd::Failed(
+            VolumeRefusalCode::FileInUse,
+            format!(
+                "{file} cannot be replaced now ({error}); {hint} and try again. \
+                 The model was not changed"
+            ),
+        );
+    }
+    let code = if error.kind() == std::io::ErrorKind::NotFound {
+        VolumeRefusalCode::ChangedDuringMove
+    } else {
+        VolumeRefusalCode::CopyFailed
+    };
+    MoveEnd::Failed(
+        code,
+        format!("{file} could not be replaced ({error}); the model was not changed"),
+    )
+}
+
 fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     let model_dir = plan.model_dir();
     if let Some(identity) = plan

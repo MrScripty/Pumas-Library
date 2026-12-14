@@ -181,7 +181,34 @@ impl VolumeRegistry {
                 ),
             ));
         }
-        admit_volume(&self.probe, root, &state, &volume_label(label, root)).err()
+        // Probe where Pumas writes on a volume: its state directory (on
+        // Windows, creating folders and files are separate rights). One
+        // made only for the probe is removed when the folder is refused.
+        let label = volume_label(label, root);
+        if (self.probe.facts)(root).network {
+            // Refused before anything is written to the share.
+            return admit_volume(&self.probe, root, &state, &label).err();
+        }
+        let volume_state = root.join(VOLUME_STATE_DIR);
+        let created = match std::fs::create_dir(&volume_state) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => {
+                return Some(VolumeRefusal::new(
+                    super::filesystem::write_failure_code(&error)
+                        .unwrap_or(VolumeRefusalCode::NotWritable),
+                    format!(
+                        "{label} cannot be written ({error}); it may be mounted read-only, \
+                         full or failing"
+                    ),
+                ));
+            }
+        };
+        let refused = admit_volume(&self.probe, &volume_state, &state, &label).err();
+        if refused.is_some() && created {
+            let _ = std::fs::remove_dir(&volume_state);
+        }
+        refused
     }
 
     /// Whether this library owns the volume `marker` belongs to. A marker

@@ -285,10 +285,12 @@ pub(crate) fn write_failure_code(error: &std::io::Error) -> Option<VolumeRefusal
 }
 
 /// Whether `path` can be replaced now. On Windows a file another program
-/// holds open without delete sharing (as C runtimes and Python open files,
-/// and llama.cpp maps weights) cannot be renamed over: opening it for
-/// deletion with full sharing fails exactly then. Elsewhere a rename never
-/// waits on other programs.
+/// holds open without delete sharing (as C runtimes and Python open files)
+/// cannot be renamed over: opening it for deletion with full sharing fails
+/// exactly then. A file only mapped (its handle closed, as llama.cpp keeps
+/// loaded weights) passes this check; the switch then fails on its first
+/// file with nothing changed. Elsewhere a rename never waits on other
+/// programs.
 pub(crate) fn replaceable(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -315,10 +317,12 @@ pub(crate) fn replaceable(path: &Path) -> std::io::Result<()> {
 pub(crate) fn in_use_hint(error: &std::io::Error) -> Option<&'static str> {
     const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;
+    /// A mapped view of the file is open (a runtime mapped the weights).
+    const ERROR_USER_MAPPED_FILE: i32 = 1224;
     (cfg!(windows)
         && matches!(
             error.raw_os_error(),
-            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE)
         ))
     .then_some("it may be open in another program (an app or a runtime using the model); close it")
 }

@@ -541,11 +541,15 @@ Field rules:
     others show nothing. Both API fields stay required and are sent as
     `qualified` for every offered or installed version, matching
     `qualified`'s meaning here (supported: offered for install and
-    launch). `unverified` is never sent. That uses an existing enum
-    value, so the shape does not change; the change of
-    meaning is announced (section 12). A version's evidence, where it has
-    a record, is a new optional `evidence` field. Both `qualification`
-    fields are deprecated in favour of it and kept (section 12).
+    launch). `unverified` is never sent, and phase 1 removes it from the
+    exported enum (`TorchRuntimePreviewQualification`), so the contract
+    no longer documents that status. The domain string `"unverified"`
+    from `torch_preview.rs` projects to `qualified`. Narrowing an
+    output-only enum is compatible, since readers already accept
+    `qualified`; the change of meaning is announced (section 12). A
+    version's evidence, where it has a record, is a new optional
+    `evidence` field. Both `qualification` fields, which share that
+    enum, are deprecated in favour of it and kept (section 12).
   - **macOS means Apple Silicon only, for every plugin** (owner decision,
     2026-12-14). Intel Macs are deprecated and not supported. No manifest
     declares a macOS x86_64 variant. Pumas refuses such a host with that
@@ -1376,7 +1380,8 @@ runtime adds no library code unless it needs a code rule.
   as `qualified`, never `unverified` (section 1), so their shape does not
   change. A new optional `evidence` field carries a version's evidence
   record. `qualified` no longer implies a verified record, so the phase 1
-  release notes announce that change of meaning and point readers to
+  release notes announce that change of meaning, and the removal of
+  `unverified` from the exported output-only enum, and point readers to
   `evidence`. Both `qualification` fields are deprecated in phase 1 and
   kept, always `qualified`, so the change stays additive. Removing them
   would be a breaking change, which needs its own announced decision.

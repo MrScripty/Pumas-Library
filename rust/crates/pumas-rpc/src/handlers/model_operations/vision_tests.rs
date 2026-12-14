@@ -241,6 +241,58 @@ async fn finite_named_and_facade_image_and_mixed_http_preserve_canonical_project
 }
 
 #[tokio::test]
+async fn a_saved_output_limit_replaces_the_vision_fallback_on_llama_cpp() {
+    let (endpoint, calls, backend) = backend(reply()).await;
+    let (_root, state) = fixture(&endpoint, Some("image-to-text")).await;
+    // A GGUF without a chat template, and a saved Maximum Output Tokens.
+    let model_root = state
+        .api
+        .model_library()
+        .library_root()
+        .join("models/llama");
+    let mut gguf = b"GGUF".to_vec();
+    gguf.extend_from_slice(&3_u32.to_le_bytes());
+    gguf.extend_from_slice(&0_u64.to_le_bytes());
+    gguf.extend_from_slice(&0_u64.to_le_bytes());
+    std::fs::write(model_root.join("llama.gguf"), gguf).unwrap();
+    std::fs::write(
+        model_root.join("metadata.json"),
+        serde_json::to_vec(&json!({
+            "model_id": "models/llama",
+            "model_type": "llm",
+            "task_type_primary": "image-to-text",
+            "inference_settings": [
+                {"key": "max_tokens", "label": "Maximum Output Tokens", "param_type": "Integer", "default": 64}
+            ],
+            "inference_settings_revision": 2
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (public, server) = public_server(state.clone()).await;
+    for (options, expected) in [(None, 64), (Some(2048), 2048)] {
+        let mut body = request(true, image("png", PNG));
+        if let Some(limit) = options {
+            body["options"] = json!({"kind": "text_generation", "max_tokens": limit});
+        }
+        let response = reqwest::Client::new()
+            .post(format!("{public}/v1/model-operations"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let wire = calls.lock().unwrap().last().unwrap().1.clone();
+        // The saved value, unless the request states its own limit.
+        assert_eq!(wire["max_tokens"], expected, "{wire}");
+    }
+    state.shutdown_request.request();
+    server.await.unwrap().unwrap();
+    backend.abort();
+    let _ = backend.await;
+}
+
+#[tokio::test]
 async fn image_descriptor_requires_selected_semantics_supported_profile_and_live_props() {
     for case in [
         "available",

@@ -62,6 +62,10 @@ pub const SUPPORTED_TORCH_PROTOCOL: u32 = 3;
 /// Capability advertised by image-capable Torch sidecars.
 pub const TORCH_IMAGE_GENERATION_CAPABILITY: &str = "image_generation";
 
+/// Capability advertised by Torch sidecars whose image requests take
+/// `steps` and `guidance`. Older sidecars refuse those fields.
+pub const TORCH_IMAGE_SAMPLING_CAPABILITY: &str = "image_sampling";
+
 /// Capability advertised by Torch sidecars that serve audio transcription.
 pub const TORCH_AUDIO_TRANSCRIPTION_CAPABILITY: &str = "audio_transcription";
 
@@ -297,6 +301,13 @@ pub struct VideoGenerationFacts {
     #[serde(default)]
     pub default_height: Option<u32>,
     pub memory_policy: String,
+    /// Request options (`steps`, `guidance`) the pipeline takes; `None` from
+    /// a sidecar that does not report them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_options: Option<Vec<String>>,
+    /// The same for the pipeline an image request runs, when one is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sampling_options: Option<Vec<String>>,
 }
 
 /// One video generation request to the private endpoint.
@@ -658,6 +669,24 @@ pub enum TorchImageError {
     InvalidBackendResult,
     /// The sidecar could not be reached or its body could not be read.
     Transport,
+    /// The loaded pipeline takes no such sampling option (`guidance`),
+    /// refused before any generation.
+    UnsupportedOption { option: Option<String> },
+}
+
+/// Sampling a model's saved settings choose for an image request. A `None`
+/// leaves the pipeline's own default.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TorchImageSampling {
+    pub steps: Option<u32>,
+    pub guidance: Option<f64>,
+}
+
+impl TorchImageSampling {
+    /// True when neither option is chosen: the request carries neither.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_none() && self.guidance.is_none()
+    }
 }
 
 impl TorchImageError {
@@ -673,6 +702,7 @@ impl TorchImageError {
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
             Self::Transport => "transport",
+            Self::UnsupportedOption { .. } => "unsupported_option",
         }
     }
 }
@@ -953,6 +983,15 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         Some("invalid_backend_result") | Some("invalid_backend_response") => {
             TorchImageError::InvalidBackendResult
         }
+        // Only the typed option name crosses, never the provider's text.
+        Some("unsupported_option") => TorchImageError::UnsupportedOption {
+            option: detail
+                .as_ref()
+                .and_then(|detail| detail.get("option"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|option| matches!(*option, "steps" | "guidance"))
+                .map(str::to_string),
+        },
         _ => TorchImageError::BackendFailure,
     }
 }
@@ -1287,17 +1326,25 @@ impl TorchClient {
         width: u32,
         height: u32,
         seed: Option<u32>,
+        sampling: TorchImageSampling,
     ) -> std::result::Result<TorchImageResult, TorchImageError> {
         let url = format!("{}/api/images/generate", self.base_url);
         debug!("Torch image generation for model '{}' at {}", model_id, url);
 
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model_id": model_id,
             "prompt": prompt,
             "width": width,
             "height": height,
             "seed": seed,
         });
+        // Omitted, the pipeline's own defaults apply.
+        if let Some(steps) = sampling.steps {
+            body["steps"] = serde_json::json!(steps);
+        }
+        if let Some(guidance) = sampling.guidance {
+            body["guidance"] = serde_json::json!(guidance);
+        }
 
         let response = self
             .image_client
@@ -1893,7 +1940,14 @@ mod tests {
             socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
         });
         let result = TorchClient::for_owned_sidecar(&endpoint)
-            .generate_image("fixture", "synthetic", 1, 1, None)
+            .generate_image(
+                "fixture",
+                "synthetic",
+                1,
+                1,
+                None,
+                TorchImageSampling::default(),
+            )
             .await;
         assert!(result.is_err());
         backend.await.unwrap();
@@ -2389,6 +2443,16 @@ mod tests {
             (
                 r#"{"detail":{"code":"dimensions_exceed_limit","max_pixels":"big"}}"#,
                 TorchImageError::DimensionsExceedLimit { max_pixels: None },
+            ),
+            (
+                r#"{"detail":{"code":"unsupported_option","message":"/srv/x","option":"guidance"}}"#,
+                TorchImageError::UnsupportedOption {
+                    option: Some("guidance".into()),
+                },
+            ),
+            (
+                r#"{"detail":{"code":"unsupported_option","option":"/srv/x"}}"#,
+                TorchImageError::UnsupportedOption { option: None },
             ),
         ] {
             assert_eq!(decode_image_error(body.as_bytes()), expected, "{body}");

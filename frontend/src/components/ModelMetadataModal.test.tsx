@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelMetadataModal } from './ModelMetadataModal';
 
@@ -62,6 +62,7 @@ describe('ModelMetadataModal', () => {
     getInferenceSettingsMock.mockResolvedValue({
       success: true,
       model_id: modelId,
+      applied_by_pumas: true,
       inference_settings: [
         {
           key: 'reasoning_effort',
@@ -69,8 +70,17 @@ describe('ModelMetadataModal', () => {
           param_type: 'String',
           default: null,
           constraints: { allowed_values: ['none', 'low', 'high'] },
+          blank_means: 'Model default',
+          runtimes: [{ provider: 'basalt', applied: true }],
         },
-        { key: 'temperature', label: 'Temperature', param_type: 'Number', default: 0.7 },
+        {
+          key: 'temperature',
+          label: 'Temperature',
+          param_type: 'Number',
+          default: 0.7,
+          blank_means: 'Model default',
+          runtimes: [{ provider: 'basalt', applied: true }],
+        },
       ],
     });
     updateInferenceSettingsMock.mockResolvedValue(undefined);
@@ -79,15 +89,92 @@ describe('ModelMetadataModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
     const thinking = await screen.findByRole('combobox', { name: /Thinking Level/ });
     expect(thinking).toHaveDisplayValue('Model default');
+    // Settings Pumas applies belong to the backend's schema: none can be removed.
+    expect(screen.queryByTitle('Remove parameter')).toBeNull();
     fireEvent.change(thinking, { target: { value: 'high' } });
     fireEvent.change(screen.getByRole('spinbutton', { name: /Temperature/ }), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 
     await screen.findByText('Saved');
+    // Only values are submitted; runtime declarations are read-only.
     expect(updateInferenceSettingsMock).toHaveBeenCalledWith(modelId, [
-      expect.objectContaining({ key: 'reasoning_effort', default: 'high' }),
-      expect.objectContaining({ key: 'temperature', default: null }),
+      { key: 'reasoning_effort', label: 'Thinking Level', param_type: 'String', default: 'high', constraints: { allowed_values: ['none', 'low', 'high'] } },
+      { key: 'temperature', label: 'Temperature', param_type: 'Number', default: null },
     ]);
+  });
+
+  it('shows the backend reason when a save is refused', async () => {
+    const modelId = 'llm/test/refused';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true,
+      model_id: modelId,
+      applied_by_pumas: true,
+      inference_settings: [
+        { key: 'top_p', label: 'Top P', param_type: 'Number', default: null, blank_means: 'Model default' },
+      ],
+    });
+    updateInferenceSettingsMock.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'api:call': Error: Invalid parameters: Inference setting top_p was refused: the value is outside the allowed range",
+    ));
+    // A transport failure after the request left: the outcome is unknown.
+    updateInferenceSettingsMock.mockRejectedValueOnce(new Error('RPC request timeout'));
+    render(<ModelMetadataModal modelId={modelId} modelName="Refused" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
+    fireEvent.change(await screen.findByRole('spinbutton', { name: /Top P/ }), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+    expect(await screen.findByText(
+      'Save refused: Inference setting top_p was refused: the value is outside the allowed range. Your settings draft is preserved.',
+    )).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+    expect(await screen.findByText(/Save could not be confirmed/)).toBeInTheDocument();
+  });
+
+  it('submits a removed setting for other apps with no value on an applied model', async () => {
+    const modelId = 'llm/test/removal';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true,
+      model_id: modelId,
+      applied_by_pumas: true,
+      inference_settings: [
+        { key: 'top_p', label: 'Top P', param_type: 'Number', default: null, blank_means: 'Model default', runtimes: [{ provider: 'llama_cpp', applied: true }] },
+        { key: 'gpu_layers', label: 'GPU Layers', param_type: 'Integer', default: -1, runtimes: [{ provider: 'llama_cpp', applied: false, refusal: 'not_accepted_by_runtime', note: 'Stored for other apps; Pumas does not send it' }] },
+      ],
+    });
+    updateInferenceSettingsMock.mockResolvedValue({ success: true });
+    render(<ModelMetadataModal modelId={modelId} modelName="Removal" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
+    fireEvent.click(await screen.findByTitle('Remove parameter'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+    await waitFor(() => expect(updateInferenceSettingsMock).toHaveBeenCalledWith(modelId, [
+      { key: 'top_p', label: 'Top P', param_type: 'Number', default: null },
+      { key: 'gpu_layers', label: 'GPU Layers', param_type: 'Integer', default: null },
+    ]));
+  });
+
+  it('lets the user extend settings Pumas stores for other apps', async () => {
+    const modelId = 'llm/other/app-model';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true,
+      model_id: modelId,
+      applied_by_pumas: false,
+      inference_settings: [
+        { key: 'temperature', label: 'Temperature', param_type: 'Number', default: 0.7 },
+      ],
+    });
+    render(<ModelMetadataModal modelId={modelId} modelName="Other" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
+    expect(await screen.findByText(/stores these settings for other apps/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add Parameter/ })).toBeInTheDocument();
+    expect(screen.getByTitle('Remove parameter')).toBeInTheDocument();
   });
 
   it('lazy loads read-only execution facts when the execution tab is selected', async () => {
@@ -144,6 +231,19 @@ describe('ModelMetadataModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Inference' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load inference settings');
     expect(screen.queryByRole('button', { name: /Save/ })).not.toBeInTheDocument();
+  });
+
+  it('names an unreadable chat template as the reason settings cannot load', async () => {
+    getLibraryModelMetadataMock.mockResolvedValue(metadata('model-1'));
+    getInferenceSettingsMock.mockRejectedValue(new Error(
+      "Error invoking remote method 'api:call': Error: Validation error for chat_template: The chat template of /m/model.gguf could not be read: unexpected end of file",
+    ));
+    render(<ModelMetadataModal modelId="model-1" modelName="Model" onClose={vi.fn()} />);
+    await screen.findByText('No embedded metadata available');
+    fireEvent.click(screen.getByRole('button', { name: 'Inference' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Unable to load inference settings: The chat template of /m/model.gguf could not be read: unexpected end of file',
+    );
   });
 
   it.each(['success', 'failure'] as const)('does not apply superseded %s reads to a replacement model', async (outcome) => {

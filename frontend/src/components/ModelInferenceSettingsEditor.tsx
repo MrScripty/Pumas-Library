@@ -1,6 +1,8 @@
 import { useId } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { InferenceParamSchema } from '../types/api';
+import type { InferenceSettingRuntime } from '../types/api-models';
+import { providerLabel } from '../utils/runtimeProviderDescriptors';
 import {
   normalizeAllowedOption,
   normalizeStringDefault,
@@ -10,6 +12,8 @@ import {
 
 interface ModelInferenceSettingsEditorProps {
   addingParam: boolean;
+  /** Pumas applies these settings: the backend owns their schema. */
+  appliedByPumas: boolean;
   inferenceSettings: InferenceParamSchema[];
   newParam: {
     key: string;
@@ -19,7 +23,6 @@ interface ModelInferenceSettingsEditorProps {
   saveError: string | null;
   saveSuccess: boolean;
   saving: boolean;
-  schemaEditable: boolean;
   onAddParam: () => void;
   onNewParamChange: (
     updater: (
@@ -40,14 +43,38 @@ interface ModelInferenceSettingsEditorProps {
   onSetAddingParam: (next: boolean) => void;
 }
 
+/**
+ * The runtimes the backend declares, in its own words: one line per note,
+ * naming every runtime that shares it.
+ */
+function runtimeLines(runtimes: readonly InferenceSettingRuntime[]): string[] {
+  const plain = runtimes.filter((runtime) => runtime.applied && !runtime.note);
+  const lines = plain.length > 0
+    ? [`Sent to ${plain.map((runtime) => providerLabel(runtime.provider)).join(' and ')}`]
+    : [];
+  const noted = new Map<string, { applied: boolean; note: string; labels: string[] }>();
+  for (const runtime of runtimes) {
+    if (!runtime.note) continue;
+    const key = `${runtime.applied}:${runtime.note}`;
+    const entry = noted.get(key) ?? { applied: runtime.applied, note: runtime.note, labels: [] };
+    entry.labels.push(providerLabel(runtime.provider));
+    noted.set(key, entry);
+  }
+  for (const { applied, note, labels } of noted.values()) {
+    const names = labels.join(' and ');
+    lines.push(applied ? `${names}: ${note}` : `Not sent to ${names}: ${note}`);
+  }
+  return lines;
+}
+
 export function ModelInferenceSettingsEditor({
   addingParam,
+  appliedByPumas,
   inferenceSettings,
   newParam,
   saveError,
   saveSuccess,
   saving,
-  schemaEditable,
   onAddParam,
   onNewParamChange,
   onParamDefaultChange,
@@ -56,8 +83,20 @@ export function ModelInferenceSettingsEditor({
   onSetAddingParam,
 }: ModelInferenceSettingsEditorProps) {
   const idPrefix = useId();
+  // Settings Pumas applies have a schema the backend owns. Settings kept for
+  // other apps (every runtime declares it does not receive them) may be
+  // added and removed here.
+  const removable = (param: InferenceParamSchema) =>
+    !appliedByPumas || (param.runtimes ?? []).every((runtime) => !runtime.applied);
   return (
     <div className="space-y-4 max-h-80 overflow-y-auto">
+      {inferenceSettings.length > 0 && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">
+          {appliedByPumas
+            ? 'Pumas sends these values when a request leaves them out. A value the request sets always wins.'
+            : 'Pumas stores these settings for other apps; it does not send them to a runtime.'}
+        </p>
+      )}
       {inferenceSettings.length === 0 ? (
         <div className="text-center py-4 text-[hsl(var(--text-muted))] text-sm">
           No inference settings configured for this model.
@@ -70,6 +109,7 @@ export function ModelInferenceSettingsEditor({
               .filter((option): option is SelectAllowedOption => option !== null);
 
             const controlId = `${idPrefix}-${param.key}`;
+            const notes = runtimeLines(param.runtimes ?? []);
             return (
               <div key={param.key} className="flex items-center gap-2">
                 <div className="flex-1 min-w-0">
@@ -103,7 +143,7 @@ export function ModelInferenceSettingsEditor({
                       onChange={(event) => onParamDefaultChange(index, event.target.value)}
                       className="w-full px-2 py-1 text-sm bg-[hsl(var(--surface-high))] border border-[hsl(var(--border-default))] rounded text-[hsl(var(--text-primary))]"
                     >
-                      {param.key === 'reasoning_effort' && <option value="">Model default</option>}
+                      {param.blank_means != null && <option value="">{param.blank_means}</option>}
                       {allowedOptions.map((option) => (
                         <option
                           key={`${option.label}:${option.value}`}
@@ -119,15 +159,20 @@ export function ModelInferenceSettingsEditor({
                       type={param.param_type === 'String' ? 'text' : 'number'}
                       value={param.default == null ? '' : String(param.default)}
                       onChange={(event) => onParamDefaultChange(index, event.target.value)}
-                      placeholder={param.description || param.key}
+                      placeholder={param.blank_means ?? (param.description || param.key)}
                       min={param.constraints?.min ?? undefined}
                       max={param.constraints?.max ?? undefined}
                       step={param.param_type === 'Integer' ? 1 : 'any'}
                       className="w-full px-2 py-1 text-sm bg-[hsl(var(--surface-high))] border border-[hsl(var(--border-default))] rounded text-[hsl(var(--text-primary))]"
                     />
                   )}
+                  {notes.length > 0 && (
+                    <ul className="mt-0.5 space-y-0.5 text-[11px] leading-snug text-[hsl(var(--text-muted))]">
+                      {notes.map((line) => <li key={line}>{line}</li>)}
+                    </ul>
+                  )}
                 </div>
-                {schemaEditable && (
+                {removable(param) && (
                   <button
                     onClick={() => onRemoveParam(index)}
                     className="p-1 mt-4 text-[hsl(var(--text-muted))] hover:text-[hsl(var(--accent-error))] hover:bg-[hsl(var(--accent-error)/0.1)] rounded"
@@ -142,7 +187,7 @@ export function ModelInferenceSettingsEditor({
         </div>
       )}
 
-      {schemaEditable && (addingParam ? (
+      {addingParam ? (
         <div className="space-y-2 p-3 bg-[hsl(var(--surface-high)/0.5)] rounded border border-[hsl(var(--border-default))]">
           <div className="grid grid-cols-3 gap-2">
             <input
@@ -203,7 +248,7 @@ export function ModelInferenceSettingsEditor({
         >
           <Plus className="w-3 h-3" /> Add Parameter
         </button>
-      ))}
+      )}
 
       <div className="flex items-center gap-3 pt-2 border-t border-[hsl(var(--border-default))]">
         <button

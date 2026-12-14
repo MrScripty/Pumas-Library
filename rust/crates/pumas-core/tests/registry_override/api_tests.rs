@@ -837,6 +837,341 @@ async fn test_get_inference_settings_applies_qwen_diffusion_overrides() {
     assert!(!keys.contains(&"guidance_scale"));
 }
 
+/// A GGUF holding only the given string metadata keys.
+fn gguf_with_string_keys(keys: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend_from_slice(&3_u32.to_le_bytes());
+    bytes.extend_from_slice(&0_u64.to_le_bytes());
+    bytes.extend_from_slice(&(keys.len() as u64).to_le_bytes());
+    for (key, value) in keys {
+        bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    bytes
+}
+
+#[tokio::test]
+async fn settings_of_a_gguf_model_that_takes_none_are_kept_for_other_apps() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "embedding/test/embedder-gguf";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(model_dir.join("model.gguf"), gguf_with_string_keys(&[])).unwrap();
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "embedding",
+            "inference_settings": [
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    // Pumas applies nothing to it, so its settings are edited as stored
+    // for other apps, and a save can remove them.
+    let view = api.get_inference_settings_view(model_id).await.unwrap();
+    assert!(!view.applied_by_pumas);
+    assert_eq!(view.settings.len(), 1);
+    api.update_inference_settings(model_id, Vec::new())
+        .await
+        .unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(model_dir.join("metadata.json")).unwrap())
+            .unwrap();
+    assert!(stored
+        .get("inference_settings")
+        .is_none_or(serde_json::Value::is_null));
+}
+
+#[tokio::test]
+async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revision() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "llm/test/thinking-gguf";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(
+        model_dir.join("model.gguf"),
+        gguf_with_string_keys(&[(
+            "tokenizer.chat_template",
+            "{%- if enable_thinking is defined and not enable_thinking %}{% endif %}",
+        )]),
+    )
+    .unwrap();
+    // Settings the importer wrote before Pumas applied them.
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "llm",
+            "inference_settings": [
+                {"key": "gpu_layers", "label": "GPU Layers", "param_type": "Integer", "default": -1},
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7},
+                {"key": "top_p", "label": "Top P", "param_type": "Number", "default": 0.8},
+                {"key": "top_k", "label": "Top K", "param_type": "Integer", "default": -5},
+                {"key": "seed", "label": "Seed", "param_type": "Integer", "default": -1}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    let value = |settings: &[pumas_library::models::InferenceParamSchema], key: &str| {
+        settings
+            .iter()
+            .find(|setting| setting.key == key)
+            .map(|setting| setting.default.clone())
+    };
+    // Run options own placement: a stored gpu_layers is listed for other
+    // apps, and no runtime receives it.
+    let gpu_layers = settings
+        .iter()
+        .find(|setting| setting.key == "gpu_layers")
+        .unwrap();
+    assert!(gpu_layers.blank_means.is_none());
+    assert!(gpu_layers
+        .runtimes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|runtime| !runtime.applied));
+    assert_eq!(
+        value(&settings, "temperature"),
+        Some(serde_json::Value::Null)
+    );
+    assert_eq!(value(&settings, "top_p"), Some(serde_json::json!(0.8)));
+    let thinking = settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .unwrap();
+    assert_eq!(
+        thinking.constraints.as_ref().unwrap().allowed_values,
+        Some(vec![
+            serde_json::json!({"value": "none", "label": "Off"}),
+            serde_json::json!({"value": "on", "label": "On"}),
+        ])
+    );
+    assert!(thinking
+        .runtimes
+        .as_ref()
+        .is_some_and(|runtimes| runtimes.len() == 2));
+
+    // A level the template cannot honour is refused with its reason.
+    let mut refused = settings.clone();
+    refused[0].default = serde_json::json!("high");
+    let error = api
+        .update_inference_settings(model_id, refused)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("reasoning_effort"), "{error}");
+
+    let mut chosen = settings.clone();
+    for setting in &mut chosen {
+        setting.default = match setting.key.as_str() {
+            "reasoning_effort" => serde_json::json!("none"),
+            "temperature" => serde_json::json!(0.7),
+            _ => setting.default.clone(),
+        };
+    }
+    // A key the runtimes do not take is stored for other apps, not refused.
+    chosen.push(pumas_library::models::InferenceParamSchema {
+        key: "num_ctx".into(),
+        label: "Other app context".into(),
+        param_type: pumas_library::models::ParamType::Integer,
+        default: serde_json::json!(8192),
+        description: None,
+        constraints: None,
+        blank_means: None,
+        runtimes: None,
+    });
+    api.update_inference_settings(model_id, chosen)
+        .await
+        .unwrap();
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(model_dir.join("metadata.json")).unwrap()).unwrap();
+    assert_eq!(stored["inference_settings_revision"], 2);
+    let stored_settings = stored["inference_settings"].as_array().unwrap();
+    assert!(stored_settings
+        .iter()
+        .all(|setting| setting.get("runtimes").is_none() && setting.get("blank_means").is_none()));
+    // A save replaces only what the surface owns: the value stored before
+    // it is kept as it was, and still not applied.
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "gpu_layers" && setting["default"] == -1));
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "num_ctx" && setting["default"] == 8192));
+    // A stored value the surface cannot take was shown blank and left blank:
+    // the save keeps it rather than erasing it.
+    assert_eq!(value(&settings, "top_k"), Some(serde_json::Value::Null));
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "top_k" && setting["default"] == -5));
+    // The importer's seed -1 was never a choice: the revision 2 record drops it.
+    assert!(stored_settings
+        .iter()
+        .all(|setting| setting["key"] != "seed" || setting["default"].is_null()));
+
+    // At the saved revision 0.7 is a choice, and it is applied.
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
+    assert_eq!(
+        value(&applied, "reasoning_effort"),
+        Some(serde_json::json!("none"))
+    );
+    assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+    assert_eq!(value(&applied, "gpu_layers"), None);
+
+    // A save replaces only what it submits: the other saved values stay.
+    let mut temperature = settings
+        .iter()
+        .find(|setting| setting.key == "temperature")
+        .unwrap()
+        .clone();
+    temperature.default = serde_json::json!(0.5);
+    api.update_inference_settings(model_id, vec![temperature])
+        .await
+        .unwrap();
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
+    assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+    assert_eq!(
+        value(&applied, "reasoning_effort"),
+        Some(serde_json::json!("none"))
+    );
+
+    // The view and every request read the same template: once the template
+    // has no thinking controls, the saved level is not offered or sent. It
+    // stays stored, listed as a value no runtime receives.
+    std::fs::write(
+        model_dir.join("model.gguf"),
+        gguf_with_string_keys(&[("tokenizer.chat_template", "{{ messages }} plain")]),
+    )
+    .unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    let thinking = settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .unwrap();
+    assert!(thinking.blank_means.is_none());
+    assert!(thinking
+        .runtimes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|runtime| !runtime.applied));
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "reasoning_effort"), None);
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
+
+    // The view saves back as it is; a changed level the template cannot
+    // take is refused with the reason; a null removes a setting stored for
+    // other apps.
+    api.update_inference_settings(model_id, settings.clone())
+        .await
+        .unwrap();
+    let mut changed = settings.clone();
+    for setting in &mut changed {
+        if setting.key == "reasoning_effort" {
+            setting.default = serde_json::json!("high");
+        }
+    }
+    let refused = api
+        .update_inference_settings(model_id, changed)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no thinking controls"), "{refused}");
+    let mut removing = settings.clone();
+    for setting in &mut removing {
+        if matches!(setting.key.as_str(), "reasoning_effort" | "gpu_layers") {
+            setting.default = serde_json::Value::Null;
+        }
+    }
+    api.update_inference_settings(model_id, removing)
+        .await
+        .unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(model_dir.join("metadata.json")).unwrap())
+            .unwrap();
+    let keys: Vec<_> = stored["inference_settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|setting| setting["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!keys.contains(&"gpu_layers".to_owned()), "{keys:?}");
+    assert!(!keys.contains(&"reasoning_effort".to_owned()), "{keys:?}");
+    assert!(keys.contains(&"num_ctx".to_owned()), "{keys:?}");
+
+    // An unreadable template refuses the view with its reason; a request
+    // still gets the other saved values, without a thinking level.
+    std::fs::write(model_dir.join("model.gguf"), b"not a gguf header at all").unwrap();
+    let error = api
+        .get_inference_settings(model_id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("could not be read"), "{error}");
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "reasoning_effort"), None);
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
+}
+
+#[tokio::test]
+async fn settings_kept_for_other_apps_are_never_applied() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "llm/test/safetensors-llm";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(model_dir.join("model.safetensors"), b"test").unwrap();
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "llm",
+            "inference_settings": [
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.2}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    assert_eq!(settings[0].default, serde_json::json!(0.2));
+    assert!(settings[0].runtimes.is_none());
+    assert!(api
+        .get_applied_inference_settings(model_id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn test_resolve_model_package_facts_is_lazy_api_surface() {
     let temp_dir = create_test_env();

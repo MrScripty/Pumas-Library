@@ -805,7 +805,7 @@ test('library metadata preserves omission and rejects invalid nested payloads in
 
 test('inference settings are decoded before the bundled preload exposes them', async () => {
   const harness = loadCompiledPreload();
-  const valid = { success: true, model_id: 'model-1', inference_settings: [{
+  const valid = { success: true, model_id: 'model-1', applied_by_pumas: false, inference_settings: [{
     key: 'context', label: 'Context', param_type: 'Integer', default: 4096,
     description: null, constraints: { min: null, max: null, allowed_values: null },
   }] };

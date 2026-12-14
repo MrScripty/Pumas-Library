@@ -530,7 +530,7 @@ test('library metadata decoding preserves actual producer optionality and nested
 });
 
 test('inference settings preserve actual producer values and reject malformed nested facts', () => {
-  for (const name of ['inference_settings', 'inference_settings_empty']) {
+  for (const name of ['inference_settings', 'inference_settings_empty', 'inference_settings_applied']) {
     const result = contract.decodeInferenceSettingsOutcome(fixtures[name]);
     assert.equal(result.status, 'valid', name);
     assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[name]);
@@ -552,6 +552,25 @@ test('inference settings preserve actual producer values and reject malformed ne
     delete incomplete[key];
     assert.equal(contract.decodeInferenceSettingsOutcome({ ...valid, inference_settings: [incomplete] }).status, 'invalid', key);
   }
+  // Settings Pumas applies declare each runtime with a closed provider and refusal vocabulary.
+  const applied = fixtures.inference_settings_applied;
+  assert.equal(applied.applied_by_pumas, true);
+  const declared = applied.inference_settings.find((setting) => setting.runtimes?.some((runtime) => !runtime.applied));
+  assert.ok(declared, 'the applied fixture declares a runtime that does not take a setting');
+  for (const runtime of [
+    { provider: 'unknown_runtime', applied: true },
+    { provider: 'ollama', applied: false, refusal: 'unlisted' },
+    { provider: 'ollama', applied: 'yes' },
+  ]) {
+    assert.equal(
+      contract.decodeInferenceSettingsOutcome({ ...applied, inference_settings: [{ ...declared, runtimes: [runtime] }] }).status,
+      'invalid',
+      JSON.stringify(runtime),
+    );
+  }
+  const withoutOwner = { ...valid };
+  delete withoutOwner.applied_by_pumas;
+  assert.equal(contract.decodeInferenceSettingsOutcome(withoutOwner).status, 'invalid', 'applied_by_pumas');
 });
 
 test('HF download-details request decoding agrees with the actual Rust parser', () => {

@@ -22,6 +22,18 @@ interface ModelMetadataModalProps {
   onClose: () => void;
 }
 
+/**
+ * The backend's refusal from a bridged error message: a refused setting
+ * ("Inference setting <key> was refused: <reason>") or a chat template it
+ * could not read. Null for any other failure, whose outcome is unknown (a
+ * timeout may follow a completed write).
+ */
+function settingRefusal(message: string): string | null {
+  const refusal = /(?:Inference setting .+? was refused|The chat template of .+? could not be read): .+$/
+    .exec(message);
+  return refusal?.[0].trim() ?? null;
+}
+
 export const ModelMetadataModal: React.FC<ModelMetadataModalProps> = (props) => (
   <ModelMetadataModalSession key={props.modelId} {...props} />
 );
@@ -51,10 +63,17 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
   // Inference settings state
   const [inferenceSettings, setInferenceSettings] = useState<InferenceParamSchema[]>([]);
   const [inferenceSettingsError, setInferenceSettingsError] = useState<string | null>(null);
+  // The backend declares whether Pumas applies these settings (a fixed schema)
+  // or stores them for other apps (a schema the user may extend).
+  const [settingsAppliedByPumas, setSettingsAppliedByPumas] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [addingParam, setAddingParam] = useState(false);
+  // Settings for other apps removed from a model whose settings Pumas
+  // applies: a save there replaces only what it submits, so a removal is
+  // submitted as the setting with no value.
+  const [removedSettings, setRemovedSettings] = useState<InferenceParamSchema[]>([]);
   const [newParam, setNewParam] = useState({ key: '', label: '', param_type: 'Integer' as InferenceParamSchema['param_type'] });
   const [notesDraft, setNotesDraft] = useState('');
   const [notesPreview, setNotesPreview] = useState(false);
@@ -142,6 +161,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
 
         if (settingsRead.status === 'fulfilled'
             && settingsRead.value.model_id === modelId) {
+          setSettingsAppliedByPumas(settingsRead.value.applied_by_pumas);
           setInferenceSettings(settingsRead.value.inference_settings.map((param) => ({
             ...param,
             constraints: param.constraints == null ? param.constraints : {
@@ -151,7 +171,14 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
             },
           })));
         } else {
-          setInferenceSettingsError('Unable to load inference settings. Close and reopen this model to retry.');
+          // A chat template the backend could not read is named with its
+          // reason; reopening will not help until the file is readable.
+          const refusal = settingsRead.status === 'rejected' && settingsRead.reason instanceof Error
+            ? settingRefusal(settingsRead.reason.message)
+            : null;
+          setInferenceSettingsError(refusal
+            ? `Unable to load inference settings: ${refusal}`
+            : 'Unable to load inference settings. Close and reopen this model to retry.');
         }
       } catch (e) {
         if (!superseded) setError(e instanceof Error ? e.message : 'Unknown error');
@@ -182,7 +209,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
         return prev;
       }
       const updated = { ...param };
-      if (value === '' && (param.param_type !== 'String' || param.key === 'reasoning_effort')) {
+      if (value === '' && (param.param_type !== 'String' || param.blank_means != null)) {
         updated.default = null;
       } else if (param.param_type === 'Integer') {
         const parsed = parseInt(value, 10);
@@ -201,6 +228,10 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
   };
 
   const handleRemoveParam = (index: number) => {
+    const removed = inferenceSettings[index];
+    if (settingsAppliedByPumas && removed) {
+      setRemovedSettings((prev) => [...prev, { ...removed, default: null }]);
+    }
     setInferenceSettings((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -228,11 +259,26 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
     setSaveError(null);
     setSaveSuccess(false);
     try {
-      await modelsAPI.updateInferenceSettings(modelId, inferenceSettings);
+      // Blank meanings and runtime declarations are read-only projections of
+      // the backend surface; a save submits only the values.
+      const kept = new Set(inferenceSettings.map((setting) => setting.key));
+      const removals = [...new Map(removedSettings
+        .filter((setting) => !kept.has(setting.key))
+        .map((setting) => [setting.key, setting])).values()];
+      await modelsAPI.updateInferenceSettings(
+        modelId,
+        [...inferenceSettings, ...removals]
+          .map(({ blank_means: _blank, runtimes: _runtimes, ...setting }) => setting),
+      );
+      setRemovedSettings([]);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
-    } catch {
-      setSaveError('Save could not be confirmed. Your settings draft is preserved; reopen the model to check stored values before retrying.');
+    } catch (e) {
+      // A refusal names the setting and why; nothing was saved.
+      const refusal = e instanceof Error ? settingRefusal(e.message) : null;
+      setSaveError(refusal
+        ? `Save refused: ${refusal}. Your settings draft is preserved.`
+        : 'Save could not be confirmed. Your settings draft is preserved; reopen the model to check stored values before retrying.');
     } finally {
       setSaving(false);
     }
@@ -335,6 +381,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
               expandedFieldKeys={expandedFieldKeys}
             inferenceSettings={inferenceSettings}
             inferenceSettingsError={inferenceSettingsError}
+            settingsAppliedByPumas={settingsAppliedByPumas}
             modelId={modelId}
             modelName={modelName}
             newParam={newParam}

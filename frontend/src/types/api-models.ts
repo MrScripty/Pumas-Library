@@ -110,7 +110,16 @@ export interface InferenceParamSchema {
   default: unknown;
   description?: string | null;
   constraints?: ParamConstraints | null;
+  /** What a blank value means; present when blank is valid. Read-only. */
+  blank_means?: string | null;
+  /** How each serving runtime treats a saved value. Read-only. */
+  runtimes?: readonly InferenceSettingRuntime[] | null;
 }
+
+/** Whether one serving runtime applies a saved setting, as the backend declares. */
+export type InferenceSettingRuntime = NonNullable<
+  InferenceSettingsOutcome['inference_settings'][number]['runtimes']
+>[number];
 
 /**
  * Response containing the inference settings schema for a model.

@@ -46,6 +46,10 @@ class ImageRequest(BaseModel):
     width: int = Field(gt=0)
     height: int = Field(gt=0)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
+    # Sampling the model's saved settings choose; omitted, the pipeline's
+    # own defaults apply.
+    steps: int | None = Field(default=None, ge=1, le=4294967295)
+    guidance: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @field_validator("prompt", "model_id")
     @classmethod
@@ -101,6 +105,23 @@ def admit_dimensions(adapter, width: int, height: int) -> None:
             )
 
 
+def admit_sampling(adapter, payload: ImageRequest) -> None:
+    """Refuse sampling the loaded pipeline does not take, with its reason."""
+    if payload.guidance is not None and not getattr(adapter, "accepts_guidance", False):
+        raise failure(
+            400,
+            "unsupported_option",
+            "This model's pipeline takes no guidance_scale; clear its saved guidance",
+            option="guidance",
+        )
+
+
+def _sampling(payload: ImageRequest) -> dict:
+    """The sampling options a request sets, by the adapter's argument names."""
+    chosen = {"steps": payload.steps, "guidance": payload.guidance}
+    return {name: value for name, value in chosen.items() if value is not None}
+
+
 def _diagnose(state: str, message: str, *, warning: bool = False) -> None:
     log = logger.warning if warning else logger.info
     log(message, extra={"generation_state": state})
@@ -123,8 +144,9 @@ async def owned_generation(adapter, payload: ImageRequest, request: Request, clo
     seed = payload.seed if payload.seed is not None else secrets.randbits(32)
     width, height = payload.width, payload.height
     started = clock()
+    sampling = _sampling(payload)
     worker = asyncio.create_task(
-        asyncio.to_thread(adapter.generate, payload.prompt, width, height, seed, cancel)
+        asyncio.to_thread(adapter.generate, payload.prompt, width, height, seed, cancel, **sampling)
     )
     cancellation_requested = False
     cancellation_completed = False
@@ -164,8 +186,8 @@ async def owned_generation(adapter, payload: ImageRequest, request: Request, clo
         result = {
             "png_base64": base64.b64encode(content).decode("ascii"),
             "seed": seed,
-            "steps": adapter.steps,
-            "guidance": adapter.guidance,
+            "steps": sampling.get("steps", adapter.steps),
+            "guidance": float(sampling.get("guidance", adapter.guidance)),
             "memory_policy": adapter.memory_policy,
             "duration_seconds": round(clock() - started, 3),
         }
@@ -231,6 +253,7 @@ async def generate_image(payload: ImageRequest, request: Request):
 
         try:
             admit_dimensions(adapter, payload.width, payload.height)
+            admit_sampling(adapter, payload)
             return await owned_generation(adapter, payload, request)
         except HTTPException:
             raise

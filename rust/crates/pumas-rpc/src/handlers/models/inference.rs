@@ -9,8 +9,8 @@ pub async fn get_inference_settings(
     params: &Value,
 ) -> pumas_library::Result<crate::contract::InferenceSettingsOutcome> {
     let model_id = require_str_param(params, "model_id", "modelId")?;
-    let settings = state.api.get_inference_settings(&model_id).await?;
-    crate::contract::InferenceSettingsOutcome::new(model_id, settings)
+    let view = state.api.get_inference_settings_view(&model_id).await?;
+    crate::contract::InferenceSettingsOutcome::new(model_id, view)
 }
 
 pub async fn update_inference_settings(

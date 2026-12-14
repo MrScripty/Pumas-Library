@@ -1368,8 +1368,8 @@ planned reasons of their variants.
   0.92 by default, and aborts when that node has less free. So Pumas always
   passes the fraction from that node's free memory at launch, as section 8
   does for GPUs, and never leaves vLLM's default. CPU tensor parallelism
-  across NUMA nodes belongs to ADR 0015. `--kv-cache-memory-bytes`, which replaces
-  `VLLM_CPU_KVCACHE_SPACE`, is not used.
+  across NUMA nodes belongs to ADR 0015. `--kv-cache-memory-bytes`, which
+  replaces `VLLM_CPU_KVCACHE_SPACE`, is not used.
 
 **WSL2 notes.** These are notes, not refusals.
 - The GPU belongs to the Windows NVIDIA driver, which is host-owned. Pumas

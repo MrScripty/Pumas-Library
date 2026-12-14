@@ -731,6 +731,46 @@ async fn a_volume_lost_before_the_switch_keeps_the_originals() {
     assert_eq!(payload_count(&fixture.drive), 0);
 }
 
+/// The first original cannot be replaced (on Windows: mapped by a runtime;
+/// here: the model directory refuses new entries). Nothing was switched, so
+/// the move fails with the model whole, and neither a journal nor the copy
+/// is left for recovery to roll forward.
+#[tokio::test]
+async fn a_switch_failing_on_its_first_file_leaves_the_model_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return; // Permissions do not stop root.
+    }
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    let locked = dir.clone();
+    fixture.library.set_before_switch(Box::new(move |_| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    assert_eq!(status.reason_code, Some(VolumeRefusalCode::CopyFailed));
+    assert!(
+        status
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not changed"),
+        "{status:?}"
+    );
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} must stay the original");
+    }
+    assert_complete(&dir, &files);
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(payload_count(&fixture.drive), 0);
+    self::report(&fixture.library).await;
+    assert!(fixture.library.index().get(MODEL).unwrap().is_some());
+}
+
 /// A verified copy damaged on the volume before the switch is caught.
 #[tokio::test]
 async fn a_copy_damaged_before_the_switch_is_not_switched_to() {

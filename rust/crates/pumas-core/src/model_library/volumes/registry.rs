@@ -1042,6 +1042,20 @@ mod tests {
         (VolumeRegistry::new(&library, true), library)
     }
 
+    /// Windows: folders on one volume are one filesystem (compared by the
+    /// volume root, so a disk mounted into a folder would be another).
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_on_one_volume_are_one_filesystem() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = temp.path().join("left");
+        let right = temp.path().join("right");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        assert!(same_filesystem(&left, &right).unwrap());
+        assert!(same_filesystem(&left.canonicalize().unwrap(), &right).unwrap());
+    }
+
     #[test]
     fn registration_marks_the_directory_and_refuses_with_reasons() {
         let temp = tempfile::tempdir().unwrap();

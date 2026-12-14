@@ -132,6 +132,8 @@ GROUPS = (
             f("model_library::volumes::filesystem::tests"),
             f("model_library::volumes::journal::tests::links_replace_files_in_one_rename"),
             f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
+            f("model_library::volumes::placement::tests::volume_roots_match_links"),
+            f("windows_folders_on_one_volume_are_one_filesystem", WINDOWS),
             f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),

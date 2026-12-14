@@ -8,8 +8,8 @@
 //! unchanged since the copy began.
 use super::*;
 use crate::model_library::volumes::filesystem::{
-    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint, replaceable,
-    write_failure_code, FilesystemProbe,
+    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint, read_only_file,
+    replaceable, symlink_privilege_missing, write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
@@ -1567,7 +1567,19 @@ impl ModelLibrary {
         // On Windows a file another program holds open cannot be renamed
         // over; finding that now leaves the model whole, not half switched.
         for file in &journal.files {
-            if let Err(error) = replaceable(&plan.model_dir().join(&file.relative)) {
+            let original = plan.model_dir().join(&file.relative);
+            if read_only_file(&original) {
+                self.discard_unswitched(&journal);
+                return MoveEnd::Failed(
+                    VolumeRefusalCode::NotMovable,
+                    format!(
+                        "{} is marked read-only, so it cannot be replaced by a link; clear \
+                         its read-only attribute and try again. The model was not changed",
+                        file.relative.display()
+                    ),
+                );
+            }
+            if let Err(error) = replaceable(&original) {
                 self.discard_unswitched(&journal);
                 return unswitched_failure(&file.relative, &error);
             }
@@ -1595,10 +1607,24 @@ impl ModelLibrary {
                     } => Some(source),
                     _ => None,
                 };
-                if index == 0 {
+                let original = plan.model_dir().join(&file.relative);
+                let untouched = std::fs::symlink_metadata(&original)
+                    .is_ok_and(|metadata| metadata.file_type().is_file());
+                if index == 0 && untouched {
                     // Nothing is switched yet (a file mapped by a runtime
                     // passes the check above but cannot be renamed over on
-                    // Windows): the move ends with the model whole.
+                    // Windows): the move ends with the model whole. The
+                    // journal steps back to Verified first, so whatever
+                    // the discard cannot finish now, recovery discards too
+                    // rather than rolling the move forward.
+                    journal.phase = JournalPhase::Verified;
+                    if let Err(write) = journals.write(&journal) {
+                        return MoveEnd::Interrupted(format!(
+                            "switching {} failed ({error}) and the move could not be \
+                             stepped back ({write}); recovery finishes it",
+                            file.relative.display()
+                        ));
+                    }
                     self.discard_unswitched(&journal);
                     return match source {
                         Some(source) => unswitched_failure(&file.relative, source),
@@ -1611,10 +1637,17 @@ impl ModelLibrary {
                         ),
                     };
                 }
-                let hint = source
-                    .and_then(in_use_hint)
-                    .map(|hint| format!("; {hint}"))
-                    .unwrap_or_default();
+                let hint = match source {
+                    Some(source) if symlink_privilege_missing(source) => {
+                        "; Windows no longer lets Pumas create symbolic links, turn on \
+                         Developer Mode"
+                            .to_string()
+                    }
+                    Some(source) => in_use_hint(source)
+                        .map(|hint| format!("; {hint}"))
+                        .unwrap_or_default(),
+                    None => String::new(),
+                };
                 return MoveEnd::Interrupted(format!(
                     "switching {} failed ({error}){hint}; recovery finishes the move",
                     file.relative.display()
@@ -2528,14 +2561,23 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
     })
 }
 
-/// Prove the model is as it was planned: the same directory, and each file
-/// to switch unchanged.
 /// How a move ends when an original could not be replaced before anything
-/// was switched: in use elsewhere (Windows) is `file_in_use`, a file that
-/// went away is `changed_during_move`, anything else `copy_failed`. The model
-/// was not changed in every case.
+/// was switched: in use elsewhere (Windows) is `file_in_use`, symbolic links
+/// no longer allowed is `symlinks_unavailable`, a file that went away is
+/// `changed_during_move`, anything else `copy_failed`. The model was not
+/// changed in every case.
 fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
     let file = relative.display();
+    if symlink_privilege_missing(error) {
+        return MoveEnd::Failed(
+            VolumeRefusalCode::SymlinksUnavailable,
+            format!(
+                "Windows no longer lets Pumas create symbolic links ({error}), so {file} \
+                 could not be replaced. Turn on Developer Mode (Settings > System > For \
+                 developers) and try again. The model was not changed"
+            ),
+        );
+    }
     if let Some(hint) = in_use_hint(error) {
         return MoveEnd::Failed(
             VolumeRefusalCode::FileInUse,
@@ -2556,6 +2598,8 @@ fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
     )
 }
 
+/// Prove the model is as it was planned: the same directory, and each file
+/// to switch unchanged.
 fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     let model_dir = plan.model_dir();
     if let Some(identity) = plan

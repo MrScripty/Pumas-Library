@@ -228,7 +228,13 @@ pub(crate) fn scan_model_payload(model_dir: &Path) -> std::io::Result<PayloadSca
         let in_onnx_dir =
             onnx_dirs.contains(&relative.parent().map(Path::to_path_buf).unwrap_or_default());
         if weight_extension(&relative).is_some() || in_onnx_dir {
-            let links = super::filesystem::hard_link_count(&model_dir.join(&relative), &metadata)?;
+            let links = super::filesystem::hard_link_count(&model_dir.join(&relative), &metadata)
+                .map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("cannot count the links of {}: {error}", relative.display()),
+                )
+            })?;
             scan.entries.push(PayloadEntry::Regular {
                 relative,
                 size: metadata.len(),

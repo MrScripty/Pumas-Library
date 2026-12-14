@@ -216,9 +216,30 @@ fn network_refusal(label: &str, facts: &FilesystemFacts) -> VolumeRefusal {
 #[cfg(windows)]
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
+/// The error Windows gives when Pumas may not create symbolic links
+/// (Developer Mode off, no privilege). Never on other platforms.
+pub(crate) fn symlink_privilege_missing(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+/// Whether `path` carries the Windows read-only attribute, which stops a
+/// rename over it. Unix permissions never stop replacing a file.
+pub(crate) fn read_only_file(path: &Path) -> bool {
+    cfg!(windows)
+        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
+}
+
 fn symlink_refusal(link_dir: &Path, label: &str, error: &std::io::Error) -> VolumeRefusal {
     #[cfg(windows)]
-    if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+    if symlink_privilege_missing(error) {
         return VolumeRefusal::new(
             VolumeRefusalCode::SymlinksUnavailable,
             format!(

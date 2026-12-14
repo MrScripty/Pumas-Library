@@ -108,7 +108,7 @@ Affected boundaries:
 | Area | Paths |
 | --- | --- |
 | `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
-| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `version_manager/torch_preview.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
+| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
 | `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
 | Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view; `VersionListItemInfo.tsx`, `TorchInstallPreview.tsx` and `types/torch-install.ts` (the Torch labels) |
 | Contracts | [torch-provider-protocol.md](../contracts/torch-provider-protocol.md) (generalized); [generation-lifetime.md](../contracts/generation-lifetime.md); [model-operations-v1.md](../contracts/model-operations-v1.md) (public shape unchanged) |
@@ -434,8 +434,9 @@ Field rules:
     down to the `compatibleVersions` floor. The failed requirement names the
     release it was judged on. A variant's evidence covers the newest
     release for each lower manylinux tag it offers, so that fallback rests
-    on evidence too; until it does, such hosts are refused with the failed
-    glibc requirement.
+    on evidence too. Until it does, such a host is refused with the newest
+    release's glibc need and, worded as a plan, that releases for its
+    glibc come with a later Pumas release.
   - NVIDIA driver facts come from the one shared probe,
     `platform::nvidia_driver` (libcuda's `cuDriverGetVersion` and device
     attributes), which also works under WSL2 through `/usr/lib/wsl/lib`.
@@ -543,8 +544,10 @@ Field rules:
     `qualified`'s meaning here (supported: offered for install and
     launch). `unverified` is never sent, and phase 1 removes it from the
     exported enum (`TorchRuntimePreviewQualification`), so the contract
-    no longer documents that status. The domain string `"unverified"`
-    from `torch_preview.rs` projects to `qualified`. Narrowing an
+    no longer documents that status. The preview's domain string
+    `"unverified"` and the installed runtime's `qualified: false` (from
+    `torch_verified::is_verified`) both project to `qualified`; that bool
+    now feeds the `evidence` field. Narrowing an
     output-only enum is compatible, since readers already accept
     `qualified`; the change of meaning is announced (section 12). A
     version's evidence, where it has a record, is a new optional
@@ -1446,11 +1449,11 @@ A host with no fitting `qualified` variant, such as x86_64 without AVX2
 while CUDA is `planned`, is refused with its variants' reasons. The install and
 launch dialogs show the chosen variant and let the user pick another
 variant that also fits, such as CPU on a GPU host. A `planned` variant
-that fits is listed with its reason and is not chosen. Until CUDA passes
-live acceptance, which waits for downloads to resume, an NVIDIA host is
-offered the CPU variant, with the CUDA variant listed as planned. Until
-the x86_64 CPU variant has its evidence, x86_64 hosts are refused with the
-planned reasons of their variants.
+that fits is listed with its reason and is not chosen. Until the x86_64
+CPU variant has its evidence, x86_64 hosts are refused with the planned
+reasons of their variants. Once it qualifies, and until CUDA passes live
+acceptance (which waits for downloads to resume), an NVIDIA host is
+offered the CPU variant, with the CUDA variant listed as planned.
 - The manifest pull request sets each variant to `qualified` only after its
   evidence run passes.
 - GPU variants offer device modes `gpu` and `specific_device`. CPU variants
@@ -1556,10 +1559,11 @@ manifest needs three more things.
   - vLLM's CPU extension links `libnuma` (`cmake/cpu_extension.cmake`),
     which neither the vLLM wheel nor the CPU Torch wheel bundles. Both CPU
     variants require the host's `libnuma.so.1` in `hostLibraries` (section
-    1). A host without it, such as a minimal WSL2 distribution, is refused
-    at install with the library and its package (`libnuma1` on Debian and
-    Ubuntu, `numactl-libs` on Fedora). The manifest pull request confirms
-    the list from the wheel's `DT_NEEDED` entries.
+    1). Any Linux host without it, such as a minimal container or
+    distribution image, is refused at install with the library and its
+    package (`libnuma1` on Debian and Ubuntu, `numactl-libs` on Fedora).
+    The manifest pull request confirms the list from the wheel's
+    `DT_NEEDED` entries.
 - **ROCm, when it comes.** Upstream installs with
   `--extra-index-url https://wheels.vllm.ai/rocm/`.
   - The variant takes `vllm` and its ROCm Torch from that index, on the
@@ -1863,7 +1867,7 @@ former number is in brackets.
 | --- | --- | --- |
 | Torch worker distribution [1] | As recommended, `torch-server/` gets its own release file: a `worker-torch-v*` release asset built from this repository (not a new repository), downloaded and verified like other plugins. For: the worker and Pumas update independently, several worker versions can sit side by side, and Torch is treated like every other plugin. Against: a second release stream, protocol-version matching (negotiation replaces "every runtime runs the sidecar of the running Pumas"), and signing (open question 3). | Sections 4 and 9, phase 4 |
 | Who may add plugins [2] | As recommended: only reviewed manifests in this repository. There is no developer mode and no third-party manifest index. | Section 9 |
-| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default, and a host with no fitting qualified variant is refused with the variants' reasons. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
+| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (x86_64 once its evidence includes a run on a host without `avx512f`; AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default, and a host with no fitting qualified variant is refused with the variants' reasons. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
@@ -1903,8 +1907,10 @@ Questions 1, 2, 4, 5 and 6 were answered (see above).
     wait until the profile stops?
 14. **Unreviewed upstream versions.** A runtime version newer than the one
     reviewed for telemetry is listed as "not yet reviewed" and installs only
-    after the user confirms. Is a confirmation enough, or should such
-    versions stay hidden until a manifest update reviews them?
+    after the user confirms. That is a per-version label of the kind the
+    qualification decision bans, kept here as a telemetry review fact. Is
+    that exception and a confirmation enough, or should such versions stay
+    hidden until a manifest update reviews them?
 15. **Linux aarch64 build.** Pumas ships no Linux aarch64 artifact, so
     vLLM's AArch64 CPU variant cannot reach users yet. Should Pumas ship
     one (GH200, DGX Spark, Ampere hosts), or does the variant wait?

@@ -128,16 +128,18 @@ and `managed_python.rs`; `pumas-rpc` (methods, contract export,
   `serving/placement.rs` matches a request to a profile by `device_id`
   equality. When `visible_devices` cannot parse an id, llama.cpp's MoE
   planner logs the reason and launches anyway.
-- **Host GPU facts are probed in six places:** `nvidia_driver.rs` (CUDA
-  driver version, compute capability); Torch's Windows `nvidia_driver_probe`
-  (`nvidia-smi`, `torch_alternatives.rs`); trellis.cpp's `HostGpu` (compute
-  capability, `/dev/kfd`); Torch's `pci_display_vendors` (sysfs PCI vendor
-  IDs, `detectedGpuVendors`); the llama.cpp installer's
-  `host_prefers_llama_cpp_gpu_asset` (`/proc/driver/nvidia`, `/dev/nvidia0`,
-  `/dev/kfd`, `/dev/dri/renderD*`, then a fixed flavour order: Linux
-  `vulkan`, `rocm`, `sycl`; Windows `cuda-13`, `cuda-12`, `vulkan`, `hip`,
-  `sycl`; the device check reads Linux paths only, so Windows installs the
-  CPU archive by default); and the Torch sidecar. No code looks for NPUs.
+- **Host GPU facts are probed in several places**, besides the Torch
+  driver-version reads in `torch_preview.rs` and `probe_runtime.py`:
+  `nvidia_driver.rs` (CUDA driver version, compute capability); Torch's
+  Windows `nvidia_driver_probe` (`nvidia-smi`, `torch_alternatives.rs`);
+  trellis.cpp's `HostGpu` (compute capability, `/dev/kfd`); Torch's
+  `pci_display_vendors` (sysfs PCI vendor IDs, `detectedGpuVendors`); the
+  llama.cpp installer's `host_prefers_llama_cpp_gpu_asset`
+  (`/proc/driver/nvidia`, `/dev/nvidia0`, `/dev/kfd`, `/dev/dri/renderD*`,
+  then a fixed flavour order: Linux `vulkan`, `rocm`, `sycl`; Windows
+  `cuda-13`, `cuda-12`, `vulkan`, `hip`, `sycl`; the device check reads
+  Linux paths only, so Windows installs the CPU archive by default); and the
+  Torch sidecar. No code looks for NPUs.
 - **Build matching is partial.** The llama.cpp classifier
   (`network/github.rs`) ranks archives in a fixed order (Vulkan above ROCm)
   and drops unknown flavours such as OpenVINO [L2]. Ollama's installer takes
@@ -295,9 +297,10 @@ like the existing resource types):
   a discrete GPU's local pool, are unaffected.
 - **Topology**: `discrete`, `unified` (every GPU shared), `mixed`, `none`,
   or `unknown` when a GPU's `integrated` is `null`. NPUs do not change it.
-- **Access** is per backend: `accessible`, or `not_accessible` with one
-  reason per cause, each with its guidance link (section 2). A device is
-  `accessible` when any backend is; the GUI shows the rest.
+- **Access** is per backend: `accessible`, `unknown` (no capable probe
+  result), or `not_accessible` with one reason per cause, each with its
+  guidance link (section 2). A device is `accessible` when any backend is;
+  the GUI shows the rest.
 
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it. From phase 0 every OS has a `host` pool from today's sysinfo
@@ -555,8 +558,10 @@ Selectors read the report instead of probing. Flavours map to backends:
 | Basalt | every build → `cuda` |
 
 - **Observations rank; they never gate install** (as ADR 0014). Install is
-  refused only for `os`, `arch` or install `requires` (`cpuFeatures`,
-  `glibc`), so every build that installs today still does. A build whose
+  refused for `os`, `arch` or install `requires` (`cpuFeatures`, `glibc`)
+  and by today's artifact-availability checks (ONNX Runtime CUDA library
+  wheels, a missing upstream build), which stay; observations never add a
+  refusal, so every build that installs today still does. A build whose
   backend is `none_found` or `unknown` (no probe yet, or `unavailable`)
   installs with that warning; a `not_accessible` device's reasons are
   shown. Launch refuses only an explicit `accelerator_ids` selection of a
@@ -609,9 +614,13 @@ Selectors read the report instead of probing. Flavours map to backends:
   from phase 3, Linux hosts whose default GPU is AMD (an AMD discrete GPU,
   or an APU with no other discrete GPU) move from Vulkan to ROCm (Ollama's
   `-rocm` add-on included). Ranked lists also reorder other providers
-  (ONNX Runtime `+cuda*` above `+cpu` on NVIDIA hosts); `latestStable`
-  follows the version, not the variant rank, so an installed `+cpu` is not
-  shown an update. From phase 0, `rocm` is established on Linux by
+  (ONNX Runtime `+cuda*` above `+cpu` on NVIDIA hosts). So that ranking
+  never shows a variant of an installed version as an update,
+  `latestStable` is chosen by version and, among that version's variants,
+  prefers an installed one, else the classifier's unranked order;
+  `is_newer_than_installed` compares llama.cpp build numbers without the
+  `+flavour`; and EnginePage reads the backend's `newer_than_installed`
+  instead of comparing tags. From phase 0, `rocm` is established on Linux by
   an amdgpu-bound PCI device plus an `access(2)` check on `/dev/kfd`
   (stricter than `HostGpu`'s existence test today: a user without kfd
   access, who cannot run ROCm, now gets Vulkan recommended with the
@@ -921,9 +930,11 @@ an existing field.
   CUDA driver, sysfs PCI, accel, i915 and Vulkan probes merged by normalized
   identity; the amdgpu and `/dev/kfd` check for `rocm`; integrated
   signals; access checks; `nvidia_driver.rs`,
-  `HostGpu`, Torch's vendor scan, Windows driver probe and
-  `torch_preview.rs`'s inline `nvidia-smi` driver probe, and the llama.cpp
-  installer read the report; build mapping and ranking; per-backend
+  `HostGpu`, Torch's vendor scan and Windows driver probe, and the llama.cpp
+  installer read the report (Torch's saved-check staleness test keeps
+  `torch_preview.rs`'s inline `nvidia-smi` read, the same source as
+  `probe_runtime.py`, so saved results stay comparable); build mapping and
+  ranking; per-backend
   visibility (Ollama included); `accelerator_ids` with legacy resolution;
   the user override store and methods; `get_runtime_profile_devices`;
   child-probe executable
@@ -954,7 +965,9 @@ an existing field.
   carries its warning; an NVIDIA GPU with no bound driver is reported with
   `kernel_driver_missing` and Torch still offers `cu*`; on a Linux AMD
   fixture with `/dev/kfd` accessible,
-  trellis.cpp's ROCm build stays first and labelled; an AMD fixture with a
+  trellis.cpp's ROCm build stays first and labelled; a Windows NVIDIA
+  fixture with `bN+cpu` installed and an NVIDIA fixture with ONNX Runtime
+  `+cpu` installed show no update; an AMD fixture with a
   legacy index profile launches as before; on this host a Vulkan build with
   a saved `0` or `cuda:0` uses the RTX 5090; on a two-GPU fixture with no
   selection and an inherited `CUDA_VISIBLE_DEVICES=1` and
@@ -1076,7 +1089,7 @@ The changes to saved profiles below go in the release notes with section
 
 ## Alternatives considered
 
-- **Add vendors as special cases.** Rejected: that produced six host
+- **Add vendors as special cases.** Rejected: that produced several host
   probes and CUDA ids sent to HIP.
 - **Vulkan as the only source.** Rejected: it needs a Vulkan driver, its
   usage is per process [V1], it gives no CUDA or ROCm ordinals, and NPUs

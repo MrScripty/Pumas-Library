@@ -143,8 +143,8 @@ There are no hard-coded paths. A person registers a directory with
     mounts);
   - is inside the library;
   - is already registered;
-  - is not writable (`not_writable`): mounted read-only, or a test write
-    into it fails;
+  - is not writable: mounted read-only, or a test write into it fails
+    (`not_writable`, or by cause `insufficient_space` when it is full);
   - is reached over a network (`network_filesystem`; see below);
   - cannot be the target of a symbolic link made on the library's drive
     (`symlinks_unavailable`). A real link into the folder is made in the
@@ -222,16 +222,18 @@ that drive.
 
 `move_model_to_volume {model_id, volume_id}` (`"primary"` moves a model's
 files to the primary volume) starts a background move and returns its status.
-Before anything is written it refuses, with a code and reason, when:
+Before anything is copied (only a hidden probe file and probe link are
+written, then removed) it refuses, with a code and reason, when:
 
 - the model is missing, an external reference, an unfinished import, has
   incomplete download state, or has no payload;
 - payload files have extra hard links;
 - the payload is split across volumes, or already on the target;
 - the target volume is offline;
-- the target does not take writes now (`not_writable`: remounted read-only,
-  or a small test file cannot be written and synced, as when it is full or
-  failing), or it is reached over a network (`network_filesystem`);
+- the target does not take writes now: remounted read-only, or a small test
+  file cannot be written and synced (`not_writable`, or by cause
+  `insufficient_space` when it is full and `file_too_large_for_volume`), or
+  it is reached over a network (`network_filesystem`);
 - a symbolic link into the target cannot be made in the model's directory
   (`symlinks_unavailable`), proven with a real link that is then removed;
 - the target has less free space than the bytes to copy (both numbers are in
@@ -254,7 +256,9 @@ when the move is planned and again just before the switch each original is
 opened for deletion; if one is held,
 the move fails with `file_in_use`, naming it, and the model stays whole; a
 file with the read-only attribute is refused the same way (`not_movable`),
-and losing the symbolic-link privilege mid-move is `symlinks_unavailable`. A
+and losing the symbolic-link privilege on the switch's first file is
+`symlinks_unavailable` (on a later file the move is interrupted with that
+hint, and recovery finishes it). A
 file only mapped (its handle closed, as llama.cpp keeps loaded weights)
 passes that check, but cannot be renamed over either: when the first file
 fails, nothing is switched and the move fails the same way. A later file

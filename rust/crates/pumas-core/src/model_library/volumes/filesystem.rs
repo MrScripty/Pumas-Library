@@ -709,13 +709,39 @@ mod platform {
     const VOLUME_PATH_UNITS: usize = 32_768;
 
     /// The NUL-terminated root of the volume holding `path` (`C:\`, or the
-    /// folder a disk is mounted on), from `GetVolumePathNameW`.
-    #[allow(unsafe_code)]
+    /// folder a disk is mounted on), from `GetVolumePathNameW`, without a
+    /// verbatim prefix so every form of a path gives the same root. A path
+    /// longer than `MAX_PATH` is only accepted in verbatim form, so that
+    /// form is asked when the plain one is refused.
     pub(super) fn volume_path_name(path: &Path) -> Option<Vec<u16>> {
+        let plain = crate::platform::child_process_path(path);
+        let root = query_volume_path(&plain)
+            .or_else(|| verbatim_form(&plain).and_then(|long| query_volume_path(&long)))?;
+        let root = crate::platform::child_process_path(Path::new(&root));
+        let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+        wide.push(0);
+        Some(wide)
+    }
+
+    /// `\\?\C:\…` or `\\?\UNC\server\…` for an absolute form of `plain`.
+    fn verbatim_form(plain: &Path) -> Option<std::path::PathBuf> {
+        let absolute = std::path::absolute(plain).ok()?;
+        let text = absolute.to_str()?;
+        Some(std::path::PathBuf::from(
+            if let Some(share) = text.strip_prefix(r"\\") {
+                format!(r"\\?\UNC\{share}")
+            } else {
+                format!(r"\\?\{text}")
+            },
+        ))
+    }
+
+    #[allow(unsafe_code)]
+    fn query_volume_path(path: &Path) -> Option<std::ffi::OsString> {
+        use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
 
-        let plain = crate::platform::child_process_path(path);
-        let mut wide: Vec<u16> = plain.as_os_str().encode_wide().collect();
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
         if wide.contains(&0) {
             return None;
         }
@@ -732,9 +758,7 @@ mod platform {
             .iter()
             .position(|unit| *unit == 0)
             .unwrap_or(root.len());
-        root.truncate(length);
-        root.push(0);
-        Some(root)
+        Some(std::ffi::OsString::from_wide(&root[..length]))
     }
 
     #[allow(unsafe_code)]
@@ -1142,10 +1166,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = windows_volume_root(temp.path()).unwrap();
         assert!(root.ends_with('\\'), "{root}");
+        assert!(!root.starts_with(r"\\?\"), "{root}");
         assert_eq!(
             windows_volume_root(&temp.path().join("not-yet")),
-            Some(root)
+            Some(root.clone())
         );
+        // A path past MAX_PATH, plain or verbatim, still finds its volume.
+        let long = temp.path().join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&long).unwrap();
+        assert_eq!(windows_volume_root(&long), Some(root.clone()));
+        let verbatim = std::path::PathBuf::from(format!(r"\\?\{}", long.display()));
+        assert_eq!(windows_volume_root(&verbatim), Some(root));
     }
 
     #[test]

@@ -362,7 +362,9 @@ mod platform {
     // them in `f_type`.
     const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
     const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
-    /// Kernel filesystems that reach their files over a network.
+    /// Kernel filesystems that reach their files over a network. 9P is left
+    /// out: it is how WSL2 mounts this computer's Windows drives and how VMs
+    /// share host folders, so it stays unknown (treated as local).
     const NETWORK_MAGICS: &[(u64, &str)] = &[
         (0x6969, "NFS"),
         (0x517b, "SMB"),
@@ -371,7 +373,6 @@ mod platform {
         (0x00c3_6400, "Ceph"),
         (0x5346_414f, "AFS"),
         (0x6b41_4653, "AFS"),
-        (0x0102_1997, "9P"),
         (0x7375_7245, "Coda"),
         (0x564c, "NCP"),
         (0x0bd0_0bd0, "Lustre"),
@@ -422,9 +423,12 @@ mod platform {
 
     pub(super) fn remote_fuse(fstype: &str, source: &str) -> bool {
         let subtype = fstype.strip_prefix("fuse.").unwrap_or(fstype);
-        NETWORK_FUSE_SUBTYPES.contains(&subtype)
-            || source.starts_with("//")
-            || (source.contains(':') && !source.starts_with('/'))
+        // `host:/path` names a remote host; a local pool such as mergerfs
+        // names its branches (`1:2`, `/mnt/a:/mnt/b`) and is not one.
+        let host_path = source
+            .split_once(":/")
+            .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'));
+        NETWORK_FUSE_SUBTYPES.contains(&subtype) || source.starts_with("//") || host_path
     }
 }
 
@@ -432,6 +436,9 @@ mod platform {
 mod platform {
     use super::{FilesystemFacts, FAT_MAX_FILE_BYTES};
     use std::path::Path;
+
+    /// macOS's network filesystem clients, as `f_fstypename` names them.
+    const NETWORK_TYPES: &[&str] = &["nfs", "smbfs", "afpfs", "webdav", "cifs", "ftp"];
 
     pub(super) fn discover(path: &Path) -> FilesystemFacts {
         let mut facts = FilesystemFacts::default();
@@ -450,8 +457,12 @@ mod platform {
             facts.max_file_bytes = Some(FAT_MAX_FILE_BYTES);
         }
         facts.read_only = stat.f_flags & (libc::MNT_RDONLY as u32) != 0;
-        // MNT_LOCAL is set for every filesystem stored on this machine.
-        facts.network = stat.f_flags & (libc::MNT_LOCAL as u32) == 0;
+        // A network filesystem is not MNT_LOCAL and is one of macOS's
+        // network clients. macFUSE disks also lack MNT_LOCAL unless mounted
+        // `-o local`, so a non-local filesystem of another type stays
+        // unknown (treated as local).
+        facts.network =
+            stat.f_flags & (libc::MNT_LOCAL as u32) == 0 && NETWORK_TYPES.contains(&name.as_str());
         facts.name = (!name.is_empty()).then_some(name);
         facts
     }
@@ -815,5 +826,8 @@ mod tests {
         assert!(platform::remote_fuse("fuse.s3fs", "s3fs"));
         assert!(!platform::remote_fuse("fuseblk", "/dev/sdb1"));
         assert!(!platform::remote_fuse("fuse.exfat", "/dev/sdc1"));
+        // A mergerfs pool of local drives names its branches.
+        assert!(!platform::remote_fuse("fuse.mergerfs", "1:2"));
+        assert!(!platform::remote_fuse("fuse.mergerfs", "/mnt/a:/mnt/b"));
     }
 }

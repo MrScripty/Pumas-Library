@@ -473,10 +473,10 @@ impl VolumeRegistry {
             // A volume of this library: its registration was lost, or the
             // library moved or was restored and the library that owned it is
             // gone. Adopt it under its own ID, so the links into it and the
-            // payload records stay valid.
-            if let Some(refusal) = self.admit(&root, label) {
-                return Ok(Err(refusal));
-            }
+            // payload records stay valid. It already holds model files, so
+            // it is adopted even where new files could not be placed now
+            // (read-only, network, no links): its models must be able to
+            // move home. Each move to it is checked on its own.
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -1151,9 +1151,18 @@ mod tests {
         )
         .unwrap();
 
-        // The registry is lost; registering the folder again restores it.
+        // The registry is lost; registering the folder again restores it,
+        // even when the drive has since turned read-only: its models must be
+        // able to move home.
         std::fs::remove_file(registry.registry_path()).unwrap();
-        let adopted = registry.register(&drive, None, false).unwrap().unwrap();
+        let read_only = registry.clone().with_probe(FilesystemProbe {
+            facts: |_| super::super::filesystem::FilesystemFacts {
+                read_only: true,
+                ..Default::default()
+            },
+            ..FilesystemProbe::SYSTEM
+        });
+        let adopted = read_only.register(&drive, None, false).unwrap().unwrap();
         assert_eq!(adopted.volume_id, volume.volume_id);
         assert!(registry.resolve(&adopted).online_root().is_some());
 

@@ -1265,6 +1265,11 @@ impl ModelLibrary {
                 });
             }
         }
+        // Space first, so a full volume is refused with both numbers.
+        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
+        if let Some(refused) = insufficient_space(&volume_root, bytes_total, &volume.label) {
+            return Ok(Err(refused));
+        }
         // Before anything is copied: the volume takes writes, and the model
         // directory can hold a link into it (Windows needs Developer Mode).
         let facts = match admit_volume(
@@ -1274,12 +1279,18 @@ impl ModelLibrary {
             &volume.label,
         ) {
             Ok(facts) => facts,
-            Err(refused) => return Ok(Err(refused)),
+            Err(refused) => {
+                // A drive unmounted since it was resolved is offline, not
+                // unwritable.
+                if let VolumeResolution::Offline { reason, .. } = registry.resolve(&volume) {
+                    return refusal(
+                        VolumeRefusalCode::VolumeOffline,
+                        format!("{} is offline: {reason}", volume.label),
+                    );
+                }
+                return Ok(Err(refused));
+            }
         };
-        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
-        if let Some(refused) = insufficient_space(&volume_root, bytes_total, &volume.label) {
-            return Ok(Err(refused));
-        }
         if let Some(refused) = files_too_large(
             &facts,
             files
@@ -1397,15 +1408,15 @@ impl ModelLibrary {
         }
         // The copies are staged under the library's state directory on the
         // primary volume: it must take writes now, and hold each file.
+        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
+        if let Some(refused) = insufficient_space(&self.library_root, bytes_total, "the library") {
+            return Ok(Err(refused));
+        }
         let state_dir = registry.state_dir();
         let facts = match admit_writes(&self.volumes.probe(), &state_dir, PRIMARY_VOLUME_LABEL) {
             Ok(facts) => facts,
             Err(refused) => return Ok(Err(refused)),
         };
-        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
-        if let Some(refused) = insufficient_space(&self.library_root, bytes_total, "the library") {
-            return Ok(Err(refused));
-        }
         if let Some(refused) = files_too_large(
             &facts,
             files

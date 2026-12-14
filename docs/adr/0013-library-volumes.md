@@ -164,7 +164,9 @@ Registering a folder whose marker names this library, or a volume this library
 knows (in the registry or in its payload records), **adopts** it under its own
 volume ID instead of refusing. That recovers a lost registry, and a library
 restored from a backup or moved to another drive: the links and payload records
-stay valid. Taking a volume from the library the marker names is decided by
+stay valid. Adoption skips the checks for placing new files (writable, local,
+links): the volume already holds model files, which must be able to move
+home, and each move to it is checked on its own. Taking a volume from the library the marker names is decided by
 evidence about that library, never assumed:
 
 - it exists at its recorded directory and still registers the volume: refused
@@ -243,9 +245,10 @@ copy, the move fails with the same codes (`not_writable`,
 the volume went away; only other errors are `copy_failed`. The model is not
 changed either way.
 
-**Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, 9P, Lustre,
-remote FUSE mounts (sshfs, rclone and the like), macOS filesystems not marked
-local, and Windows remote drives are refused at registration and as a move's
+**Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, Coda, NCP,
+Lustre, remote FUSE mounts (sshfs, rclone and the like, or a `host:/path`
+source), macOS network clients (`nfs`, `smbfs`, `afpfs`, `webdav`, `cifs`,
+`ftp` without `MNT_LOCAL`), and Windows remote drives are refused at registration and as a move's
 target; a model on such a volume can always be moved back. The design relies
 on things a network mount does not give:
 
@@ -264,7 +267,10 @@ on things a network mount does not give:
 - a share has no filesystem UUID, so identity rests on the marker alone.
 
 Allowing shares with a warning would leave every one of these to surface as a
-hang or a crash later, so Pumas refuses them with the reason instead.
+hang or a crash later, so Pumas refuses them with the reason instead. What is
+not recognised as remote is treated as local, never refused on a guess: 9P
+(how WSL2 mounts the Windows drives and VMs share host folders), local FUSE
+pools such as mergerfs, and macFUSE disks without `MNT_LOCAL`.
 
 A model's files move between the primary volume and one additional volume.
 A model on one additional volume is moved to another through the primary

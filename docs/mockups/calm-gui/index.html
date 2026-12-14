@@ -166,6 +166,13 @@ svg.i.lg { width: 22px; height: 22px; }
 .engine img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
 .engine .mono-glyph { display: none; width: 28px; height: 28px; border-radius: 50%; place-items: center; font-weight: 700; font-size: 12px; color: var(--on-hue); background: var(--hue); }
 .engine.noimg img { display: none; }
+/* Single-colour marks (currentColor) draw black in an <img>; the app paints them in the text colour. */
+:root:not([data-theme="light"]) img[src$="ollama-icon.svg"],
+:root:not([data-theme="light"]) img[src$="llama-cpp-icon.svg"] { filter: invert(1); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) img[src$="ollama-icon.svg"],
+  :root:not([data-theme="dark"]) img[src$="llama-cpp-icon.svg"] { filter: none; }
+}
 .engine.noimg .mono-glyph { display: grid; }
 .engine svg.ring { position: absolute; inset: 0; width: 40px; height: 40px; overflow: visible; }
 .engine .ring-base { fill: none; stroke: var(--rule); stroke-width: 1.5; }
@@ -548,7 +555,7 @@ const PLUGINS = [
       { name: 'Long context', where: 'split', ctx: 32768, managed: true },
       { name: 'Embeddings', where: 'gpu', ctx: 2048, managed: true, note: 'mean pooling, large batch' },
     ] },
-  { id: 'ollama', name: 'Ollama', icon: 'ollama-icon.png', glyph: 'O', state: 'stopped',
+  { id: 'ollama', name: 'Ollama', icon: 'ollama-icon.svg', glyph: 'O', state: 'stopped',
     formats: ['gguf'], kinds: ['text', 'vision', 'embedding'],
     version: '0.12.6', latest: '0.12.6', endpoint: 'http://127.0.0.1:11434',
     mode: 'Separate server, starts when you run a model',

@@ -2,7 +2,7 @@ import { CloudDownload, LibraryBig } from 'lucide-react';
 import { Tooltip } from '../ui';
 import { EngineGlyph } from './EngineGlyph';
 import { engineMemory, engineStateText, type Engine } from './engines';
-import type { CalmView } from './navigation';
+import { placeOf, type CalmView } from './navigation';
 
 interface RailProps {
   view: CalmView;
@@ -20,7 +20,7 @@ function share(bytes: number, total: number | null): number {
 /** Places, then one glyph per registered engine. */
 export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines, onNavigate }: RailProps) {
   const place = (target: CalmView, label: string, icon: React.ReactNode) => {
-    const current = view.kind === target.kind;
+    const current = placeOf(view) === target.kind;
     return (
       <Tooltip content={label} position="right">
         <button

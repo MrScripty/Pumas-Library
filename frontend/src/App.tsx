@@ -336,11 +336,13 @@ export default function InferencePluginsApp() {
           </div>
         ) : (
           <ModelManager
-            mode={view.kind === 'discover' ? 'discover' : 'library'}
+            mode={view.kind === 'discover' || view.kind === 'maintenance' ? view.kind : 'library'}
             searchQuery={query}
             filter={filter}
             onFilterChange={setFilter}
             onShowDiscover={() => setView({ kind: 'discover' })}
+            onShowMaintenance={() => setView({ kind: 'maintenance' })}
+            onShowLibrary={() => setView({ kind: 'library' })}
             engineInfo={engineInfo}
             renderStopControl={(_model, served) => renderStop(served)}
             modelGroups={modelGroups}

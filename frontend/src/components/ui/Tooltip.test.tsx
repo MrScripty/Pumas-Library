@@ -18,6 +18,26 @@ describe('Tooltip', () => {
     expect(button).toHaveAccessibleDescription('Load model');
   });
 
+  it('names an icon-only trigger once when it labels it', () => {
+    render(
+      <>
+        <Tooltip content="Library maintenance" labelsTrigger>
+          <button type="button"><svg aria-hidden="true" /></button>
+        </Tooltip>
+        <Tooltip content="Open the library folder" labelsTrigger>
+          <button type="button" aria-describedby="folder-hint"><svg aria-hidden="true" /></button>
+        </Tooltip>
+        <p id="folder-hint">Opens in the file manager</p>
+      </>
+    );
+    const button = screen.getByRole('button', { name: 'Library maintenance' });
+
+    expect(button).not.toHaveAttribute('aria-describedby');
+    expect(button).toHaveAccessibleDescription('');
+    expect(screen.getByRole('button', { name: 'Open the library folder' }))
+      .toHaveAccessibleDescription('Opens in the file manager');
+  });
+
   it('opens on keyboard focus, closes on Escape and on blur', async () => {
     const user = userEvent.setup();
     const onParentKeyDown = vi.fn();

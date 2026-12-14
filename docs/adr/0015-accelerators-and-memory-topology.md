@@ -297,7 +297,10 @@ like the existing resource types):
   that device are `unknown` with that reason; other devices' fits, such as
   a discrete GPU's local pool, are unaffected.
 - **Topology**: `discrete`, `unified` (every GPU shared), `mixed`, `none`,
-  or `unknown` when a GPU's `integrated` is `null`. NPUs do not change it.
+  or `unknown` when a GPU's `integrated` is `null`. NPUs and `accelerator`
+  devices do not change it, even with local pools (Ascend HBM). Until
+  phase 4's xe query, an xe-bound Intel GPU's signal comes from the Vulkan
+  child probe alone, so without it topology stays `unknown`.
 - **Access** is per backend: `accessible`, `unknown` (no capable probe
   result), or `not_accessible` with one reason per cause, each with its
   guidance link (section 2). A device is `accessible` when any backend is;
@@ -556,7 +559,7 @@ Selectors read the report instead of probing. Flavours map to backends:
 | --- | --- |
 | llama.cpp | `cpu` → `cpu`; `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
 | Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel (on Windows, NVIDIA only when `cuda` is accessible or `unknown`, as today's driver probe requires), so `TorchGpuVendor` is unchanged; a report whose GPU probes were all `unavailable` gives today's "inconclusive" status, while a Windows host whose probes ran and found no NVIDIA GPU now gets `matches` (CPU wheels) or `none` instead of `inconclusive`, and WSL2, whose only PCI display device today is vendor `1414`, now gets `cu*` from the CUDA-probed GPU (both in the release notes); `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
+| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel (on Windows, NVIDIA only when `cuda` is accessible, as today's driver probe requires), so `TorchGpuVendor` is unchanged; a report whose GPU probes were all `unavailable` gives today's "inconclusive" status, while a Windows host whose probes ran and found no NVIDIA GPU now gets `matches` (CPU wheels) or `none` instead of `inconclusive`, and WSL2, whose only PCI display device today is vendor `1414`, now gets `cu*` from the CUDA-probed GPU (both in the release notes); `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
 | ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 | Basalt | every build → `cuda` |
@@ -615,18 +618,19 @@ Selectors read the report instead of probing. Flavours map to backends:
   WSL2, which today gets the CPU archive (or Vulkan where WSLg exposes a
   render node), moves to CUDA when the CUDA child probe finds a GPU; and
   from phase 3, Linux hosts whose default GPU is AMD (an AMD discrete GPU,
-  or an APU with no other discrete GPU) move from Vulkan to ROCm (Ollama's
-  `-rocm` add-on included). Ranked lists also reorder other providers (ONNX
-  Runtime `+cuda*` above `+cpu` on NVIDIA hosts). So that ranking never
-  shows a variant of an installed version as an update, `latestStable` is
-  chosen by version and, among that version's variants, prefers an installed
-  one, else the classifier's unranked order; `is_newer_than_installed`
-  compares llama.cpp build numbers without the `+flavour`; and EnginePage
-  reads the backend's `newer_than_installed` instead of comparing tags. From
-  phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device plus
-  an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s existence
-  test today: a user without kfd access, who cannot run ROCm, now gets
-  Vulkan recommended with the `permission` reason), so trellis.cpp keeps
+  or an APU with no other discrete GPU) move from Vulkan to ROCm when the
+  downloaded build covers their GPU's target (Ollama's `-rocm` add-on
+  included). Ranked lists also reorder other providers (ONNX Runtime
+  `+cuda*` above `+cpu` on NVIDIA hosts). So that ranking never shows a
+  variant of an installed version as an update, `latestStable` is chosen by
+  version and, among that version's variants, prefers an installed one, else
+  the classifier's unranked order; `is_newer_than_installed` compares
+  llama.cpp build numbers without the `+flavour`; and EnginePage reads the
+  backend's `newer_than_installed` instead of comparing tags. From phase 0,
+  `rocm` is established on Linux by an amdgpu-bound PCI device plus an
+  `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s existence test
+  today: a user without kfd access, who cannot run ROCm, now gets Vulkan
+  recommended with the `permission` reason), so trellis.cpp keeps
   recommending its ROCm build first wherever ROCm can run. From phase 3,
   llama.cpp and Ollama also rank `rocm` above `vulkan` when an AMD device is
   one the runtime uses by default (an AMD discrete GPU is present, or no
@@ -641,11 +645,14 @@ Selectors read the report instead of probing. Flavours map to backends:
   (offload bundles or per-`gfx` rocBLAS files), a generic target
   (`gfx11-generic`) covering its family. A GPU the build lacks gets
   `unsupported_device` for `rocm`; under the launch rule above, an explicit
-  `accelerator_ids` selection is refused, and a launch with no selection
-  uses an installed Vulkan build or is refused, each offering the Vulkan
-  build (a legacy-id launch warns, as above); when the check cannot decide,
-  the state is `unknown`; ranking before install does not use it. NVIDIA
-  keeps today's order.
+  `accelerator_ids` selection is refused, and a launch with no selection or
+  a legacy id launches as today with the warning, each offering the Vulkan
+  build; when the check cannot decide, the state is `unknown`. The same
+  check runs on a freshly downloaded ROCm archive before it becomes the
+  default or a profile's build: when its targets lack the device's (only
+  devices the runtime uses by default count), Vulkan is recommended instead
+  and the ROCm build stays installed with that reason. NVIDIA keeps today's
+  order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -1037,8 +1044,9 @@ no symbol it needs is newer than glibc 2.35.
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
 a GPU outside the build's targets with `HSA_OVERRIDE_GFX_VERSION` set
-launches as today; a GPU outside the targets without the override, with
-no selection, is not run on the CPU but offered the Vulkan build; a Ryzen
+launches as today; an AMD GPU whose `gfx` is not in the downloaded ROCm
+build's targets keeps a working Vulkan default, and a saved no-selection
+ROCm profile on it launches as today with the warning; a Ryzen
 APU with an NVIDIA discrete GPU keeps the
 Vulkan default; AMD-only and mixed AMD-discrete/NVIDIA fixtures give `rocm`
 above `vulkan`, with

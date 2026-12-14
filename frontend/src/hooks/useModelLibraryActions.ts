@@ -289,6 +289,12 @@ export function useModelLibraryActions({
       const result = await modelsAPI.deleteModel(modelId);
       if (result.success) {
         clearRecoveryRefusal(modelId);
+        setDownloadErrors((prev) => {
+          if (!prev[modelId]) return prev;
+          const next = { ...prev };
+          delete next[modelId];
+          return next;
+        });
         logger.info('Model deleted', { modelId });
         setDeletionStateByModelId((prev) => {
           const next = { ...prev };
@@ -308,7 +314,7 @@ export function useModelLibraryActions({
     } finally {
       pendingDeletionModelIds.current.delete(modelId);
     }
-  }, [clearRecoveryRefusal, onModelsImported]);
+  }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
 
   return {
     clearRecoveryRefusal,

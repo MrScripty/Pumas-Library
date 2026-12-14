@@ -829,6 +829,12 @@ test('actual download and recovery outcomes preserve nulls, numeric bounds and a
   assert.equal(contract.decodePartialDownloadOutcome({
     ...refused, recovery_unavailable:{...refused.recovery_unavailable, actions:[]},
   }).status, 'invalid');
+  // The reason belongs to a refusal answering recovery_unavailable, with its error.
+  for (const mismatched of [
+    {...refused, reason_code:'download_root_busy'},
+    {...refused, error:'Something else.'},
+    {...fixtures.recovery_outcome, recovery_unavailable:refused.recovery_unavailable},
+  ]) assert.equal(contract.decodePartialDownloadOutcome(mismatched).status, 'invalid');
   const busy = contract.decodePartialDownloadOutcome(fixtures.recovery_busy_outcome);
   assert.equal(busy.value.reason_code, 'download_root_busy');
   assert.equal(busy.value.success, false);

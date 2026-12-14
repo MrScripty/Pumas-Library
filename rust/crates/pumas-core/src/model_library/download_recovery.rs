@@ -2082,7 +2082,9 @@ pub enum DownloadRecoveryAssessment {
 /// what is wrong and what they can do, and whether the library offers to
 /// remove the partial model. Removal is offered only when the model folder
 /// is a plain folder at its place in the library, so removing it deletes
-/// that folder and nothing it links to. Reasons may be added, so the enum
+/// that folder and nothing it links to outside the library (payloads the
+/// library itself placed on a registered library drive are removed with the
+/// model, as for any model). Reasons may be added, so the enum
 /// is non-exhaustive; consumers project a reason through `code`,
 /// `message`, `offers_removal` and `offers_retry` rather than matching on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2183,8 +2185,9 @@ impl DownloadRecoveryUnavailable {
     }
 
     /// Whether checking again can find the download resumable once the
-    /// user fixes what the message names (the library folder, or the model
-    /// folder's place or permissions). A consumer checks again by listing
+    /// user fixes what the message names or the condition passes: the library
+    /// folder, the model folder's place or permissions, another download for
+    /// the folder, or the source's answer. A consumer checks again by listing
     /// the models again, which assesses every partial download afresh.
     pub fn offers_retry(self) -> bool {
         !self.offers_removal()
@@ -2213,7 +2216,7 @@ impl DownloadRecoveryUnavailable {
             Self::FilesOnAnotherDrive => {
                 "Some of this download's files were moved to another library drive, and an \
                  unfinished download can neither be moved back nor resumed there. Remove the \
-                 download, including those files, and download the model again."
+                 download, then download the model again."
             }
             Self::DownloadTrackedElsewhere => {
                 "Another download is tracked for this model's folder, so Pumas will not \
@@ -2549,8 +2552,8 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         files,
     } = source;
 
-    // A file moved to another library drive is a placed payload link; it is
-    // the library's own data, not an unsafe destination to remove.
+    // A file moved to another library drive is a placed payload link: the
+    // library's own data, not an unsafe destination.
     if files.iter().any(|file| {
         crate::model_library::volumes::placement::placed_payload(
             &destination.display_path.join(file),

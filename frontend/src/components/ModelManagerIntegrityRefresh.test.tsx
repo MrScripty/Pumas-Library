@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelLibraryUpdateNotification } from '../types/api';
 import type { CatalogModel } from '@pumas/desktop-contract';
 import type { DownloadStatus } from '../hooks/modelDownloadState';
+import type { RecoveryRefusal } from '../utils/recoveryRefusals';
 import { useModels } from '../hooks/useModels';
 import { ModelManager } from './ModelManager';
 import { writeModelLibrarySnapshot } from '../utils/modelLibrarySnapshot';
@@ -19,6 +20,7 @@ const {
   resumeDownloadMock,
   pickerState,
   retryPickerMock,
+  recoveryState,
 } = vi.hoisted(() => ({
   getElectronAPIMock: vi.fn(),
   getModelsMock: vi.fn(),
@@ -28,6 +30,14 @@ const {
   resumeDownloadMock: vi.fn(),
   pickerState: { error: null as string | null, busy: false },
   retryPickerMock: vi.fn(),
+  recoveryState: {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- widens the inferred type that later updates rely on
+    refusals: {} as Record<string, RecoveryRefusal>,
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- widens the inferred type that later updates rely on
+    downloadErrors: {} as Record<string, string>,
+    clearRecoveryRefusal: vi.fn(),
+    setDownloadErrors: vi.fn(),
+  },
 }));
 
 vi.mock('../api/adapter', () => ({
@@ -75,12 +85,12 @@ vi.mock('../hooks/useHfAuthPrompt', () => ({
 vi.mock('../hooks/useModelDownloads', () => ({
   useModelDownloads: () => ({
     cancelDownload: vi.fn(),
-    downloadErrors: {},
+    downloadErrors: recoveryState.downloadErrors,
     downloadStatusByRepo: downloadActivities,
     hasActiveDownloads: false,
     pauseDownload: vi.fn(),
     resumeDownload: resumeDownloadMock,
-    setDownloadErrors: vi.fn(),
+    setDownloadErrors: recoveryState.setDownloadErrors,
     startDownload: vi.fn(),
   }),
 }));
@@ -105,8 +115,8 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
     handleToggleRelated: vi.fn(),
     openRemoteUrl: vi.fn(),
     recoveringPartialModelIds: new Set<string>(),
-    recoveryRefusals: {},
-    clearRecoveryRefusal: () => undefined,
+    recoveryRefusals: recoveryState.refusals,
+    clearRecoveryRefusal: recoveryState.clearRecoveryRefusal,
     relatedModelsById: {},
   }),
 }));
@@ -182,7 +192,7 @@ function Harness() {
 }
 
 function HarnessContent() {
-  const { modelGroups, libraryLoadStatus } = useModels();
+  const { modelGroups, libraryLoadStatus, fetchModels } = useModels();
 
   return (
     <ModelManager
@@ -200,6 +210,7 @@ function HarnessContent() {
       onToggleLink={vi.fn()}
       selectedAppId="ollama"
       onChooseExistingLibrary={vi.fn()}
+      onModelsImported={fetchModels}
     />
   );
 }
@@ -234,6 +245,8 @@ describe('ModelManager integrity refresh acceptance', () => {
     pickerState.error = null;
     pickerState.busy = false;
     for (const key of Object.keys(downloadActivities)) delete downloadActivities[key];
+    for (const key of Object.keys(recoveryState.refusals)) delete recoveryState.refusals[key];
+    for (const key of Object.keys(recoveryState.downloadErrors)) delete recoveryState.downloadErrors[key];
     vi.useFakeTimers();
     isApiAvailableMock.mockReturnValue(true);
     localStorage.clear();
@@ -295,6 +308,42 @@ describe('ModelManager integrity refresh acceptance', () => {
     expect(screen.queryByText('Download activity · paused')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Resume download' }));
     expect(resumeDownloadMock).toHaveBeenCalledExactlyOnceWith('download-exact-id');
+  });
+
+  it('shows a refused resume in place of its ticket, and checking again clears only that row', async () => {
+    vi.useRealTimers();
+    const recoveryToken = `v1:${'a'.repeat(64)}`;
+    const message = 'Another download is tracked for this model\'s folder. Resume, finish or cancel that download in Downloads, then check again.';
+    getModelsMock.mockResolvedValue({ success: true, models: {
+      partial: {
+        ...makeRecord('partial', false),
+        artifact: {
+          state: 'partial', reasons: ['part_file_present'],
+          recovery: { recoveryToken, repoId: 'org/partial', selectedArtifactFiles: ['weights.gguf'] },
+        },
+      },
+    } });
+    recoveryState.refusals['partial'] = {
+      recoveryToken,
+      unavailable: { reasonCode: 'download_tracked_elsewhere', message, actions: ['retry'] },
+    };
+    recoveryState.downloadErrors['partial'] = message;
+    recoveryState.downloadErrors['other'] = 'Another row keeps its error.';
+    render(<Harness />);
+
+    // The row names the reason in its status and in its note.
+    expect((await screen.findAllByText(message)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /Resume partial download/ })).not.toBeInTheDocument();
+    const callsBefore = getModelsMock.mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+
+    expect(recoveryState.clearRecoveryRefusal).toHaveBeenCalledExactlyOnceWith('partial');
+    expect(recoveryState.setDownloadErrors).toHaveBeenCalledOnce();
+    const clearError = recoveryState.setDownloadErrors.mock.calls[0]?.[0] as (
+      previous: Record<string, string>,
+    ) => Record<string, string>;
+    expect(clearError({ ...recoveryState.downloadErrors })).toEqual({ other: 'Another row keeps its error.' });
+    await waitFor(() => expect(getModelsMock.mock.calls.length).toBeGreaterThan(callsBefore));
   });
 
   it('shows loading rather than an empty library or a zero count before the first response', () => {

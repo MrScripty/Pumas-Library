@@ -4563,6 +4563,9 @@ pub(crate) struct PartialDownloadOutcome {
     error: Option<Cow<'static, str>>,
     /// Why a refused resume (`reason_code: recovery_unavailable`) cannot
     /// proceed and what can be done, as on a catalog row. Absent otherwise.
+    /// Its message is this outcome's `error`. The object is the catalog row's
+    /// `recoveryUnavailable` shape, so its keys are camelCase (`reasonCode`)
+    /// while this outcome's own fields are snake_case.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "export-contract", schemars(default))]
     recovery_unavailable: Option<CatalogRecoveryUnavailable>,

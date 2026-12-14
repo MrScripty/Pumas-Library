@@ -737,11 +737,11 @@ async fn a_volume_lost_before_the_switch_keeps_the_originals() {
 /// is left for recovery to roll forward.
 #[tokio::test]
 async fn a_switch_failing_on_its_first_file_leaves_the_model_whole() {
-    use std::os::unix::fs::PermissionsExt;
-    if rustix::process::geteuid().is_root() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let fixture = fixture().await;
+    if std::fs::metadata(&fixture.library_root).unwrap().uid() == 0 {
         return; // Permissions do not stop root.
     }
-    let fixture = fixture().await;
     let volume = register(&fixture).await;
     let files = ["a.gguf", "b.gguf"];
     let dir = add_model(&fixture.library, MODEL, &files).await;
@@ -752,7 +752,9 @@ async fn a_switch_failing_on_its_first_file_leaves_the_model_whole() {
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
-    assert_eq!(status.reason_code, Some(VolumeRefusalCode::CopyFailed));
+    // The directory refused the link: the library's drive is not writable
+    // there, which is what the code says.
+    assert_eq!(status.reason_code, Some(VolumeRefusalCode::NotWritable));
     assert!(
         status
             .reason

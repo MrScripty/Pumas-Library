@@ -245,7 +245,8 @@ copy, the move fails with the same codes (`not_writable`,
 the volume went away; only other errors are `copy_failed`. The model is not
 changed either way. On Windows a file another program holds open without
 delete sharing (a runtime that loaded the model) cannot be renamed over, so
-just before the switch each original is opened for deletion; if one is held,
+when the move is planned and again just before the switch each original is
+opened for deletion; if one is held,
 the move fails with `file_in_use`, naming it, and the model stays whole; a
 file with the read-only attribute is refused the same way (`not_movable`),
 and losing the symbolic-link privilege mid-move is `symlinks_unavailable`. A
@@ -256,7 +257,7 @@ failing leaves the move interrupted with that reason, and recovery finishes
 it once the program lets the file go.
 
 **Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, Coda, NCP,
-Lustre, remote FUSE mounts (sshfs, rclone and the like, or a `host:/path`
+Lustre, remote FUSE mounts (sshfs, s3fs and the like, or a `host:/path`
 source), macOS network clients (`nfs`, `smbfs`, `afpfs`, `webdav`, `cifs`,
 `ftp` without `MNT_LOCAL`), and Windows remote drives are refused at registration and as a move's
 target; a model on such a volume can always be moved back. The design relies
@@ -280,7 +281,8 @@ Allowing shares with a warning would leave every one of these to surface as a
 hang or a crash later, so Pumas refuses them with the reason instead. What is
 not recognised as remote is treated as local, never refused on a guess: 9P
 (how WSL2 mounts the Windows drives and VMs share host folders), local FUSE
-pools such as mergerfs, and macFUSE disks without `MNT_LOCAL`.
+pools such as mergerfs, rclone and gvfs mounts whose source names no host
+(they also serve local storage), and macFUSE disks without `MNT_LOCAL`.
 
 A model's files move between the primary volume and one additional volume.
 A model on one additional volume is moved to another through the primary

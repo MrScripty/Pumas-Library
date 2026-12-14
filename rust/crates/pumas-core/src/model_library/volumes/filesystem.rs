@@ -237,7 +237,36 @@ pub(crate) fn read_only_file(path: &Path) -> bool {
         && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
 }
 
+/// Why a write on the library's own drive failed, when the drive is the
+/// cause (full, read-only, or the directory not writable) rather than
+/// symbolic links: `None` for any other error.
+pub(crate) fn library_drive_failure(
+    dir: &Path,
+    error: &std::io::Error,
+) -> Option<(VolumeRefusalCode, String)> {
+    let shown = dir.display();
+    let code = write_failure_code(error).or_else(|| {
+        (cfg!(unix) && error.kind() == std::io::ErrorKind::PermissionDenied)
+            .then_some(VolumeRefusalCode::NotWritable)
+    })?;
+    let reason = match code {
+        VolumeRefusalCode::InsufficientSpace => format!(
+            "the library's drive is full: {shown} cannot take a link ({error}); free some \
+             space on it and try again"
+        ),
+        VolumeRefusalCode::NotWritable => format!(
+            "{shown} on the library's drive cannot be written ({error}); it may be read-only \
+             or not writable for Pumas"
+        ),
+        _ => format!("{shown} cannot be written ({error})"),
+    };
+    Some((code, reason))
+}
+
 fn symlink_refusal(link_dir: &Path, label: &str, error: &std::io::Error) -> VolumeRefusal {
+    if let Some((code, reason)) = library_drive_failure(link_dir, error) {
+        return VolumeRefusal::new(code, reason);
+    }
     #[cfg(windows)]
     if symlink_privilege_missing(error) {
         return VolumeRefusal::new(
@@ -331,6 +360,30 @@ pub(crate) fn replaceable(path: &Path) -> std::io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+/// Why an original cannot be replaced now, from a failed [`replaceable`]
+/// check: another program holding it (sharing violation) is `file_in_use`;
+/// anything else, such as no right to delete it, is `not_movable`.
+pub(crate) fn replace_blocked(relative: &Path, error: &std::io::Error) -> VolumeRefusal {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let file = relative.display();
+    if cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        return VolumeRefusal::new(
+            VolumeRefusalCode::FileInUse,
+            format!(
+                "{file} is open in another program (an app or a runtime using the model) \
+                 ({error}); close it and try again. The model was not changed"
+            ),
+        );
+    }
+    VolumeRefusal::new(
+        VolumeRefusalCode::NotMovable,
+        format!(
+            "{file} cannot be replaced by a link ({error}); check that Pumas may delete it. \
+             The model was not changed"
+        ),
+    )
 }
 
 /// Words for a replace that failed because another program has the file
@@ -464,11 +517,12 @@ mod platform {
         (0x564c, "NCP"),
         (0x0bd0_0bd0, "Lustre"),
     ];
-    /// FUSE filesystems that reach their files over a network, by subtype,
-    /// when their mount source does not already say so (`host:/path`).
+    /// FUSE filesystems that only ever reach their files over a network, by
+    /// subtype, when their mount source does not already say so
+    /// (`host:/path`). rclone and gvfs also serve local storage (crypt or
+    /// union remotes, MTP devices), so they count only by their source.
     const NETWORK_FUSE_SUBTYPES: &[&str] = &[
         "sshfs",
-        "rclone",
         "s3fs",
         "gcsfuse",
         "goofys",
@@ -478,7 +532,6 @@ mod platform {
         "curlftpfs",
         "httpdirfs",
         "davfs",
-        "gvfsd-fuse",
         "glusterfs",
     ];
 
@@ -758,6 +811,40 @@ mod tests {
         assert_eq!(entries(&library), 0);
     }
 
+    /// A link that cannot be made because the library's drive is full or
+    /// read-only says so; it is not blamed on symbolic links.
+    #[test]
+    fn a_full_or_read_only_library_drive_is_not_a_symlink_refusal() {
+        fn full(_target: &Path, _link: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        }
+        fn read_only(_target: &Path, _link: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem))
+        }
+        let (_temp, volume, library) = dirs();
+        let refused = |symlink| {
+            admit_volume(
+                &FilesystemProbe {
+                    facts: local,
+                    symlink,
+                },
+                &volume,
+                &library,
+                "Drive",
+            )
+            .unwrap_err()
+        };
+        let refusal = refused(full);
+        assert_eq!(refusal.code, VolumeRefusalCode::InsufficientSpace);
+        assert!(
+            refusal.reason.contains("library's drive is full"),
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(refused(read_only).code, VolumeRefusalCode::NotWritable);
+        assert_eq!(entries(&volume), 0, "the probe file is removed");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_without_developer_mode_names_what_to_turn_on() {
@@ -964,7 +1051,9 @@ mod tests {
     #[test]
     fn fuse_mounts_are_network_only_when_they_reach_a_host() {
         assert!(platform::remote_fuse("fuse.sshfs", "me@host:/srv"));
-        assert!(platform::remote_fuse("fuse.rclone", "remote:bucket"));
+        // rclone and gvfs can serve local storage too: remote only by source.
+        assert!(!platform::remote_fuse("fuse.rclone", "crypt:"));
+        assert!(platform::remote_fuse("fuse.rclone", "nas:/models"));
         assert!(platform::remote_fuse("fuse.s3fs", "s3fs"));
         assert!(!platform::remote_fuse("fuseblk", "/dev/sdb1"));
         assert!(!platform::remote_fuse("fuse.exfat", "/dev/sdc1"));

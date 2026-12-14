@@ -8,8 +8,9 @@
 //! unchanged since the copy began.
 use super::*;
 use crate::model_library::volumes::filesystem::{
-    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint, read_only_file,
-    replaceable, symlink_privilege_missing, write_failure_code, FilesystemProbe,
+    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint,
+    library_drive_failure, read_only_file, replace_blocked, replaceable, symlink_privilege_missing,
+    write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
@@ -420,7 +421,7 @@ impl ModelLibrary {
         *lock(&self.volumes.crash_point) = point;
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn set_before_switch(&self, hook: SwitchHook) {
         *lock(&self.volumes.before_switch) = Some(hook);
     }
@@ -1300,6 +1301,13 @@ impl ModelLibrary {
         ) {
             return Ok(Err(refused));
         }
+        // Windows: a read-only or held original would only fail at the
+        // switch, after the whole copy.
+        if let Some(refused) =
+            originals_blocked(model_dir, files.iter().map(|file| file.relative.as_path()))
+        {
+            return Ok(Err(refused));
+        }
         let payload_id = uuid::Uuid::new_v4().to_string();
         Ok(Ok(MovePlan {
             journal: new_journal(
@@ -1566,23 +1574,14 @@ impl ModelLibrary {
         }
         // On Windows a file another program holds open cannot be renamed
         // over; finding that now leaves the model whole, not half switched.
-        for file in &journal.files {
-            let original = plan.model_dir().join(&file.relative);
-            if read_only_file(&original) {
-                self.discard_unswitched(&journal);
-                return MoveEnd::Failed(
-                    VolumeRefusalCode::NotMovable,
-                    format!(
-                        "{} is marked read-only, so it cannot be replaced by a link; clear \
-                         its read-only attribute and try again. The model was not changed",
-                        file.relative.display()
-                    ),
-                );
-            }
-            if let Err(error) = replaceable(&original) {
-                self.discard_unswitched(&journal);
-                return unswitched_failure(&file.relative, &error);
-            }
+        // Checked when the move was planned too; again now, since a program
+        // may have opened a file during the copy.
+        if let Some(refused) = originals_blocked(
+            plan.model_dir(),
+            journal.files.iter().map(|file| file.relative.as_path()),
+        ) {
+            self.discard_unswitched(&journal);
+            return MoveEnd::Failed(refused.code, refused.reason);
         }
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
@@ -2568,6 +2567,9 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
 /// changed in every case.
 fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
     let file = relative.display();
+    if let Some((code, reason)) = library_drive_failure(relative, error) {
+        return MoveEnd::Failed(code, format!("{reason}. The model was not changed"));
+    }
     if symlink_privilege_missing(error) {
         return MoveEnd::Failed(
             VolumeRefusalCode::SymlinksUnavailable,
@@ -2596,6 +2598,31 @@ fn unswitched_failure(relative: &Path, error: &std::io::Error) -> MoveEnd {
         code,
         format!("{file} could not be replaced ({error}); the model was not changed"),
     )
+}
+
+/// The first original that cannot be replaced by a link now (Windows: the
+/// read-only attribute, or held by another program), as a refusal.
+fn originals_blocked<'a>(
+    model_dir: &Path,
+    relatives: impl IntoIterator<Item = &'a Path>,
+) -> Option<VolumeRefusal> {
+    for relative in relatives {
+        let original = model_dir.join(relative);
+        if read_only_file(&original) {
+            return Some(VolumeRefusal::new(
+                VolumeRefusalCode::NotMovable,
+                format!(
+                    "{} is marked read-only, so it cannot be replaced by a link; clear its \
+                     read-only attribute and try again. The model was not changed",
+                    relative.display()
+                ),
+            ));
+        }
+        if let Err(error) = replaceable(&original) {
+            return Some(replace_blocked(relative, &error));
+        }
+    }
+    None
 }
 
 /// Prove the model is as it was planned: the same directory, and each file

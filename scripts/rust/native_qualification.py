@@ -134,6 +134,8 @@ GROUPS = (
             f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
             f("model_library::volumes::placement::tests::volume_roots_match_links"),
             f("windows_folders_on_one_volume_are_one_filesystem", WINDOWS),
+            # Interrupted moves at every phase and their recovery (Unix).
+            f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
             f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),

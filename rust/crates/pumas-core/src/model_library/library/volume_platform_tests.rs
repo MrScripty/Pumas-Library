@@ -317,3 +317,64 @@ async fn copy_failures_keep_the_refusal_codes_a_move_starts_with() {
     );
     std::fs::rename(&away, &fixture.drive).unwrap();
 }
+
+/// Windows: an original another program opens during the copy, or that is
+/// marked read-only, is found before the switch; the move fails with its
+/// code and nothing is left behind. Before the copy, the same checks refuse.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_originals_held_or_read_only_fail_the_move_whole() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Mutex;
+
+    let fixture = fixture().await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    assert!(host_links(&fixture.library_root));
+    let volume = register(&fixture).await;
+    let state = fixture
+        .library_root
+        .join(crate::model_library::volumes::LIBRARY_STATE_DIR);
+    let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
+
+    // Held open (read and write sharing only, as C runtimes open files)
+    // once the copy is done.
+    let held: Arc<Mutex<Option<std::fs::File>>> = Arc::default();
+    let (slot, path) = (held.clone(), dir.join("b.gguf"));
+    fixture.library.set_before_switch(Box::new(move |_| {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&path)
+            .unwrap();
+        *slot.lock().unwrap() = Some(file);
+    }));
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    assert_eq!(status.reason_code, Some(VolumeRefusalCode::FileInUse));
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} stays the original");
+    }
+    assert_eq!(count(state.join("moves")), 0, "no journal");
+    assert_eq!(count(payloads_root(&fixture.drive)), 0, "no payload");
+
+    // Still held when the next move is planned: refused before any copy.
+    let (code, _) = refused(&fixture.library, MODEL, &volume).await;
+    assert_eq!(code, VolumeRefusalCode::FileInUse);
+    held.lock().unwrap().take();
+
+    // The read-only attribute: refused before any copy, with its reason.
+    let original = dir.join("a.gguf");
+    let mut permissions = std::fs::metadata(&original).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&original, permissions.clone()).unwrap();
+    let (code, reason) = refused(&fixture.library, MODEL, &volume).await;
+    assert_eq!(code, VolumeRefusalCode::NotMovable);
+    assert!(reason.contains("read-only"), "{reason}");
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&original, permissions).unwrap();
+
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+}

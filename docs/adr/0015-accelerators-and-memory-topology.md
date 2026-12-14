@@ -36,16 +36,19 @@ Runtime, Basalt, trellis.cpp) use the new model directly.
 
 On acceptance it amends [ADR 0009](0009-onnx-runtime-downloaded-runtime.md)
 (ONNX Runtime's execution provider reads the report; it gains the
-`specific_device` mode on CoreML builds, with a row "Specific device: CoreML
-with `MLComputeUnits` from the selected accelerator", and its `gpu` → CoreML
-row means CoreML with the GPU; section 4) and
+`specific_device` mode on macOS builds, with a row "Specific device: CoreML
+with `MLComputeUnits` from the selected accelerator", and its `gpu` and
+`auto` rows mean CoreML with `MLComputeUnits=CPUAndGPU`; section 4) and
 [ADR 0010](0010-video-and-3d-modalities.md) (trellis.cpp's build reads the
 report). ADR 0014's own text is changed on its branch; the points it takes
 from here are:
 
 - `variants[].accelerator` and `placement.controls[].accelerators` use the
   backend set of section 1, whose classes give ADR 0014's order. A build
-  needing several backends is several variants sharing one asset.
+  needing several backends is several variants sharing one asset; the
+  build's backend set is the union of their accelerators, and section 6
+  uses it. `asset` gains a form for several archives installed as one set
+  (Ollama's base plus an add-on).
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
   and llama.cpp probes, become this report, delivered in this ADR's phase 0.
   Observations still rank variants and never gate install (section 5). A
@@ -53,16 +56,19 @@ from here are:
   is never ADR 0014's default (a render node alone no longer observes
   `sycl`); it is listed with its warning.
 - `requires` keys read this report (section 5).
-- `deviceSelection` gains `{"kind": "backend"}`, applying section 6's entry.
+- `deviceSelection` gains `{"kind": "backend", "entry": "<id>"}`, applying
+  one of section 6's entries (`sycl` has two), and can carry a runtime's
+  hide-all value.
 - Placement reads pools, which gives CPU variants a fit.
 
 Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `platform/child_environment.rs`, `serving/` (including `run_options.rs`),
 `runtime_profiles/`, `api/state_runtime_profiles.rs`, `models/responses.rs`,
 `network/github.rs`; `pumas-app-manager`'s installers,
-`trellis_cpp_distribution.rs`, `torch_alternatives.rs` and
-`torch_preview.rs`; `pumas-rpc` (methods, contract export,
-`TorchGpuVendor`); `pumas-uniffi`; `torch-server/device_manager.py`; the
+`trellis_cpp_distribution.rs`, `torch_alternatives.rs`, `torch_preview.rs`
+and `torch_client.rs`; `pumas-rpc` (methods, contract export,
+`TorchGpuVendor`, `handlers/serving_torch.rs`); `pumas-uniffi`;
+`torch-server/device_manager.py` and `validation.py`; the
 frontend `MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
 `RunPanel.tsx`, `runPanelModel.ts`, `RuntimeProfileSettingsFields.tsx`,
 `App.tsx` and their types.
@@ -91,8 +97,9 @@ frontend `MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
   `serving/placement.rs` matches a request to a profile by `device_id`
   equality. When `visible_devices` cannot parse an id, llama.cpp's MoE
   planner logs the reason and launches anyway.
-- **Host GPU facts are probed in five places:** `nvidia_driver.rs` (CUDA
-  driver version, compute capability); trellis.cpp's `HostGpu` (compute
+- **Host GPU facts are probed in six places:** `nvidia_driver.rs` (CUDA
+  driver version, compute capability); Torch's Windows `nvidia_driver_probe`
+  (`nvidia-smi`, `torch_alternatives.rs`); trellis.cpp's `HostGpu` (compute
   capability, `/dev/kfd`); Torch's `pci_display_vendors` (sysfs PCI vendor
   IDs, `detectedGpuVendors`); the llama.cpp installer's
   `host_prefers_llama_cpp_gpu_asset` (`/proc/driver/nvidia`, `/dev/nvidia0`,
@@ -174,7 +181,7 @@ like the existing resource types):
         "detail": "/dev/accel/accel0 is root:render 0660 and this user is not in group render",
         "guidance": "https://github.com/intel/linux-npu-driver"},
        {"code": "user_space_driver_missing",
-        "detail": "the Level Zero loader and Intel NPU driver packages are not installed (libze_loader.so.1, libze_intel_npu.so.1)",
+        "detail": "the Level Zero loader and Intel NPU driver packages are not installed (libze_loader.so.1, libze_intel_npu.so.1, libnpu_driver_compiler.so)",
         "guidance": "https://github.com/intel/linux-npu-driver"}]}}],
      "memory": [{"pool": "host", "role": "shared"}],
      "access": {"state": "not_accessible"},
@@ -197,12 +204,13 @@ like the existing resource types):
   (XRT), `cann`; accelerator `bang`, which ranks with GPUs; CPU `cpu`, a
   host backend that is always present. `openvino` and `coreml` rank as NPU
   class even when they target a GPU, since NPUs are why Pumas selects them.
-  A device lists every backend in the set that its vendor supports on this
-  OS, each with its own access. `ordinal` is the device's index in that
-  backend's enumeration, when a probe establishes it; for `cuda` it is PCI
-  bus order (from `cuDeviceGetPCIBusId`), matching launches, and launches
-  write UUIDs where they can. `facts` is a string map so UniFFI can carry
-  it.
+  A device lists the backends that its driver or a probe says it supports
+  (not every backend of its vendor, so an old GPU is not sent to install a
+  driver that cannot help), each with its own access. `ordinal` is the
+  device's index in that backend's enumeration, when a probe establishes it;
+  for `cuda` it is PCI bus order (from `cuDeviceGetPCIBusId`), matching
+  launches, and launches write UUIDs where they can. `facts` is a string map
+  so UniFFI can carry it.
 - **Host** facts: `glibc`, `cpu_features`, and `wsl`, which ADR 0014 uses
   for notes only.
 - **Identity** survives a reboot: the PCI address (on Windows from
@@ -259,7 +267,9 @@ preference:
    are matched by `VK_EXT_pci_bus_info` [V3] and the ordinal is the raw
    enumeration index, which llama.cpp's variable uses [V2]. The CUDA
    driver probe runs in the same kind of child, with visibility variables
-   cleared, so Pumas holds no GPU handle and sees every GPU.
+   cleared, so Pumas holds no GPU handle and sees every GPU. Child probes
+   run Pumas's own registered executable; an embedding host that registers
+   none gets them as `unavailable` with that reason.
 4. **Runtime self-reports** after install (llama-server `--list-devices`
    [L3], OpenVINO devices [O1], Torch) enrich that runtime's view.
 
@@ -373,10 +383,13 @@ pool's.
 | Apple ANE | Core ML via `MLComputeUnits` [P5]; ONNX Runtime CoreML option `MLComputeUnits=CPUAndNeuralEngine` [O3] | no memory or use figure [P5] |
 | Huawei Ascend | TorchNPU [C9]; vLLM-Ascend on Atlas 800I A2/A3, 300I Duo, 950PR/950DT [C8]; MindIE, container images with CANN [C13]; llama.cpp CANN source build [L1] | `ASCEND_RT_VISIBLE_DEVICES` is trial-use [C3] |
 
-An NPU is chosen only through `specific_device` with its `accelerator_id`;
-`auto`, `gpu` and `hybrid` never include NPUs. An OpenVINO build in `gpu`
-mode targets a GPU (`GPU`), so the iGPU is usable that way; the NPU needs
-`specific_device`. Run options gain an
+For builds that can also target a GPU or CPU (`openvino`, `coreml`), an
+NPU is chosen only through `specific_device` with its `accelerator_id`;
+their `auto`, `gpu` and `hybrid` never include NPUs. An OpenVINO build in
+`gpu` mode targets a GPU (`GPU`), so the iGPU is usable that way. For
+builds whose only accelerator backend is NPU class (`cann`, `xdna`), `auto`
+and `gpu` mean that NPU set, and several devices are selected as for
+GPUs. Run options gain an
 additive estimate per accessible accelerator for that selection. Selecting
 the ANE for an ONNX Runtime CoreML launch sets
 `MLComputeUnits=CPUAndNeuralEngine`, and the reason says the ANE is
@@ -394,9 +407,9 @@ Selectors read the report instead of probing. Flavours map to backends:
 | Provider | Mapping |
 | --- | --- |
 | llama.cpp | `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
-| Ollama | base → `cpu` plus its runners' GPU backends; `-rocm` → `rocm`; `-jetpack6` → `cuda` (Jetson); `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official prototype wheels [I5]; phase 4 changes `valid_torch_channel`, `BUILDS` and `visible_build`); macOS `cpu` → `cpu` and `metal` |
-| ONNX Runtime | CUDA → `cuda`; CoreML → `coreml` (and `metal`) |
+| Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
+| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official prototype wheels [I5]; phase 4 work); macOS `cpu` → `cpu` and `metal`. Its host filter (`visible_build`) is kept in phase 0 as today, matching ADR 0014's "Torch keeps its install strategy's choice". |
+| ONNX Runtime | `+cuda*` → `cuda`; macOS `+cpu` → `cpu`, `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 
 - **Observations rank; they never gate install** (as ADR 0014). Install is
@@ -408,9 +421,8 @@ Selectors read the report instead of probing. Flavours map to backends:
 - **Ranking.** From phase 0: builds whose backend is accessible on some
   device first, then unknown backends, then backends that are `none_found`
   or only `not_accessible`, each tier in the selector's current order. From
-  phase 3, a device's native backend also ranks above `vulkan` (`rocm` on
-  AMD, `cuda` on NVIDIA), with Vulkan the fallback when the native one is
-  unknown or refused.
+  phase 3, `rocm` also ranks above `vulkan` on AMD devices, with Vulkan the
+  fallback when ROCm is unknown or refused. NVIDIA keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -418,7 +430,10 @@ Selectors read the report instead of probing. Flavours map to backends:
   selected device, or with no selection every device the build would use. A
   build's CUDA major comes from its archive name; upstream llama.cpp
   archives declare no compute capability, so on Jetson and DGX Spark they
-  are offered with that note. trellis.cpp keeps its own minimum.
+  are offered with that note. trellis.cpp keeps its own minimum. The Linux
+  CUDA-library repair download gains aarch64 (sbsa) libraries in phase 2;
+  until then an arm64 CUDA build is refused at launch with
+  `missing_cuda_libraries`.
 
 When ADR 0014's manifests land, `variants` replace these mappings and the
 manifest's order replaces the fixed order, matched by the same code. New
@@ -440,16 +455,16 @@ plugins.
 | `bang` | `MLU_VISIBLE_DEVICES` [C4] | index | none documented |
 | `metal`, `coreml`, `xdna`, `cpu` | none | — | — |
 
-- A launch writes an entry for every backend its build uses: the selected
-  device's id where the device has that backend, otherwise the hide-all
-  value, which may be per runtime (ADR 0014's `deviceSelection` carries it).
-  No launch writes a backend's variable that its build does not use, except
-  the legacy fallback below. Where neither a hide-all value nor a flag
-  (llama-server `--device none` [L3]) exists, CPU mode keeps today's empty
-  CUDA, HIP and ROCR writes with a note and is never refused; a device
-  selection that needs one is refused with that reason. `ZE_AFFINITY_MASK`
-  is written only for a `sycl` GPU selection, never for an OpenVINO NPU
-  launch.
+- A launch writes an entry for every backend in its build's backend set: the
+  selected device's id where the device has that backend, otherwise the
+  hide-all value, which may be per runtime (provider code carries it until
+  ADR 0014's `deviceSelection` does). No launch writes a backend's variable
+  that its build does not use, except the legacy fallback below. Where
+  neither a hide-all value nor a flag (llama-server `--device none` [L3])
+  exists, CPU mode keeps today's empty CUDA, HIP and ROCR writes with a note
+  and is never refused; a device selection that needs one is refused with
+  that reason. `ZE_AFFINITY_MASK` is written only for a `sycl` GPU
+  selection, never for an OpenVINO NPU launch.
 - A selection on a backend whose ordinal no probe establishes uses the
   runtime's own device name from its self-report (llama-server
   `--list-devices`, `--device` [L3]) or is refused with that reason.
@@ -478,8 +493,10 @@ plugins.
   planner takes its devices from the resolved selection. A selection saved
   with an `accelerator_id` that resolves to no device is refused, never
   launched on all devices; a `specific_device` profile with neither id shows
-  a note. For a non-NVIDIA device a new Pumas leaves `device_id` empty, so
-  an older Pumas never sends its id to CUDA variables. Request matching in
+  a note. For an NVIDIA device a new Pumas writes the `GPU-` UUID to
+  `device_id`, which an older Pumas resolves; for a non-NVIDIA device it
+  leaves `device_id` empty, so an older Pumas never sends its id to CUDA
+  variables. Request matching in
   `serving/placement.rs` resolves both sides to a device, legacy ids as
   above, and compares the devices.
 
@@ -489,8 +506,11 @@ plugins.
   list the build's backend and that the runtime uses by default: llama.cpp
   adds integrated GPUs only when no discrete GPU is found [L5], so on this
   host its Vulkan build uses the RTX 5090 alone under the default split.
-  Run options assume the profile's installed build; with none installed
-  the fit is `unknown` with that reason.
+  `get_model_run_options` gains an optional `profile_id` (additive), and
+  the estimate uses that profile's installed build; without one it uses
+  the provider's active version and says so in `reason`; with none
+  installed the fit is `unknown` with that reason. Device modes are
+  narrowed per installed build, as Torch's already are.
 - `gpu` charges each device's local pool, then the host pool within its
   shared limit. `hybrid` splits between them; with no local pool it equals
   `gpu`. CPU builds and CPU mode charge the host pool.
@@ -499,8 +519,9 @@ plugins.
   did not fit) and `reason` (the limit, the setting that raises it, the "OS
   budget" basis, pressure, or that `hybrid` frees nothing). A shared limit
   reports as `exceeds_gpu_memory`. Only a discrete GPU's local-pool bytes go
-  in `vram_bytes`; host-pool bytes and an integrated device's carve-out go
-  in `ram_bytes`, matching the legacy `vram_*` rule below.
+  in `vram_bytes` and only host-pool bytes in `ram_bytes`, matching the
+  legacy `vram_*` rule below; an integrated device's carve-out is in
+  neither, only in `charges` (a release-note item).
 - The estimate stays advisory. At launch, today's planners re-run with
   fresh readings and refuse only where they already refuse (llama.cpp's MoE
   planner in `gpu` mode); no new memory-fit refusal is added.
@@ -513,17 +534,20 @@ Additive in the JSON contract:
   states included) and
   `memory_bands`, the band layout the backend computes: one bar per pool
   ("Memory" for the host pool, with a marker for each integrated device's
-  shared limit; one bar per local pool), each with its segments (served
-  models and their bytes, attributed from placement and `accelerator_id`).
-  An integrated GPU never gets its own bar. On this host: Memory and the
-  RTX 5090's VRAM.
+  shared limit; one bar per local pool, an APU's carve-out labelled as
+  reserved for it), each with its segments (served models and their bytes,
+  attributed from placement and `accelerator_id`). An integrated GPU's
+  shared use never gets its own bar. On this host: Memory and the RTX
+  5090's VRAM.
 - A JSON-RPC method `get_accelerator_report` returns a fresh report; the
   native binding gains the same function.
 - `ModelRunOptions` gains `pools` and per-accelerator estimates;
   `PlacementEstimate` gains `charges`, `pool` and `reason`.
 - `gpu` and `vram_*` follow one rule: the first discrete NVIDIA GPU by PCI
   address, otherwise the first discrete GPU; figures that are unavailable
-  stay `0` or `null` and are never filled with a budget. With no discrete
+  stay `0` or `null` and are never filled with a budget, and where
+  device-wide use is unavailable (Windows non-NVIDIA) `memory_total` stays
+  `0` too, so an old client never shows a full card as free. With no discrete
   GPU they are `0` and `null`, so an old client shows RAM only. Release
   notes list two value changes: non-NVIDIA discrete GPUs now fill these
   fields, and on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
@@ -599,7 +623,8 @@ an existing field.
 - Work: report types and `AcceleratorProbe`; `nvidia-smi`, CUDA driver,
   sysfs PCI, accel, i915 and Vulkan probes merged by normalized identity;
   integrated signals; access checks; `nvidia_driver.rs`, `HostGpu`, Torch's
-  vendor scan and the llama.cpp installer read the report;
+  vendor scan and Windows driver probe, and the llama.cpp installer read
+  the report;
   build mapping and ranking; per-backend visibility (Ollama included);
   `accelerator_id` with legacy resolution; the user override store and
   methods;
@@ -608,15 +633,17 @@ an existing field.
 - Exit: existing resource, observation and run-options fields unchanged on
   this host (contract fixture); a multi-GPU fixture shows every GPU; this
   host reports `mixed` with the RTX 5090 local, the iGPU shared and no byte
-  counted twice; the NPU is present, not accessible, with both reasons;
+  counted twice; the NPU is present, not accessible, with both reasons; on
   this host and fixtures of a macOS arm64, a Windows AMD and a Linux Intel
-  host offer the same installable builds as today; an AMD fixture with a
-  legacy index profile launches as before; on this host a Vulkan build with
-  a saved `0` or `cuda:0` uses the RTX 5090; a declared device appears with
-  `"sources": ["user"]`, and a probed device marked unusable keeps its probe
-  finding; Ollama and llama.cpp CPU mode launch on this host and on an AMD
-  fixture as today; a CPU launch writes only its build's backends'
-  variables, or today's writes where section 6 keeps them.
+  host every build offered today is still offered, in today's order within
+  each tier, and any newly offered build carries its warning; an AMD fixture
+  with a legacy index profile launches as before; on this host a Vulkan
+  build with a saved `0` or `cuda:0` uses the RTX 5090; a declared device
+  appears with `"sources": ["user"]`, and a probed device marked unusable
+  keeps its probe finding; Ollama and llama.cpp CPU mode launch on this host
+  and on an AMD fixture as today; a CPU launch writes only its build's
+  backends' variables, or today's writes where section 6 keeps them; Ollama
+  CPU mode sets its documented Vulkan and ROCm hide-all values.
 
 **Phase 1, Apple Silicon.** macOS probe, shared-pool fit, `mps` on the host
 pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
@@ -638,10 +665,13 @@ native-backend ranking. Exit: AMD-only and mixed AMD/NVIDIA fixtures give
 `rocm` above `vulkan`, with reasons; a mixed-host ROCm build with a legacy
 `0` keeps today's writes with a note.
 
-**Phase 4, Intel and other accelerators.** xe query, `xpu-smi`, `sycl`,
-Torch `xpu`; OpenVINO archives; Ascend; other vendors as runtimes declare
-them; their variables in the child environment. Exit: each lands with a
-documented-output fixture and a support-record entry.
+**Phase 4, Intel and other accelerators.** xe query, `xpu-smi`, `sycl`;
+Torch `xpu` (`valid_torch_channel`, `supported_torch_build`, `BUILDS`,
+`visible_build` and its Windows arm, `ComputeDevice`, `profile_device`,
+`validation.py` and `device_manager.py`); OpenVINO archives; Ascend; other
+vendors as runtimes declare them; their variables in the child environment.
+Exit: each lands with a documented-output fixture and a support-record
+entry.
 
 When ADR 0014's manifests land, build matching and visibility read
 `variants` and `deviceSelection` from them; this branch needs no change for

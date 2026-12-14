@@ -37,8 +37,10 @@ Runtime, Basalt, trellis.cpp) use the new model directly.
 On acceptance it amends [ADR 0009](0009-onnx-runtime-downloaded-runtime.md)
 (ONNX Runtime's execution provider reads the report; it gains the
 `specific_device` mode on macOS builds, with a row "Specific device: CoreML
-with `MLComputeUnits` from the selected accelerator", and its `gpu` and
-`auto` rows mean CoreML with `MLComputeUnits=CPUAndGPU`; section 4) and
+with `MLComputeUnits` from the selected accelerator"; `auto` keeps today's
+CoreML default (all compute units, ANE included) and `gpu` becomes
+`MLComputeUnits=CPUAndGPU`, a behaviour change listed in the release notes;
+section 4) and
 [ADR 0010](0010-video-and-3d-modalities.md) (trellis.cpp's build reads the
 report). ADR 0014's own text is changed on its branch; the points it takes
 from here are:
@@ -60,6 +62,9 @@ from here are:
   one of section 6's entries (`sycl` has two), and can carry a runtime's
   hide-all value.
 - Placement reads pools, which gives CPU variants a fit.
+- ADR 0014's "today's selection" for existing providers means the order
+  after this ADR's phase 0, and Ollama has a base build plus add-on sets
+  (section 5).
 
 Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `platform/child_environment.rs`, `serving/` (including `run_options.rs`),
@@ -234,8 +239,8 @@ like the existing resource types):
   discrete GPU's GTT or shared range is ignored. When no signal is readable
   (no render-node access), `integrated` is `null` and the fit is `unknown`
   with that reason.
-- **Topology**: `discrete`, `unified` (every GPU shared), `mixed` or `none`.
-  NPUs do not change it.
+- **Topology**: `discrete`, `unified` (every GPU shared), `mixed`, `none`,
+  or `unknown` when a GPU's `integrated` is `null`. NPUs do not change it.
 - **Access** is per backend: `accessible`, or `not_accessible` with one
   reason per cause, each with its guidance link (section 2). A device is
   `accessible` when any backend is; the GUI shows the rest.
@@ -269,7 +274,8 @@ preference:
    driver probe runs in the same kind of child, with visibility variables
    cleared, so Pumas holds no GPU handle and sees every GPU. Child probes
    run Pumas's own registered executable; an embedding host that registers
-   none gets them as `unavailable` with that reason.
+   none keeps today's in-process CUDA attribute read, and gets the Vulkan
+   probe as `unavailable` with that reason.
 4. **Runtime self-reports** after install (llama-server `--list-devices`
    [L3], OpenVINO devices [O1], Torch) enrich that runtime's view.
 
@@ -283,8 +289,8 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
   fails `access(2)` for read and write, so nothing is opened; the detail
   names the node's group and mode.
 - `user_space_driver_missing`: the kernel driver is bound but a named
-  library is not found by the dynamic loader, as `nvidia_driver.rs` does
-  for CUDA.
+  library is not found by the dynamic loader, checked in a child probe
+  under the environment the runtime gets.
 - `kernel_driver_missing`: the PCI device has no bound driver.
 - `resource_limit`: a documented limit is too low, such as XDNA's locked
   memory [X1].
@@ -314,6 +320,10 @@ The user override covers only devices and backends already in the set.
 Intel and Kunlunxin both ship `xpu-smi`, so the probe checks the vendor
 first.
 
+**Intel on i915.** Without `CAP_PERFMON`, i915 reports `unallocated_size`
+equal to the probed size [I7], so it is never read as free memory; an Arc
+card's use comes from xe, Sysman or `xpu-smi`, else it is `unavailable`.
+
 **Windows.** DXGI gives each adapter's memory; DXCore enumerates NPUs by
 hardware type [W5]. DXGI `CurrentUsage` [W2] and Vulkan `heapUsage` [V1]
 are the calling process's own use, so for non-NVIDIA GPUs on Windows the
@@ -322,7 +332,9 @@ fit uses the OS budget DXGI reports and says "OS budget" (owner default,
 maximum from RAM [W4]; Pumas reads it from DXGI, never computes it.
 
 **User override** (owner default, 2026-12-14). A user can declare a device
-or backend the probes missed, or mark one unusable. Overrides are host
+or backend the probes missed, mark one unusable, or mark a `not_accessible`
+backend usable; launch then proceeds with a note, and the probe's finding
+stays shown beside the override. Overrides are host
 settings in a new `accelerator-overrides.json` in Pumas's data directory,
 which older versions never read, read and written through additive
 `get_accelerator_overrides` and `set_accelerator_overrides` methods (JSON-RPC
@@ -384,9 +396,13 @@ pool's.
 | Huawei Ascend | TorchNPU [C9]; vLLM-Ascend on Atlas 800I A2/A3, 300I Duo, 950PR/950DT [C8]; MindIE, container images with CANN [C13]; llama.cpp CANN source build [L1] | `ASCEND_RT_VISIBLE_DEVICES` is trial-use [C3] |
 
 For builds that can also target a GPU or CPU (`openvino`, `coreml`), an
-NPU is chosen only through `specific_device` with its `accelerator_id`;
-their `auto`, `gpu` and `hybrid` never include NPUs. An OpenVINO build in
-`gpu` mode targets a GPU (`GPU`), so the iGPU is usable that way. For
+NPU is chosen explicitly through `specific_device` with its
+`accelerator_id`, and `gpu` and `hybrid` never include NPUs. `auto` keeps
+each runtime's own default: CoreML's includes the ANE, OpenVINO's is the
+CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
+`gpu` or `hybrid` mode with no selection writes `GGML_OPENVINO_DEVICE` with
+the GPU name from the runtime's self-report; with several GPUs (`GPU.<n>`)
+it is refused with that reason until one is selected [L4]. For
 builds whose only accelerator backend is NPU class (`cann`, `xdna`), `auto`
 and `gpu` mean that NPU set, and several devices are selected as for
 GPUs. Run options gain an
@@ -422,7 +438,10 @@ Selectors read the report instead of probing. Flavours map to backends:
   device first, then unknown backends, then backends that are `none_found`
   or only `not_accessible`, each tier in the selector's current order. From
   phase 3, `rocm` also ranks above `vulkan` on AMD devices, with Vulkan the
-  fallback when ROCm is unknown or refused. NVIDIA keeps today's order.
+  fallback when ROCm is unknown or refused. A GPU the ROCm build does not
+  target (its `gfx` name absent from the runtime's self-report, e.g. older
+  APUs) refuses ROCm with that reason and falls back to Vulkan. NVIDIA
+  keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -549,17 +568,21 @@ Additive in the JSON contract:
   device-wide use is unavailable (Windows non-NVIDIA) `memory_total` stays
   `0` too, so an old client never shows a full card as free. With no discrete
   GPU they are `0` and `null`, so an old client shows RAM only. Release
-  notes list two value changes: non-NVIDIA discrete GPUs now fill these
-  fields, and on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
+  notes list the value changes: non-NVIDIA discrete GPUs now fill these
+  fields; on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
   Jetson, iGPU only) a `gpu` placement's bytes move from `vram_bytes` to
-  `ram_bytes`.
+  `ram_bytes`; on multi-GPU hosts an unselected `gpu` placement's
+  `vram_bytes` reflects the split; and `placements` lists only the modes the
+  installed build supports.
 - New fields are `Option<T>`; where `Deserialize` is derived they take
-  `#[serde(default)]`, and under the `uniffi` feature
-  `#[uniffi(default = None)]`, with each type deriving its UniFFI record or
-  enum. `FfiSystemResources` is unchanged. New public fields break Rust
+  `#[serde(default)]`, and under the `uniffi` feature `#[uniffi(default =
+  None)]`, with each type deriving its UniFFI record. Sets that grow
+  (backend `api`, reason `code`, device `kind`, `topology`) are strings in
+  the native records, as `facts` already is, so additions never break native
+  consumers. `FfiSystemResources` is unchanged. New public fields break Rust
   struct literals; that is accepted for this workspace (the contract
-  export). Pantograph was checked and builds none of these types; any
-  other native Rust consumer is checked before phase 0 merges.
+  export). Pantograph was checked and builds none of these types; any other
+  native Rust consumer is checked before phase 0 merges.
   `FreeMemoryObservation` stays `Copy` and unchanged, so pools go on
   `ModelRunOptions`.
 
@@ -643,7 +666,8 @@ an existing field.
   keeps its probe finding; Ollama and llama.cpp CPU mode launch on this host
   and on an AMD fixture as today; a CPU launch writes only its build's
   backends' variables, or today's writes where section 6 keeps them; Ollama
-  CPU mode sets its documented Vulkan and ROCm hide-all values.
+  CPU mode sets its documented Vulkan hide-all value (and ROCm's once the
+  `-rocm` add-on is installed, phase 3).
 
 **Phase 1, Apple Silicon.** macOS probe, shared-pool fit, `mps` on the host
 pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
@@ -661,9 +685,10 @@ and a Jetson, each naming the failing limit; an APU `rocm` selection sets
 its HIP index.
 
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
-native-backend ranking. Exit: AMD-only and mixed AMD/NVIDIA fixtures give
-`rocm` above `vulkan`, with reasons; a mixed-host ROCm build with a legacy
-`0` keeps today's writes with a note.
+native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
+AMD-only and mixed AMD/NVIDIA fixtures give `rocm` above `vulkan`, with
+reasons; a mixed-host ROCm build with a legacy `0` keeps today's writes with
+a note.
 
 **Phase 4, Intel and other accelerators.** xe query, `xpu-smi`, `sycl`;
 Torch `xpu` (`valid_torch_channel`, `supported_torch_build`, `BUILDS`,
@@ -692,7 +717,7 @@ that.
 
 ## Alternatives considered
 
-- **Add vendors as special cases.** Rejected: that produced five host
+- **Add vendors as special cases.** Rejected: that produced six host
   probes and CUDA ids sent to HIP.
 - **Vulkan as the only source.** Rejected: it needs a Vulkan driver, its
   usage is per process [V1], it gives no CUDA or ROCm ordinals, and NPUs

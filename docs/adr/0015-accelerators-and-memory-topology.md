@@ -47,13 +47,13 @@ from here are:
 
 - `variants[].accelerator` and `placement.controls[].accelerators` use the
   backend set of section 1, whose classes give ADR 0014's order. A build
-  needing several backends is several variants sharing one asset, which
-  are one install. Each
-  Ollama add-on set is its own asset key (the base glob with that add-on as
-  a companion) under its own build tag, so an add-on is fetched only when
-  that set is chosen. A build's backend set is the
-  union of the accelerators of every variant whose asset is in the
-  installed set, and section 6 uses it.
+  needing several backends is several variants sharing one asset, which are
+  one install. Each Ollama add-on set is its own asset key (the base glob
+  with that add-on as a companion) under its own build tag, so an add-on is
+  fetched only when that set is chosen; the base set keeps today's plain
+  release tag, so existing installs and the profiles naming them stay valid.
+  A build's backend set is the union of the accelerators of every variant
+  whose asset is in the installed set, and section 6 uses it.
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
   and llama.cpp probes, become this report, delivered in this ADR's phase 0.
   Observations still rank variants and never gate install (section 5). A
@@ -241,7 +241,8 @@ like the existing resource types):
   `DEVPKEY_Device_BusNumber` and `DEVPKEY_Device_Address` [W8], with
   `DEVPKEY_Device_LocationPaths` [W6] as a fallback key) or a vendor UUID.
   The Windows LUID and Metal `registryID` join probes within one observation
-  and are never stored; an Apple Silicon Mac's one GPU is `apple:gpu`. PCI
+  and are never stored; an Apple Silicon Mac's one GPU is `apple:gpu` and
+  its Neural Engine `apple:ane`. PCI
   domains are parsed as numbers and printed with at least four hex digits,
   so `nvidia-smi`'s `00000000:02:00.0` and sysfs's `0000:02:00.0` merge, and
   a VMD domain `10000` keeps five.
@@ -268,22 +269,21 @@ like the existing resource types):
 
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it: on Linux, `MemAvailable`, today's figure and NVIDIA's baseline
-[N3], or the free huge pages when `HugePages_Total` is above zero; swap is
-never counted. Under a cgroup v1 or v2 memory limit, `host` total is at most the
-limit and `host` free at most the limit minus the cgroup's current usage;
-the cap applies to `host` only, since it is not per node.
+[N3], on every host; swap is never counted. Under a cgroup v1 or v2 memory
+limit, `host` total is at most the limit and `host` free at most the limit
+minus the cgroup's current usage; the cap applies to `host` only, since it
+is not per node.
 
 **NUMA.** On a Linux host with more than one NUMA node, the host pool is
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], which has no
 `MemAvailable`: `host` free is shared out in proportion to each node's
 `MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`), so
-`host` is their sum and no running model's pages count as free; a
-node-bound launch must fit both
-its node and `host`. A
-CPU charge goes to the node the runtime is bound to, or to `host` when it is
-unbound; a launch bound to several nodes (CPU tensor parallelism) charges
-each node its rank's share of the runtime's split. A shared role draws from
+`host` is their sum and no running model's pages count as free. Node pools
+partition `host`; they are not further pools. A CPU charge goes to the node
+the runtime is bound to, or to `host` when it is unbound, and `host` counts
+both; a launch bound to several nodes (CPU tensor parallelism) charges each
+node its rank's share of the runtime's split. A shared role draws from
 `host`.
 
 **No double counting** (later sections refer to this rule). Each pool is
@@ -334,8 +334,9 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
   fails `access(2)` for read and write, so nothing is opened; the detail
   names the node's group and mode.
 - `user_space_driver_missing`: the kernel driver is bound but a host-owned
-  user-space driver is not found by the dynamic loader (libcuda, a Vulkan
-  ICD, Intel's compute runtime, the NPU driver). Libraries a build may
+  user-space driver is not found (by the dynamic loader for libcuda,
+  Intel's compute runtime and the NPU driver; for Vulkan, no ICD manifest
+  names a loadable library for the device's vendor). Libraries a build may
   bundle (HIP and ROCr, the SYCL runtime, the Level Zero loader, OpenVINO)
   are never checked here; a build's own library check runs at launch under
   that build's environment and its reason attaches to that launch only.
@@ -421,8 +422,10 @@ Neural Engine is a `coreml` NPU (section 4).
 - **DGX Spark (GB10).** The NVIDIA probe keeps a GPU whose memory is "Not
   Supported" and gives it a shared role. NVIDIA suggests reading
   `/proc/meminfo` and considering swap reclamation, and free huge pages
-  when huge pages are configured [N3]; the host pool uses section 1's
-  figure, which follows that note but never adds swap, a stricter one.
+  when huge pages are configured [N3]. The host pool keeps section 1's
+  `MemAvailable` without swap; when `HugePages_Total` is above zero, the
+  free huge pages become a separate limit on this GPU's shared role only,
+  since CUDA allocates from them there.
 - **Jetson (Orin, Thor; JetPack).** CPU and GPU share memory [N5]; the
   device comes from the CUDA driver probe, use from `tegrastats` when
   present.
@@ -486,7 +489,7 @@ Selectors read the report instead of probing. Flavours map to backends:
 | --- | --- |
 | llama.cpp | `cpu` → `cpu`; `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
 | Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
+| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel, so `TorchGpuVendor` is unchanged; a report whose GPU probes were all `unavailable` gives today's "inconclusive" status; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
 | ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 | Basalt | every build → `cuda` |
@@ -496,42 +499,47 @@ Selectors read the report instead of probing. Flavours map to backends:
   `glibc`), so every build that installs today still does. A build whose
   backend is `none_found` or `unknown` (no probe yet, or `unavailable`)
   installs with that warning; a `not_accessible` device's reasons are
-  shown, and launch refuses that device for that backend.
+  shown. Launch refuses only an explicit `accelerator_ids` selection of a
+  device that is `not_accessible` for the build's backend; with no
+  selection or a legacy `device_id` it launches as today, with the reasons
+  as a warning, so a wrong access check never breaks a working profile.
 - **Backend state.** A backend is `unknown` when every probe able to
   establish it did not run or was `unavailable`; a capable probe's
   `none_found` wins over another's `unavailable` (such as `amd-smi` not on
   `PATH`). Vulkan, `cuda` on WSL2 and `openvino` have no system-source
   probe: system access checks can still make them `not_accessible`, but
   only their child or runtime probe makes them `accessible`.
-- **Ranking.** From phase 0, three tiers: accelerator builds whose
-  backend is accessible, or `unknown` on a GPU the system probes found;
-  then `cpu` builds; then builds whose backend is `none_found` or only
-  `not_accessible`, or whose `requires` the report already fails on every
-  device (`cudaDriverMajor`, `computeCapability`), each with its reason and
-  still installable. Within a tier, the install default follows the
-  installer's flavour order and the version list the classifier's order,
-  so a host whose Vulkan is only `unknown` (an embedding host without child
-  probes, or a probe timeout) keeps Vulkan ahead of an accessible `rocm` or
-  `sycl` until phase 3. The default build is the first ranked. One default
-  changes on purpose: on Windows, llama.cpp's installer today picks the CPU
-  archive, and it now picks the first GPU build the driver can run (a CUDA
-  12 driver gets `cuda-12`); the release notes list it.
-  From
-  phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
-  plus an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s
-  existence test today: a user without kfd access, who cannot run ROCm,
-  now gets Vulkan recommended with the `permission` reason), so
-  trellis.cpp keeps recommending its ROCm build first wherever ROCm can
-  run. From phase 3,
-  llama.cpp and Ollama also rank `rocm` above `vulkan` on AMD devices, with
-  Vulkan the
-  fallback when ROCm is unknown or refused. The ROCm target check runs at
-  launch: the device's `gfx` name (KFD topology or amdgpu sysfs) is compared
-  with the targets compiled into the installed build's code objects
-  (offload bundles or per-`gfx` rocBLAS files). A GPU the build lacks (e.g.
-  older APUs) gets `unsupported_device` for `rocm`, and the refusal offers
-  the Vulkan build; ranking before install does not use it. NVIDIA keeps
-  today's order.
+- **Ranking.** From phase 0, three tiers: accelerator builds whose backend
+  is accessible, or `unknown` on a GPU the system probes found; then `cpu`
+  builds, followed by builds `unknown` on an OS with no system GPU probe yet
+  (Windows before phase 2, keeping its CPU default); then builds whose
+  backend is `none_found` or only `not_accessible`, or whose `requires` the
+  report already fails on every device (`cudaDriverMajor`,
+  `computeCapability`), each with its reason and still installable. Within a
+  tier, the install default follows the installer's flavour order and the
+  version list the classifier's order, so a host whose Vulkan is only
+  `unknown` (an embedding host without child probes, or a probe timeout)
+  keeps Vulkan ahead of an accessible `rocm` or `sycl` until phase 3. The
+  default build is the first ranked. These defaults change on purpose, and
+  the release notes list them: on Windows, llama.cpp's installer today picks
+  the CPU archive and now picks the first GPU build the driver can run (a
+  CUDA 12 driver gets `cuda-12`); on Linux, a host whose Vulkan is
+  `none_found` or `not_accessible` (an NVIDIA server with no Vulkan ICD)
+  moves from the Vulkan archive to its accessible backend's build, or to CPU
+  when none is; trellis.cpp without `/dev/kfd` access moves from ROCm to
+  Vulkan (below). From phase 0, `rocm` is established on Linux by an
+  amdgpu-bound PCI device plus an `access(2)` check on `/dev/kfd` (stricter
+  than `HostGpu`'s existence test today: a user without kfd access, who
+  cannot run ROCm, now gets Vulkan recommended with the `permission`
+  reason), so trellis.cpp keeps recommending its ROCm build first wherever
+  ROCm can run. From phase 3, llama.cpp and Ollama also rank `rocm` above
+  `vulkan` on AMD devices, with Vulkan the fallback when ROCm is unknown or
+  refused. The ROCm target check runs at launch: the device's `gfx` name
+  (KFD topology or amdgpu sysfs) is compared with the targets compiled into
+  the installed build's code objects (offload bundles or per-`gfx` rocBLAS
+  files). A GPU the build lacks (e.g. older APUs) gets `unsupported_device`
+  for `rocm`, and the refusal offers the Vulkan build; ranking before
+  install does not use it. NVIDIA keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -789,7 +797,8 @@ an existing field.
   default llama.cpp build is unchanged on this host and on an embedding host
   without child probes, on AMD and Intel Linux embedding-host fixtures
   (Vulkan stays the default), and a Windows NVIDIA fixture picks `cuda-13`,
-  or `cuda-12` on a CUDA 12 driver; an AMD legacy-index profile still
+  or `cuda-12` on a CUDA 12 driver; an NVIDIA Linux fixture without a
+  Vulkan ICD picks the CUDA build; an AMD legacy-index profile still
   accepts a matching request; a declared device appears with `"sources":
   ["user"]`, and a probed device marked unusable keeps its probe finding;
   Ollama and llama.cpp CPU mode launch on this host and on an AMD fixture as
@@ -803,7 +812,8 @@ on `apple:gpu` for every macOS arm64 host, so today's macOS builds carry no
 new warning.) macOS probe, shared-pool fit, `mps` on the host
 pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
 builds. Exit: a property test that no
-estimate charges a byte to two pools, over every topology; macOS arm64 CI
+estimate charges a byte to two pools (a node pool counts as part of
+`host`), over every topology; macOS arm64 CI
 as in section 8. MLX joins when ADR 0014 adds it, outside this exit.
 
 **Phase 2, other unified memory.** A Linux aarch64 Pumas artifact, built

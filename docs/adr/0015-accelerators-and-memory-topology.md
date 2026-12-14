@@ -230,23 +230,28 @@ like the existing resource types):
 
 - **Kind**: `gpu`, `npu` (Ascend included) or `accelerator` (e.g.
   Cambricon). **Vendor** is an open string from the PCI vendor ID. Candidate
-  PCI functions are display (`0x03xx`, kind `gpu`) and processing
-  accelerator (`0x12xx`, kind `npu` or `accelerator`) classes, signal
-  processing (`0x1180`, kind `npu`) from a vendor with an NPU backend (AMD's
-  XDNA NPUs report it), and any function bound to a DRM accel driver; a
-  vendor's other functions (audio, USB, bridges) are ignored. A PCI display
-  device from a vendor with no backend in the set (a server's ASPEED BMC,
-  QEMU, Bochs, virtio or Hyper-V video, WSL2's Microsoft vPCI adapter) is
-  not an accelerator: it is left out of `devices`, so it changes neither
-  topology nor the `integrated` rule. A device from a vendor with a backend
-  is kept whatever driver is bound; unbound (an NVIDIA GPU whose module
-  failed to load) or bound to a non-compute driver (`vfio-pci`, `radeon`),
-  it is `not_accessible` with `kernel_driver_missing` and an empty backend
-  list, and Torch's vendor detection counts it as today. Vulkan devices of
-  CPU type (llvmpipe) never become devices; one without PCI bus info joins a
-  device only by `VkPhysicalDeviceIDProperties` `deviceUUID` matching its
-  CUDA UUID (Jetson), and otherwise (Mesa's `dzn` on WSL2) never becomes
-  one.
+  PCI functions are display (`0x03xx`) and processing accelerator (`0x12xx`)
+  classes, and a function of any other class (AMD's XDNA NPUs report signal
+  processing, `0x1180`) only when it is bound to a DRM accel driver or,
+  unbound, its `modalias` matches an accel driver in the kernel's
+  `modules.alias`; every other function (Intel's `0x1180` thermal and
+  telemetry functions, audio, USB, bridges) is ignored. Kind follows the
+  backends: a GPU-class backend makes it `gpu` whatever its PCI class (AMD
+  Instinct reports `0x1200`), an NPU-class one `npu`, otherwise
+  `accelerator`; with no backend listed, a display function is `gpu`, any
+  other `npu` for a vendor with an NPU backend and `accelerator` otherwise.
+  A PCI display device from a vendor with no backend in the set (a server's
+  ASPEED BMC, QEMU, Bochs, virtio or Hyper-V video, WSL2's Microsoft vPCI
+  adapter) is not an accelerator: it is left out of `devices`, so it changes
+  neither topology nor the `integrated` rule. A device from a vendor with a
+  backend is kept whatever driver is bound; unbound (an NVIDIA GPU whose
+  module failed to load) or bound to a non-compute driver (`vfio-pci`,
+  `radeon`), it is `not_accessible` with `kernel_driver_missing` and an
+  empty backend list, and Torch's vendor detection counts it as today.
+  Vulkan devices of CPU type (llvmpipe) never become devices; one without
+  PCI bus info joins a device only by `VkPhysicalDeviceIDProperties`
+  `deviceUUID` matching its CUDA UUID (Jetson), and otherwise (Mesa's `dzn`
+  on WSL2) never becomes one.
 - **Backends** are a closed set that grows only by a Pumas change that
   amends this ADR, each with a class: GPU `cuda`, `rocm` (HIP), `metal`,
   `vulkan`, `sycl` (Level Zero), `musa`; NPU `openvino`, `coreml`, `xdna`
@@ -312,8 +317,9 @@ runtime's mapped weights. Node free figures are shares of
 the capped `host` free and sum to it; node totals are reported uncapped,
 so under a cgroup limit they need not sum to `host` total. Node pools
 partition `host`; they are not further pools. A runtime is bound to the
-nodes in its launch's effective `cpuset.mems` (from Pumas's own cgroup or
-an inherited `numactl`), so Pumas configures nothing new; ADR 0014 adds
+nodes in its launch's effective `cpuset.mems` (its cgroup's) or an
+inherited `MPOL_BIND` memory policy (`numactl --membind`, read with
+`get_mempolicy`), so Pumas configures nothing new; ADR 0014 adds
 explicit binding. A CPU charge goes to the node the runtime is bound to,
 or to `host` when it is unbound, and `host` counts
 both; a launch bound to several nodes (CPU tensor parallelism) charges each
@@ -475,7 +481,7 @@ Neural Engine is a `coreml` NPU (section 4).
   when huge pages are configured [N3]. The host pool keeps section 1's
   `MemAvailable` without swap; when `HugePages_Total` is above zero, the
   free huge pages become a separate limit on this GPU's shared role only,
-  since CUDA allocates from them there.
+  following NVIDIA's sample formula.
 - **Jetson (Orin, Thor; JetPack).** CPU and GPU share memory [N5]; the
   device comes from the CUDA driver probe, use from `tegrastats` when
   present.
@@ -888,12 +894,14 @@ an existing field.
   per-accelerator estimates; fresh free-memory reads; support record.
 - Exit: existing resource, observation and run-options fields unchanged on
   this host and on macOS, APU and multi-GPU fixtures (contract fixtures); a
-  two-node fixture whose effective `cpuset.mems` is one node charges a CPU
-  launch to that node; a multi-GPU
+  two-node fixture whose effective `cpuset.mems` or bound memory policy is
+  one node charges a CPU launch to that node; a multi-GPU
   fixture shows every GPU; an NVIDIA server with an ASPEED BMC reports
   `discrete`, and a WSL2 fixture exactly one GPU; this host reports `mixed`
   with the RTX 5090
-  local, the iGPU shared and no byte counted twice; the NPU is present, not
+  local, the iGPU shared and no byte counted twice; its `0x1180`
+  functions (`proc_thermal_pci`, `intel_vsec`) are not devices; the NPU is
+  present, not
   accessible, with both reasons; on this host and fixtures of a macOS arm64,
   a Windows AMD and a Linux Intel host every build offered today is still
   offered, in today's order within each tier, and any newly offered build
@@ -941,14 +949,19 @@ the installed ROCm build's environment (with none installed the ordinal
 stays unestablished and section 6's self-report rule applies), so APU
 `rocm` selections work; XDNA detection; DGX Spark and Jetson; Ollama
 `jetpack6`; Torch's aarch64 CUDA wheels on DGX Spark, with Linux aarch64
-added to `managed_python.rs`'s `NativeTarget` and `TorchHostTarget`;
+added to `managed_python.rs`'s `NativeTarget` and its managed uv artifact,
+`torch_alternatives.rs`'s `TorchHostTarget`, `valid_wheel_platform` and
+`visible_build_for_target`, and `torch_preview.rs`'s
+`supported_torch_build`;
 llama.cpp's arm64 CUDA build with aarch64 CUDA libraries (section 5); other
 Linux arm64 builds matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
 and a Jetson, each naming the failing limit; an APU `gpu`-mode MoE launch
 is placed by llama.cpp, not refused; an APU `rocm` selection sets
 its HIP index; a DGX Spark fixture installs llama.cpp's arm64 CUDA build
-with its libraries; an unbound XDNA NPU (`1022:17f0`) is reported with
+with its libraries; on a Linux aarch64 fixture Torch lists `cu*` aarch64
+wheels from the index, and a wheel lacking the device's compute capability
+is refused with that reason; an unbound XDNA NPU (`1022:17f0`) is reported with
 `kernel_driver_missing`; the aarch64 artifact passes the release smoke
 test, and
 no symbol it needs is newer than glibc 2.35.

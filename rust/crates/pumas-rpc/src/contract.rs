@@ -1913,6 +1913,13 @@ pub(crate) struct DownloadMutationOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     error: Option<Cow<'static, str>>,
+    /// Why a resume found nothing to resume, beside its `error` sentence:
+    /// `download_not_found`, `download_pausing`, `download_active`,
+    /// `download_completed`, `download_cancelled` or `download_not_resumable`.
+    /// Consumers ignore codes they do not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    reason_code: Option<&'static str>,
 }
 
 impl DownloadMutationOutcome {
@@ -1924,6 +1931,54 @@ impl DownloadMutationOutcome {
             } else {
                 Some(Cow::Borrowed("Download not found"))
             },
+            reason_code: None,
+        }
+    }
+
+    /// A resume that found nothing to resume, saying why from the
+    /// download's state when it answered.
+    pub(crate) fn not_resumed(progress: Option<&ModelDownloadProgress>) -> Self {
+        let Some(progress) = progress else {
+            return Self {
+                success: false,
+                error: Some(Cow::Borrowed("Download not found")),
+                reason_code: Some("download_not_found"),
+            };
+        };
+        let name = [progress.model_name.as_deref(), progress.repo_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or("The download");
+        let name = crate::public_text::public_reason(name);
+        let (reason_code, error) = match progress.status {
+            DownloadStatus::Pausing => (
+                "download_pausing",
+                format!("{name} is still pausing. Resume it once it shows as paused."),
+            ),
+            DownloadStatus::Queued | DownloadStatus::Downloading => {
+                ("download_active", format!("{name} is already downloading."))
+            }
+            DownloadStatus::Completed => (
+                "download_completed",
+                format!("{name} has already finished downloading."),
+            ),
+            DownloadStatus::Cancelling | DownloadStatus::Cancelled => (
+                "download_cancelled",
+                format!("{name} was cancelled. Start the download again to fetch it."),
+            ),
+            DownloadStatus::Paused | DownloadStatus::Error => (
+                "download_not_resumable",
+                format!(
+                    "{name} cannot be resumed in its current state. Open its details, or cancel it and start it again."
+                ),
+            ),
+        };
+        Self {
+            success: false,
+            error: Some(Cow::Owned(error)),
+            reason_code: Some(reason_code),
         }
     }
 }
@@ -8915,6 +8970,17 @@ mod tests {
             "Model index refresh is already in progress"
         );
 
+        let held = PublicError::from(&PumasError::LibraryRootHeld {
+            refused: "Could not resume FLUX.3".into(),
+            holder: "a library scan".into(),
+        });
+        assert_eq!(held.code, -32011);
+        assert_eq!(held.class, PublicErrorClass::Conflict);
+        assert_eq!(
+            held.message,
+            "Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes."
+        );
+
         let root_busy = PublicError::from(&PumasError::DownloadRootBusy);
         assert_eq!(root_busy.code, -32011);
         assert_eq!(root_busy.class, PublicErrorClass::Conflict);
@@ -10191,6 +10257,45 @@ mod tests {
             assert_eq!(public.class, PublicErrorClass::Internal);
             assert!(!public.message.contains("private diagnostic"));
         }
+    }
+
+    #[test]
+    fn a_resume_with_nothing_to_resume_says_why_with_a_reason_code() {
+        let progress = |status| {
+            serde_json::from_value::<ModelDownloadProgress>(json!({
+                "downloadId": "resume-fixture", "repoId": "acme/flux",
+                "modelName": "FLUX.3", "status": status,
+            }))
+            .unwrap()
+        };
+        let encoded = |outcome: DownloadMutationOutcome| serde_json::to_value(outcome).unwrap();
+        assert_eq!(
+            encoded(DownloadMutationOutcome::not_resumed(None)),
+            json!({"success": false, "error": "Download not found", "reason_code": "download_not_found"})
+        );
+        for (status, reason_code, error) in [
+            ("pausing", "download_pausing", "FLUX.3 is still pausing. Resume it once it shows as paused."),
+            ("downloading", "download_active", "FLUX.3 is already downloading."),
+            ("queued", "download_active", "FLUX.3 is already downloading."),
+            ("completed", "download_completed", "FLUX.3 has already finished downloading."),
+            ("cancelled", "download_cancelled", "FLUX.3 was cancelled. Start the download again to fetch it."),
+            ("paused", "download_not_resumable", "FLUX.3 cannot be resumed in its current state. Open its details, or cancel it and start it again."),
+        ] {
+            assert_eq!(
+                encoded(DownloadMutationOutcome::not_resumed(Some(&progress(status)))),
+                json!({"success": false, "error": error, "reason_code": reason_code}),
+                "{status}"
+            );
+        }
+        // The reason code is additive: success and the older refusal carry none.
+        assert_eq!(
+            encoded(DownloadMutationOutcome::completed(true)),
+            json!({"success": true})
+        );
+        assert_eq!(
+            encoded(DownloadMutationOutcome::completed(false)),
+            json!({"success": false, "error": "Download not found"})
+        );
     }
 
     #[test]

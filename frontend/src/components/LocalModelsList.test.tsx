@@ -84,6 +84,31 @@ describe('LocalModelsList', () => {
     }
   );
 
+  it('shows a refused resume as the backend\'s reason beside the paused download', () => {
+    const reason = 'Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes.';
+    const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
+      id: 'diffusion/flux/flux', name: 'FLUX.3', category: 'diffusion', provenance: 'catalog',
+    }] }];
+    const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
+      'dl-paused': {
+        downloadId: 'dl-paused', libraryModelId: 'diffusion/flux/flux', repoId: 'org/flux',
+        status: 'paused', progress: 0.25, downloadedBytes: 1024, totalBytes: 4096,
+      },
+    }));
+    render(<LocalModelsList
+      modelGroups={groups}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()}
+      downloadErrors={{ 'dl-paused': reason }}
+    />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(`Download action failed: ${reason}`);
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Error invoking remote method');
+    expect(screen.getByRole('button', { name: 'Resume download' })).toBeEnabled();
+  });
+
   it('shows the bytes downloaded and the speed while the total is unknown', () => {
     const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
       id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',

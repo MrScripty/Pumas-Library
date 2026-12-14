@@ -608,6 +608,9 @@ async fn execute_reconciliation(
     context: RuntimeTaskContext,
 ) -> Result<Vec<(String, String)>> {
     tracing::debug!("Running owned reconciliation: scope={scope:?} reason={reason}");
+    let _activity = crate::model_library::library_activity::begin(
+        crate::model_library::library_activity::LibraryActivity::Scan,
+    );
     // The token stays outside the caught future until registered effects settle.
     let outcome = AssertUnwindSafe(async {
         let changes = run_scope(&inputs, &context, &scope).await?;

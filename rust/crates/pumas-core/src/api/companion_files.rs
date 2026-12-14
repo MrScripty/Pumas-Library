@@ -60,6 +60,9 @@ impl PumasApi {
             model_id.to_string(),
         )
         .await;
+        let _activity = crate::model_library::library_activity::begin(
+            crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+        );
         let report = execute(&primary.model_library, planned, dry_run).await;
         Ok(CompanionBackfillReport::from_models(dry_run, vec![report]))
     }
@@ -109,6 +112,9 @@ impl PumasApi {
                 (!plan.files.is_empty()).then(|| companion_plan_key(&planned.report.model_id, plan))
             })
             .collect::<BTreeSet<_>>();
+        let _activity = crate::model_library::library_activity::begin(
+            crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+        );
         let mut reports = Vec::with_capacity(plans.len());
         for planned in plans {
             reports.push(execute(&primary.model_library, planned, dry_run).await);
@@ -882,7 +888,14 @@ async fn acquire_root_grant(
     let mut released = root.release_signal();
     let mut attempts = 0_u32;
     loop {
-        match root.try_acquire_execution_grant() {
+        // A user action waiting for the library takes it first; the backfill
+        // waits as it does for any other holder.
+        let attempt = if crate::model_library::library_activity::should_yield_to_user(root) {
+            Err(PumasError::DownloadRootBusy)
+        } else {
+            root.try_acquire_execution_grant()
+        };
+        match attempt {
             Err(PumasError::DownloadRootBusy) => {}
             other => return (other, (attempts > 0).then(|| started.elapsed())),
         }

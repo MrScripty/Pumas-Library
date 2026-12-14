@@ -309,11 +309,32 @@ pub(crate) struct RootExecutionGrant {
 
 impl Drop for RootExecutionGrant {
     fn drop(&mut self) {
+        // Cleared before the unlock, so a holder that takes the root next
+        // never has its mark removed by this one.
+        mark_root_held(self.authority.0.root_identity, false);
         // Closing our descriptor alone can leave flock held by a concurrent
         // fork until the child execs. Custody ends with this grant, so release
         // the lock explicitly on its shared open file description.
         let _ = fs2::FileExt::unlock(&self.file);
         signal_root_release(self.authority.0.root_identity);
+    }
+}
+
+/// Physical roots whose execution grant a holder in this process has. The
+/// grant is exclusive, so at most one holder per root is ever marked; a busy
+/// root that is not marked is held by another process.
+static ROOTS_HELD_HERE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<FilesystemIdentity>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn mark_root_held(identity: FilesystemIdentity, held: bool) {
+    let mut roots = ROOTS_HELD_HERE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held {
+        roots.insert(identity);
+    } else {
+        roots.remove(&identity);
     }
 }
 
@@ -425,12 +446,28 @@ impl DownloadDestinationRoot {
                 error.into()
             }
         })?;
+        mark_root_held(self.0.root_identity, true);
         let grant = RootExecutionGrant {
             file,
             authority: self.clone(),
         };
         grant.validate_root(self)?;
         Ok(grant)
+    }
+
+    /// The physical root, for per-root bookkeeping in this process.
+    pub(super) fn root_identity(&self) -> FilesystemIdentity {
+        self.0.root_identity
+    }
+
+    /// Whether a holder in this process has this root's execution grant. A
+    /// root that refuses a grant while this is false is held by another
+    /// process, which gives no release signal here.
+    pub(crate) fn held_in_this_process(&self) -> bool {
+        ROOTS_HELD_HERE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&self.0.root_identity)
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self> {

@@ -5411,26 +5411,39 @@ impl ModelLibrary {
         // Collect model_dirs first to avoid iterator invalidation during moves
         let model_dirs = collect_model_dirs_async(self.clone()).await?;
         result.total = model_dirs.len();
+        let authority = self.mutation_authority().ok();
+        let yield_to_user = || {
+            authority.as_ref().is_some_and(|authority| {
+                super::library_activity::should_yield_to_user(authority.root())
+            })
+        };
 
         for model_dir in &model_dirs {
             if let Some(model_id) = self.get_model_id(model_dir) {
-                match self.reclassify_model(&model_id).await {
+                // A user action waiting for the library goes first: the
+                // models left are deferred, as a busy root defers them.
+                let reclassified = if yield_to_user() {
+                    Err(PumasError::DownloadRootBusy)
+                } else {
+                    self.reclassify_model(&model_id).await
+                };
+                match reclassified {
                     Ok(Some(new_id)) => {
                         result.reclassified += 1;
                         result.changes.push((model_id, new_id));
                     }
                     Ok(None) => { /* unchanged */ }
-                    // A running download holds the library root. Its model is
-                    // classified from its files when the download finishes,
-                    // and any other model is retried by the next pass.
+                    // Another holder has the library root, or a user action is
+                    // waiting for it. A downloading model is classified from its
+                    // files when it finishes; any other model by the next pass.
                     Err(PumasError::DownloadRootBusy) => {
                         tracing::info!(
-                            "Deferred reclassifying {}: a download holds the library root",
+                            "Deferred reclassifying {}: the library root is held or a user action is waiting for it",
                             model_id
                         );
                         result.deferred.push((
                             model_id,
-                            "A download holds the library root; reclassified after it finishes"
+                            "The library root is held or a user action is waiting for it; reclassified on the next pass"
                                 .to_string(),
                         ));
                     }

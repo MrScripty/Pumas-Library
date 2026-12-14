@@ -27,6 +27,7 @@ mod package_selection;
 mod search;
 mod st_package;
 mod types;
+mod user_resume;
 
 pub use auth::HfAuthStatus;
 pub(crate) use companion_backfill::{
@@ -150,6 +151,9 @@ pub struct HuggingFaceClient {
     /// not be restored. Search, library and inference stay available; refusing
     /// writes keeps state this version cannot interpret from being rewritten.
     downloads_unavailable: Arc<std::sync::RwLock<Option<String>>>,
+    /// Replaces [`user_resume::USER_RESUME_ROOT_WAIT`] in tests.
+    #[cfg(test)]
+    user_resume_root_wait: Arc<std::sync::Mutex<Option<std::time::Duration>>>,
     #[cfg(any(test, feature = "test-support"))]
     download_base_url: Option<String>,
     /// Reads a remote GGUF header for the download preflight.
@@ -252,6 +256,8 @@ impl HuggingFaceClient {
             aux_complete_callback: self.aux_complete_callback.clone(),
             auth_token: self.auth_token.clone(),
             downloads_unavailable: self.downloads_unavailable.clone(),
+            #[cfg(test)]
+            user_resume_root_wait: self.user_resume_root_wait.clone(),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: self.download_base_url.clone(),
             gguf_header_reader: self.gguf_header_reader.clone(),
@@ -465,6 +471,8 @@ impl HuggingFaceClient {
             aux_complete_callback: None,
             auth_token: Arc::new(RwLock::new(initial_token)),
             downloads_unavailable: Arc::new(std::sync::RwLock::new(None)),
+            #[cfg(test)]
+            user_resume_root_wait: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: None,
             gguf_header_reader: Arc::new(gguf_header::HttpGgufHeaderReader),

@@ -7249,27 +7249,14 @@ impl HuggingFaceClient {
         download_id: &str,
         interrupted_ref: Option<&crate::models::PumasModelRef>,
     ) -> Result<bool> {
-        // The download's own transfer, import or completion settlement can
-        // hold the library root. Only Paused and Error downloads are
-        // resumable, so for any other state a busy root answers "not
-        // resumable", the same answer the unprotected path gives, instead of
-        // failing the request as busy. The state is read only on that
-        // refusal, so the ordinary path keeps its lock order.
-        let mut protected_context = match self.protect_download_mutation(context).await {
-            Ok(protected) => protected,
-            Err(PumasError::DownloadRootBusy)
-                if self
-                    .downloads
-                    .read()
-                    .await
-                    .get(download_id)
-                    .is_some_and(|state| {
-                        !matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
-                    }) =>
-            {
-                return Ok(false);
-            }
-            Err(error) => return Err(error),
+        // Other library work, or the download's own transfer, import or
+        // completion settlement, can hold the library root. A paused or failed
+        // download waits for it (see `user_resume`); for any other state a
+        // busy root answers "not resumable", the same answer the unprotected
+        // path gives, instead of failing the request as busy.
+        let mut protected_context = match self.protect_user_resume(context, download_id).await? {
+            super::user_resume::ResumeProtection::Protected(protected) => protected,
+            super::user_resume::ResumeProtection::NotResumable => return Ok(false),
         };
         self.observe_finished_download_tasks().await;
         if self
@@ -7288,6 +7275,8 @@ impl HuggingFaceClient {
             .and_then(|state| state.destination.as_ref())
             .map(|destination| destination.capability().clone());
         if let Some(destination) = destination {
+            // Already held by the protection above unless the destination
+            // changed since; then this takes the new one's root.
             protected_context = protected_context
                 .with_root_grant(destination.execution_root())
                 .await?;

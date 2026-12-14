@@ -153,6 +153,12 @@ pub enum PumasError {
     #[error("Download library root is busy")]
     DownloadRootBusy,
 
+    /// A user action waited for other work holding the library root, and the
+    /// root was still held when the wait ended. `refused` names the action,
+    /// `holder` what held the root.
+    #[error("{refused}: {holder} is still using the model library. Try again when it finishes.")]
+    LibraryRootHeld { refused: String, holder: String },
+
     /// Owned work drained, but one or more terminal observations failed.
     #[error("Download shutdown observed {failures} failure(s)")]
     DownloadShutdownFailed { failures: usize },
@@ -340,7 +346,8 @@ impl PumasError {
             PumasError::DeviceNotAvailable { .. } => -32010,
             PumasError::PrimaryInstanceBusy { .. }
             | PumasError::ModelIndexRefreshInProgress
-            | PumasError::DownloadRootBusy => -32011,
+            | PumasError::DownloadRootBusy
+            | PumasError::LibraryRootHeld { .. } => -32011,
             PumasError::PrimaryInstanceStartupTimeout { .. } => -32012,
 
             // All other errors are internal errors
@@ -439,6 +446,20 @@ mod tests {
         assert_eq!(error.to_rpc_error_code(), -32011);
         assert!(!error.is_retryable());
         assert_eq!(error.to_string(), "Download library root is busy");
+    }
+
+    #[test]
+    fn a_held_library_root_names_the_refused_action_and_its_holder() {
+        let error = PumasError::LibraryRootHeld {
+            refused: "Could not resume FLUX.3".into(),
+            holder: "a library scan".into(),
+        };
+        assert_eq!(error.to_rpc_error_code(), -32011);
+        assert!(!error.is_retryable());
+        assert_eq!(
+            error.to_string(),
+            "Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes."
+        );
     }
 
     #[test]

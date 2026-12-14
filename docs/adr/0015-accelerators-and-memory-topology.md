@@ -128,7 +128,8 @@ phase 2).
   `host_prefers_llama_cpp_gpu_asset` (`/proc/driver/nvidia`, `/dev/nvidia0`,
   `/dev/kfd`, `/dev/dri/renderD*`, then a fixed flavour order: Linux
   `vulkan`, `rocm`, `sycl`; Windows `cuda-13`, `cuda-12`, `vulkan`, `hip`,
-  `sycl`); and the Torch sidecar. No code looks for NPUs.
+  `sycl`; the device check reads Linux paths only, so Windows installs the
+  CPU archive by default); and the Torch sidecar. No code looks for NPUs.
 - **Build matching is partial.** The llama.cpp classifier
   (`network/github.rs`) ranks archives in a fixed order (Vulkan above ROCm)
   and drops unknown flavours such as OpenVINO [L2]. Ollama's installer takes
@@ -268,7 +269,9 @@ like the existing resource types):
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it: on Linux, `MemFree + Active(file) + Inactive(file) +
 SReclaimable`; the same fields exist per node, where `MemAvailable` does
-not. Under a cgroup v1 or v2 memory limit, `host` total is at most the
+not. Existing fields such as `ram_free_bytes` keep today's
+`MemAvailable`; pools, new fields and the GUI's bands use this figure.
+Under a cgroup v1 or v2 memory limit, `host` total is at most the
 limit and `host` free at most the limit minus the cgroup's current usage;
 the cap applies to `host` only, since it is not per node.
 
@@ -485,6 +488,7 @@ Selectors read the report instead of probing. Flavours map to backends:
 | Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
 | ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
+| Basalt | every build → `cuda` |
 
 - **Observations rank; they never gate install** (as ADR 0014). Install is
   refused only for `os`, `arch` or install `requires` (`cpuFeatures`,
@@ -498,9 +502,16 @@ Selectors read the report instead of probing. Flavours map to backends:
   `PATH`). Vulkan, `cuda` on WSL2 and `openvino` have no system-source
   probe: system access checks can still make them `not_accessible`, but
   only their child or runtime probe makes them `accessible`.
-- **Ranking.** From phase 0: builds whose backend is accessible on some
-  device first, then unknown backends, then backends that are `none_found`
-  or only `not_accessible`, each tier in the selector's current order. From
+- **Ranking.** From phase 0: accelerator builds whose backend is
+  accessible on some device first, then unknown backends, then `cpu`
+  builds, then backends that are `none_found` or only `not_accessible`.
+  Within a tier, the install default follows the installer's flavour order
+  and the version list the classifier's order. The default build is the
+  first ranked, so a host whose GPU backend is only `unknown` (an embedding
+  host without child probes) keeps its GPU default. One default changes on
+  purpose: on Windows, llama.cpp's installer today picks the CPU archive,
+  and it now picks the accessible GPU build; the release notes list it.
+  From
   phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
   plus an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s
   existence test today: a user without kfd access, who cannot run ROCm,
@@ -583,19 +594,21 @@ plugins.
 - **Saved selections.** Profiles, per-model serve overrides, the serve
   request (`ModelServingConfig`) and served status (`ServedModelStatus`)
   gain optional `accelerator_ids` (a list, so multi-device selections and
-  `tensor_split` keep working); the GUI picks them from the report's devices
-  instead of a free-text id, and status and `memory_bands` use them. For a
-  backend whose ordinal no probe establishes yet (`rocm` before phase 2),
-  the free-text `device_id` entry stays and is written as today;
-  `device_id` is kept, so an older Pumas launches them as before. A legacy
-  `device_id` with no `accelerator_ids` is read entry by entry (comma lists
-  included) in the namespace it was written for: a CUDA index in PCI order,
-  a `GPU-` UUID or `cuda:N`, or on a host with no NVIDIA GPU a HIP index.
-  Basalt's override indices were written without
-  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so they are treated as not resolving. It
-  resolves through the report to a device, which then gets the build's
-  backend ordinal (on this host, `0` with a Vulkan build gives the RTX
-  5090's Vulkan index). If any entry does not resolve, or resolves to a
+  `tensor_split` keep working), which store a device's vendor UUID where it
+  has one (NVIDIA `GPU-`, amdgpu `unique_id`), since PCI addresses move when
+  cards do, and its report id otherwise; resolution accepts either; the GUI
+  picks them from the report's devices instead of a free-text id, and status
+  and `memory_bands` use them. For a backend whose ordinal no probe
+  establishes yet (`rocm` before phase 2), the free-text `device_id` entry
+  stays and is written as today; `device_id` is kept, so an older Pumas
+  launches them as before. A legacy `device_id` with no `accelerator_ids` is
+  read entry by entry (comma lists included) in the namespace it was written
+  for: a CUDA index in PCI order, a `GPU-` UUID or `cuda:N`, or on a host
+  with no NVIDIA GPU a HIP index. Basalt's override indices were written
+  without `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so they are treated as not
+  resolving. It resolves through the report to a device, which then gets the
+  build's backend ordinal (on this host, `0` with a Vulkan build gives the
+  RTX 5090's Vulkan index). If any entry does not resolve, or resolves to a
   device without the build's backend (a ROCm build with a saved `0` that
   names an NVIDIA GPU on a mixed host), the launch keeps today's exact
   writes for that path (CUDA, HIP and ROCR; Basalt's override, CUDA only),
@@ -608,10 +621,11 @@ plugins.
   comma-separated, to `device_id`, which an older Pumas resolves; otherwise
   it omits `device_id` (never an empty string, which an older Pumas
   rejects), so an older Pumas never sends its id to CUDA variables. A
-  profile re-saved from the new picker may thus change its `device_id`
-  from `0` to UUIDs, which consumers of `ServedModelStatus` see. Request
-  matching in `serving/placement.rs` resolves both sides to a device, legacy
-  ids as above, and compares the devices.
+  profile re-saved from the new picker may thus change its `device_id` from
+  `0` to UUIDs, which consumers of `ServedModelStatus` see. Request matching
+  in `serving/placement.rs` resolves both sides to a device, legacy ids as
+  above, and compares the devices; when either side does not resolve, it
+  compares the strings exactly, as today.
 
 **Placement and fit** read pools:
 
@@ -656,7 +670,9 @@ Additive in the JSON contract:
   5090's VRAM.
 - A JSON-RPC method `get_accelerator_report` re-runs every probe, replaces
   the cache and returns the report, so a fix the user made on the host
-  shows without a restart; the native binding gains the same function.
+  shows without a restart; the native binding gains the same function
+  and a `memory_bands` accessor, so native consumers get the backend's
+  bands rather than computing them.
 - `ModelRunOptions` gains `pools` and per-accelerator estimates;
   `PlacementEstimate` gains `pool_fit`, `charges`, `pool` and `reason`.
 - Existing fields keep today's values exactly: `gpu` and `vram_*` stay the
@@ -760,7 +776,11 @@ an existing field.
   profile launches
   as before; on this host a Vulkan build with a saved `0` or `cuda:0` uses
   the RTX 5090; on a two-GPU fixture with no selection and an inherited
-  `CUDA_VISIBLE_DEVICES=1`, the planner and fit use GPU 1 only; a declared
+  `CUDA_VISIBLE_DEVICES=1` and `CUDA_DEVICE_ORDER=PCI_BUS_ID` (without it,
+  today's refusal stays), the planner and fit use GPU 1 only; the default
+  llama.cpp build is unchanged on this host and on an embedding host
+  without child probes, and a Windows NVIDIA fixture picks the CUDA build;
+  an AMD legacy-index profile still accepts a matching request; a declared
   device appears with `"sources": ["user"]`, and a
   probed device marked unusable keeps its probe finding; Ollama and
   llama.cpp CPU mode launch on this host and on an AMD fixture as today; a
@@ -782,8 +802,10 @@ on GitHub's `ubuntu-22.04-arm` runners [G1] so its glibc floor is 2.35
 24.04), and smoke-tested there, so DGX Spark and Jetson can run Pumas at
 all; amdgpu VRAM and GTT; Windows DXGI and
 DXCore with `IsIntegrated`; ROCm ordinals from HIP's own enumeration
-matched by PCI bus id (not `amd-smi`'s list index), so APU `rocm`
-selections work; XDNA detection; DGX Spark and Jetson; Ollama
+matched by PCI bus id (not `amd-smi`'s list index), in a child probe under
+the installed ROCm build's environment (with none installed the ordinal
+stays unestablished and section 6's self-report rule applies), so APU
+`rocm` selections work; XDNA detection; DGX Spark and Jetson; Ollama
 `jetpack6`; Torch's aarch64 CUDA wheels on DGX Spark; Linux arm64 builds
 matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
@@ -821,6 +843,9 @@ that.
   checked by users, not CI.
 - Windows non-NVIDIA fit uses the OS budget, not device-wide use; the ANE
   can be requested, not placed on.
+- A saved legacy `0` with a Vulkan build now writes
+  `GGML_VK_VISIBLE_DEVICES`, so a multi-GPU host uses that one GPU where
+  today Vulkan ignores the CUDA and HIP writes and uses all of them.
 - An older Pumas drops `accelerator_ids` and launches a non-NVIDIA selection
   with every device visible; a newer Pumas then finds neither field and
   shows a note rather than guessing.

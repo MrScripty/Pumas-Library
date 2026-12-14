@@ -806,19 +806,30 @@ impl PumasApiBuilder {
         );
         // The saved GitHub API token serves every GitHub client of this
         // process; a keychain that cannot be read leaves requests anonymous.
-        // Product builds load it in the background, because a keychain read
-        // can wait on an unlock prompt and startup must not; requests are
-        // anonymous until then. Test builds load it in place.
+        // Product builds load it on its own thread, because a keychain read
+        // can wait on an unlock prompt: startup must not wait, and neither
+        // may runtime shutdown (a runtime waits for its blocking tasks).
+        // Requests are anonymous until then. Test builds load it in place.
         let github_token_store = self.secret_store.clone();
-        let load = tokio::task::spawn_blocking(move || {
-            super::github_token::load_saved_token(&github_token_store)
-        });
         #[cfg(any(test, feature = "isolated-secrets"))]
-        if load.await.is_err() {
+        if tokio::task::spawn_blocking(move || {
+            super::github_token::load_saved_token(&github_token_store)
+        })
+        .await
+        .is_err()
+        {
             tracing::warn!("The saved GitHub token could not be loaded");
         }
         #[cfg(not(any(test, feature = "isolated-secrets")))]
-        drop(load);
+        if let Err(error) = std::thread::Builder::new()
+            .name("pumas-github-token".into())
+            .spawn(move || super::github_token::load_saved_token(&github_token_store))
+        {
+            tracing::warn!(
+                "The saved GitHub token could not be loaded ({})",
+                error.kind()
+            );
+        }
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,

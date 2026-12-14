@@ -548,7 +548,10 @@ startup. Test builds (`cfg(test)` or the `isolated-secrets` feature, which
 an in-memory store that reports no keychain;
 `PumasApiBuilder::with_secret_store` supplies another. Examples run with
 `cargo run --example` are built with dev-dependencies, so they are test
-builds too: they read no saved token, `HF_TOKEN` or Hugging Face CLI login. See
+builds too: they read no saved token, `HF_TOKEN` or Hugging Face CLI login. Feature unification does the same to binaries built by
+`cargo test` or with `--all-features` (for example `target/debug/pumas-rpc`
+after `cargo test --workspace`): such a backend logs that it is a test build
+and refuses to save secrets. Build the backend on its own to run it. See
 [ADR 0016](../../../docs/adr/0016-one-secret-store.md).
 
 ### Files, index and downloads

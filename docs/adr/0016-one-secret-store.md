@@ -89,8 +89,13 @@ file; signing out removes the file and the keychain entry. Signing out is
 never reported as done while a saved entry may remain: when the keychain
 cannot be reached (on Linux, no Secret Service on this session's bus) the
 file is still removed, and the refusal says a token saved there earlier may
-be used again at the next start. Only a host with no keychain backend at
-all, where nothing can have been saved, counts as signed out.
+be used again, and to restart Pumas and sign out again once the keychain
+runs. Only a platform the `keyring` crate reports as having no keychain
+backend at all, where nothing can have been saved, counts as signed out. On
+Linux a missing Secret Service is reported as unreachable, not as absent (the
+connection is made when the store is first used), so there sign-out without
+a Secret Service is refused with that reason; this is deliberate, because an
+entry saved in a session that had one may still exist.
 
 **GitHub token.** A saved token is used for GitHub API requests while
 `PUMAS_GITHUB_TOKEN` is unset; the variable wins, even when its value is

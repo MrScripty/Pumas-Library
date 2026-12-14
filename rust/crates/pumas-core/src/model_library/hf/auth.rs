@@ -17,7 +17,7 @@
 //! is used for the session and is reported with the reason. Pumas never
 //! writes the file again. See ADR 0016.
 
-use crate::secret_store::{Secret, SecretKind, SecretStore, SecretStoreStatus};
+use crate::secret_store::{Secret, SecretKind, SecretStore, SecretStoreRefusal, SecretStoreStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
@@ -204,7 +204,11 @@ impl HfCredentials {
     }
 
     #[cfg(test)]
-    fn with_files(store: SecretStore, legacy_file: PathBuf, hf_cli_file: PathBuf) -> Self {
+    pub(crate) fn with_files(
+        store: SecretStore,
+        legacy_file: PathBuf,
+        hf_cli_file: PathBuf,
+    ) -> Self {
         Self {
             store,
             legacy_file: Some(legacy_file),
@@ -220,10 +224,15 @@ impl HfCredentials {
 
     /// Whether a token can be saved here. Reads the entry, because a keychain
     /// that is configured can still refuse (locked, or not reachable).
-    fn store_status(&self) -> SecretStoreStatus {
-        match self.store.load(KIND, ACCOUNT) {
+    pub(crate) fn store_status(&self) -> SecretStoreStatus {
+        self.status_after(&self.store.load(KIND, ACCOUNT))
+    }
+
+    /// Whether a token can be saved here, given a read of the entry.
+    fn status_after(&self, read: &Result<Option<Secret>, SecretStoreRefusal>) -> SecretStoreStatus {
+        match read {
             Err(refusal) => SecretStoreStatus::Unavailable {
-                reason: refusal.into_reason(),
+                reason: refusal.reason().to_owned(),
             },
             Ok(_) => self.store.status(KIND),
         }
@@ -290,8 +299,10 @@ fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
 /// Every step is safe to interrupt and repeat: the file is deleted only after
 /// the keychain holds the same token, so a run killed between the store and
 /// the delete finds both equal next time and finishes by deleting the file.
-fn pumas_token(c: &HfCredentials) -> (Option<(Secret, HfTokenSource)>, Option<HfLegacyTokenFile>) {
-    let saved = c.store.load(KIND, ACCOUNT);
+fn pumas_token(
+    c: &HfCredentials,
+    saved: Result<Option<Secret>, SecretStoreRefusal>,
+) -> (Option<(Secret, HfTokenSource)>, Option<HfLegacyTokenFile>) {
     let keychain_token = |saved: &Result<Option<Secret>, _>| match saved {
         Ok(Some(token)) => Some((token.clone(), HfTokenSource::PumasKeychain)),
         _ => None,
@@ -464,13 +475,17 @@ pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_staging(path);
     }
-    let (pumas, legacy_token_file) = pumas_token(c);
+    // One read of the entry serves both the token and whether one can be
+    // saved, so a locked keychain prompts once per resolution.
+    let saved = c.store.load(KIND, ACCOUNT);
+    let token_store = c.status_after(&saved);
+    let (pumas, legacy_token_file) = pumas_token(c, saved);
     let token = pumas.or_else(|| external_token(c));
     if let Some((_, source)) = &token {
         info!("HuggingFace auth token found from {}", source.label());
     }
     let mut resolved = resolved(token, legacy_token_file);
-    resolved.provenance.token_store = Some(c.store_status());
+    resolved.provenance.token_store = Some(token_store);
     resolved
 }
 

@@ -107,10 +107,10 @@ Affected boundaries:
 
 | Area | Paths |
 | --- | --- |
-| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `onnx_runtime/`; the public Rust API in `lib.rs` |
-| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*` |
-| `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export |
-| Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view |
+| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
+| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `version_manager/torch_preview.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
+| `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
+| Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view; `VersionListItemInfo.tsx`, `TorchInstallPreview.tsx` and `types/torch-install.ts` (the Torch labels) |
 | Contracts | [torch-provider-protocol.md](../contracts/torch-provider-protocol.md) (generalized); [generation-lifetime.md](../contracts/generation-lifetime.md); [model-operations-v1.md](../contracts/model-operations-v1.md) (public shape unchanged) |
 
 ## Context
@@ -446,10 +446,10 @@ Field rules:
     download offer. Under WSL2 the probe loads only when the Windows driver
     is installed, and `/dev/dxg` exists for any GPU vendor. So under WSL2
     (observed below) with the probe not loading, Pumas shows a
-    vendor-neutral note: install or update the Windows GPU driver to use
-    the GPU under WSL2. WSL1 gets no driver note, since it has no GPU
-    access. Phase 3 moves Torch's
-    `nvidia-smi` call on Windows onto these facts. llama.cpp's
+    conditional note: if this PC has an NVIDIA GPU, install or update its
+    Windows driver to use it under WSL2. WSL1 gets no driver note, since
+    it has no GPU access. Phase 3 moves Torch's `nvidia-smi` call on
+    Windows onto these facts. llama.cpp's
     `variant_selection` keeps reading today's native device nodes
     (`/proc/driver/nvidia`, `/dev/nvidia*`, `/dev/kfd`, render nodes), not
     the libcuda probe, so its defaults on native Windows and under WSL2 stay
@@ -532,15 +532,16 @@ Field rules:
     `torchInstalledSummary` (`torch-install.ts`) joins the qualification
     into the installed summary. The install preview also says the runtime
     "is marked verified only if they match" (`TorchInstallPreview.tsx`).
-    Phase 1 removes both labels, drops the qualification from that
-    summary entirely, and rewords the preview sentence to say that the
-    evidence is shown only when the installed versions match the record.
-    A version with a verified record shows that evidence and others show
-    nothing. Both API
-    fields stay required and are sent as `qualified` for every offered or
-    installed version, matching `qualified`'s meaning here (supported:
-    offered for install and launch). `unverified` is never sent. That uses
-    an existing enum value, so the shape does not change; the change of
+    Phase 1 removes the "Unverified release · ..." string
+    (`VersionListItemInfo.tsx`), drops the qualification from
+    `torchInstalledSummary` entirely, and rewords the preview sentence to
+    say that the evidence is shown only when the installed versions match
+    the record. A version with a verified record shows that evidence and
+    others show nothing. Both API fields stay required and are sent as
+    `qualified` for every offered or installed version, matching
+    `qualified`'s meaning here (supported: offered for install and
+    launch). `unverified` is never sent. That uses an existing enum
+    value, so the shape does not change; the change of
     meaning is announced (section 12). A version's evidence, where it has
     a record, is a new optional `evidence` field. Both `qualification`
     fields are deprecated in favour of it and kept (section 12).
@@ -1430,9 +1431,9 @@ requirements gets it. Any other Linux host that meets a `qualified` CPU
 variant's install requirements gets that. A host where no variant fits,
 such as one with a glibc older than every listed release's manylinux tag
 or another architecture, is refused before download with the failed
-requirement. A host where only a GPU variant fits but its device is not
-observed, such as x86_64 without AVX2 and without an NVIDIA GPU, gets no
-default; the GPU variant is listed with its warning. The install and
+requirement. A host where only GPU variants fit but no device is
+observed, such as x86_64 without AVX2 and without a GPU, gets no default;
+the GPU variants are listed with their warnings. The install and
 launch dialogs show the chosen variant and let the user pick another
 variant that also fits, such as CPU on a GPU host. A `planned` variant
 that fits is listed with its reason and is not chosen. Until CUDA passes
@@ -2028,7 +2029,8 @@ result as the plugin's evidence.
                  {"key": "context_length", "target": "control", "control": "context_size"}],
     "thinking": {"none": {"chat_template_kwargs": {"enable_thinking": false}},
                  "medium": {"chat_template_kwargs": {"enable_thinking": true}},
-                 "explicitAliases": ["chat_template_kwargs.enable_thinking"]},
+                 "explicitAliases": ["chat_template_kwargs.enable_thinking",
+                                     "reasoning_effort"]},
     "reasoningField": "reasoning",
     "usage": {"source": "response_usage", "streamOption": "stream_options.include_usage"},
     "errors": [{"status": 400, "match": "maximum context length", "code": "request_limit"}]

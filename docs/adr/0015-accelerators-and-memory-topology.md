@@ -72,7 +72,10 @@ from here are:
 - Placement reads pools, which gives CPU variants a fit. ADR 0014's
   per-NUMA-node free-memory observation and CPU tensor-parallel fit are
   this report's per-node host pools and free figure (section 1, phase 0),
-  so the estimate and ADR 0014's launch check read the same node.
+  so the estimate and ADR 0014's launch check read the same node. This
+  figure deliberately replaces the vLLM-derived definition in ADR 0014;
+  for a runtime that applies its own check (vLLM), the launch check uses
+  the stricter of the two.
 - An `env` `deviceSelection` naming a variable section 6 owns is that
   backend's entry and gets its id form and companions (UUIDs, or PCI-order
   indices with `CUDA_DEVICE_ORDER=PCI_BUS_ID`); ADR 0014's "device indices
@@ -226,7 +229,13 @@ like the existing resource types):
 ```
 
 - **Kind**: `gpu`, `npu` (Ascend included) or `accelerator` (e.g.
-  Cambricon). **Vendor** is an open string from the PCI vendor ID.
+  Cambricon). **Vendor** is an open string from the PCI vendor ID. A PCI
+  display device for which no driver or probe supports any backend (a
+  server's ASPEED BMC, QEMU, Bochs, virtio or Hyper-V video, WSL2's
+  Microsoft vPCI adapter) is not an accelerator: it is left out of
+  `devices`, so it changes neither topology nor the `integrated` rule.
+  Vulkan devices without PCI bus info or of CPU type (llvmpipe, Mesa's
+  `dzn` on WSL2) never become devices.
 - **Backends** are a closed set that grows only by a Pumas change that
   amends this ADR, each with a class: GPU `cuda`, `rocm` (HIP), `metal`,
   `vulkan`, `sycl` (Level Zero), `musa`; NPU `openvino`, `coreml`, `xdna`
@@ -339,8 +348,10 @@ Sources, in order of preference:
 4. **Runtime self-reports** after install (llama-server `--list-devices`
    [L3], OpenVINO devices [O1], Torch) enrich that runtime's view.
 
-**WSL2.** The GPU is `/dev/dxg`, so sysfs PCI finds none; the CUDA driver
-probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
+**WSL2.** The GPU is reached through `/dev/dxg`; sysfs PCI shows only
+Microsoft's paravirtual adapter (vendor `1414`), whose address is not the
+host bus id, so it is left out as above and the CUDA driver probe through
+`/usr/lib/wsl/lib` supplies the device, with its identity from
 `cuDeviceGetPCIBusId` [N6].
 
 **Access checks**, before a device is offered:
@@ -351,7 +362,9 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
 - `user_space_driver_missing`: the kernel driver is bound but a host-owned
   user-space driver is not found (by the dynamic loader for libcuda, Intel's
   compute runtime and the NPU driver; for Vulkan only the child probe
-  decides, and without it a missing ICD leaves Vulkan `unknown`). Libraries
+  decides, and without it a missing ICD leaves Vulkan `unknown`; a host
+  Vulkan loader, `libvulkan.so.1`, that the dynamic loader cannot find is
+  this reason, not `unavailable`). Libraries
   a build may bundle (HIP and ROCr, the SYCL runtime, the Level Zero loader,
   OpenVINO) are never checked here; a build's own library check runs at
   launch under that build's environment and its reason attaches to that
@@ -552,20 +565,25 @@ Selectors read the report instead of probing. Flavours map to backends:
   build, or to CPU when none is; trellis.cpp without `/dev/kfd` access moves
   from ROCm to Vulkan (below); WSL2, which has no device node today's check
   reads and so gets the CPU archive, moves to CUDA when the CUDA child probe
-  finds a GPU; and from phase 3, AMD Linux hosts move from Vulkan to ROCm
-  (Ollama's `-rocm` add-on included). From phase 0, `rocm` is established on
-  Linux by an amdgpu-bound PCI device plus an `access(2)` check on
-  `/dev/kfd` (stricter than `HostGpu`'s existence test today: a user without
-  kfd access, who cannot run ROCm, now gets Vulkan recommended with the
-  `permission` reason), so trellis.cpp keeps recommending its ROCm build
-  first wherever ROCm can run. From phase 3, llama.cpp and Ollama also rank
-  `rocm` above `vulkan` on AMD devices, with Vulkan the fallback when ROCm
-  is unknown or refused. The ROCm target check runs at launch: the device's
-  effective target (its `gfx` name from the KFD topology or amdgpu sysfs, or
-  `HSA_OVERRIDE_GFX_VERSION` when the launch environment sets it) is
-  compared with the targets compiled into the installed build's code objects
-  (offload bundles or per-`gfx` rocBLAS files), a generic target
-  (`gfx11-generic`) covering its family. A GPU the build lacks gets
+  finds a GPU; and from phase 3, Linux hosts whose default GPU is AMD (an
+  AMD discrete GPU, or an APU with no other discrete GPU) move from Vulkan
+  to ROCm (Ollama's `-rocm` add-on included). From phase 0, `rocm` is
+  established on Linux by an amdgpu-bound PCI device plus an `access(2)`
+  check on `/dev/kfd` (stricter than `HostGpu`'s existence test today: a
+  user without kfd access, who cannot run ROCm, now gets Vulkan recommended
+  with the `permission` reason), so trellis.cpp keeps recommending its ROCm
+  build first wherever ROCm can run. From phase 3, llama.cpp and Ollama also
+  rank `rocm` above `vulkan` when an AMD device is one the runtime uses by
+  default (an AMD discrete GPU is present, or no other vendor's discrete GPU
+  is), with Vulkan the fallback when ROCm is unknown or refused; a host with
+  an AMD iGPU and an NVIDIA discrete GPU keeps today's order. Once an
+  installed ROCm build has recorded `unsupported_device` for a device, later
+  rankings for it put Vulkan first. The ROCm target check runs at launch:
+  the device's effective target (its `gfx` name from the KFD topology or
+  amdgpu sysfs, or `HSA_OVERRIDE_GFX_VERSION` when the launch environment
+  sets it) is compared with the targets compiled into the installed build's
+  code objects (offload bundles or per-`gfx` rocBLAS files), a generic
+  target (`gfx11-generic`) covering its family. A GPU the build lacks gets
   `unsupported_device` for `rocm`; under the launch rule above, an explicit
   `accelerator_ids` selection is refused and any other launch warns, each
   offering the Vulkan build; when the check cannot decide, the state is
@@ -686,7 +704,9 @@ plugins.
   uses by default: llama.cpp
   adds integrated GPUs only when no discrete GPU is found [L5], so on this
   host its Vulkan build uses the RTX 5090 alone under the default split.
-  `get_model_run_options` gains an optional `profile_id` (additive); with
+  `get_model_run_options` gains an optional `profile_id` (additive in
+  JSON-RPC; in Rust a new method, `get_model_run_options_for_profile`,
+  keeps the existing signature); with
   it, the new fields use that profile's installed build, list only the
   modes it supports and report `unknown` with a reason when none is
   installed. Without it, existing fields are computed as today, `pools`
@@ -826,7 +846,9 @@ an existing field.
 - Exit: existing resource, observation and run-options fields unchanged on
   this host and on macOS, APU and multi-GPU fixtures (contract fixtures); a
   two-node fixture charges a bound CPU launch to its node; a multi-GPU
-  fixture shows every GPU; this host reports `mixed` with the RTX 5090
+  fixture shows every GPU; an NVIDIA server with an ASPEED BMC reports
+  `discrete`, and a WSL2 fixture exactly one GPU; this host reports `mixed`
+  with the RTX 5090
   local, the iGPU shared and no byte counted twice; the NPU is present, not
   accessible, with both reasons; on this host and fixtures of a macOS arm64,
   a Windows AMD and a Linux Intel host every build offered today is still
@@ -883,8 +905,9 @@ no symbol it needs is newer than glibc 2.35.
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
 a GPU outside the build's targets with `HSA_OVERRIDE_GFX_VERSION` set
-launches as today;
-AMD-only and mixed AMD/NVIDIA fixtures give `rocm` above `vulkan`, with
+launches as today; a Ryzen APU with an NVIDIA discrete GPU keeps the
+Vulkan default; AMD-only and mixed AMD-discrete/NVIDIA fixtures give `rocm`
+above `vulkan`, with
 reasons; on the AMD-only fixture an Ollama `-rocm` selection is written as a
 ROCR UUID; on the mixed fixture an Ollama AMD selection, which has no device
 flag to leave the NVIDIA GPU out, is refused with that reason; a mixed-host

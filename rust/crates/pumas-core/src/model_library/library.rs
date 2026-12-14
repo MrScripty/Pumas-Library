@@ -6782,6 +6782,8 @@ fn kittentts_settings_from_choices(
                         .collect(),
                 ),
             }),
+            blank_means: None,
+            runtimes: None,
         });
     }
     settings.extend([
@@ -6796,6 +6798,8 @@ fn kittentts_settings_from_choices(
                 max: Some(2.0),
                 allowed_values: None,
             }),
+            blank_means: None,
+            runtimes: None,
         },
         crate::models::InferenceParamSchema {
             key: "clean_text".to_string(),
@@ -6804,6 +6808,8 @@ fn kittentts_settings_from_choices(
             default: serde_json::json!(true),
             description: Some("Apply KittenTTS text normalization before synthesis".to_string()),
             constraints: None,
+            blank_means: None,
+            runtimes: None,
         },
         crate::models::InferenceParamSchema {
             key: "sample_rate".to_string(),
@@ -6816,6 +6822,8 @@ fn kittentts_settings_from_choices(
                 max: Some(96000.0),
                 allowed_values: None,
             }),
+            blank_means: None,
+            runtimes: None,
         },
     ]);
     settings

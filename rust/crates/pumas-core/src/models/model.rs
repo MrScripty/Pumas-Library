@@ -191,7 +191,9 @@ pub struct InferenceParamSchema {
     pub label: String,
     /// Data type of this parameter.
     pub param_type: ParamType,
-    /// Default value for this parameter.
+    /// The value requests use when they omit this parameter. On settings
+    /// Pumas applies this is the saved value, and null leaves the runtime's
+    /// or model's own default in place.
     pub default: serde_json::Value,
     /// Optional description / tooltip.
     #[serde(default)]
@@ -199,6 +201,38 @@ pub struct InferenceParamSchema {
     /// Optional numeric/enum constraints.
     #[serde(default)]
     pub constraints: Option<ParamConstraints>,
+    /// What leaving the value blank means (for example "Model default").
+    /// Present when a blank value is valid and is not sent to the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank_means: Option<String>,
+    /// How each serving runtime treats a saved value. Present only on
+    /// settings Pumas applies; absent on settings stored for other apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtimes: Option<Vec<InferenceSettingRuntime>>,
+}
+
+/// Whether one serving runtime applies a saved inference setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct InferenceSettingRuntime {
+    pub provider: super::RuntimeProviderId,
+    /// True when Pumas sends a saved value to this runtime.
+    pub applied: bool,
+    /// Why the runtime does not apply the setting. Present when not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<InferenceSettingRefusal>,
+    /// A reason when not applied, or a qualification when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Stable reasons a runtime does not apply a saved setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceSettingRefusal {
+    /// The API Pumas uses for this runtime has no field for the setting.
+    NotAcceptedByRuntime,
 }
 
 /// Reference to a dependency binding row for this model.
@@ -446,6 +480,11 @@ pub struct ModelMetadata {
     pub model_card: Option<HashMap<String, serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_inference_settings")]
     pub inference_settings: Option<Vec<InferenceParamSchema>>,
+    /// Revision of the stored `inference_settings` for settings Pumas
+    /// applies. Absent on settings written before Pumas applied them, whose
+    /// import-time placeholder values are not choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_settings_revision: Option<u32>,
     #[serde(default)]
     pub compatible_apps: Option<Vec<String>>,
     #[serde(default)]

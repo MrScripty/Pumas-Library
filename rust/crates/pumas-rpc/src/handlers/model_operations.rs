@@ -540,14 +540,25 @@ async fn operate(
             Err(rejection) => return reject(id, rejection),
         },
     };
-    if served.provider == RuntimeProviderId::Basalt
-        && request.capability == Capability::ImageToText
-        && !explicit_output_limit
-    {
-        // The generic vision projection adds a limit for other providers.
-        // Leave this field absent so Basalt can use the saved model default.
-        if let Some(body) = body.as_object_mut() {
-            body.remove("max_tokens");
+    if request.capability == Capability::ImageToText && !explicit_output_limit {
+        // The generic vision projection adds a fallback limit. Leave it out
+        // when the model's saved Maximum Output Tokens applies, so the
+        // gateway sends the saved value; Basalt always uses its own default.
+        let saved_limit = match served.provider {
+            RuntimeProviderId::Basalt => true,
+            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama => state
+                .api
+                .get_applied_inference_settings(&served.model_id)
+                .await
+                .is_ok_and(|saved| {
+                    pumas_library::models::saved_f64(&saved, "max_tokens").is_some()
+                }),
+            _ => false,
+        };
+        if saved_limit {
+            if let Some(body) = body.as_object_mut() {
+                body.remove("max_tokens");
+            }
         }
     }
     if matches!(

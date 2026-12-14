@@ -41,7 +41,9 @@ sys.modules["torch"] = torch
 serve = importlib.import_module("serve")
 app = serve.create_app()
 assert serve.TORCH_PROTOCOL == 3
-assert serve.TORCH_CAPABILITIES == ("image_generation", "audio_transcription", "speech_generation")
+assert serve.TORCH_CAPABILITIES == (
+    "image_generation", "image_sampling", "audio_transcription", "speech_generation"
+)
 for name in (
     "serve", "control_api", "device_manager", "model_manager", "audio_api",
     "audio_input", "audio_contract", "image_api", "openai_api", "diffusion", "validation",

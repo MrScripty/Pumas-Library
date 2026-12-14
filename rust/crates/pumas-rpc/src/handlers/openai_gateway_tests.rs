@@ -1729,3 +1729,6 @@ async fn image_client_disconnect_closes_backend_request() {
 
 #[path = "gateway_stream_tests.rs"]
 mod progressive;
+
+#[path = "openai_gateway_settings_tests.rs"]
+mod saved_settings;

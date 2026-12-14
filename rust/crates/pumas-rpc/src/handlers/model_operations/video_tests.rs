@@ -357,6 +357,8 @@ fn video_bounds_advertise_steps_and_guidance_without_model_limits() {
         default_width: Some(768),
         default_height: Some(512),
         memory_policy: "model_cpu_offload".into(),
+        sampling_options: None,
+        image_sampling_options: None,
     };
     let bounds = serde_json::to_value(super::video_generation_bounds(Some(&facts))).unwrap();
     let bound = |name: &str| {

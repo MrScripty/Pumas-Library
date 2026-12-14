@@ -440,16 +440,18 @@ Field rules:
     as they are. `cpuFeatures` names are Pumas-defined and mapped from the
     kernel's CPU flags (`avx2`, `f16c`, `avx512f`; on AArch64, `dotprod`
     from `asimddp` and `fp16` from `asimdhp`). The manifest pull request
-    takes a floor from the release build's baseline flags; optionally
+    reads a floor from the built release (its build log or the compiled
+    extension's ISA), not from build-script defaults; optionally
     dispatched libraries (such as vLLM's AVX-512 and AMX ones) do not
     count.
-  - A CPU variant's `cpuFeatures` floor is checked per release, as glibc
-    is. The scheduled CI job (section 9) compares each new release's
-    compile flags with the variant's `cpuFeatures`; when they differ it
-    opens an issue, and that release is listed with the reason and not
-    offered until the manifest is updated. An illegal-instruction exit at
-    launch is refused with a reason that names the variant's
-    `cpuFeatures`.
+  - Unlike glibc, a CPU floor cannot be read before download, so new
+    releases are offered on the declared floor. The scheduled CI job
+    (section 9) compares each new release's compile flags with the
+    variant's `cpuFeatures` and opens an issue when they differ, which
+    leads to a manifest update in a Pumas release. Until then, and for a
+    floor the evidence host cannot reveal (its CPU has more features than
+    the floor), an illegal-instruction exit at launch is the safety net: it
+    is refused with a reason that names the variant's `cpuFeatures`.
   - A `preferIndexFor` entry for PyTorch's index covers the Torch family:
     the `torch*` projects PyTorch publishes that the install's metadata
     names (today `torch`, `torchvision`, `torchaudio`, `torchcodec`). A CI
@@ -558,11 +560,12 @@ Field rules:
     `source` a variant names is declared. Each variant's `deviceModes` are a
     subset of `placement.deviceModes`, and each control's `accelerators`
     are declared by some variant. Every `planned` and `out_of_scope`
-    variant has a `reason`, and every `qualified` one names its evidence
-    record. Each `accelerator` is in the closed set, asset keys are unique
-    per source, `preload` appears only on Linux variants, and
-    `directUrlOrigins` only with the `python_index` installer. Ids are
-    unique.
+    variant has a `reason`. Every `qualified` variant resolves to a
+    source (named, matched by its assets, or chosen by the plugin's
+    `variant_selection` part) and names its evidence record. Each
+    `accelerator` is in the closed set, asset keys are unique per source,
+    `preload` appears only on Linux variants, and `directUrlOrigins` only
+    with the `python_index` installer. Ids are unique.
   - CI fails on any violation.
   - The runtime decoder applies the same checks. A defect that slips through
     disables only that plugin, with its reason, and never yields a partial
@@ -1867,7 +1870,8 @@ result as the plugin's evidence.
      "compatibleVersions": ">=0.20.0",
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
-     "deviceModes": ["gpu", "specific_device"], "compatibleVersions": ">=0.20.0",
+     "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
+     "compatibleVersions": ">=0.20.0",
      "qualification": "planned",
      "reason": "CUDA on AArch64 (such as GH200 and DGX Spark) comes later"},
     {"id": "linux-x86_64-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",

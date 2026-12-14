@@ -427,9 +427,12 @@ Field rules:
     attributes), which also works under WSL2 through `/usr/lib/wsl/lib`.
     An NVIDIA GPU is present when either that probe or Torch's PCI scan in
     sysfs finds it; the scan sees a GPU with no driver or with nouveau,
-    and the probe sees it under WSL2, where it appears as `/dev/dxg`. A GPU
-    that is present with its driver missing is treated like a driver too
-    old: a warning and the driver download offer. Phase 3 moves Torch's
+    and the probe sees it under WSL2. A GPU that is present with its driver
+    missing is treated like a driver too old: a warning and the driver
+    download offer. Under WSL2 the probe loads only when the Windows driver
+    is installed, and `/dev/dxg` exists for any GPU vendor, so when the WSL
+    observation is set and the probe does not load, the Windows driver
+    offer is shown as a note. Phase 3 moves Torch's
     `nvidia-smi` call on Windows onto these facts. llama.cpp's
     `variant_selection` keeps reading today's native device nodes
     (`/proc/driver/nvidia`, `/dev/nvidia*`, `/dev/kfd`, render nodes), not
@@ -438,6 +441,13 @@ Field rules:
     names are Pumas-defined and mapped from the kernel's CPU flags (`avx2`,
     `avx512f`; on AArch64, `dotprod` from `asimddp` and `fp16` from
     `asimdhp`).
+  - A CPU variant's `cpuFeatures` floor is checked per release, as glibc
+    is. The scheduled CI job (section 9) compares each new release's
+    compile flags with the variant's `cpuFeatures`; when they differ it
+    opens an issue, and that release is listed with the reason and not
+    offered until the manifest is updated. An illegal-instruction exit at
+    launch is refused with a reason that names the variant's
+    `cpuFeatures`.
   - A `preferIndexFor` entry for PyTorch's index covers the Torch family:
     the `torch*` projects PyTorch publishes that the install's metadata
     names (today `torch`, `torchvision`, `torchaudio`, `torchcodec`). A CI
@@ -1207,6 +1217,7 @@ moves respecting served models.
     and is distinct from the qualification label dropped in section 1.
   - A scheduled CI job re-checks the documented opt-outs against each
     manifest's newest upstream release, and opens an issue when they change.
+    The same job checks CPU variants' `cpuFeatures` floors (section 1).
 
 ### 10. Frontend projection
 
@@ -1385,9 +1396,12 @@ planned reasons of their variants.
   cores and keeps its reserved scheduler cores, so
   `VLLM_CPU_OMP_THREADS_BIND` stays at its default. Pumas passes the
   fraction from that node's free memory at launch, as section 8 does for
-  GPUs, and never leaves vLLM's default. CPU tensor parallelism across
-  NUMA nodes belongs to ADR 0015. `--kv-cache-memory-bytes`, which replaces
-  `VLLM_CPU_KVCACHE_SPACE`, is not used.
+  GPUs, and never leaves vLLM's default. Unlike dedicated VRAM, that memory
+  is shared with the OS, the GUI and other processes, so the CPU variant's
+  headroom leaves system memory free; its size belongs to ADR 0015. CPU
+  tensor parallelism across NUMA nodes also belongs to ADR 0015.
+  `--kv-cache-memory-bytes`, which replaces `VLLM_CPU_KVCACHE_SPACE`, is
+  not used.
 
 **WSL2 notes.** These are notes, not refusals.
 - The GPU belongs to the Windows NVIDIA driver, which is host-owned. Pumas

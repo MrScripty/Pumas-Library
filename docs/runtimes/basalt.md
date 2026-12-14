@@ -27,7 +27,7 @@ Inkling can emit reasoning tokens even at Thinking Level `none`. Allow enough ou
 
 API clients can read the descriptors with the `get_inference_settings` JSON-RPC method and submit the edited descriptors with `update_inference_settings`. Both take `model_id`. For an update, pass the edited descriptors as `settings`; the `default` field carries the selected per-model value. An empty settings list clears the overrides. Pumas validates values against the provider schema.
 
-Settings include thinking level, maximum output tokens, temperature, top P, top K, min P, repetition, presence and frequency penalties, and seed. On `POST /v1/chat/completions` send explicit values in the request body. On `POST /v1/model-operations` use text-generation options, with additional values such as `reasoning_effort` under `options.sampling`. Explicit request values take precedence. See the [Pumas model operations contract](../contracts/model-operations-v1.md).
+Settings include thinking level, maximum output tokens, temperature, top P, top K, min P, repetition, presence and frequency penalties, and seed. On `POST /v1/chat/completions` send explicit values in the request body. On `POST /v1/model-operations` use text-generation options, with additional values such as `reasoning_effort` under `options.sampling`. Explicit request values take precedence. See the [Pumas model operations contract](../contracts/model-operations-v1.md) and [Saved inference settings](inference-settings.md) for the other runtimes.
 
 ## Diagnose a launch
 

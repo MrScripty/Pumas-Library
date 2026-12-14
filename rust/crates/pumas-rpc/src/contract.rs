@@ -3259,6 +3259,11 @@ pub(crate) struct InferenceSettingsOutcome {
     success: bool,
     model_id: String,
     inference_settings: Vec<pumas_library::models::InferenceParamSchema>,
+    /// True when Pumas applies these settings to the runtimes serving the
+    /// model: the schema is fixed and each setting says how every runtime
+    /// receives it. False when Pumas stores them for other apps without
+    /// applying them: the schema may be extended.
+    applied_by_pumas: bool,
 }
 
 #[derive(Serialize)]
@@ -3386,8 +3391,12 @@ mod metadata_mutation_outcome_tests {
 impl InferenceSettingsOutcome {
     pub(crate) fn new(
         model_id: String,
-        inference_settings: Vec<pumas_library::models::InferenceParamSchema>,
+        view: pumas_library::models::InferenceSettingsView,
     ) -> Result<Self, PumasError> {
+        let pumas_library::models::InferenceSettingsView {
+            settings: inference_settings,
+            applied_by_pumas,
+        } = view;
         for setting in &inference_settings {
             if !desktop_json_representable(&setting.default)
                 || setting.constraints.as_ref().is_some_and(|constraints| {
@@ -3409,6 +3418,7 @@ impl InferenceSettingsOutcome {
             success: true,
             model_id,
             inference_settings,
+            applied_by_pumas,
         })
     }
 }
@@ -3579,8 +3589,33 @@ fn inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSche
             allowed_values: (index == 2)
                 .then(|| vec![Value::Null, serde_json::json!({"nested":[1,false]})]),
         }),
+        blank_means: None,
+        runtimes: None,
     })
     .collect()
+}
+
+#[cfg(any(test, feature = "export-contract"))]
+fn inference_settings_view(
+    settings: Vec<pumas_library::models::InferenceParamSchema>,
+    applied_by_pumas: bool,
+) -> pumas_library::models::InferenceSettingsView {
+    pumas_library::models::InferenceSettingsView {
+        settings,
+        applied_by_pumas,
+    }
+}
+
+/// Settings Pumas applies: a GGUF text model whose chat template toggles
+/// thinking, with one saved value.
+#[cfg(any(test, feature = "export-contract"))]
+fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSchema> {
+    let surface = pumas_library::models::InferenceSurface::GgufText {
+        thinking: pumas_library::models::ChatTemplateThinking::from_template("enable_thinking"),
+    };
+    let mut settings = surface.settings();
+    settings[1].default = serde_json::json!(0.6);
+    settings
 }
 
 #[cfg(test)]
@@ -3588,18 +3623,60 @@ mod inference_settings_tests {
     use super::*;
 
     #[test]
+    fn applied_settings_declare_blank_meaning_and_each_runtime() {
+        let value = serde_json::to_value(
+            InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(applied_inference_settings_fixture(), true),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["applied_by_pumas"], true);
+        let top_k = value["inference_settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == "top_k")
+            .unwrap();
+        assert_eq!(top_k["blank_means"], "Model default");
+        assert_eq!(
+            top_k["runtimes"],
+            serde_json::json!([
+                {"provider": "llama_cpp", "applied": true},
+                {
+                    "provider": "ollama",
+                    "applied": false,
+                    "refusal": "not_accepted_by_runtime",
+                    "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
+                }
+            ])
+        );
+    }
+
+    #[test]
     fn inference_settings_projection_preserves_emitted_fields_and_core_json() {
         let settings = inference_settings_fixture();
-        let expected = serde_json::json!({"success":true,"model_id":" Exact model ","inference_settings":settings});
+        let expected = serde_json::json!({"success":true,"model_id":" Exact model ","inference_settings":settings,"applied_by_pumas":false});
         let outcome = RpcOutcome::InferenceSettings(Box::new(
-            InferenceSettingsOutcome::new(" Exact model ".into(), settings).unwrap(),
+            InferenceSettingsOutcome::new(
+                " Exact model ".into(),
+                inference_settings_view(settings, false),
+            )
+            .unwrap(),
         ));
         assert!(!outcome.uses_response_wrapper());
         assert_eq!(outcome.into_value().unwrap(), expected);
         assert_eq!(
-            serde_json::to_value(InferenceSettingsOutcome::new("empty".into(), vec![]).unwrap())
-                .unwrap(),
-            serde_json::json!({"success":true,"model_id":"empty","inference_settings":[]})
+            serde_json::to_value(
+                InferenceSettingsOutcome::new(
+                    "empty".into(),
+                    inference_settings_view(vec![], false)
+                )
+                .unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({"success":true,"model_id":"empty","inference_settings":[],"applied_by_pumas":false})
         );
     }
 
@@ -3612,16 +3689,25 @@ mod inference_settings_tests {
         ] {
             let mut settings = inference_settings_fixture();
             settings[0].default = serde_json::json!({"nested":[number.clone()]});
-            assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+            assert!(InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(settings, false)
+            )
+            .is_err());
             let mut settings = inference_settings_fixture();
             settings[1].constraints.as_mut().unwrap().allowed_values =
                 Some(vec![serde_json::json!([number])]);
-            assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+            assert!(InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(settings, false)
+            )
+            .is_err());
         }
         let mut settings = inference_settings_fixture();
         settings[0].default =
             serde_json::json!([-(MAX_JS_SAFE_INTEGER as i64), MAX_JS_SAFE_INTEGER, 0.125]);
-        InferenceSettingsOutcome::new("model".into(), settings).unwrap();
+        InferenceSettingsOutcome::new("model".into(), inference_settings_view(settings, false))
+            .unwrap();
     }
 
     #[test]
@@ -3635,14 +3721,19 @@ mod inference_settings_tests {
                 } else {
                     constraints.max = Some(number);
                 }
-                assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+                assert!(InferenceSettingsOutcome::new(
+                    "model".into(),
+                    inference_settings_view(settings, false)
+                )
+                .is_err());
             }
         }
         let mut settings = inference_settings_fixture();
         let constraints = settings[1].constraints.as_mut().unwrap();
         constraints.min = Some(f64::MAX);
         constraints.max = Some(-f64::MAX);
-        InferenceSettingsOutcome::new("model".into(), settings).unwrap();
+        InferenceSettingsOutcome::new("model".into(), inference_settings_view(settings, false))
+            .unwrap();
     }
 }
 
@@ -7180,6 +7271,9 @@ impl InferenceSettingInput {
                     allowed_values: constraints.allowed_values,
                 }
             }),
+            // Derived from the backend surface on read; never submitted.
+            blank_means: None,
+            runtimes: None,
         })
     }
 }

@@ -32,6 +32,8 @@ pub(crate) struct GgufServingFacts {
     /// A `cls.output.weight` tensor: the classification head llama.cpp's
     /// reranking mode scores with. Without it the scores are meaningless.
     pub ranking_head: bool,
+    /// Thinking controls the `tokenizer.chat_template` reads.
+    pub thinking: crate::models::ChatTemplateThinking,
 }
 
 /// Upper bound on tensors listed in one GGUF file.
@@ -110,6 +112,9 @@ fn read_gguf_serving_facts<R: Read + Seek>(reader: &mut R) -> Result<GgufServing
             }
             GgufValue::Signed(tokens) if key.ends_with(".context_length") && tokens > 0 => {
                 facts.context_length = u64::try_from(tokens).ok();
+            }
+            GgufValue::String(template) if key == "tokenizer.chat_template" => {
+                facts.thinking = crate::models::ChatTemplateThinking::from_template(&template);
             }
             _ => {}
         }
@@ -872,6 +877,28 @@ mod tests {
             !serving_facts(gguf_with(&[kv_bool("qwen35.attention.causal", true)], &[])).non_causal
         );
         assert!(read_gguf_serving_facts(&mut std::io::Cursor::new(b"NOPE".repeat(6))).is_err());
+    }
+
+    #[test]
+    fn serving_facts_read_the_chat_template_thinking_controls() {
+        let thinking = |template: &str| {
+            serving_facts(gguf_with(
+                &[kv_string("tokenizer.chat_template", template)],
+                &[],
+            ))
+            .thinking
+        };
+        let toggle = thinking("{% if enable_thinking is defined and not enable_thinking %}");
+        let effort = thinking("{{ reasoning_effort | default('medium') }}");
+        let plain = thinking("{{ messages }}");
+        assert_ne!(toggle, plain);
+        assert_ne!(effort, plain);
+        assert_ne!(toggle, effort);
+        assert_eq!(plain, crate::models::ChatTemplateThinking::NONE);
+        assert_eq!(
+            serving_facts(gguf_with(&[], &[])).thinking,
+            crate::models::ChatTemplateThinking::NONE
+        );
     }
 
     #[test]

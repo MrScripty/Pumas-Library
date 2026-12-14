@@ -95,22 +95,53 @@ async fn load_model_metadata_or_default(
         })?
 }
 
+/// What resolving a model's inference settings reads.
+struct InferenceSnapshot {
+    metadata: models::ModelMetadata,
+    file_format: String,
+    /// The surface Pumas owns for the model, when it applies its settings.
+    surface: Option<models::InferenceSurface>,
+}
+
+/// Whether resolving a surface reads the GGUF chat template.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateRead {
+    /// Read it, so the schema offers only thinking levels it can honour.
+    Read,
+    /// Skip it: request merges apply only values already checked on save.
+    Skip,
+}
+
 async fn load_inference_snapshot(
     library: Arc<model_library::ModelLibrary>,
     model_dir: std::path::PathBuf,
     model_id: String,
-) -> Result<(models::ModelMetadata, String)> {
+    template: TemplateRead,
+) -> Result<InferenceSnapshot> {
     tokio::task::spawn_blocking(move || {
         let metadata = library.load_metadata(&model_dir)?.unwrap_or_default();
-        let file_format = library
-            .get_primary_model_file(&model_id)
+        let primary = library.get_primary_model_file(&model_id);
+        let file_format = primary
+            .as_deref()
             .and_then(|path| {
                 path.extension()
                     .and_then(|ext| ext.to_str())
                     .map(|ext| ext.to_lowercase())
             })
             .unwrap_or_default();
-        Ok((metadata, file_format))
+        let thinking = match (template, file_format.as_str(), primary.as_deref()) {
+            (TemplateRead::Skip, _, _) => models::ChatTemplateThinking::UNREAD,
+            (TemplateRead::Read, "gguf", Some(path)) => model_library::gguf_serving_facts(path)
+                .map(|facts| facts.thinking)
+                .unwrap_or_default(),
+            (TemplateRead::Read, _, _) => models::ChatTemplateThinking::NONE,
+        };
+        let surface = models::inference_surface(&metadata, &file_format, thinking);
+        Ok(InferenceSnapshot {
+            metadata,
+            file_format,
+            surface,
+        })
     })
     .await
     .map_err(|err| {
@@ -141,29 +172,82 @@ async fn load_model_count(library: Arc<model_library::ModelLibrary>) -> Result<u
         .map_err(|err| PumasError::Other(format!("Failed to join model count task: {}", err)))?
 }
 
-pub(super) async fn load_inference_settings_for_model(
-    library: Arc<model_library::ModelLibrary>,
-    model_id: String,
-) -> Result<Vec<models::InferenceParamSchema>> {
-    let model_dir = library.library_root().join(&model_id);
-
+async fn require_model_dir(
+    library: &model_library::ModelLibrary,
+    model_id: &str,
+) -> Result<std::path::PathBuf> {
+    let model_dir = library.library_root().join(model_id);
     if !path_exists(&model_dir).await? {
         return Err(crate::error::PumasError::Other(format!(
             "Model not found: {}",
             model_id
         )));
     }
+    Ok(model_dir)
+}
 
-    let (metadata, file_format) = load_inference_snapshot(library, model_dir, model_id).await?;
+pub(super) async fn load_inference_settings_for_model(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<Vec<models::InferenceParamSchema>> {
+    Ok(load_inference_settings_view(library, model_id)
+        .await?
+        .settings)
+}
 
-    if file_format == "basalt" {
-        return models::validate_basalt_settings(metadata.inference_settings.unwrap_or_default());
+pub(super) async fn load_inference_settings_view(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<models::InferenceSettingsView> {
+    let model_dir = require_model_dir(&library, &model_id).await?;
+    let InferenceSnapshot {
+        metadata,
+        file_format,
+        surface,
+    } = load_inference_snapshot(library, model_dir, model_id, TemplateRead::Read).await?;
+
+    if let Some(surface) = surface {
+        return Ok(models::InferenceSettingsView {
+            settings: surface.read_stored(
+                metadata.inference_settings.as_deref(),
+                metadata.inference_settings_revision,
+            ),
+            applied_by_pumas: true,
+        });
     }
-    if let Some(settings) = metadata.inference_settings {
-        return Ok(settings);
-    }
+    let settings = match metadata.inference_settings {
+        Some(settings) => settings,
+        None => models::resolve_inference_settings(&metadata, &file_format).unwrap_or_default(),
+    };
+    Ok(models::InferenceSettingsView {
+        settings,
+        applied_by_pumas: false,
+    })
+}
 
-    Ok(models::resolve_inference_settings(&metadata, &file_format).unwrap_or_default())
+/// The saved settings Pumas applies to a model's requests: the values of
+/// its surface, or none when Pumas owns no surface for it. A served model
+/// that is not in the library (an external runtime's own model) has no
+/// saved settings.
+pub(super) async fn load_applied_inference_settings(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<Vec<models::InferenceParamSchema>> {
+    let model_dir = library.library_root().join(&model_id);
+    if model_id.is_empty() || !path_exists(&model_dir).await? {
+        return Ok(Vec::new());
+    }
+    let snapshot =
+        load_inference_snapshot(library, model_dir, model_id, TemplateRead::Skip).await?;
+    Ok(snapshot
+        .surface
+        .map(|surface| {
+            surface.read_stored(
+                snapshot.metadata.inference_settings.as_deref(),
+                snapshot.metadata.inference_settings_revision,
+            )
+        })
+        .unwrap_or_default())
 }
 
 pub(super) async fn store_inference_settings_for_model(
@@ -171,19 +255,32 @@ pub(super) async fn store_inference_settings_for_model(
     model_id: String,
     settings: Vec<models::InferenceParamSchema>,
 ) -> Result<()> {
-    let model_dir = library.library_root().join(&model_id);
-    let (_, file_format) =
-        load_inference_snapshot(library.clone(), model_dir.clone(), model_id).await?;
-    let settings = if settings.is_empty() {
-        None
-    } else if file_format == "basalt" {
-        Some(models::validate_basalt_settings(settings)?)
-    } else {
-        Some(settings)
+    let model_dir = require_model_dir(&library, &model_id).await?;
+    let snapshot = load_inference_snapshot(
+        library.clone(),
+        model_dir.clone(),
+        model_id,
+        TemplateRead::Read,
+    )
+    .await?;
+    // Settings Pumas applies are checked against the surface and stored at
+    // the current revision; settings kept for other apps are stored as given.
+    let (settings, revision) = match snapshot.surface {
+        _ if settings.is_empty() => (None, None),
+        Some(surface) => (
+            Some(surface.validate(settings)?),
+            Some(models::INFERENCE_SETTINGS_REVISION),
+        ),
+        None => (
+            Some(settings),
+            snapshot.metadata.inference_settings_revision,
+        ),
     };
+    let settings = settings.map(models::persisted_form);
     library
         .update_metadata(&model_dir, move |metadata| {
             metadata.inference_settings = settings;
+            metadata.inference_settings_revision = revision;
             metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
         })
         .await?;
@@ -464,6 +561,32 @@ impl PumasApi {
             }
         }
         Ok(items)
+    }
+
+    /// A model's inference settings and whether Pumas applies them.
+    ///
+    /// Settings Pumas applies have a fixed schema the backend declares;
+    /// settings it keeps for other apps may be extended by the user.
+    pub async fn get_inference_settings_view(
+        &self,
+        model_id: &str,
+    ) -> Result<models::InferenceSettingsView> {
+        self.try_primary()?;
+        load_inference_settings_view(self.primary().model_library.clone(), model_id.to_string())
+            .await
+    }
+
+    /// The saved settings Pumas merges into a served model's requests.
+    ///
+    /// Empty when Pumas owns no settings surface for the model; settings
+    /// stored for other apps are never applied.
+    pub async fn get_applied_inference_settings(
+        &self,
+        model_id: &str,
+    ) -> Result<Vec<models::InferenceParamSchema>> {
+        self.try_primary()?;
+        load_applied_inference_settings(self.primary().model_library.clone(), model_id.to_string())
+            .await
     }
 
     /// Replace the inference settings schema for a model.

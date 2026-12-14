@@ -1,0 +1,435 @@
+use super::*;
+
+fn gguf_text(template: &str) -> InferenceSurface {
+    InferenceSurface::GgufText {
+        thinking: ChatTemplateThinking::from_template(template),
+    }
+}
+
+fn setting(key: &str, value: Value) -> InferenceParamSchema {
+    InferenceParamSchema {
+        key: key.into(),
+        label: key.into(),
+        param_type: ParamType::Number,
+        default: value,
+        description: None,
+        constraints: None,
+        blank_means: None,
+        runtimes: None,
+    }
+}
+
+fn keys(settings: &[InferenceParamSchema]) -> Vec<&str> {
+    settings.iter().map(|entry| entry.key.as_str()).collect()
+}
+
+fn thinking_values(surface: InferenceSurface) -> Vec<Value> {
+    surface
+        .settings()
+        .into_iter()
+        .find(|entry| entry.key == THINKING_KEY)
+        .and_then(|entry| entry.constraints?.allowed_values)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|choice| choice.get("value").cloned().unwrap_or(choice))
+        .collect()
+}
+
+fn runtime(entry: &InferenceParamSchema, provider: RuntimeProviderId) -> InferenceSettingRuntime {
+    entry
+        .runtimes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|runtime| runtime.provider == provider)
+        .unwrap()
+        .clone()
+}
+
+fn facts<'a>(
+    file_format: &'a str,
+    model_type: &'a str,
+    task: Option<&'a str>,
+) -> InferenceSurfaceFacts<'a> {
+    InferenceSurfaceFacts {
+        file_format,
+        model_type,
+        subtype: None,
+        task,
+        thinking: ChatTemplateThinking::NONE,
+    }
+}
+
+#[test]
+fn surfaces_follow_declared_format_type_and_task() {
+    assert_eq!(
+        InferenceSurface::for_model(&facts("basalt", "llm", None)),
+        Some(InferenceSurface::Basalt)
+    );
+    assert!(matches!(
+        InferenceSurface::for_model(&facts("gguf", "llm", None)),
+        Some(InferenceSurface::GgufText { .. })
+    ));
+    assert_eq!(
+        InferenceSurface::for_model(&InferenceSurfaceFacts {
+            subtype: Some("dllm"),
+            ..facts("gguf", "llm", None)
+        }),
+        None
+    );
+    assert_eq!(
+        InferenceSurface::for_model(&facts("gguf", "decision", None)),
+        Some(InferenceSurface::GgufWithoutSampling)
+    );
+    assert_eq!(
+        InferenceSurface::for_model(&facts("safetensors", "diffusion", Some("text-to-image"))),
+        Some(InferenceSurface::TorchImage)
+    );
+    assert_eq!(
+        InferenceSurface::for_model(&facts("safetensors", "video", Some("Text-To-Video"))),
+        Some(InferenceSurface::TorchVideo)
+    );
+    // GGUF diffusion and unclassified packages keep their settings as
+    // metadata for other apps.
+    assert_eq!(
+        InferenceSurface::for_model(&facts("gguf", "diffusion", Some("text-to-image"))),
+        None
+    );
+    assert_eq!(
+        InferenceSurface::for_model(&facts("safetensors", "llm", None)),
+        None
+    );
+    assert!(InferenceSurface::GgufWithoutSampling.settings().is_empty());
+}
+
+#[test]
+fn thinking_level_is_offered_only_for_controls_the_template_reads() {
+    assert!(!keys(&gguf_text("{{ messages }}").settings()).contains(&THINKING_KEY));
+    assert_eq!(
+        thinking_values(gguf_text("{%- if enable_thinking %}")),
+        vec![json!("none"), json!("on")]
+    );
+    assert_eq!(
+        thinking_values(gguf_text("{{ reasoning_effort }}")),
+        vec![json!("low"), json!("medium"), json!("high")]
+    );
+    assert_eq!(
+        thinking_values(gguf_text("{{ reasoning_effort }} {{ enable_thinking }}")),
+        vec![json!("none"), json!("low"), json!("medium"), json!("high")]
+    );
+}
+
+#[test]
+fn gguf_text_surface_declares_how_each_runtime_applies_a_setting() {
+    let settings = gguf_text("{{ enable_thinking }}").settings();
+    assert_eq!(
+        keys(&settings),
+        vec![
+            THINKING_KEY,
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "repeat_penalty",
+            "presence_penalty",
+            "frequency_penalty",
+            "seed",
+            "max_tokens",
+        ]
+    );
+    for entry in &settings {
+        assert!(entry.default.is_null(), "{} defaults to blank", entry.key);
+        assert_eq!(entry.blank_means.as_deref(), Some(BLANK_MEANS_DEFAULT));
+        assert!(runtime(entry, RuntimeProviderId::LlamaCpp).applied);
+        let ollama = runtime(entry, RuntimeProviderId::Ollama);
+        let ollama_refuses = matches!(entry.key.as_str(), "top_k" | "min_p" | "repeat_penalty");
+        assert_eq!(ollama.applied, !ollama_refuses, "{}", entry.key);
+        if ollama_refuses {
+            assert_eq!(
+                ollama.refusal,
+                Some(InferenceSettingRefusal::NotAcceptedByRuntime)
+            );
+            assert!(ollama.note.is_some());
+        }
+    }
+}
+
+#[test]
+fn legacy_import_placeholders_read_as_blank_and_saved_values_survive() {
+    let surface = gguf_text("");
+    let stored = vec![
+        setting("gpu_layers", json!(-1)),
+        setting("context_length", json!(8192)),
+        setting("temperature", json!(0.7)),
+        setting("top_p", json!(0.95)),
+        setting("top_k", json!(40)),
+        setting("repeat_penalty", json!(1.1)),
+        setting("seed", json!(-1)),
+    ];
+    let read = surface.read_stored(Some(&stored), None);
+    assert!(!keys(&read).contains(&"gpu_layers"));
+    let value = |key: &str| {
+        read.iter()
+            .find(|entry| entry.key == key)
+            .unwrap()
+            .default
+            .clone()
+    };
+    assert_eq!(value("temperature"), Value::Null);
+    assert_eq!(value("top_k"), Value::Null);
+    assert_eq!(value("seed"), Value::Null);
+    // A value that is not the placeholder was a choice.
+    assert_eq!(value("top_p"), json!(0.95));
+
+    // At the current revision every stored value is a choice.
+    let read = surface.read_stored(Some(&stored), Some(INFERENCE_SETTINGS_REVISION));
+    let value = |key: &str| {
+        read.iter()
+            .find(|entry| entry.key == key)
+            .unwrap()
+            .default
+            .clone()
+    };
+    assert_eq!(value("temperature"), json!(0.7));
+    // A stored value outside the surface's range is not applied.
+    assert_eq!(value("seed"), Value::Null);
+
+    // Basalt values were always choices.
+    let basalt =
+        InferenceSurface::Basalt.read_stored(Some(&[setting("temperature", json!(0.7))]), None);
+    assert_eq!(basalt[1].key, "temperature");
+    assert_eq!(basalt[1].default, json!(0.7));
+}
+
+#[test]
+fn validation_refuses_unknown_duplicate_and_out_of_range_values_with_reasons() {
+    let surface = gguf_text("{{ enable_thinking }}");
+    let error = surface
+        .validate(vec![setting("gpu_layers", json!(10))])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("gpu_layers") && error.contains("do not take it"),
+        "{error}"
+    );
+    let error = surface
+        .validate(vec![
+            setting("temperature", json!(1)),
+            setting("temperature", json!(1)),
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("more than once"), "{error}");
+    let error = surface
+        .validate(vec![setting("top_p", json!(0))])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("outside the allowed range"), "{error}");
+    let error = surface
+        .validate(vec![setting("top_k", json!(1.5))])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("whole number"), "{error}");
+    let error = surface
+        .validate(vec![setting(THINKING_KEY, json!("high"))])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("levels this model offers"), "{error}");
+
+    let saved = surface
+        .validate(vec![
+            setting(THINKING_KEY, json!("none")),
+            setting("min_p", json!(0.05)),
+            setting("seed", Value::Null),
+        ])
+        .unwrap();
+    assert_eq!(saved.len(), surface.settings().len());
+    let value = |key: &str| {
+        saved
+            .iter()
+            .find(|entry| entry.key == key)
+            .unwrap()
+            .default
+            .clone()
+    };
+    assert_eq!(value(THINKING_KEY), json!("none"));
+    assert_eq!(value("min_p"), json!(0.05));
+    assert_eq!(value("seed"), Value::Null);
+    assert!(persisted_form(saved)
+        .iter()
+        .all(|entry| entry.runtimes.is_none()));
+}
+
+#[test]
+fn basalt_accepts_xhigh_as_max_and_keeps_its_ranges() {
+    let saved = InferenceSurface::Basalt
+        .validate(vec![
+            setting(THINKING_KEY, json!("xhigh")),
+            setting("seed", json!(-5)),
+            setting("top_k", json!(-1)),
+        ])
+        .unwrap();
+    assert_eq!(saved[0].default, json!("max"));
+    assert!(InferenceSurface::Basalt
+        .validate(vec![setting("temperature", json!(2.5))])
+        .is_err());
+    assert!(InferenceSurface::Basalt
+        .validate(vec![setting("repetition_penalty", json!(0))])
+        .is_err());
+}
+
+fn saved(values: &[(&str, Value)]) -> Vec<InferenceParamSchema> {
+    values
+        .iter()
+        .map(|(key, value)| setting(key, value.clone()))
+        .collect()
+}
+
+fn merged(
+    dialect: GenerationDialect,
+    route: GenerationRoute,
+    values: &[(&str, Value)],
+    request: Value,
+) -> Value {
+    let mut body = request.as_object().unwrap().clone();
+    apply_saved_generation_settings(dialect, route, &saved(values), &mut body);
+    Value::Object(body)
+}
+
+#[test]
+fn llama_cpp_receives_saved_sampling_and_thinking_through_the_chat_template() {
+    let body = merged(
+        GenerationDialect::LlamaCpp,
+        GenerationRoute::Chat,
+        &[
+            (THINKING_KEY, json!("high")),
+            ("temperature", json!(0.3)),
+            ("min_p", json!(0.05)),
+            ("repeat_penalty", json!(1.2)),
+            ("top_k", Value::Null),
+            ("max_tokens", json!(512)),
+        ],
+        json!({"model": "m", "messages": [], "chat_template_kwargs": {"keep": 1}}),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "model": "m",
+            "messages": [],
+            "chat_template_kwargs": {"keep": 1, "enable_thinking": true, "reasoning_effort": "high"},
+            "temperature": 0.3,
+            "min_p": 0.05,
+            "repeat_penalty": 1.2,
+            "max_tokens": 512
+        })
+    );
+
+    let off = merged(
+        GenerationDialect::LlamaCpp,
+        GenerationRoute::Chat,
+        &[(THINKING_KEY, json!("none"))],
+        json!({}),
+    );
+    assert_eq!(
+        off,
+        json!({"chat_template_kwargs": {"enable_thinking": false}})
+    );
+
+    // Raw completions have no chat template: thinking is not sent there.
+    let completion = merged(
+        GenerationDialect::LlamaCpp,
+        GenerationRoute::Completion,
+        &[(THINKING_KEY, json!("on")), ("seed", json!(7))],
+        json!({"prompt": "x"}),
+    );
+    assert_eq!(completion, json!({"prompt": "x", "seed": 7}));
+}
+
+#[test]
+fn explicit_request_values_win_under_every_name_the_runtime_reads() {
+    let values = [
+        (THINKING_KEY, json!("high")),
+        ("temperature", json!(0.3)),
+        ("repeat_penalty", json!(1.2)),
+        ("max_tokens", json!(512)),
+    ];
+    let request = json!({
+        "temperature": 0,
+        "repetition_penalty": 1.0,
+        "n_predict": 16,
+        "chat_template_kwargs": {"enable_thinking": false}
+    });
+    let body = merged(
+        GenerationDialect::LlamaCpp,
+        GenerationRoute::Chat,
+        &values,
+        request.clone(),
+    );
+    assert_eq!(body, request);
+
+    // An explicit null is not a choice: the saved value applies.
+    let body = merged(
+        GenerationDialect::LlamaCpp,
+        GenerationRoute::Chat,
+        &[("temperature", json!(0.3))],
+        json!({"temperature": null}),
+    );
+    assert_eq!(body, json!({"temperature": 0.3}));
+}
+
+#[test]
+fn ollama_receives_only_fields_its_openai_endpoint_takes() {
+    let body = merged(
+        GenerationDialect::Ollama,
+        GenerationRoute::Chat,
+        &[
+            (THINKING_KEY, json!("on")),
+            ("temperature", json!(0.3)),
+            ("top_k", json!(20)),
+            ("min_p", json!(0.05)),
+            ("repeat_penalty", json!(1.2)),
+            ("presence_penalty", json!(0.5)),
+            ("seed", json!(3)),
+        ],
+        json!({"messages": []}),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "messages": [],
+            "reasoning_effort": "medium",
+            "temperature": 0.3,
+            "presence_penalty": 0.5,
+            "seed": 3
+        })
+    );
+    let off = merged(
+        GenerationDialect::Ollama,
+        GenerationRoute::Chat,
+        &[(THINKING_KEY, json!("none"))],
+        json!({}),
+    );
+    assert_eq!(off, json!({"reasoning_effort": "none"}));
+}
+
+#[test]
+fn basalt_receives_its_saved_settings_unchanged() {
+    let body = merged(
+        GenerationDialect::Basalt,
+        GenerationRoute::Chat,
+        &[
+            (THINKING_KEY, json!("max")),
+            ("repetition_penalty", json!(1.1)),
+            ("max_tokens", json!(4096)),
+        ],
+        json!({"reasoning": {"enabled": false}, "max_completion_tokens": 5}),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "reasoning": {"enabled": false},
+            "max_completion_tokens": 5,
+            "repetition_penalty": 1.1
+        })
+    );
+}

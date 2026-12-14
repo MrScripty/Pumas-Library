@@ -11,7 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use pumas_app_manager::{TorchImageError, TorchImageResult};
+use pumas_app_manager::{TorchImageError, TorchImageResult, TorchImageSampling};
+use pumas_library::models::InferenceParamSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -73,6 +74,22 @@ pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, &'stat
         n: request.n,
         response_format: request.response_format,
     })
+}
+
+/// The model's saved image settings: a seed for requests that state none,
+/// and the steps and guidance every request uses (the public request does
+/// not carry them). Saved blanks leave the pipeline's own defaults.
+pub(super) fn saved_sampling(
+    request_seed: Option<u32>,
+    saved: &[InferenceParamSchema],
+) -> (Option<u32>, TorchImageSampling) {
+    use pumas_library::models::{saved_f64, saved_u32};
+    let seed = request_seed.or_else(|| saved_u32(saved, "seed"));
+    let sampling = TorchImageSampling {
+        steps: saved_u32(saved, "num_inference_steps"),
+        guidance: saved_f64(saved, "guidance_scale"),
+    };
+    (seed, sampling)
 }
 
 pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -157,6 +174,15 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             StatusCode::BAD_GATEWAY,
             "invalid_backend_response",
             "Image runtime returned an invalid image response",
+        ),
+        TorchImageError::UnsupportedOption { option } => error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_option",
+            &match option.as_deref() {
+                Some("guidance") => "This model's pipeline takes no guidance scale; clear the model's saved Guidance Scale".to_string(),
+                Some(option) => format!("This model's pipeline does not take {option}"),
+                None => "This model's pipeline does not take a saved sampling option".to_string(),
+            },
         ),
     }
 }

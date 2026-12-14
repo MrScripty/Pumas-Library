@@ -3338,7 +3338,8 @@ mod tests {
         let model_id = "llm/fixture/Exact Model";
         let model_dir = state.api.model_library().library_root().join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::write(model_dir.join("weights.gguf"), b"fixture").unwrap();
+        // A safetensors text model: Pumas keeps its settings for other apps.
+        std::fs::write(model_dir.join("weights.safetensors"), b"fixture").unwrap();
         let settings = vec![pumas_library::models::InferenceParamSchema {
             key: "temperature".into(),
             label: "Temperature".into(),
@@ -3346,6 +3347,8 @@ mod tests {
             default: json!({"nested":[0.25,null,"exact"]}),
             description: None,
             constraints: None,
+            blank_means: None,
+            runtimes: None,
         }];
         let metadata = pumas_library::models::ModelMetadata {
             model_id: Some(model_id.into()),
@@ -3381,6 +3384,7 @@ mod tests {
                     wire,
                     json!({"jsonrpc":"2.0","id":"inference-read","result":{
                         "success":true,"model_id":model_id,"inference_settings":settings,
+                        "applied_by_pumas":false,
                     }})
                 );
             } else {

@@ -837,6 +837,163 @@ async fn test_get_inference_settings_applies_qwen_diffusion_overrides() {
     assert!(!keys.contains(&"guidance_scale"));
 }
 
+/// A GGUF holding only the given string metadata keys.
+fn gguf_with_string_keys(keys: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend_from_slice(&3_u32.to_le_bytes());
+    bytes.extend_from_slice(&0_u64.to_le_bytes());
+    bytes.extend_from_slice(&(keys.len() as u64).to_le_bytes());
+    for (key, value) in keys {
+        bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    bytes
+}
+
+#[tokio::test]
+async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revision() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "llm/test/thinking-gguf";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(
+        model_dir.join("model.gguf"),
+        gguf_with_string_keys(&[(
+            "tokenizer.chat_template",
+            "{%- if enable_thinking is defined and not enable_thinking %}{% endif %}",
+        )]),
+    )
+    .unwrap();
+    // Settings the importer wrote before Pumas applied them.
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "llm",
+            "inference_settings": [
+                {"key": "gpu_layers", "label": "GPU Layers", "param_type": "Integer", "default": -1},
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7},
+                {"key": "top_p", "label": "Top P", "param_type": "Number", "default": 0.8}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    let value = |settings: &[pumas_library::models::InferenceParamSchema], key: &str| {
+        settings
+            .iter()
+            .find(|setting| setting.key == key)
+            .map(|setting| setting.default.clone())
+    };
+    // Run options own placement; the import placeholder is not a choice.
+    assert_eq!(value(&settings, "gpu_layers"), None);
+    assert_eq!(
+        value(&settings, "temperature"),
+        Some(serde_json::Value::Null)
+    );
+    assert_eq!(value(&settings, "top_p"), Some(serde_json::json!(0.8)));
+    let thinking = settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .unwrap();
+    assert_eq!(
+        thinking.constraints.as_ref().unwrap().allowed_values,
+        Some(vec![
+            serde_json::json!({"value": "none", "label": "Off"}),
+            serde_json::json!({"value": "on", "label": "On"}),
+        ])
+    );
+    assert!(thinking
+        .runtimes
+        .as_ref()
+        .is_some_and(|runtimes| runtimes.len() == 2));
+
+    // A level the template cannot honour is refused with its reason.
+    let mut refused = settings.clone();
+    refused[0].default = serde_json::json!("high");
+    let error = api
+        .update_inference_settings(model_id, refused)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("reasoning_effort"), "{error}");
+
+    let mut chosen = settings.clone();
+    for setting in &mut chosen {
+        setting.default = match setting.key.as_str() {
+            "reasoning_effort" => serde_json::json!("none"),
+            "temperature" => serde_json::json!(0.7),
+            _ => setting.default.clone(),
+        };
+    }
+    api.update_inference_settings(model_id, chosen)
+        .await
+        .unwrap();
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(model_dir.join("metadata.json")).unwrap()).unwrap();
+    assert_eq!(stored["inference_settings_revision"], 2);
+    assert!(stored["inference_settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|setting| setting.get("runtimes").is_none()));
+
+    // At the saved revision 0.7 is a choice, and it is applied.
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
+    assert_eq!(
+        value(&applied, "reasoning_effort"),
+        Some(serde_json::json!("none"))
+    );
+    assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+}
+
+#[tokio::test]
+async fn settings_kept_for_other_apps_are_never_applied() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let model_id = "llm/test/safetensors-llm";
+    let model_dir = temp_dir
+        .path()
+        .join("shared-resources/models")
+        .join(model_id);
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(model_dir.join("model.safetensors"), b"test").unwrap();
+    std::fs::write(
+        model_dir.join("metadata.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "model_id": model_id,
+            "model_type": "llm",
+            "inference_settings": [
+                {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.2}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let settings = api.get_inference_settings(model_id).await.unwrap();
+    assert_eq!(settings[0].default, serde_json::json!(0.2));
+    assert!(settings[0].runtimes.is_none());
+    assert!(api
+        .get_applied_inference_settings(model_id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn test_resolve_model_package_facts_is_lazy_api_surface() {
     let temp_dir = create_test_env();

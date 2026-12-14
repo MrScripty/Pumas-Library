@@ -533,15 +533,12 @@ pub(super) async fn dispatch_openai(
         );
     }
 
-    if served.provider == RuntimeProviderId::Basalt {
-        if let Err(error) =
-            super::serving_basalt::apply_inference_defaults(&state, &served, &mut body).await
-        {
-            return openai_public_error_response(
-                StatusCode::BAD_REQUEST,
-                PublicError::from(&error),
-            );
-        }
+    if let Err(error) = apply_saved_settings(&state, &served, policy.endpoint, &mut body).await {
+        let status = match error {
+            pumas_library::PumasError::InvalidParams { .. } => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return openai_public_error_response(status, PublicError::from(&error));
     }
 
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
@@ -849,6 +846,20 @@ async fn handle_image_generation(
     };
     debug_assert_eq!(request.n, 1);
     debug_assert_eq!(request.response_format, "b64_json");
+    let saved = match state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await
+    {
+        Ok(saved) => saved,
+        Err(error) => {
+            return openai_public_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                PublicError::from(&error),
+            );
+        }
+    };
+    let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);
 
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
@@ -923,13 +934,50 @@ async fn handle_image_generation(
             request.prompt.as_str(),
             request.width,
             request.height,
-            request.seed,
+            seed,
+            sampling,
         )
         .await
     {
         Ok(result) => super::openai_gateway_images::success(&result),
         Err(error) => super::openai_gateway_images::provider_error(&error),
     }
+}
+
+/// Merge the model's saved settings into a generation request for the
+/// runtime serving it. A value the request states explicitly wins; a saved
+/// blank leaves the runtime's or model's own default.
+async fn apply_saved_settings(
+    state: &AppState,
+    served: &ServedModelStatus,
+    endpoint: OpenAiGatewayEndpoint,
+    body: &mut Value,
+) -> pumas_library::Result<()> {
+    use pumas_library::models::{GenerationDialect, GenerationRoute};
+    let dialect = match served.provider {
+        RuntimeProviderId::Basalt => GenerationDialect::Basalt,
+        RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
+        RuntimeProviderId::Ollama => GenerationDialect::Ollama,
+        RuntimeProviderId::Torch
+        | RuntimeProviderId::OnnxRuntime
+        | RuntimeProviderId::TrellisCpp => return Ok(()),
+    };
+    let route = match endpoint {
+        OpenAiGatewayEndpoint::ChatCompletions => GenerationRoute::Chat,
+        OpenAiGatewayEndpoint::Completions => GenerationRoute::Completion,
+        _ => return Ok(()),
+    };
+    let options = body
+        .as_object_mut()
+        .ok_or_else(|| pumas_library::PumasError::InvalidParams {
+            message: "Generation options must be a JSON object".into(),
+        })?;
+    let saved = state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await?;
+    pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

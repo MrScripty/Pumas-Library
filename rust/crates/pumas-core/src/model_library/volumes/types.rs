@@ -206,6 +206,9 @@ pub enum VolumeRefusalCode {
     /// A lost connection can hang every read of a placed file, so model
     /// files are not placed there.
     NetworkFilesystem,
+    /// A model file is open in another program in a way that stops it being
+    /// replaced (Windows). The reason names the file; nothing was changed.
+    FileInUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

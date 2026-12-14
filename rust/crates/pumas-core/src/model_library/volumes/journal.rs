@@ -663,6 +663,16 @@ mod tests {
         std::fs::create_dir_all(&payload).unwrap();
         let target = payload.join("model.gguf");
         std::fs::write(&target, b"placed").unwrap();
+        // A Windows account without Developer Mode cannot link (CI can).
+        let check = temp.path().join("can-link");
+        if let Err(error) = super::super::filesystem::create_file_symlink(&target, &check) {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI hosts must allow symbolic links: {error}"
+            );
+            return;
+        }
+        std::fs::remove_file(&check).unwrap();
 
         replace_with_symlink(&file, &target, "m").unwrap();
         let metadata = std::fs::symlink_metadata(&file).unwrap();

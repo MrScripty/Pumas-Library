@@ -11,15 +11,22 @@ use crate::model_library::volumes::filesystem::{
 };
 
 /// Whether this host lets the test process make symbolic links (a Windows
-/// account without Developer Mode cannot).
+/// account without Developer Mode cannot). CI hosts must: there a host
+/// without links fails instead of passing without exercising anything.
 fn host_links(dir: &Path) -> bool {
     let target = dir.join("host-link-target");
     std::fs::write(&target, b"x").unwrap();
     let link = dir.join("host-link");
-    let made = create_file_symlink(&target, &link).is_ok();
+    let made = create_file_symlink(&target, &link);
     let _ = std::fs::remove_file(&link);
     std::fs::remove_file(&target).unwrap();
-    made
+    if let Err(error) = &made {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI hosts must allow symbolic links for the volume tests: {error}"
+        );
+    }
+    made.is_ok()
 }
 
 fn local(_path: &Path) -> FilesystemFacts {

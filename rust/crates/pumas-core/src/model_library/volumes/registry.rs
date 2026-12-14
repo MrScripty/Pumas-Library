@@ -916,7 +916,18 @@ fn mount_source(_path: &Path) -> Option<String> {
     None
 }
 
-#[cfg(not(unix))]
+/// Windows: one volume exactly when both paths have the same volume root, so
+/// a second disk mounted into a folder of `C:` is another volume.
+#[cfg(windows)]
+fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
+    use super::filesystem::windows_volume_root;
+    match (windows_volume_root(left), windows_volume_root(right)) {
+        (Some(left), Some(right)) => Ok(left == right),
+        _ => Ok(left.components().next() == right.components().next()),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
     Ok(left.components().next() == right.components().next())
 }

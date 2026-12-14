@@ -110,20 +110,23 @@ pub(crate) fn admit_volume(
     let linked = (probe.symlink)(&target, &link)
         .map_err(|error| symlink_refusal(link_dir, label, &error))
         .and_then(|()| {
-            let follows = std::fs::read_link(&link).is_ok_and(|read| same_path(&read, &target))
-                && std::fs::read(&link).is_ok_and(|bytes| bytes == PROBE_BYTES);
-            if follows {
-                Ok(())
-            } else {
-                Err(VolumeRefusal::new(
-                    VolumeRefusalCode::SymlinksUnavailable,
-                    format!(
-                        "a symbolic link made in {} does not lead to the files on {label}; \
-                         library volumes reach moved files through symbolic links",
-                        link_dir.display()
-                    ),
-                ))
-            }
+            let read_back = std::fs::read_link(&link).and_then(|read| {
+                let bytes = std::fs::read(&link)?;
+                Ok(same_path(&read, &target) && bytes == PROBE_BYTES)
+            });
+            let problem = match read_back {
+                Ok(true) => return Ok(()),
+                Ok(false) => "it leads elsewhere".to_string(),
+                Err(error) => format!("reading through it failed: {error}"),
+            };
+            Err(VolumeRefusal::new(
+                VolumeRefusalCode::SymlinksUnavailable,
+                format!(
+                    "a symbolic link made in {} does not lead to the files on {label} \
+                     ({problem}); library volumes reach moved files through symbolic links",
+                    link_dir.display()
+                ),
+            ))
         });
     remove_probe(&link);
     remove_probe(&target);
@@ -281,6 +284,45 @@ pub(crate) fn write_failure_code(error: &std::io::Error) -> Option<VolumeRefusal
     }
 }
 
+/// Whether `path` can be replaced now. On Windows a file another program
+/// holds open without delete sharing (as C runtimes and Python open files,
+/// and llama.cpp maps weights) cannot be renamed over: opening it for
+/// deletion with full sharing fails exactly then. Elsewhere a rename never
+/// waits on other programs.
+pub(crate) fn replaceable(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map(drop)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Words for a replace that failed because another program has the file
+/// open (Windows sharing violation or access denied); `None` otherwise.
+pub(crate) fn in_use_hint(error: &std::io::Error) -> Option<&'static str> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    (cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        ))
+    .then_some("it may be open in another program (an app or a runtime using the model); close it")
+}
+
 /// Shared libraries are loaded as code, not read as data, so they never move:
 /// a volume may be mounted `noexec`, where loading them fails. ONNX custom-op
 /// libraries next to a model are the case this covers.
@@ -332,7 +374,17 @@ fn windows_hard_link_count(path: &Path) -> std::io::Result<u64> {
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
 
-    let file = std::fs::File::open(path)?;
+    use std::os::windows::fs::OpenOptionsExt;
+    // Attributes only, with full sharing (and directory-capable): a file
+    // another program holds or that denies reading still has a count.
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
     let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` owns an open handle for the whole call, and
     // `information` is a writable, correctly sized and aligned
@@ -345,6 +397,16 @@ fn windows_hard_link_count(path: &Path) -> std::io::Result<u64> {
     // structure was zeroed before, so it was never read uninitialised).
     let information = unsafe { information.assume_init() };
     Ok(u64::from(information.nNumberOfLinks))
+}
+
+/// The root of the Windows volume holding `path`: the drive (`C:\`) or the
+/// folder a disk is mounted on. Two paths are on one volume exactly when
+/// their roots are equal (compared without case).
+#[cfg(windows)]
+pub(crate) fn windows_volume_root(path: &Path) -> Option<String> {
+    let root = platform::volume_path_name(path)?;
+    let length = root.len().saturating_sub(1);
+    Some(String::from_utf16_lossy(&root[..length]).to_lowercase())
 }
 
 /// Read the facts of the filesystem holding `path` from the operating
@@ -425,9 +487,11 @@ mod platform {
         let subtype = fstype.strip_prefix("fuse.").unwrap_or(fstype);
         // `host:/path` names a remote host; a local pool such as mergerfs
         // names its branches (`1:2`, `/mnt/a:/mnt/b`) and is not one.
+        // VMware's shared folders (`.host:/`) are this computer's own
+        // folders, like 9P and virtiofs shares.
         let host_path = source
             .split_once(":/")
-            .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'));
+            .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/') && host != ".host");
         NETWORK_FUSE_SUBTYPES.contains(&subtype) || source.starts_with("//") || host_path
     }
 }
@@ -481,17 +545,16 @@ mod platform {
     /// Large enough for any volume path, including long verbatim ones.
     const VOLUME_PATH_UNITS: usize = 32_768;
 
+    /// The NUL-terminated root of the volume holding `path` (`C:\`, or the
+    /// folder a disk is mounted on), from `GetVolumePathNameW`.
     #[allow(unsafe_code)]
-    pub(super) fn discover(path: &Path) -> FilesystemFacts {
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
-        };
+    pub(super) fn volume_path_name(path: &Path) -> Option<Vec<u16>> {
+        use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
 
-        let mut facts = FilesystemFacts::default();
         let plain = crate::platform::child_process_path(path);
         let mut wide: Vec<u16> = plain.as_os_str().encode_wide().collect();
         if wide.contains(&0) {
-            return facts;
+            return None;
         }
         wide.push(0);
         let mut root = vec![0_u16; VOLUME_PATH_UNITS];
@@ -500,8 +563,25 @@ mod platform {
         let found =
             unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
         if found == 0 {
-            return facts;
+            return None;
         }
+        let length = root
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(root.len());
+        root.truncate(length);
+        root.push(0);
+        Some(root)
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn discover(path: &Path) -> FilesystemFacts {
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+
+        let mut facts = FilesystemFacts::default();
+        let Some(root) = volume_path_name(path) else {
+            return facts;
+        };
         let mut name = [0_u16; 64];
         let mut flags = 0_u32;
         // SAFETY: `root` holds the NUL-terminated volume path just written;
@@ -773,6 +853,43 @@ mod tests {
         assert_eq!(write_failure_code(&Error::from(ErrorKind::Other)), None);
     }
 
+    /// A file nobody holds can be replaced; on Windows one held open
+    /// without delete sharing cannot, and the reason says it is in use.
+    #[test]
+    fn files_held_open_elsewhere_are_found_before_a_switch() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("model.gguf");
+        std::fs::write(&file, b"weights").unwrap();
+        replaceable(&file).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Read and write sharing only, as C runtimes open files.
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(&file)
+                .unwrap();
+            let error = replaceable(&file).unwrap_err();
+            assert!(in_use_hint(&error).is_some(), "{error}");
+            drop(held);
+            replaceable(&file).unwrap();
+        }
+        assert!(in_use_hint(&std::io::Error::from(std::io::ErrorKind::Other)).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_volume_roots_name_the_drive_or_mount_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = windows_volume_root(temp.path()).unwrap();
+        assert!(root.ends_with('\\'), "{root}");
+        assert_eq!(
+            windows_volume_root(&temp.path().join("not-yet")),
+            Some(root)
+        );
+    }
+
     #[test]
     fn native_libraries_are_recognised_by_name() {
         for name in [
@@ -829,5 +946,7 @@ mod tests {
         // A mergerfs pool of local drives names its branches.
         assert!(!platform::remote_fuse("fuse.mergerfs", "1:2"));
         assert!(!platform::remote_fuse("fuse.mergerfs", "/mnt/a:/mnt/b"));
+        // VMware shares the host's own folders.
+        assert!(!platform::remote_fuse("fuse.vmhgfs-fuse", ".host:/"));
     }
 }

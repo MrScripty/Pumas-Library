@@ -243,7 +243,10 @@ takes writes, and can hold each file). Should a write still fail during the
 copy, the move fails with the same codes (`not_writable`,
 `insufficient_space`, `file_too_large_for_volume`), or `volume_offline` when
 the volume went away; only other errors are `copy_failed`. The model is not
-changed either way.
+changed either way. On Windows a file another program holds open without
+delete sharing (a runtime that loaded the model) cannot be renamed over, so
+just before the switch each original is opened for deletion; if one is held,
+the move fails with `file_in_use`, naming it, and the model stays whole.
 
 **Network filesystems are refused.** NFS, SMB/CIFS, AFS, Ceph, Coda, NCP,
 Lustre, remote FUSE mounts (sshfs, rclone and the like, or a `host:/path`
@@ -455,9 +458,12 @@ link is resolved. That is left as a follow-up for the owner to decide.
   facts, the link probe, a model moved to a volume and back through real
   symbolic links, and every refusal). On Windows, volumes need Developer Mode
   or the symbolic-link privilege, refused up front with that reason, and
-  hard links are counted through the file's own information. On Windows and
-  macOS, volume identity falls back to the path (with the marker), so a drive
-  mounted at another path reads as offline until it is registered again from
-  there. Network detection on Linux uses the filesystem type, and for FUSE
+  hard links are counted through the file's own information. A disk mounted
+  into a folder is its own volume (volume roots are compared, not drive
+  letters). On Windows and macOS, volume identity falls back to the path
+  (with the marker), so a drive mounted at another path reads as offline
+  until it is registered again from there. Windows has no file identity
+  either: an unchanged source is proven by size and modification time, and
+  the crash-recovery tests run on Linux and macOS only. Network detection on Linux uses the filesystem type, and for FUSE
   the mount's source and subtype; a FUSE filesystem not recognised as remote
   is treated as local.

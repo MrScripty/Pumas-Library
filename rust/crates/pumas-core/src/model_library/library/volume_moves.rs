@@ -8,8 +8,8 @@
 //! unchanged since the copy began.
 use super::*;
 use crate::model_library::volumes::filesystem::{
-    admit_volume, admit_writes, files_too_large, hard_link_count, write_failure_code,
-    FilesystemProbe,
+    admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint, replaceable,
+    write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
@@ -1564,6 +1564,22 @@ impl ModelLibrary {
             self.discard_unswitched(&journal);
             return MoveEnd::Failed(code, reason);
         }
+        // On Windows a file another program holds open cannot be renamed
+        // over; finding that now leaves the model whole, not half switched.
+        for file in &journal.files {
+            if let Err(error) = replaceable(&plan.model_dir().join(&file.relative)) {
+                self.discard_unswitched(&journal);
+                let hint = in_use_hint(&error).unwrap_or("close any program using it");
+                return MoveEnd::Failed(
+                    VolumeRefusalCode::FileInUse,
+                    format!(
+                        "{} cannot be replaced now ({error}); {hint} and try again. \
+                         The model was not changed",
+                        file.relative.display()
+                    ),
+                );
+            }
+        }
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
         if let Err(error) = journals.write(&journal) {
@@ -1580,8 +1596,17 @@ impl ModelLibrary {
                 &payload.join(&file.relative),
                 &journal.move_id,
             ) {
+                let hint = match &error {
+                    PumasError::Io {
+                        source: Some(source),
+                        ..
+                    } => in_use_hint(source)
+                        .map(|hint| format!("; {hint}"))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
                 return MoveEnd::Interrupted(format!(
-                    "switching {} failed ({error}); recovery finishes the move",
+                    "switching {} failed ({error}){hint}; recovery finishes the move",
                     file.relative.display()
                 ));
             }
@@ -1906,7 +1931,16 @@ impl ModelLibrary {
             } => write_failure_code(source),
             _ => None,
         };
+        // The drive the failing write was on: the move's records (journal,
+        // manifest) and a move home are written to the primary volume.
+        let on_primary = match error {
+            PumasError::Io {
+                path: Some(path), ..
+            } => path.starts_with(&self.library_root),
+            _ => false,
+        };
         let target = match journal.kind {
+            _ if on_primary => PRIMARY_VOLUME_LABEL.to_string(),
             JournalKind::ToPrimary => PRIMARY_VOLUME_LABEL.to_string(),
             JournalKind::ToVolume | JournalKind::DeletePayload => self
                 .volumes

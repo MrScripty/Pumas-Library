@@ -56,10 +56,13 @@ from here are:
   whose asset is in the installed set, and section 6 uses it.
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
   and llama.cpp probes, become this report, delivered in this ADR's phase 0.
-  Observations still rank variants and never gate install (section 5). A
-  backend that is only `unknown` or `not_accessible` is not observed, so it
-  is never ADR 0014's default (a render node alone no longer observes
-  `sycl`); it is listed with its warning.
+  Observations still rank variants and never gate install (section 5).
+  ADR 0014's default follows section 5's tiers exactly: a backend
+  accessible, or `unknown` on a device the system probes found, counts as
+  observed, so no default moves when the manifests land; one that is only
+  `not_accessible`, `none_found`, or `unknown` with no such device is never
+  the default (a render node whose `sycl` is `not_accessible` no longer
+  observes `sycl`); it is listed with its warning.
 - `requires` keys read this report (section 5).
 - `deviceSelection` gains `{"kind": "backend", "entry": "<id>"}`, applying
   one of section 6's entries (`sycl` has two), and can carry a runtime's
@@ -270,19 +273,22 @@ like the existing resource types):
 **Host free memory.** This ADR owns the figure, and ADR 0014's launch check
 reads it: on Linux, `MemAvailable`, today's figure and NVIDIA's baseline
 [N3], on every host; swap is never counted. Under a cgroup v1 or v2 memory
-limit, `host` total is at most the limit and `host` free at most the limit
-minus the cgroup's current usage; the cap applies to `host` only, since it
-is not per node.
+limit (the smallest `memory.max`, or v1 limit, on the path to the root),
+`host` total is at most the limit and `host` free at most the limit minus
+the usage that is not reclaimable cache (v2 `memory.current` less
+`memory.stat` `inactive_file`; v1 `usage_in_bytes` less
+`total_inactive_file`); the cap applies to `host` only, since it is not
+per node.
 
 **NUMA.** On a Linux host with more than one NUMA node, the host pool is
 split into one pool per node (`host:node<n>`, from
 `/sys/devices/system/node/node<n>/meminfo` [K2], which has no
 `MemAvailable`: `host` free is shared out in proportion to each node's
 `MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`), so
-`host` is their sum and no running model's pages count as free. Node pools
-partition `host` free (shares of the capped figure); node totals are
-reported uncapped, so under a cgroup limit they need not sum to `host`
-total. They are not further pools. A CPU charge goes to the node
+no running model's pages count as free. Node free figures are shares of
+the capped `host` free and sum to it; node totals are reported uncapped,
+so under a cgroup limit they need not sum to `host` total. Node pools
+partition `host`; they are not further pools. A CPU charge goes to the node
 the runtime is bound to, or to `host` when it is unbound, and `host` counts
 both; a launch bound to several nodes (CPU tensor parallelism) charges each
 node its rank's share of the runtime's split. A shared role draws from
@@ -340,12 +346,13 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
   fails `access(2)` for read and write, so nothing is opened; the detail
   names the node's group and mode.
 - `user_space_driver_missing`: the kernel driver is bound but a host-owned
-  user-space driver is not found (by the dynamic loader for libcuda,
-  Intel's compute runtime and the NPU driver; for Vulkan, no ICD manifest
-  names a loadable library for the device's vendor). Libraries a build may
-  bundle (HIP and ROCr, the SYCL runtime, the Level Zero loader, OpenVINO)
-  are never checked here; a build's own library check runs at launch under
-  that build's environment and its reason attaches to that launch only.
+  user-space driver is not found (by the dynamic loader for libcuda, Intel's
+  compute runtime and the NPU driver; for Vulkan only the child probe
+  decides, and without it a missing ICD leaves Vulkan `unknown`). Libraries
+  a build may bundle (HIP and ROCr, the SYCL runtime, the Level Zero loader,
+  OpenVINO) are never checked here; a build's own library check runs at
+  launch under that build's environment and its reason attaches to that
+  launch only.
 - `kernel_driver_missing`: the PCI device has no bound driver.
 - `resource_limit`: a documented limit is too low, such as XDNA's locked
   memory [X1].
@@ -465,20 +472,19 @@ pool's.
 | Apple ANE | Core ML via `MLComputeUnits` [P5]; ONNX Runtime CoreML option `MLComputeUnits=CPUAndNeuralEngine` [O3] | no memory or use figure [P5] |
 | Huawei Ascend | TorchNPU [C9]; vLLM-Ascend on Atlas 800I A2/A3, 300I Duo, 950PR/950DT [C8]; MindIE, container images with CANN [C13]; llama.cpp CANN source build [L1] | `ASCEND_RT_VISIBLE_DEVICES` is trial-use [C3] |
 
-For builds that can also target a GPU or CPU (`openvino`, `coreml`), an
-NPU is chosen explicitly through `specific_device` with its
-`accelerator_ids`, and `gpu` and `hybrid` never include NPUs, with one
-exception: ONNX Runtime CoreML's `gpu` keeps today's default (all compute
-units) so saved profiles do not change, and its `reason` says the ANE may
-be used; `specific_device` on the Metal GPU gives CPU and GPU only. `auto`
-keeps each runtime's own default: CoreML's includes the ANE, OpenVINO's is
-the CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
-`gpu` mode with no selection writes `GGML_OPENVINO_DEVICE` with
-the GPU names from the runtime's self-report, as a list (`GPU.0,GPU.1`)
-when the mode uses several [L4]. For
-builds whose backends cannot target a GPU (`cann`, `xdna`), `auto` and
-`gpu` mean that NPU set, and several devices are selected as for
-GPUs. Run options gain an
+For builds that can also target a GPU or CPU (`openvino`, `coreml`), an NPU
+is chosen explicitly through `specific_device` with its `accelerator_ids`,
+and `gpu` and `hybrid` never include NPUs, with two exceptions: builds that
+cannot target a GPU (below), and ONNX Runtime CoreML's `gpu` keeps today's
+default (all compute units) so saved profiles do not change, and its
+`reason` says the ANE may be used; `specific_device` on the Metal GPU gives
+CPU and GPU only. `auto` keeps each runtime's own default: CoreML's includes
+the ANE, OpenVINO's is the CPU [L4], and the estimate's `reason` says which.
+An OpenVINO build in `gpu` mode with no selection writes
+`GGML_OPENVINO_DEVICE` with the GPU names from the runtime's self-report, as
+a list (`GPU.0,GPU.1`) when the mode uses several [L4]. For builds whose
+backends cannot target a GPU (`cann`, `xdna`), `auto` and `gpu` mean that
+NPU set, and several devices are selected as for GPUs. Run options gain an
 additive estimate per accessible accelerator for that selection. Selecting
 the ANE for an ONNX Runtime CoreML launch sets
 `MLComputeUnits=CPUAndNeuralEngine`, and the reason says the ANE is
@@ -520,38 +526,40 @@ Selectors read the report instead of probing. Flavours map to backends:
 - **Ranking.** From phase 0, three tiers: accelerator builds whose backend
   is accessible, or `unknown` on a device the system probes found; then
   `cpu` builds, followed by every other `unknown` build (an OS with no
-  system GPU probe yet, Windows before phase 2, keeps its CPU default);
-  then builds whose
-  backend is `none_found` or only `not_accessible`, or whose `requires` the
-  report already fails on every device (`cudaDriverMajor`,
+  system GPU probe yet, Windows before phase 2, keeps its CPU default); then
+  builds whose backend is `none_found` or only `not_accessible`, or whose
+  `requires` the report already fails on every device (`cudaDriverMajor`,
   `computeCapability`), each with its reason and still installable. Within a
-  tier, the install default follows the installer's flavour order and the
-  version list the classifier's order, so a host whose Vulkan is only
-  `unknown` (an embedding host without child probes, or a probe timeout)
-  keeps Vulkan ahead of an accessible `rocm` or `sycl` until phase 3. The
-  default build is the first ranked. When the system probes themselves are
-  `unavailable` (sysfs unreadable in a sandbox), the installer keeps
-  today's heuristic (device nodes, then its flavour order) and says so.
-  These defaults change on purpose, and
-  the release notes list them: on Windows, llama.cpp's installer today picks
-  the CPU archive and now picks the first GPU build the driver can run (a
-  CUDA 12 driver gets `cuda-12`); on Linux, a host whose Vulkan is
-  `none_found` or `not_accessible` (an NVIDIA server with no Vulkan ICD)
-  moves from the Vulkan archive to its accessible backend's build, or to CPU
-  when none is; trellis.cpp without `/dev/kfd` access moves from ROCm to
-  Vulkan (below). From phase 0, `rocm` is established on Linux by an
-  amdgpu-bound PCI device plus an `access(2)` check on `/dev/kfd` (stricter
-  than `HostGpu`'s existence test today: a user without kfd access, who
-  cannot run ROCm, now gets Vulkan recommended with the `permission`
-  reason), so trellis.cpp keeps recommending its ROCm build first wherever
-  ROCm can run. From phase 3, llama.cpp and Ollama also rank `rocm` above
-  `vulkan` on AMD devices, with Vulkan the fallback when ROCm is unknown or
-  refused. The ROCm target check runs at launch: the device's `gfx` name
-  (KFD topology or amdgpu sysfs) is compared with the targets compiled into
-  the installed build's code objects (offload bundles or per-`gfx` rocBLAS
-  files). A GPU the build lacks (e.g. older APUs) gets `unsupported_device`
-  for `rocm`, and the refusal offers the Vulkan build; ranking before
-  install does not use it. NVIDIA keeps today's order.
+  tier, the install default follows the installer's flavour order (Linux
+  gains `cuda` after `vulkan`; on Windows upstream's `rocm` archive takes
+  `hip`'s place) and the version list the classifier's order, so a host
+  whose Vulkan is only `unknown` (an embedding host without child probes, or
+  a probe timeout) keeps Vulkan ahead of an accessible `rocm` or `sycl`
+  until phase 3. The default build is the first ranked. When the system
+  probes themselves are `unavailable` (sysfs unreadable in a sandbox), the
+  installer keeps today's heuristic (device nodes, then its flavour order)
+  and says so. These defaults change on purpose, and the release notes list
+  them: on Windows, llama.cpp's installer today picks the CPU archive and
+  now picks the first GPU build the driver can run (a CUDA 12 driver gets
+  `cuda-12`); on Linux, a host whose Vulkan is `none_found` or
+  `not_accessible` (an NVIDIA server with no Vulkan ICD) moves from the
+  Vulkan archive to its accessible backend's build, or to CPU when none is;
+  trellis.cpp without `/dev/kfd` access moves from ROCm to Vulkan (below).
+  From phase 0, `rocm` is established on Linux by an amdgpu-bound PCI device
+  plus an `access(2)` check on `/dev/kfd` (stricter than `HostGpu`'s
+  existence test today: a user without kfd access, who cannot run ROCm, now
+  gets Vulkan recommended with the `permission` reason), so trellis.cpp
+  keeps recommending its ROCm build first wherever ROCm can run. From phase
+  3, llama.cpp and Ollama also rank `rocm` above `vulkan` on AMD devices,
+  with Vulkan the fallback when ROCm is unknown or refused. The ROCm target
+  check runs at launch: the device's effective target (its `gfx` name from
+  the KFD topology or amdgpu sysfs, or `HSA_OVERRIDE_GFX_VERSION` when the
+  launch environment sets it) is compared with the targets compiled into the
+  installed build's code objects (offload bundles or per-`gfx` rocBLAS
+  files), a generic target (`gfx11-generic`) covering its family. A GPU the
+  build lacks gets `unsupported_device` for `rocm`, and the refusal offers
+  the Vulkan build; when the check cannot decide, the state is `unknown`;
+  ranking before install does not use it. NVIDIA keeps today's order.
 - **Requires.** `cudaDriverMajor` and `computeCapability` read device facts
   `cuda_driver_major` and `compute_capability`; `cpuFeatures` and `glibc`
   read `host`. Numbers and versions compare numerically, lists by
@@ -664,7 +672,9 @@ plugins.
   `get_model_run_options` gains an optional `profile_id` (additive); with
   it, the new fields use that profile's installed build, list only the
   modes it supports and report `unknown` with a reason when none is
-  installed. Without it, existing fields are computed as today.
+  installed. Without it, existing fields are computed as today, `pools`
+  is filled, and the per-build fields (per-accelerator estimates,
+  `pool_fit`, `charges`) are absent.
 - `gpu` charges each device's local pool, then the host pool within its
   shared limit. `hybrid` splits between them; with no local pool it equals
   `gpu`. CPU builds and CPU mode charge the host pool.
@@ -680,10 +690,11 @@ plugins.
 - The estimate stays advisory. At launch, today's planners re-run with
   fresh readings and refuse only where they already refuse (llama.cpp's MoE
   planner in `gpu` mode); no new memory-fit refusal is added. The MoE
-  planner receives only devices with a `local` pool; on a shared-role
-  device (Mac, APU, DGX Spark, Jetson) moving experts to the CPU frees
-  nothing, so llama.cpp places on its own and the reason is logged, as
-  today where the planner has no GPU reading.
+  planner receives only devices with a `local` pool and no `shared` role
+  (discrete GPUs, Ascend HBM); on a device with a shared role (Mac, APU
+  even with its carve-out, DGX Spark, Jetson) moving experts to the CPU
+  frees nothing, so llama.cpp always places on its own and the reason is
+  logged, as today where the planner has no GPU reading.
 
 ### 7. Contract and GUI
 
@@ -822,14 +833,14 @@ an existing field.
   keeps them; Ollama CPU mode sets its documented Vulkan hide-all value (and
   ROCm's once the `-rocm` add-on is installed, phase 3).
 
-**Phase 1, Apple Silicon.** (Until then, phase 0 marks `metal` accessible
-on `apple:gpu` for every macOS arm64 host, so today's macOS builds carry no
-new warning.) macOS probe, shared-pool fit, `mps` on the host
-pool, ONNX Runtime's `specific_device` mode and ANE option on CoreML
-builds. Exit: a property test that no
-estimate charges a byte to two pools (a node pool counts as part of
-`host`), over every topology; macOS arm64 CI
-as in section 8. MLX joins when ADR 0014 adds it, outside this exit.
+**Phase 1, Apple Silicon.** (Until then, phase 0 marks `metal` accessible on
+`apple:gpu` and `coreml` on `apple:ane` for every macOS arm64 host, so
+today's macOS builds carry no new warning.) macOS probe, shared-pool fit,
+`mps` on the host pool, ONNX Runtime's `specific_device` mode and ANE option
+on CoreML builds. Exit: a property test that no estimate charges a byte to
+two pools (a node pool counts as part of `host`), over every topology; macOS
+arm64 CI as in section 8. MLX joins when ADR 0014 adds it, outside this
+exit.
 
 **Phase 2, other unified memory.** A Linux aarch64 Pumas artifact, built
 on GitHub's `ubuntu-22.04-arm` runners [G1] so its glibc floor is 2.35
@@ -844,12 +855,15 @@ stays unestablished and section 6's self-report rule applies), so APU
 `jetpack6`; Torch's aarch64 CUDA wheels on DGX Spark; Linux arm64 builds
 matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
-and a Jetson, each naming the failing limit; an APU `rocm` selection sets
+and a Jetson, each naming the failing limit; an APU `gpu`-mode MoE launch
+is placed by llama.cpp, not refused; an APU `rocm` selection sets
 its HIP index; the aarch64 artifact passes the release smoke test, and
 no symbol it needs is newer than glibc 2.35.
 
 **Phase 3, AMD discrete.** Discrete AMD on the phase 2 probes;
 native-backend ranking; ROCm target check; Ollama's `-rocm` add-on. Exit:
+a GPU outside the build's targets with `HSA_OVERRIDE_GFX_VERSION` set
+launches as today;
 AMD-only and mixed AMD/NVIDIA fixtures give `rocm` above `vulkan`, with
 reasons; on the AMD-only fixture an Ollama `-rocm` selection is written as a
 ROCR UUID; on the mixed fixture an Ollama AMD selection, which has no device

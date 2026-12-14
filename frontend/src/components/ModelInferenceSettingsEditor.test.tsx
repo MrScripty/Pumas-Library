@@ -76,7 +76,40 @@ describe('ModelInferenceSettingsEditor', () => {
       'Off',
       'On',
     ]);
-    expect(screen.queryByRole('button', { name: /Add Parameter/ })).toBeNull();
+    // Settings Pumas applies cannot be removed; others may be added.
+    expect(screen.queryByTitle('Remove parameter')).toBeNull();
+    expect(screen.getByRole('button', { name: /Add Parameter/ })).toBeInTheDocument();
+  });
+
+  it('lets a setting stored for other apps be removed beside applied ones', () => {
+    renderEditor([
+      {
+        key: 'temperature',
+        label: 'Temperature',
+        param_type: 'Number',
+        default: null,
+        blank_means: 'Model default',
+        runtimes: [{ provider: 'llama_cpp', applied: true }],
+      },
+      {
+        key: 'gpu_layers',
+        label: 'GPU Layers',
+        param_type: 'Integer',
+        default: -1,
+        runtimes: [
+          {
+            provider: 'llama_cpp',
+            applied: false,
+            refusal: 'not_accepted_by_runtime',
+            note: 'Stored for other apps; Pumas does not send it',
+          },
+        ],
+      },
+    ]);
+
+    expect(screen.getByText('Not sent to llama.cpp: Stored for other apps; Pumas does not send it'))
+      .toBeInTheDocument();
+    expect(screen.getAllByTitle('Remove parameter')).toHaveLength(1);
   });
 
   it('offers no blank choice the backend does not declare', () => {
@@ -95,10 +128,5 @@ describe('ModelInferenceSettingsEditor', () => {
     const voice = screen.getByRole('combobox', { name: /Voice/ });
     expect([...voice.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['a', 'b']);
     expect(screen.getByRole('button', { name: /Add Parameter/ })).toBeInTheDocument();
-  });
-
-  it('says when the runtimes serving a model take no saved settings', () => {
-    renderEditor([], true);
-    expect(screen.getByText('The runtimes serving this model take no saved settings.')).toBeInTheDocument();
   });
 });

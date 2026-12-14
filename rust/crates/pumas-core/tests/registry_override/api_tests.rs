@@ -1083,6 +1083,46 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert_eq!(value(&applied, "reasoning_effort"), None);
     assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
 
+    // The view saves back as it is; a changed level the template cannot
+    // take is refused with the reason; a null removes a setting stored for
+    // other apps.
+    api.update_inference_settings(model_id, settings.clone())
+        .await
+        .unwrap();
+    let mut changed = settings.clone();
+    for setting in &mut changed {
+        if setting.key == "reasoning_effort" {
+            setting.default = serde_json::json!("high");
+        }
+    }
+    let refused = api
+        .update_inference_settings(model_id, changed)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no thinking controls"), "{refused}");
+    let mut removing = settings.clone();
+    for setting in &mut removing {
+        if matches!(setting.key.as_str(), "reasoning_effort" | "gpu_layers") {
+            setting.default = serde_json::Value::Null;
+        }
+    }
+    api.update_inference_settings(model_id, removing)
+        .await
+        .unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(model_dir.join("metadata.json")).unwrap())
+            .unwrap();
+    let keys: Vec<_> = stored["inference_settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|setting| setting["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!keys.contains(&"gpu_layers".to_owned()), "{keys:?}");
+    assert!(!keys.contains(&"reasoning_effort".to_owned()), "{keys:?}");
+    assert!(keys.contains(&"num_ctx".to_owned()), "{keys:?}");
+
     // An unreadable template refuses the view with its reason; a request
     // still gets the other saved values, without a thinking level.
     std::fs::write(model_dir.join("model.gguf"), b"not a gguf header at all").unwrap();

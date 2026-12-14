@@ -70,6 +70,10 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [addingParam, setAddingParam] = useState(false);
+  // Settings for other apps removed from a model whose settings Pumas
+  // applies: a save there replaces only what it submits, so a removal is
+  // submitted as the setting with no value.
+  const [removedSettings, setRemovedSettings] = useState<InferenceParamSchema[]>([]);
   const [newParam, setNewParam] = useState({ key: '', label: '', param_type: 'Integer' as InferenceParamSchema['param_type'] });
   const [notesDraft, setNotesDraft] = useState('');
   const [notesPreview, setNotesPreview] = useState(false);
@@ -224,6 +228,10 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
   };
 
   const handleRemoveParam = (index: number) => {
+    const removed = inferenceSettings[index];
+    if (settingsAppliedByPumas && removed) {
+      setRemovedSettings((prev) => [...prev, { ...removed, default: null }]);
+    }
     setInferenceSettings((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -253,10 +261,16 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
     try {
       // Blank meanings and runtime declarations are read-only projections of
       // the backend surface; a save submits only the values.
+      const kept = new Set(inferenceSettings.map((setting) => setting.key));
+      const removals = [...new Map(removedSettings
+        .filter((setting) => !kept.has(setting.key))
+        .map((setting) => [setting.key, setting])).values()];
       await modelsAPI.updateInferenceSettings(
         modelId,
-        inferenceSettings.map(({ blank_means: _blank, runtimes: _runtimes, ...setting }) => setting),
+        [...inferenceSettings, ...removals]
+          .map(({ blank_means: _blank, runtimes: _runtimes, ...setting }) => setting),
       );
+      setRemovedSettings([]);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch (e) {

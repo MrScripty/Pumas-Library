@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelMetadataModal } from './ModelMetadataModal';
 
@@ -89,8 +89,7 @@ describe('ModelMetadataModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
     const thinking = await screen.findByRole('combobox', { name: /Thinking Level/ });
     expect(thinking).toHaveDisplayValue('Model default');
-    // The schema is the backend's: no parameter can be added or removed.
-    expect(screen.queryByRole('button', { name: /Add Parameter/ })).toBeNull();
+    // Settings Pumas applies belong to the backend's schema: none can be removed.
     expect(screen.queryByTitle('Remove parameter')).toBeNull();
     fireEvent.change(thinking, { target: { value: 'high' } });
     fireEvent.change(screen.getByRole('spinbutton', { name: /Temperature/ }), { target: { value: '' } });
@@ -132,6 +131,31 @@ describe('ModelMetadataModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
     expect(await screen.findByText(/Save could not be confirmed/)).toBeInTheDocument();
+  });
+
+  it('submits a removed setting for other apps with no value on an applied model', async () => {
+    const modelId = 'llm/test/removal';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true,
+      model_id: modelId,
+      applied_by_pumas: true,
+      inference_settings: [
+        { key: 'top_p', label: 'Top P', param_type: 'Number', default: null, blank_means: 'Model default', runtimes: [{ provider: 'llama_cpp', applied: true }] },
+        { key: 'gpu_layers', label: 'GPU Layers', param_type: 'Integer', default: -1, runtimes: [{ provider: 'llama_cpp', applied: false, refusal: 'not_accepted_by_runtime', note: 'Stored for other apps; Pumas does not send it' }] },
+      ],
+    });
+    updateInferenceSettingsMock.mockResolvedValue({ success: true });
+    render(<ModelMetadataModal modelId={modelId} modelName="Removal" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
+    fireEvent.click(await screen.findByTitle('Remove parameter'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+    await waitFor(() => expect(updateInferenceSettingsMock).toHaveBeenCalledWith(modelId, [
+      { key: 'top_p', label: 'Top P', param_type: 'Number', default: null },
+      { key: 'gpu_layers', label: 'GPU Layers', param_type: 'Integer', default: null },
+    ]));
   });
 
   it('lets the user extend settings Pumas stores for other apps', async () => {

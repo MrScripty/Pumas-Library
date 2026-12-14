@@ -83,9 +83,11 @@ export function ModelInferenceSettingsEditor({
   onSetAddingParam,
 }: ModelInferenceSettingsEditorProps) {
   const idPrefix = useId();
-  // Settings Pumas applies have a schema the backend owns; settings kept for
-  // other apps may be extended here.
-  const schemaEditable = !appliedByPumas;
+  // Settings Pumas applies have a schema the backend owns. Settings kept for
+  // other apps (every runtime declares it does not receive them) may be
+  // added and removed here.
+  const removable = (param: InferenceParamSchema) =>
+    !appliedByPumas || (param.runtimes ?? []).every((runtime) => !runtime.applied);
   return (
     <div className="space-y-4 max-h-80 overflow-y-auto">
       {inferenceSettings.length > 0 && (
@@ -97,9 +99,7 @@ export function ModelInferenceSettingsEditor({
       )}
       {inferenceSettings.length === 0 ? (
         <div className="text-center py-4 text-[hsl(var(--text-muted))] text-sm">
-          {appliedByPumas
-            ? 'The runtimes serving this model take no saved settings.'
-            : 'No inference settings configured for this model.'}
+          No inference settings configured for this model.
         </div>
       ) : (
         <div className="space-y-2">
@@ -172,7 +172,7 @@ export function ModelInferenceSettingsEditor({
                     </ul>
                   )}
                 </div>
-                {schemaEditable && (
+                {removable(param) && (
                   <button
                     onClick={() => onRemoveParam(index)}
                     className="p-1 mt-4 text-[hsl(var(--text-muted))] hover:text-[hsl(var(--accent-error))] hover:bg-[hsl(var(--accent-error)/0.1)] rounded"
@@ -187,7 +187,7 @@ export function ModelInferenceSettingsEditor({
         </div>
       )}
 
-      {schemaEditable && (addingParam ? (
+      {addingParam ? (
         <div className="space-y-2 p-3 bg-[hsl(var(--surface-high)/0.5)] rounded border border-[hsl(var(--border-default))]">
           <div className="grid grid-cols-3 gap-2">
             <input
@@ -248,7 +248,7 @@ export function ModelInferenceSettingsEditor({
         >
           <Plus className="w-3 h-3" /> Add Parameter
         </button>
-      ))}
+      )}
 
       <div className="flex items-center gap-3 pt-2 border-t border-[hsl(var(--border-default))]">
         <button

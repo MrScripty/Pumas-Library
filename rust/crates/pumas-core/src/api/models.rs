@@ -314,9 +314,36 @@ pub(super) async fn store_inference_settings_for_model(
             ),
         });
     }
+    // A setting for other apps submitted with no value is removed: a null
+    // stores nothing, and this is how a save deletes one.
+    let (others, removed): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|setting| !setting.default.is_null());
+    let removed: Vec<String> = removed.into_iter().map(|setting| setting.key).collect();
+    // A setting Pumas applies elsewhere but not to this model (a Thinking
+    // Level without template controls) is refused when the save changes
+    // it; a value already stored round-trips unchanged.
+    let stored_before = snapshot
+        .metadata
+        .inference_settings
+        .as_deref()
+        .unwrap_or_default();
+    if let Some((key, reason)) = others.iter().find_map(|setting| {
+        let unchanged = stored_before
+            .iter()
+            .any(|stored| stored.key == setting.key && stored.default == setting.default);
+        surface
+            .withheld(&setting.key)
+            .filter(|_| !unchanged)
+            .map(|reason| (&setting.key, reason))
+    }) {
+        return Err(PumasError::InvalidParams {
+            message: format!("Inference setting {key} was refused: {reason}"),
+        });
+    }
     // An empty list clears the surface's values; otherwise a save replaces
     // only the settings it submits.
-    let clear = applied.is_empty() && others.is_empty();
+    let clear = applied.is_empty() && others.is_empty() && removed.is_empty();
     let submitted: Vec<String> = applied.iter().map(|setting| setting.key.clone()).collect();
     let chosen: Vec<_> = if applied.is_empty() {
         Vec::new()
@@ -368,6 +395,7 @@ pub(super) async fn store_inference_settings_for_model(
                 .iter()
                 .filter(|entry| {
                     !owned.contains(&entry.key)
+                        && !removed.contains(&entry.key)
                         && !others.iter().any(|other| other.key == entry.key)
                 })
                 .cloned()

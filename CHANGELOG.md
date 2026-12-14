@@ -286,7 +286,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   applies refuses, with the setting and reason, duplicates and values outside
   a setting's range or choices; it accepts settings as
   `get_inference_settings` returns them. Keys the model's runtimes do not
-  take (such as an old `gpu_layers`) are stored for other apps, as before,
+  take (such as an old `gpu_layers`) are stored for other apps, as before
+  (Basalt previously refused them), removed by submitting them with a null
+  value,
   listed by `get_inference_settings` as received by no runtime, and not
   applied. A save replaces only the settings it submits. Values import wrote before this release are read as
   blank, and a stored value a setting cannot take is shown blank and kept

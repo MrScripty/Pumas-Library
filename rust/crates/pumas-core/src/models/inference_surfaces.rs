@@ -292,10 +292,13 @@ impl InferenceSurface {
     /// Whether a stored value is a placeholder the importer wrote before
     /// Pumas applied settings: shown as a default, never chosen or sent.
     /// Only records below the current revision on surfaces the importer
-    /// filled carry them; Basalt and video settings were blank until chosen.
+    /// filled carry them. Basalt settings were blank until chosen; video
+    /// models imported as diffusion before reclassification carry them.
     pub fn is_import_placeholder(self, revision: Option<u32>, key: &str, value: &Value) -> bool {
-        matches!(self, Self::GgufText { .. } | Self::TorchImage)
-            && revision.is_none_or(|revision| revision < INFERENCE_SETTINGS_REVISION)
+        matches!(
+            self,
+            Self::GgufText { .. } | Self::TorchImage | Self::TorchVideo
+        ) && revision.is_none_or(|revision| revision < INFERENCE_SETTINGS_REVISION)
             && is_legacy_placeholder(key, value)
     }
 
@@ -327,6 +330,18 @@ impl InferenceSurface {
                 ..entry.clone()
             })
             .collect()
+    }
+
+    /// Why this surface refuses a setting it does not offer for this model,
+    /// when the setting is one Pumas applies elsewhere: a Thinking Level on
+    /// a GGUF model whose chat template has no thinking controls.
+    pub fn withheld(self, key: &str) -> Option<&'static str> {
+        match self {
+            Self::GgufText { thinking } if key == THINKING_KEY && thinking.levels().is_empty() => {
+                Some("this model's chat template has no thinking controls")
+            }
+            _ => None,
+        }
     }
 
     /// Whether this surface takes `value` for the setting `key`.
@@ -529,8 +544,7 @@ impl Projection {
     }
 }
 
-const OTHER_APPS_NOTE: &str =
-    "Stored for other apps; Pumas does not send it. Load settings such as GPU layers belong to the run options";
+const OTHER_APPS_NOTE: &str = "Stored for other apps; Pumas does not send it";
 
 const OLLAMA_NO_FIELD: &str =
     "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting";
@@ -825,9 +839,21 @@ fn check_value(
         }
     });
     if !above_min || spec.max.is_some_and(|max| number > max) {
+        let lower = spec.min.map(|min| {
+            if spec.exclusive_min {
+                format!("above {min}")
+            } else {
+                format!("at least {min}")
+            }
+        });
+        let upper = spec.max.map(|max| format!("at most {max}"));
+        let bounds: Vec<_> = lower.into_iter().chain(upper).collect();
         return Err(refusal(
             &entry.key,
-            "the value is outside the allowed range",
+            &format!(
+                "the value is outside the allowed range; it must be {}",
+                bounds.join(" and ")
+            ),
         ));
     }
     Ok(value.clone())

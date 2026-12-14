@@ -204,6 +204,17 @@ fn legacy_import_placeholders_read_as_blank_and_saved_values_survive() {
         InferenceSurface::Basalt.read_stored(Some(&[setting("temperature", json!(0.7))]), None);
     assert_eq!(basalt[1].key, "temperature");
     assert_eq!(basalt[1].default, json!(0.7));
+
+    // Video models imported as diffusion before reclassification carry the
+    // diffusion placeholders; they are not choices either.
+    let video = InferenceSurface::TorchVideo.read_stored(
+        Some(&[
+            setting("num_inference_steps", json!(20)),
+            setting("guidance_scale", json!(7.0)),
+        ]),
+        None,
+    );
+    assert!(video.iter().all(|entry| entry.default.is_null()));
 }
 
 #[test]

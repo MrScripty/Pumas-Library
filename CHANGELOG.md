@@ -402,6 +402,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Download speed shows again while a model downloads. A Library row with a
+  known total reads "42% · 18.3 MB/s" (its progress bar says the same to
+  assistive technology); paused, failed and queued rows keep their wording
+  with no speed. The title bar names a single download as its Library row
+  does, with its percentage and speed ("Downloading FLUX.3 · 42% · 18.3
+  MB/s"), and counts several with their summed speed. The figures sit beside
+  the title bar's status, outside its live region, so a screen reader is not
+  interrupted every second. The speed is the backend's, measured over a
+  moving five-second window of bytes received now: a resumed, retried or
+  restored download no longer reports its retained bytes as received (it read
+  hundreds of MB/s for a 20 MB/s source after a resume), files already on
+  disk do not count, and a download that waits to retry or has completed
+  reports none. Before the first second of bytes no speed is shown.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

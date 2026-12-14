@@ -60,7 +60,13 @@ export function selectHeaderInstall(
 export interface HeaderStatusInfo {
   icon: LucideIcon;
   spinning: boolean;
+  /** The status itself; a change is announced. */
   text: string;
+  /**
+   * Figures that change while it lasts (a percentage, a speed). Shown beside
+   * the text and readable on demand, but not announced at every update.
+   */
+  detail?: string;
 }
 
 function pluralize(count: number, singular: string): string {
@@ -133,59 +139,53 @@ function getCombinedDownloadStatus({
   };
 }
 
+/** The name the Library row shows, else the repository's last segment. */
 function getActiveDownloadName(activeModelDownload: ActiveModelDownload): string {
-  return activeModelDownload.repoId?.split('/').pop() || activeModelDownload.repoId || 'model';
+  return activeModelDownload.modelName
+    || activeModelDownload.repoId?.split('/').pop()
+    || activeModelDownload.repoId
+    || 'model';
 }
 
-function getActiveDownloadSpeed(activeModelDownload: ActiveModelDownload): string {
-  if (activeModelDownload.speed && activeModelDownload.speed > 0) {
-    return ` at ${formatSpeed(activeModelDownload.speed)}`;
-  }
-  return '';
+/** "18.3 MB/s" once the backend has measured a speed above zero, else null. */
+function getActiveDownloadSpeed(activeModelDownload: ActiveModelDownload): string | null {
+  const speed = activeModelDownload.speed;
+  return typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? formatSpeed(speed) : null;
 }
 
-function getActiveDownloadBytes(activeModelDownload: ActiveModelDownload, speedInfo: string): string {
-  if (
-    speedInfo ||
-    activeModelDownload.downloadedBytes === null ||
-    activeModelDownload.totalBytes === null
-  ) {
-    return '';
+/**
+ * How far one download has come: its percentage when the total is known,
+ * else the bytes that have arrived (never an invented 0%).
+ */
+function getActiveDownloadAmount(activeModelDownload: ActiveModelDownload): string | null {
+  if (activeModelDownload.totalBytes !== null && activeModelDownload.totalBytes > 0) {
+    return `${Math.max(0, Math.min(100, Math.round(activeModelDownload.progress * 100)))}%`;
   }
-
-  return ` · ${formatBytes(activeModelDownload.downloadedBytes)} / ${formatBytes(activeModelDownload.totalBytes)}`;
+  return activeModelDownload.downloadedBytes !== null
+    ? `${formatBytes(Math.max(0, activeModelDownload.downloadedBytes))} downloaded`
+    : null;
 }
 
 function getActiveDownloadStatus(
   activeModelDownload: ActiveModelDownload,
   activeModelDownloadCount: number
 ): HeaderStatusInfo {
-  if (activeModelDownload.status === 'downloading' && activeModelDownloadCount > 0) {
-    const modelLabel = activeModelDownloadCount === 1 ? 'model' : 'models';
-    // One download without a known total says how much has arrived.
-    const totalUnknown =
-      activeModelDownload.totalBytes === null || activeModelDownload.totalBytes <= 0;
-    const arrived =
-      activeModelDownloadCount === 1 && totalUnknown && activeModelDownload.downloadedBytes !== null
-        ? ` · ${formatBytes(Math.max(0, activeModelDownload.downloadedBytes))} downloaded`
-        : '';
-    return {
-      icon: Download,
-      spinning: false,
-      text: `Downloading ${activeModelDownloadCount} ${modelLabel}${getActiveDownloadSpeed(activeModelDownload)}${arrived}`,
-    };
-  }
-
-  const progress = Math.max(0, Math.min(100, Math.round(activeModelDownload.progress * 100)));
   const modelName = getActiveDownloadName(activeModelDownload);
 
   if (activeModelDownload.status === 'downloading') {
-    const speedInfo = getActiveDownloadSpeed(activeModelDownload);
-    const bytesInfo = getActiveDownloadBytes(activeModelDownload, speedInfo);
+    // One download names its model and says how far it has come; several
+    // are counted. The speed is the backend's, summed over every active
+    // download, and absent until the backend has measured one.
+    const several = activeModelDownloadCount > 1;
+    const detail = [
+      several ? null : getActiveDownloadAmount(activeModelDownload),
+      getActiveDownloadSpeed(activeModelDownload),
+    ].filter((part): part is string => part !== null).join(' · ');
     return {
       icon: Download,
       spinning: false,
-      text: `Downloading ${modelName}${speedInfo} · ${progress}%${bytesInfo}`,
+      text: `Downloading ${several ? `${activeModelDownloadCount} models` : modelName}`,
+      ...(detail ? { detail } : {}),
     };
   }
 

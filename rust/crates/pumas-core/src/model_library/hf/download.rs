@@ -2395,7 +2395,7 @@ struct HuggingFaceHttpAttemptHost<'a> {
     pause_flag: &'a AtomicBool,
     task_context: &'a TaskContext,
     bytes_offset: u64,
-    started_at: Instant,
+    transfer_rate: &'a mut super::transfer_rate::TransferRate,
     last_publish: Instant,
     retry_limit: Option<u32>,
 }
@@ -2416,13 +2416,16 @@ impl crate::acquisition::HttpAttemptHost for HuggingFaceHttpAttemptHost<'_> {
         self.cancel_flag.is_cancelled()
     }
 
+    fn body_started(&mut self, position: u64) {
+        self.transfer_rate.body_started(Instant::now(), position);
+    }
+
     async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()> {
-        let elapsed = self.started_at.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            downloaded_for_file as f64 / elapsed
-        } else {
-            0.0
-        };
+        // Measured over a short window of bytes received now; resumed bytes
+        // and files already on disk are not part of it.
+        let speed = self
+            .transfer_rate
+            .observe(Instant::now(), downloaded_for_file);
         let overall_downloaded = self.bytes_offset + downloaded_for_file;
         let mut downloads = self.downloads.write().await;
         let state = current_worker_state(
@@ -2486,6 +2489,10 @@ impl crate::acquisition::AcquisitionHost for HuggingFaceHttpAttemptHost<'_> {
             state.retry_attempt = attempt;
             state.retry_limit = self.retry_limit;
             state.retrying = delay.is_some();
+            if delay.is_some() {
+                // Nothing arrives while it waits to retry.
+                state.speed = 0.0;
+            }
             state.next_retry_delay_seconds = delay.map(|delay| delay.as_secs_f64());
             state.error = delay.zip(error).map(|(delay, error)| {
                 format!(
@@ -5133,6 +5140,7 @@ impl HuggingFaceClient {
 
         // Download each file sequentially
         let mut bytes_offset: u64 = 0;
+        let mut transfer_rate = super::transfer_rate::TransferRate::default();
         let mut aux_callback_fired = false;
 
         for (file_idx, file_info) in files.iter().enumerate() {
@@ -5355,7 +5363,7 @@ impl HuggingFaceClient {
                         pause_flag: &pause_flag,
                         task_context: &task_context,
                         bytes_offset,
-                        started_at: Instant::now(),
+                        transfer_rate: &mut transfer_rate,
                         last_publish: Instant::now(),
                         retry_limit,
                     };
@@ -5703,6 +5711,8 @@ impl HuggingFaceClient {
             )?;
             state.status = DownloadStatus::Completed;
             state.progress = 1.0;
+            // Nothing arrives once it is complete.
+            state.speed = 0.0;
             state.files_completed = files.len();
             state.task_registered = false;
             // Completion releases the destination; the model it published
@@ -8895,6 +8905,229 @@ mod tests {
         assert_pause_settles_during_stalled_response(StalledResponse::ImmediateResume).await;
     }
 
+    /// How a download's bytes reach it in a transfer-speed check.
+    #[derive(Clone, Copy, Debug)]
+    enum SpeedTransfer {
+        /// One file fetched whole.
+        Fresh,
+        /// A body resuming after retained bytes (a paused, retried or
+        /// restored download sends the same ranged request).
+        Resumed,
+        /// Several files: one already complete on disk, then two fetched.
+        MultiFile,
+    }
+
+    /// Bytes a fixture body streams per tick, and the tick.
+    const SPEED_CHUNK: usize = 64 * 1024;
+    const SPEED_TICK: Duration = Duration::from_millis(50);
+    /// Ticks streamed before the fixture holds the rest of a body.
+    const SPEED_TICKS: usize = 30;
+
+    fn speed_payload(seed: u8, len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index % 251) as u8 ^ seed).collect()
+    }
+
+    /// While bytes flow on every transfer path the backend reports a speed
+    /// above zero that is the rate bytes arrive at, never one inflated by
+    /// resumed bytes or files already on disk.
+    async fn assert_speed_reported_while_transferring(transfer: SpeedTransfer) {
+        use sha2::Digest;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let streamed = SPEED_CHUNK * (SPEED_TICKS + 2);
+        // 16 MiB retained or already present: if it were counted as received
+        // in the first seconds, the speed would read many times the real rate.
+        let present = 16 * 1024 * 1024;
+        let files: Vec<(String, Vec<u8>)> = match transfer {
+            SpeedTransfer::Fresh => vec![("weights.gguf".into(), speed_payload(1, streamed))],
+            SpeedTransfer::Resumed => {
+                vec![("weights.gguf".into(), speed_payload(2, present + streamed))]
+            }
+            SpeedTransfer::MultiFile => vec![
+                ("part-1.gguf".into(), speed_payload(3, present)),
+                ("part-2.gguf".into(), speed_payload(4, streamed)),
+                ("part-3.gguf".into(), speed_payload(5, streamed)),
+            ],
+        };
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(format!("http://{address}"));
+        *client.auth_token.write().await = None;
+        cache_repo_tree(
+            &client,
+            "acme/model",
+            files
+                .iter()
+                .map(|(name, bytes)| LfsFileInfo {
+                    filename: name.clone(),
+                    size: bytes.len() as u64,
+                    sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+                })
+                .collect(),
+            Vec::new(),
+        );
+        let destination = temp.path().join("model");
+        std::fs::create_dir(&destination).unwrap();
+        let fetched: Vec<(String, Vec<u8>)> = match transfer {
+            SpeedTransfer::Fresh => files.clone(),
+            SpeedTransfer::Resumed => {
+                std::fs::write(
+                    destination.join("weights.gguf.part"),
+                    &files[0].1[..present],
+                )
+                .unwrap();
+                files.clone()
+            }
+            SpeedTransfer::MultiFile => {
+                std::fs::write(destination.join(&files[0].0), &files[0].1).unwrap();
+                files[1..].to_vec()
+            }
+        };
+
+        // The source streams each body at a steady rate, then holds its last
+        // bytes until the test has read the speed, so nothing races.
+        let (holding_sender, mut holding) = tokio::sync::mpsc::channel::<String>(1);
+        let (release_sender, mut release) = tokio::sync::mpsc::channel::<()>(1);
+        let expected_requests = fetched.clone();
+        let server = tokio::spawn(async move {
+            for (name, bytes) in expected_requests {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    assert!(headers.len() < 4096);
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+                assert!(headers.contains(&format!("/{name} http/1.1")), "{headers}");
+                let start = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes="))
+                    .map(|range| range.trim().trim_end_matches('-').parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                let total = bytes.len();
+                let head = if start > 0 {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{total}\r\nETag: \"speed-v1\"\r\nConnection: close\r\n\r\n",
+                        total - start,
+                        total - 1
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nETag: \"speed-v1\"\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                socket.write_all(head.as_bytes()).await.unwrap();
+                let body = &bytes[start..];
+                let held = body.len() - 2 * SPEED_CHUNK;
+                for chunk in body[..held].chunks(SPEED_CHUNK) {
+                    socket.write_all(chunk).await.unwrap();
+                    tokio::time::sleep(SPEED_TICK).await;
+                }
+                holding_sender.send(name).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(10), release.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                socket.write_all(&body[held..]).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        });
+
+        let names = files
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        let id = client
+            .start_download(
+                &recovery_test_request("acme/model", &names),
+                &destination,
+                None,
+            )
+            .await
+            .unwrap();
+        let rate = (SPEED_CHUNK as f64) / SPEED_TICK.as_secs_f64();
+        for (name, _) in &fetched {
+            let holding_name = tokio::time::timeout(Duration::from_secs(10), holding.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&holding_name, name);
+            let progress = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let progress = client
+                        .list_downloads()
+                        .await
+                        .into_iter()
+                        .find(|entry| entry.download_id == id)
+                        .unwrap();
+                    if progress.status == DownloadStatus::Downloading
+                        && progress.speed.is_some_and(|speed| speed > 0.0)
+                    {
+                        break progress;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{transfer:?}: no speed while {name} transferred"));
+            let speed = progress.speed.unwrap();
+            // Fixture sleeps can only stretch, so the measured rate is at most
+            // about the source rate; resumed or present bytes would multiply it.
+            assert!(
+                speed <= rate * 3.0,
+                "{transfer:?}: {name} reported {speed:.0} B/s for a source of {rate:.0} B/s"
+            );
+            assert!(progress.eta_seconds.is_some_and(f64::is_finite));
+            release_sender.send(()).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let progress = client
+                    .list_downloads()
+                    .await
+                    .into_iter()
+                    .find(|entry| entry.download_id == id)
+                    .unwrap();
+                if progress.status == DownloadStatus::Completed {
+                    break progress;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A finished download reports no speed.
+        assert_eq!(finished.speed, Some(0.0));
+        for (name, bytes) in &files {
+            assert_eq!(&std::fs::read(destination.join(name)).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_transfer_reports_its_speed() {
+        assert_speed_reported_while_transferring(SpeedTransfer::Fresh).await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_transfer_reports_the_rate_bytes_arrive_not_the_retained_bytes() {
+        assert_speed_reported_while_transferring(SpeedTransfer::Resumed).await;
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_transfer_reports_a_speed_for_every_fetched_file() {
+        assert_speed_reported_while_transferring(SpeedTransfer::MultiFile).await;
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum StalledResponse {
         Headers,
@@ -10258,6 +10491,7 @@ mod tests {
             .prepare(id.into(), TaskRole::Worker, move |context| async move {
                 let destination = DownloadDestination::Recovery(verified.destination);
                 let mut guard = None;
+                let mut transfer_rate = super::super::transfer_rate::TransferRate::default();
                 let mut host = HuggingFaceHttpAttemptHost {
                     downloads: &downloads,
                     publications: &publications,
@@ -10269,7 +10503,7 @@ mod tests {
                     pause_flag: &pause_flag,
                     task_context: &context,
                     bytes_offset: 4,
-                    started_at: Instant::now(),
+                    transfer_rate: &mut transfer_rate,
                     last_publish: Instant::now(),
                     retry_limit: None,
                 };

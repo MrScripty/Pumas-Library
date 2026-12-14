@@ -256,6 +256,12 @@ pub trait HttpAttemptHost: Send {
     async fn pause_requested(&self);
     fn pause_requested_now(&self) -> bool;
     fn cancel_requested(&self) -> bool;
+    /// A response body begins `position` bytes into its file: after the bytes
+    /// it resumes, or at zero. Progress after this counts from there, so a
+    /// host measuring speed does not take resumed bytes as received.
+    fn body_started(&mut self, position: u64) {
+        let _ = position;
+    }
     async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()>;
 }
 
@@ -581,6 +587,7 @@ async fn stream_artifact_body(
     } else {
         0
     };
+    host.body_started(downloaded);
     let mut body = response.body;
     // An item read while coalescing that ends the batch (an error, the end of
     // the body, or a chunk that fails the length check) is handled next, in

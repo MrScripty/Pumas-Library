@@ -406,9 +406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   operation is using this model library" while a library scan, companion file
   backfill or metadata change is running. Pausing a download starts a library
   scan, so a Resume clicked soon after a pause usually met one. Resume now
-  waits for that work to finish (up to 20 seconds), and background library
-  work gives way to it between changes. The download continues from the bytes
-  it already has, under the same acquisition. When the library is still busy
+  waits for that work to finish (up to 20 seconds in all), and a background
+  library scan or backfill gives way to it between changes. The download
+  continues from the bytes it already has, under the same acquisition. When
+  the library is still busy
   after that wait, the refusal names the work using the library ("Could not
   resume FLUX.3: a library scan is still using the model library. Try again
   when it finishes.") or says that another Pumas process holds it. A resume
@@ -417,7 +418,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   downloading", "already finished", "was cancelled") instead of "Download not
   found", and carries a `reason_code`. Errors from backend calls in the
   desktop app now show only the backend's reason, without Electron's "Error
-  invoking remote method 'api:call': Error:" prefix.
+  invoking remote method 'api:call': Error:" prefix. For Rust consumers,
+  `PumasError` gains the `LibraryRootHeld` variant (RPC code -32011, as
+  `DownloadRootBusy`), and a refused Library-row resume no longer reports a
+  `download_id` or `status`, as the RPC contract already required.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

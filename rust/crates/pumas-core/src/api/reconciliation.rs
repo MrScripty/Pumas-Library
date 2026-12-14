@@ -1872,7 +1872,10 @@ async fn run_scope(
                 );
             }
 
-            let reclassify = primary.model_library.reclassify_all_models().await?;
+            let reclassify = primary
+                .model_library
+                .reclassify_all_models_for_scan()
+                .await?;
             if !reclassify.errors.is_empty() {
                 tracing::warn!(
                     "Reconcile(all): reclassify had {} errors",
@@ -1887,6 +1890,25 @@ async fn run_scope(
                 schedule_after_root_release(primary.clone());
             }
 
+            // A user action waiting for the library goes first: the cleanup
+            // is left to the after-release pass scheduled above.
+            let yields_to_user = !reclassify.deferred.is_empty()
+                && primary
+                    .model_library
+                    .mutation_authority()
+                    .is_ok_and(|authority| {
+                        crate::model_library::library_activity::should_yield_to_user(
+                            authority.root(),
+                        )
+                    });
+            if yields_to_user {
+                tracing::info!(
+                    "Reconcile(all): duplicate cleanup deferred while a user action waits for the library root"
+                );
+                let _ = primary.model_library.rebuild_index().await?;
+                stage_partial_download_rows(primary, context).await?;
+                return Ok(reclassify.changes);
+            }
             let post_cleanup = context
                 .run_blocking("reconcile duplicate cleanup after reclassification", {
                     let library = primary.model_library.clone();

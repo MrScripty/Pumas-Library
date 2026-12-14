@@ -1092,6 +1092,29 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn placement_gives_the_root_to_a_user_action_waiting_for_it() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = DownloadDestinationRoot::open(temp.path()).unwrap();
+        let wait = RootWait {
+            max_attempts: 2,
+            max_elapsed: std::time::Duration::ZERO,
+            backoff: crate::network::RetryConfig::new()
+                .with_max_attempts(2)
+                .with_base_delay(std::time::Duration::from_millis(1)),
+        };
+        let waiting = crate::model_library::library_activity::user_action_waiting(&root);
+        let (yielded, _) = acquire_root_grant(&root, &wait).await;
+        assert!(
+            matches!(yielded, Err(PumasError::DownloadRootBusy)),
+            "a free root is left to the waiting user action"
+        );
+        drop(waiting);
+        let (taken, waited) = acquire_root_grant(&root, &wait).await;
+        assert!(taken.is_ok());
+        assert_eq!(waited, None);
+    }
 }
 
 #[cfg(test)]

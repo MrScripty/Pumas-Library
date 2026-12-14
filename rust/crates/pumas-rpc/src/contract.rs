@@ -1937,6 +1937,18 @@ impl DownloadMutationOutcome {
 
     /// A resume that found nothing to resume, saying why from the
     /// download's state when it answered.
+    /// A resume that found nothing to resume, when the download's state
+    /// could not be read to say why.
+    pub(crate) const fn not_resumed_unread() -> Self {
+        Self {
+            success: false,
+            error: Some(Cow::Borrowed(
+                "The download could not be resumed in its current state.",
+            )),
+            reason_code: Some("download_not_resumable"),
+        }
+    }
+
     pub(crate) fn not_resumed(progress: Option<&ModelDownloadProgress>) -> Self {
         let Some(progress) = progress else {
             return Self {
@@ -1970,9 +1982,7 @@ impl DownloadMutationOutcome {
             ),
             DownloadStatus::Paused | DownloadStatus::Error => (
                 "download_not_resumable",
-                format!(
-                    "{name} was not resumed: its state changed while the request ran. Try again."
-                ),
+                format!("{name} could not be resumed in its current state."),
             ),
         };
         Self {
@@ -10302,7 +10312,7 @@ mod tests {
             (
                 "paused",
                 "download_not_resumable",
-                "FLUX.3 was not resumed: its state changed while the request ran. Try again.",
+                "FLUX.3 could not be resumed in its current state.",
             ),
         ] {
             assert_eq!(
@@ -10313,6 +10323,14 @@ mod tests {
                 "{status}"
             );
         }
+        assert_eq!(
+            encoded(DownloadMutationOutcome::not_resumed_unread()),
+            json!({
+                "success": false,
+                "error": "The download could not be resumed in its current state.",
+                "reason_code": "download_not_resumable",
+            })
+        );
         // The reason code is additive: success and the older refusal carry none.
         assert_eq!(
             encoded(DownloadMutationOutcome::completed(true)),

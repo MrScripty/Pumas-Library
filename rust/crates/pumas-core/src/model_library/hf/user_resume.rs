@@ -15,10 +15,10 @@ use crate::model_library::DownloadDestinationRoot;
 use crate::{PumasError, Result};
 use std::time::{Duration, Instant};
 
-/// How long a user's resume waits for other library work to release the
-/// library root. Library work holds the root for one change at a time, so a
-/// resume normally gets it within moments; the desktop gives a request 60 s,
-/// so this leaves the refusal time to arrive as a reason.
+/// How long a user's resume request waits in all, retry included, for other
+/// library work to release the library root. Library work holds the root for
+/// one change at a time, so a resume normally gets it within moments; the
+/// desktop gives a request 60 s, so this leaves the refusal time to arrive.
 pub(super) const USER_RESUME_ROOT_WAIT: Duration = Duration::from_secs(20);
 
 /// How often a waiting resume rechecks the root. A holder in this process
@@ -30,8 +30,9 @@ const ROOT_RECHECK: Duration = Duration::from_millis(250);
 pub(super) enum ResumeProtection {
     /// The context holds the library root.
     Protected(DownloadInvocationContext),
-    /// The download exists but is not paused or failed (it is still
-    /// pausing, or already running), so there is nothing to resume.
+    /// The download exists but is not paused or failed (it is already
+    /// running, or, for the library's own resume, still pausing), so there
+    /// is nothing to resume.
     NotResumable,
 }
 
@@ -92,19 +93,23 @@ impl HuggingFaceClient {
             .to_string()
     }
 
-    /// After a user's resume found nothing to resume: whether the download
-    /// is resumable now, waiting within the resume's wait from `started`
-    /// while its pause settles. The caller tries the resume once more, so a
-    /// resume sent while the pause was settling follows it instead of
-    /// answering that there was nothing to resume.
-    pub(super) async fn resumable_once_paused(&self, download_id: &str, started: Instant) -> bool {
+    /// After a user's resume found nothing to resume: whether that was a
+    /// pause still settling, which has now settled resumable within the
+    /// resume's wait from `started`. Only then does the caller try the
+    /// resume once more; any other refusal stands.
+    pub(super) async fn resumable_after_pausing(
+        &self,
+        download_id: &str,
+        started: Instant,
+    ) -> bool {
         let wait = self.user_resume_root_wait();
+        let mut was_pausing = false;
         loop {
             // Subscribed before the check, so a change in between wakes the wait.
             let mut updates = self.download_updates.subscribe();
             match self.resumability(download_id).await {
-                Resumability::Pausing => {}
-                Resumability::Resumable => return true,
+                Resumability::Pausing => was_pausing = true,
+                Resumability::Resumable => return was_pausing,
                 Resumability::Absent | Resumability::NotResumable => return false,
             }
             let remaining = wait.saturating_sub(started.elapsed());
@@ -123,10 +128,12 @@ impl HuggingFaceClient {
         &self,
         context: &DownloadInvocationContext,
         download_id: &str,
-        by_user: bool,
+        user_started: Option<Instant>,
     ) -> Result<ResumeProtection> {
-        if by_user {
-            return self.protect_user_resume(context, download_id).await;
+        if let Some(started) = user_started {
+            return self
+                .protect_user_resume(context, download_id, started)
+                .await;
         }
         // The download's own transfer, import or completion settlement can
         // hold the library root. Only Paused and Error downloads are
@@ -147,7 +154,7 @@ impl HuggingFaceClient {
     }
 
     /// Take the library root for a user's resume of `download_id`, waiting
-    /// while other work holds it.
+    /// while other work holds it, within the request's wait from `started`.
     ///
     /// The uncontended path reads no download state, so it keeps the resume's
     /// lock order. Nothing is held while waiting. While waiting, background
@@ -159,8 +166,8 @@ impl HuggingFaceClient {
         &self,
         context: &DownloadInvocationContext,
         download_id: &str,
+        started: Instant,
     ) -> Result<ResumeProtection> {
-        let started = Instant::now();
         let wait = self.user_resume_root_wait();
         // Marks the library root as awaited by this resume once it is refused,
         // so background work on it gives way; dropped on return, once the

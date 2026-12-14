@@ -108,8 +108,13 @@ pub async fn resume_model_download(
     if state.api.resume_hf_download(download_id).await? {
         return Ok(DownloadMutationOutcome::completed(true));
     }
-    let progress = state.api.get_hf_download_progress(download_id).await?;
-    Ok(DownloadMutationOutcome::not_resumed(progress.as_ref()))
+    // The refusal stands even when its reason cannot be read.
+    Ok(
+        match state.api.get_hf_download_progress(download_id).await {
+            Ok(progress) => DownloadMutationOutcome::not_resumed(progress.as_ref()),
+            Err(_) => DownloadMutationOutcome::not_resumed_unread(),
+        },
+    )
 }
 
 pub async fn list_model_downloads(state: &AppState) -> pumas_library::Result<DownloadListOutcome> {

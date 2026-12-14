@@ -7135,22 +7135,23 @@ impl HuggingFaceClient {
 
     /// Resume a paused or errored download from its `.part` file.
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
+        // One wait budget for the whole request, retry included.
         let started = std::time::Instant::now();
         let resume = || {
             let client = self.clone_for_invocation();
             let download_id = download_id.to_string();
             self.run_download_invocation(move |context| async move {
                 client
-                    .resume_download_admitted(&context, &download_id, None)
+                    .resume_download_admitted(&context, &download_id, None, Some(started))
                     .await
             })
         };
         // A resume sent while the pause was still settling follows it: once
-        // the download is resumable, it is tried once more.
+        // the pause settles resumable, it is tried once more.
         if resume().await? {
             return Ok(true);
         }
-        if !self.resumable_once_paused(download_id, started).await {
+        if !self.resumable_after_pausing(download_id, started).await {
             return Ok(false);
         }
         resume().await
@@ -7248,7 +7249,7 @@ impl HuggingFaceClient {
         let expected_ref = expected_ref.clone();
         self.run_download_invocation(move |context| async move {
             client
-                .resume_download_admitted(&context, &download_id, Some(&expected_ref))
+                .resume_download_admitted(&context, &download_id, Some(&expected_ref), None)
                 .await
         })
         .await
@@ -7259,14 +7260,17 @@ impl HuggingFaceClient {
         context: &TaskContext,
         download_id: &str,
         interrupted_ref: Option<&crate::models::PumasModelRef>,
+        // When a user asked, the start of the wait budget for a busy root.
+        user_started: Option<std::time::Instant>,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
         // of a paused or failed download waits for it (see `user_resume`);
         // for any other state a busy root answers "not resumable", the same
         // answer the unprotected path gives, instead of failing as busy.
-        let by_user = interrupted_ref.is_none();
-        let mut protected_context = match self.protect_resume(context, download_id, by_user).await?
+        let mut protected_context = match self
+            .protect_resume(context, download_id, user_started)
+            .await?
         {
             super::user_resume::ResumeProtection::Protected(protected) => protected,
             super::user_resume::ResumeProtection::NotResumable => return Ok(false),

@@ -13,6 +13,17 @@ fn retry_after_text(retry_after_secs: Option<u64>) -> String {
         .unwrap_or_default()
 }
 
+/// When to retry an action refused by `holder` holding the library root.
+/// Library work finishes on its own; another process holds the library until
+/// it is closed.
+fn library_root_retry_text(holder: &str) -> &'static str {
+    if holder == crate::model_library::library_activity::ANOTHER_PROCESS {
+        "Close it, or try again later."
+    } else {
+        "Try again when it finishes."
+    }
+}
+
 /// Main error type for the Pumas library.
 #[derive(Debug, Error)]
 pub enum PumasError {
@@ -156,7 +167,10 @@ pub enum PumasError {
     /// A user action waited for other work holding the library root, and the
     /// root was still held when the wait ended. `refused` names the action,
     /// `holder` what held the root.
-    #[error("{refused}: {holder} is still using the model library. Try again when it finishes.")]
+    #[error(
+        "{refused}: {holder} is still using the model library. {}",
+        library_root_retry_text(holder)
+    )]
     LibraryRootHeld { refused: String, holder: String },
 
     /// Owned work drained, but one or more terminal observations failed.
@@ -459,6 +473,14 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes."
+        );
+        let elsewhere = PumasError::LibraryRootHeld {
+            refused: "Could not resume FLUX.3".into(),
+            holder: crate::model_library::library_activity::ANOTHER_PROCESS.into(),
+        };
+        assert_eq!(
+            elsewhere.to_string(),
+            "Could not resume FLUX.3: another Pumas process is still using the model library. Close it, or try again later."
         );
     }
 

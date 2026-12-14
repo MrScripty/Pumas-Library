@@ -403,7 +403,9 @@ async fn exercise_resume() {
         .unwrap()
         .unwrap();
     rpc.status("downloading", Some(18)).await;
-    assert_eq!(rpc.call("resume_model_download").await["success"], false);
+    let running = rpc.call("resume_model_download").await;
+    assert_eq!(running["success"], false);
+    assert_eq!(running["reason_code"], "download_active");
     assert_eq!(rpc.call("pause_model_download").await["success"], true);
     rpc.status("paused", Some(18)).await;
     assert_eq!(std::fs::read(&partial).unwrap(), bytes[..18]);
@@ -448,7 +450,9 @@ async fn exercise_resume() {
     release.release();
     let completed = rpc.status("completed", Some(24)).await;
     assert_eq!(rpc.call("get_model_download_status").await, completed);
-    assert_eq!(rpc.call("resume_model_download").await["success"], false);
+    let finished = rpc.call("resume_model_download").await;
+    assert_eq!(finished["success"], false);
+    assert_eq!(finished["reason_code"], "download_completed");
     library.set_metadata_write_notifier(None);
     tokio::time::timeout(WATCHDOG, server.shutdown())
         .await

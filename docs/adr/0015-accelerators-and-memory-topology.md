@@ -95,8 +95,8 @@ Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `models/runtime_profile.rs`, `models/serving.rs`, `onnx_runtime/`
 (`real.rs`, `host_protocol.rs`), `onnx_runtime_distribution.rs`,
 `trellis_cpp_distribution.rs`, `network/github.rs`; `pumas-app-manager`'s
-installers, `torch_alternatives.rs`, `torch_preview.rs`
-and `torch_client.rs`; `pumas-rpc` (methods, contract export,
+installers, `torch_alternatives.rs`, `torch_preview.rs`,
+`torch_client.rs` and `managed_python.rs`; `pumas-rpc` (methods, contract export,
 `TorchGpuVendor`, `handlers/serving_torch.rs`); `pumas-uniffi`;
 `torch-server/device_manager.py` and `validation.py`; the
 frontend `MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
@@ -230,12 +230,18 @@ like the existing resource types):
 
 - **Kind**: `gpu`, `npu` (Ascend included) or `accelerator` (e.g.
   Cambricon). **Vendor** is an open string from the PCI vendor ID. A PCI
-  display device for which no driver or probe supports any backend (a
-  server's ASPEED BMC, QEMU, Bochs, virtio or Hyper-V video, WSL2's
+  display device whose bound driver supports no compute backend (a server's
+  ASPEED BMC on `ast`, QEMU, Bochs, virtio or Hyper-V video, WSL2's
   Microsoft vPCI adapter) is not an accelerator: it is left out of
-  `devices`, so it changes neither topology nor the `integrated` rule.
-  Vulkan devices without PCI bus info or of CPU type (llvmpipe, Mesa's
-  `dzn` on WSL2) never become devices.
+  `devices`, so it changes neither topology nor the `integrated` rule. An
+  unbound device from a vendor with a backend in the set (an NVIDIA GPU
+  whose module failed to load) is kept, `not_accessible` with
+  `kernel_driver_missing` and an empty backend list, and Torch's vendor
+  detection counts it as today.
+  Vulkan devices of CPU type (llvmpipe) never become devices; one without
+  PCI bus info joins a device only by `VkPhysicalDeviceIDProperties`
+  `deviceUUID` matching its CUDA UUID (Jetson), and otherwise (Mesa's
+  `dzn` on WSL2) never becomes one.
 - **Backends** are a closed set that grows only by a Pumas change that
   amends this ADR, each with a class: GPU `cuda`, `rocm` (HIP), `metal`,
   `vulkan`, `sycl` (Level Zero), `musa`; NPU `openvino`, `coreml`, `xdna`
@@ -533,6 +539,7 @@ Selectors read the report instead of probing. Flavours map to backends:
   device that is `not_accessible` for the build's backend; with no
   selection or a legacy `device_id` it launches as today, with the reasons
   as a warning, so a wrong access check never breaks a working profile.
+  Section 6 lists the other launch refusals, all for new selections.
 - **Backend state.** A backend is `unknown` when every probe able to
   establish it did not run or was `unavailable`; a capable probe's
   `none_found` wins over another's `unavailable` (such as `amd-smi` not on
@@ -596,11 +603,13 @@ Selectors read the report instead of probing. Flavours map to backends:
   selected device, or with no selection every device the build would use. A
   build's CUDA major comes from its archive name; upstream llama.cpp
   archives declare no compute capability, so on Jetson and DGX Spark they
-  are offered with that note. trellis.cpp keeps its own minimum. Today an
-  arm64 CUDA build of llama.cpp is refused at install, because Pumas
-  supplies CUDA libraries for Linux x64 and Windows x64 only
-  (`llama_cpp_cuda_selection`); that stays until phase 2 adds aarch64
-  libraries (sbsa wheels or upstream's arm64 `cudart` companion).
+  are offered with that note. trellis.cpp keeps its own minimum (CUDA 13
+  only when every NVIDIA device meets it), and its order within a tier is
+  `recommended_build`, read from the report, first, then
+  `TrellisBuild::ALL`. Today an arm64 CUDA build of llama.cpp is refused at
+  install, because Pumas supplies CUDA libraries for Linux x64 and Windows
+  x64 only (`llama_cpp_cuda_selection`); that stays until phase 2 adds
+  aarch64 libraries (sbsa wheels or upstream's arm64 `cudart` companion).
 
 When ADR 0014's manifests land, `variants` replace these mappings and the
 manifest's order replaces the fixed order, matched by the same code. New
@@ -639,9 +648,10 @@ plugins.
   GPU is left out through the runtime's device flag (`--device` [L3]) or,
   for a runtime without one (Ollama), the selection is refused with that
   reason. Phase 3's mixed fixture covers it.
-- A selection on a backend whose ordinal no probe establishes uses the
+- A new selection on a backend whose ordinal no probe establishes uses the
   runtime's own device name from its self-report (llama-server
-  `--list-devices`, `--device` [L3]) or is refused with that reason.
+  `--list-devices`, `--device` [L3]) or is refused with that reason; a
+  legacy `device_id` in that case keeps today's writes with a note.
 - With a selection, Pumas's entries replace inherited values, and other
   allowlisted visibility variables are removed (ROCm honours
   `CUDA_VISIBLE_DEVICES` [A3]). With no selection, inherited values pass
@@ -853,7 +863,9 @@ an existing field.
   accessible, with both reasons; on this host and fixtures of a macOS arm64,
   a Windows AMD and a Linux Intel host every build offered today is still
   offered, in today's order within each tier, and any newly offered build
-  carries its warning; on a Linux AMD fixture with `/dev/kfd` accessible,
+  carries its warning; an NVIDIA GPU with no bound driver is reported with
+  `kernel_driver_missing` and Torch still offers `cu*`; on a Linux AMD
+  fixture with `/dev/kfd` accessible,
   trellis.cpp's ROCm build stays first and labelled; an AMD fixture with a
   legacy index profile launches as before; on this host a Vulkan build with
   a saved `0` or `cuda:0` uses the RTX 5090; on a two-GPU fixture with no
@@ -894,7 +906,9 @@ matched by PCI bus id (not `amd-smi`'s list index), in a child probe under
 the installed ROCm build's environment (with none installed the ordinal
 stays unestablished and section 6's self-report rule applies), so APU
 `rocm` selections work; XDNA detection; DGX Spark and Jetson; Ollama
-`jetpack6`; Torch's aarch64 CUDA wheels on DGX Spark; Linux arm64 builds
+`jetpack6`; Torch's aarch64 CUDA wheels on DGX Spark, with Linux aarch64
+added to `managed_python.rs`'s `NativeTarget` and `TorchHostTarget`; Linux
+arm64 builds
 matched or refused with a reason. Exit:
 fixtures for an APU on Linux and Windows, DGX Spark's `nvidia-smi` output
 and a Jetson, each naming the failing limit; an APU `gpu`-mode MoE launch
@@ -931,6 +945,10 @@ that.
   get a real fit, and present-but-unusable hardware says why.
 - No launch sends CUDA ids to another vendor's variables, except section
   6's legacy and CPU-mode fallbacks, which keep today's writes with a note.
+- CPU mode now hides the GPU from Vulkan and SYCL builds too (`--device
+  none` or the runtime's hide-all value), where today it passes `-ngl 0`
+  and hides only CUDA, HIP and ROCR; saved CPU-mode profiles stop touching
+  the GPU, which frees VRAM but can slow prompt processing.
 - Each probe is code with fixtures to maintain, and much of the hardware is
   checked by users, not CI.
 - Windows non-NVIDIA fit uses the OS budget, not device-wide use; the ANE

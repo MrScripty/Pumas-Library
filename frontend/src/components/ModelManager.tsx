@@ -4,7 +4,7 @@
  * started in Find models shows in the library at once.
  */
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CloudDownload, Folder, FolderOpen, Layers, Search, Database, KeyRound, Download } from 'lucide-react';
 import type { ModelCategory, ModelInfo, RemoteModelInfo, RemoteSearchSource } from '../types/apps';
 import type { RouterProfileSyncStatus, ServedModelStatus, ServingEndpointStatus } from '../types/api-serving';
@@ -19,6 +19,7 @@ import { useModelLibraryActions } from '../hooks/useModelLibraryActions';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import type { ModelLibraryDiagnostics, ModelLibraryLoadStatus } from '../hooks/useModels';
 import { modelCategoryLabel } from '../utils/modelCategories';
+import { applyRecoveryRefusals } from '../utils/recoveryRefusals';
 import { ModelLibraryStatusNotice } from './ModelLibraryStatusNotice';
 import { LocalModelsList } from './LocalModelsList';
 import { projectServingState } from './modelServingState';
@@ -211,6 +212,7 @@ export function ModelManager({
 
   const { isOffline, isRateLimited, successRate, circuitBreakerRejections } = useNetworkStatus();
   const {
+    clearRecoveryRefusal,
     expandedRelated,
     deletionStateByModelId,
     handleDeleteModel,
@@ -218,8 +220,21 @@ export function ModelManager({
     handleToggleRelated,
     openRemoteUrl,
     recoveringPartialModelIds,
+    recoveryRefusals,
     relatedModelsById,
   } = useModelLibraryActions({ onModelsImported, setDownloadErrors, startDownload });
+  // Checking a row again forgets what its last resume was refused with and
+  // asks the backend afresh.
+  const checkRecoveryAgain = useCallback((modelId: string) => {
+    clearRecoveryRefusal(modelId);
+    setDownloadErrors((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+    return onModelsImported?.();
+  }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
   const { closeHfAuth, isHfAuthOpen, openHfAuth } = useHfAuthPrompt({ downloadErrors, isAuthRequiredError });
   useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported });
 
@@ -235,8 +250,12 @@ export function ModelManager({
   const integrityIssueCount = libraryModels.filter((model) => model.hasIntegrityIssue).length;
 
   const filteredGroups = useMemo(
-    () => filterLocalModelGroups(localModelGroups, searchQuery, 'all'),
-    [localModelGroups, searchQuery]
+    () => filterLocalModelGroups(
+      applyRecoveryRefusals(localModelGroups, recoveryRefusals),
+      searchQuery,
+      'all'
+    ),
+    [localModelGroups, recoveryRefusals, searchQuery]
   );
   const serving = useMemo(
     () => projectServingState(servedModels, routerProfiles, servingControlObservation),
@@ -397,6 +416,7 @@ export function ModelManager({
             onResumeDownload={resumeDownload}
             onCancelDownload={cancelDownload}
             onRecoverPartialDownload={handleRecoverPartialDownload}
+            onCheckRecoveryAgain={checkRecoveryAgain}
             recoveringPartialModelIds={recoveringPartialModelIds}
             downloadErrors={downloadErrors}
             onDeleteModel={handleDeleteModel}

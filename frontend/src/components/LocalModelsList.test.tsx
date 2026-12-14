@@ -65,9 +65,8 @@ describe('LocalModelsList', () => {
       />);
 
       expect(screen.getByText('Test Model')).toBeVisible();
-      expect(screen.queryByText(
-        'Resume is unavailable until current recovery information is available.'
-      )).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Hold to remove this partial download' }))
+        .not.toBeInTheDocument();
       if (status === 'downloading' || status === 'queued') {
         fireEvent.click(screen.getByRole('button', { name: 'Pause download' }));
         expect(onPauseDownload).toHaveBeenCalledWith('dl-current');
@@ -159,6 +158,9 @@ describe('LocalModelsList', () => {
 
   it.each([false, true])('uses current recovery authority for inactive partial models (ticket=%s)', (hasRecovery) => {
     const onRecoverPartialDownload = vi.fn();
+    const onDeleteModel = vi.fn();
+    const message = 'This download does not record the repository it came from, so it '
+      + 'cannot be resumed. Remove it and download the model again.';
     const model = {
       id: 'llm/llama/test-model', name: 'Test Model', category: 'llm',
       provenance: 'catalog' as const, isPartialDownload: true, downloadProgress: 0.42,
@@ -166,6 +168,9 @@ describe('LocalModelsList', () => {
         recoveryToken: `v1:${'a'.repeat(64)}`, repoId: 'org/test-model',
         selectedArtifactFiles: ['weights.gguf'],
       } : undefined,
+      recoveryUnavailable: hasRecovery ? undefined : {
+        reasonCode: 'source_not_recorded' as const, message, actions: ['remove' as const],
+      },
     };
     render(<LocalModelsList
       modelGroups={[{ category: 'llm', models: [model] }]}
@@ -173,21 +178,53 @@ describe('LocalModelsList', () => {
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()}
-      onRecoverPartialDownload={onRecoverPartialDownload}
+      onRecoverPartialDownload={onRecoverPartialDownload} onDeleteModel={onDeleteModel}
     />);
 
-    const message = 'Resume is unavailable until current recovery information is available.';
     if (hasRecovery) {
       expect(screen.queryByText(message)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (42%)' }));
       expect(onRecoverPartialDownload).toHaveBeenCalledWith(model);
+      expect(screen.queryByRole('button', { name: 'Hold to remove this partial download' }))
+        .not.toBeInTheDocument();
     } else {
+      // The backend's reason is shown, not a frontend-invented dead end, and
+      // the removal it offers stays in view instead of a disabled Resume.
       expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
-      const recoveryButton = screen.getByRole('button', { name: message });
-      expect(recoveryButton).toBeDisabled();
-      fireEvent.click(recoveryButton);
+      expect(screen.queryByRole('button', { name: /Resume partial download/ })).not.toBeInTheDocument();
+      const remove = screen.getByRole('button', { name: 'Hold to remove this partial download' });
+      expect(remove).not.toHaveClass('reveal');
       expect(onRecoverPartialDownload).not.toHaveBeenCalled();
     }
+  });
+
+  it('offers checking again when the backend names something the user can fix', () => {
+    const onCheckRecoveryAgain = vi.fn();
+    const message = 'The model folder is missing, is a link, or is not where the library '
+      + 'expects it, so Pumas will not resume it. Put the folder back in its place in the '
+      + 'library, then check again.';
+    const model = {
+      id: 'llm/llama/test-model', name: 'Test Model', category: 'llm',
+      provenance: 'catalog' as const, isPartialDownload: true, downloadProgress: 0.42,
+      recoveryUnavailable: {
+        reasonCode: 'destination_not_managed' as const, message, actions: ['retry' as const],
+      },
+    };
+    render(<LocalModelsList
+      modelGroups={[{ category: 'llm', models: [model] }]}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()} onRecoverPartialDownload={vi.fn()}
+      onCheckRecoveryAgain={onCheckRecoveryAgain} onDeleteModel={vi.fn()}
+    />);
+
+    expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Resume partial download/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hold to remove this partial download' }))
+      .not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(onCheckRecoveryAgain).toHaveBeenCalledExactlyOnceWith('llm/llama/test-model');
   });
 
   it('offers a running model to try beside its stop control', () => {

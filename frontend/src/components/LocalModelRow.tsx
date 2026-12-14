@@ -10,6 +10,7 @@ import {
   Link2,
   Pause,
   Play,
+  RefreshCw,
   Split,
   Star,
   TriangleAlert,
@@ -54,6 +55,8 @@ interface LocalModelRowProps {
   /** Where the model's files are when they are not wholly on the primary volume (ADR 0013). */
   location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
+  /** Checks a partial download again: the backend reassesses it. */
+  onCheckRecoveryAgain?: (modelId: string) => void | Promise<void>;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onOpenMetadata: (modelId: string, modelName: string) => void;
@@ -360,6 +363,7 @@ export function LocalModelRow({
   stopControl,
   location = null,
   onCancelDownload,
+  onCheckRecoveryAgain,
   onDeleteModel,
   onConvertModel,
   onOpenMetadata,
@@ -512,14 +516,30 @@ export function LocalModelRow({
                 </Act>
               )}
               {onDeleteModel && !isLoaded && (
+                // When the backend offers removal as the way out of a partial
+                // download it cannot resume, the action stays in view.
                 <HoldToDeleteButton
-                  className="act reveal hold"
+                  className={rowState.canRemovePartial ? 'act hold' : 'act reveal hold'}
                   onDelete={() => onDeleteModel(model.id)}
                   disabled={deletionState?.status === 'deleting'}
-                  tooltip="Hold to delete"
+                  tooltip={rowState.canRemovePartial ? 'Hold to remove this partial download' : 'Hold to delete'}
                 />
               )}
-              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && (
+              {rowState.canRetryRecovery && onCheckRecoveryAgain && (
+                // The backend names something the user can fix; this checks
+                // the download again once they have.
+                <Act
+                  label="Check again"
+                  onClick={() => {
+                    // Listing the models reports its own failures; a failed
+                    // check leaves the row as it was.
+                    Promise.resolve(onCheckRecoveryAgain(model.id)).catch(() => undefined);
+                  }}
+                >
+                  <RefreshCw className="i sm" aria-hidden="true" />
+                </Act>
+              )}
+              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && !rowState.recoveryUnavailable && (
                 <Act
                   label={
                     !rowState.canRecoverPartial || !onRecoverPartialDownload

@@ -4,6 +4,7 @@ import { modelsAPI } from '../api/models';
 import { APIError } from '../errors';
 import type { ModelInfo, RelatedModelsState } from '../types/apps';
 import { getLogger } from '../utils/logger';
+import type { RecoveryRefusal } from '../utils/recoveryRefusals';
 import { openExternalUrl } from '../components/ui/openExternalUrl';
 
 const logger = getLogger('useModelLibraryActions');
@@ -63,6 +64,15 @@ export function useModelLibraryActions({
 }: UseModelLibraryActionsOptions) {
   const [expandedRelated, setExpandedRelated] = useState<Set<string>>(new Set());
   const [recoveringPartialModelIds, setRecoveringPartialModelIds] = useState<Set<string>>(new Set());
+  const [recoveryRefusals, setRecoveryRefusals] = useState<Record<string, RecoveryRefusal>>({});
+  const clearRecoveryRefusal = useCallback((modelId: string) => {
+    setRecoveryRefusals((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+  }, []);
   const pendingRecoveryModelIds = useRef(new Set<string>());
   const pendingDeletionModelIds = useRef(new Set<string>());
   const [deletionStateByModelId, setDeletionStateByModelId] = useState<Record<string, ModelDeletionState>>({});
@@ -205,7 +215,31 @@ export function useModelLibraryActions({
           reasonCode: result.reason_code,
           error: errorMsg,
         });
-        setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
+        // A refused, stale or vanished ticket means the row's projection is
+        // out of date: list the models again so it shows the backend's
+        // current reason and actions, or a fresh ticket. A refusal with a
+        // reason stands for this ticket, which the catalog may issue again;
+        // the row shows that reason and its actions instead of an error. A
+        // stale ticket is not an error the user must act on.
+        const outOfDate =
+          result.reason_code === 'recovery_unavailable' ||
+          result.reason_code === 'recovery_context_stale' ||
+          result.reason_code === 'model_not_found';
+        const unavailable = result.recovery_unavailable;
+        if (unavailable) {
+          setRecoveryRefusals((prev) => ({
+            ...prev,
+            [modelId]: { recoveryToken: recovery.recoveryToken, unavailable },
+          }));
+        }
+        // The error stands in when the refreshed row no longer carries the
+        // refused ticket (and so no longer shows its refusal).
+        if (result.reason_code !== 'recovery_context_stale') {
+          setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
+        }
+        if (outOfDate) {
+          onModelsImported?.();
+        }
         return;
       }
 
@@ -245,7 +279,7 @@ export function useModelLibraryActions({
         return next;
       });
     }
-  }, [setDownloadErrors, startDownload]);
+  }, [onModelsImported, setDownloadErrors, startDownload]);
 
   const handleDeleteModel = useCallback(async (modelId: string) => {
     if (pendingDeletionModelIds.current.has(modelId)) return;
@@ -254,6 +288,13 @@ export function useModelLibraryActions({
     try {
       const result = await modelsAPI.deleteModel(modelId);
       if (result.success) {
+        clearRecoveryRefusal(modelId);
+        setDownloadErrors((prev) => {
+          if (!prev[modelId]) return prev;
+          const next = { ...prev };
+          delete next[modelId];
+          return next;
+        });
         logger.info('Model deleted', { modelId });
         setDeletionStateByModelId((prev) => {
           const next = { ...prev };
@@ -273,9 +314,10 @@ export function useModelLibraryActions({
     } finally {
       pendingDeletionModelIds.current.delete(modelId);
     }
-  }, [onModelsImported]);
+  }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
 
   return {
+    clearRecoveryRefusal,
     deletionStateByModelId,
     expandedRelated,
     handleDeleteModel,
@@ -283,6 +325,7 @@ export function useModelLibraryActions({
     handleToggleRelated,
     openRemoteUrl,
     recoveringPartialModelIds,
+    recoveryRefusals,
     relatedModelsById,
   };
 }

@@ -4,6 +4,10 @@ export interface LocalModelRowState {
   downloadError?: string;
   canPause: boolean;
   canRecoverPartial: boolean;
+  /** The backend offers removal as the way out of an unresumable partial. */
+  canRemovePartial: boolean;
+  /** The backend offers checking again once the user fixes what it names. */
+  canRetryRecovery: boolean;
   canResume: boolean;
   canShowRelated: boolean;
   hasRetainedProgressRing: boolean;
@@ -17,6 +21,8 @@ export interface LocalModelRowState {
   isRecoveringPartial: boolean;
   isStarred: boolean;
   partialError?: string;
+  /** The backend reports this retained partial download cannot be resumed. */
+  recoveryUnavailable: boolean;
   relatedModels: RelatedModelsState['models'];
   relatedStatus: RelatedModelsState['status'];
   relatedState?: RelatedModelsState;
@@ -45,8 +51,11 @@ interface DownloadCapabilities {
 
 interface PartialDownloadState {
   canRecoverPartial: boolean;
+  canRemovePartial: boolean;
+  canRetryRecovery: boolean;
   isRecoveringPartial: boolean;
   partialError?: string;
+  recoveryUnavailable: boolean;
 }
 
 function getRingDegrees(model: ModelInfo, isQueued: boolean): number {
@@ -106,19 +115,27 @@ function getPartialDownloadState({
   model: ModelInfo;
   recoveringPartialModelIds?: Set<string>;
 }): PartialDownloadState {
-  const hasRecovery = model.provenance === 'catalog' && Boolean(model.recovery);
-  const missingRecoveryMetadata = !isDownloading && isPartialDownload && !hasRecovery;
+  const isCatalog = model.provenance === 'catalog';
+  const hasRecovery = isCatalog && Boolean(model.recovery);
+  const isRetainedPartial = !isDownloading && isPartialDownload;
+  // The backend says why a partial download cannot be resumed and what can be
+  // done instead. Rows without that current projection claim nothing.
+  const unavailable = isCatalog && isRetainedPartial && !hasRecovery
+    ? model.recoveryUnavailable
+    : undefined;
 
   return {
     canRecoverPartial:
-      !isDownloading &&
-      isPartialDownload &&
+      isRetainedPartial &&
       canRecoverDownload &&
       hasRecovery,
+    canRemovePartial: Boolean(unavailable?.actions.includes('remove')),
+    canRetryRecovery: Boolean(unavailable?.actions.includes('retry')),
     isRecoveringPartial: Boolean(recoveringPartialModelIds?.has(model.id)),
-    partialError: missingRecoveryMetadata
-      ? 'Resume is unavailable until current recovery information is available.'
-      : downloadErrors?.[model.id],
+    // The current backend reason outranks an earlier attempt's error: once a row
+    // cannot be resumed there is no Resume to clear that error with.
+    partialError: unavailable?.message ?? downloadErrors?.[model.id],
+    recoveryUnavailable: unavailable !== undefined,
   };
 }
 
@@ -169,6 +186,8 @@ export function getLocalModelRowState({
       : undefined,
     canPause: download.canPause,
     canRecoverPartial: partial.canRecoverPartial,
+    canRemovePartial: partial.canRemovePartial,
+    canRetryRecovery: partial.canRetryRecovery,
     canResume: download.canResume,
     canShowRelated: Boolean(model.relatedAvailable) && !isDownloading && !isPartialDownload,
     hasRetainedProgressRing: download.hasRetainedProgressRing,
@@ -182,6 +201,7 @@ export function getLocalModelRowState({
     isRecoveringPartial: partial.isRecoveringPartial,
     isStarred: model.provenance !== 'cached' && starredModels.has(model.id),
     partialError: partial.partialError,
+    recoveryUnavailable: partial.recoveryUnavailable,
     relatedModels: relatedState?.models ?? [],
     relatedStatus: relatedState?.status ?? 'idle',
     relatedState,

@@ -1985,6 +1985,12 @@ mod tests {
         )
         .await
         .unwrap();
+        // The source no longer publishes a recorded file: a fresh ticket
+        // would fail the same way, so the refusal names its reason and the
+        // removal it offers.
+        let reason = refused["recovery_unavailable"].clone();
+        assert_eq!(reason["reasonCode"], "files_not_published");
+        assert_eq!(reason["actions"], json!(["remove"]));
         assert_eq!(
             refused,
             json!({
@@ -1992,8 +1998,9 @@ mod tests {
                 "action": "none",
                 "download_id": null,
                 "status": null,
-                "reason_code": "recovery_context_stale",
-                "error": "The partial download could not be resumed."
+                "reason_code": "recovery_unavailable",
+                "error": reason["message"],
+                "recovery_unavailable": reason
             })
         );
         assert_eq!(

@@ -5,7 +5,8 @@
 
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::{
-    apply_download_artifact_metadata_at_revision, DownloadRevision,
+    apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity,
+    keep_recorded_download_facts, recorded_source_matches, DownloadRevision,
 };
 use crate::model_library::external_assets::{
     build_diffusers_bundle_metadata, build_external_diffusers_metadata,
@@ -606,6 +607,8 @@ impl ModelImporter {
         let mut metadata = build_diffusers_bundle_metadata(&metadata_spec, validation, &model_id);
         if mode == InPlaceImportMode::FinalizeDownload {
             apply_bundle_download_finalization(&mut metadata, spec, revision);
+            self.keep_recorded_identity_on_finalize(model_dir, &mut metadata)
+                .await;
         }
         let metadata = record_stored_companions(
             &self.library,
@@ -800,7 +803,7 @@ impl ModelImporter {
                     message: "Downloaded directory has no library model identity".into(),
                 })?;
 
-        let spec = InPlaceImportSpec {
+        let mut spec = InPlaceImportSpec {
             model_dir: info.dest_dir.clone(),
             official_name: info.download_request.official_name.clone(),
             family: info.download_request.family.clone(),
@@ -818,6 +821,8 @@ impl ModelImporter {
             license_status: info.download_request.license_status.clone(),
             source_unavailable: None,
         };
+        self.keep_recorded_facts_on_finalize(&mut spec, revision)
+            .await;
         let result = self
             .import_in_place_effects(&spec, InPlaceImportMode::FinalizeDownload, revision)
             .await?;
@@ -885,6 +890,77 @@ impl ModelImporter {
                 },
             )
             .await?
+    }
+
+    /// A finalized download keeps the artifact identity its folder recorded
+    /// while it was transferring (see [`keep_recorded_artifact_identity`]).
+    /// When that record cannot be read, the identity derived from the
+    /// download request stands, as it did before records were kept.
+    async fn keep_recorded_identity_on_finalize(
+        &self,
+        model_dir: &Path,
+        metadata: &mut ModelMetadata,
+    ) {
+        match load_model_metadata_or_default(self.library.clone(), model_dir.to_path_buf()).await
+        {
+            Ok(recorded) => keep_recorded_artifact_identity(metadata, &recorded),
+            Err(error) => tracing::warn!(
+                "Could not read the transferring record in {} to keep its artifact identity: {error}",
+                model_dir.display()
+            ),
+        }
+    }
+
+    /// A finalized download keeps the source facts its folder recorded when
+    /// its own request does not carry them (see
+    /// [`keep_recorded_download_facts`]); recovery rebuilds its request
+    /// without them. They are filled in before classification, so the
+    /// finalized record is classified from the same facts as the original.
+    async fn keep_recorded_facts_on_finalize(
+        &self,
+        spec: &mut InPlaceImportSpec,
+        revision: &DownloadRevision,
+    ) {
+        let Some(repo_id) = spec.repo_id.clone() else {
+            return;
+        };
+        let recorded = match load_model_metadata_or_default(
+            self.library.clone(),
+            spec.model_dir.clone(),
+        )
+        .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(
+                        "Could not read the transferring record in {} to keep its source facts: {error}",
+                        spec.model_dir.display()
+                    );
+                return;
+            }
+        };
+        if !recorded_source_matches(&recorded, &repo_id, revision.as_str()) {
+            return;
+        }
+        fn keep<T: Clone>(value: &mut Option<T>, recorded: &Option<T>) {
+            if value.is_none() {
+                value.clone_from(recorded);
+            }
+        }
+        keep(&mut spec.pipeline_tag, &recorded.pipeline_tag);
+        keep(
+            &mut spec.huggingface_evidence,
+            &recorded.huggingface_evidence,
+        );
+        keep(&mut spec.release_date, &recorded.release_date);
+        keep(&mut spec.download_url, &recorded.download_url);
+        keep(&mut spec.license_status, &recorded.license_status);
+        if spec.model_card_json.is_none() {
+            spec.model_card_json = recorded
+                .model_card
+                .as_ref()
+                .and_then(|card| serde_json::to_string(card).ok());
+        }
     }
 
     pub(crate) async fn upsert_download_metadata_stub_with_capability(
@@ -963,6 +1039,7 @@ impl ModelImporter {
 
         let mut metadata =
             load_model_metadata_or_default(self.library.clone(), model_dir.to_path_buf()).await?;
+        let recorded = metadata.clone();
         let now = chrono::Utc::now().to_rfc3339();
         metadata.schema_version = Some(2);
         metadata.model_id = Some(model_id);
@@ -980,10 +1057,12 @@ impl ModelImporter {
             info.huggingface_evidence.as_ref(),
             revision,
         );
+        keep_recorded_artifact_identity(&mut metadata, &recorded);
         metadata.release_date = info.download_request.release_date.clone();
         metadata.download_url = info.download_request.download_url.clone();
         metadata.model_card =
             parse_model_card_json(info.download_request.model_card_json.as_deref());
+        keep_recorded_download_facts(&mut metadata, &recorded);
         metadata.size_bytes = info.total_bytes;
         metadata.match_source = Some("download_partial".to_string());
         metadata.match_method = Some("repo_id".to_string());
@@ -1664,6 +1743,10 @@ impl ModelImporter {
             revision,
             &resolved_model_type,
         )?;
+        if mode == InPlaceImportMode::FinalizeDownload {
+            self.keep_recorded_identity_on_finalize(model_dir, &mut metadata)
+                .await;
+        }
         let metadata = record_stored_companions(
             &self.library,
             model_dir,
@@ -3740,6 +3823,96 @@ mod tests {
         assert_eq!(metadata.upstream_revision.as_deref(), Some("main"));
     }
 
+    /// Recovery restarts a pinned quant download from its recorded file
+    /// list; the transferring record keeps the identity the folder was
+    /// downloaded under instead of being renamed to a file group.
+    #[tokio::test]
+    async fn a_recovered_download_stub_keeps_the_recorded_artifact_identity_and_facts() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("vlm", "acme", "example-gguf");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let revision = DownloadRevision::from_commit(&"8".repeat(40)).unwrap();
+        let files = vec![
+            "LICENSE".to_string(),
+            "README.md".to_string(),
+            "example-Q4_K.gguf".to_string(),
+        ];
+        let original = crate::model_library::DownloadRequest {
+            repo_id: "Acme/Example-GGUF".to_string(),
+            family: "acme".to_string(),
+            official_name: "Example-GGUF".to_string(),
+            model_type: Some("vlm".to_string()),
+            quant: Some("Q4_K".to_string()),
+            filename: None,
+            filenames: None,
+            pipeline_tag: None,
+            bundle_format: None,
+            pipeline_class: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+        };
+        let mut recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some(original.repo_id.clone()),
+            expected_files: Some(files.clone()),
+            ..Default::default()
+        };
+        apply_download_artifact_metadata_at_revision(
+            &mut recorded,
+            &original,
+            Some(&HuggingFaceEvidence {
+                selected_filenames: Some(files.clone()),
+                ..Default::default()
+            }),
+            &revision,
+        );
+        recorded.model_card = Some(std::collections::HashMap::from([(
+            "license".to_string(),
+            serde_json::json!("apache-2.0"),
+        )]));
+        recorded.release_date = Some("2026-09-05".to_string());
+        recorded.download_url = Some("https://huggingface.co/Acme/Example-GGUF".to_string());
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = AuxFilesCompleteInfo {
+            download_id: "dl-recovery".to_string(),
+            dest_dir: model_dir.clone(),
+            filenames: files.clone(),
+            download_request: crate::model_library::DownloadRequest {
+                quant: None,
+                filenames: Some(files.clone()),
+                ..original
+            },
+            total_bytes: Some(1024),
+            huggingface_evidence: None,
+        };
+        importer
+            .upsert_download_metadata_stub_at_revision(&info, &revision)
+            .await
+            .unwrap();
+
+        let metadata = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(metadata.selected_artifact_id, recorded.selected_artifact_id);
+        assert!(metadata
+            .selected_artifact_id
+            .as_deref()
+            .is_some_and(|id| id.contains("__q4_k__")));
+        assert_eq!(metadata.selected_artifact_quant.as_deref(), Some("q4_k"));
+        assert_eq!(
+            metadata.upstream_revision.as_deref(),
+            Some(revision.as_str())
+        );
+        assert_eq!(metadata.selected_artifact_files, Some(files));
+        // The recovery request carries no card, date or URL; the recorded
+        // ones stay.
+        assert_eq!(metadata.model_card, recorded.model_card);
+        assert_eq!(metadata.release_date, recorded.release_date);
+        assert_eq!(metadata.download_url, recorded.download_url);
+    }
+
     #[tokio::test]
     async fn download_metadata_stub_records_the_code_a_stored_config_auto_map_names() {
         let (_temp_dir, library) = setup().await;
@@ -4698,6 +4871,149 @@ mod tests {
             persisted.pipeline_tag.as_deref(),
             Some("zero-shot-object-detection")
         );
+    }
+
+    /// Recovery finalizes with a request rebuilt from the recorded files
+    /// only; the source facts the folder recorded for that same repository
+    /// and revision stay on the finalized record.
+    #[tokio::test]
+    async fn a_recovered_download_finalizes_with_its_recorded_source_facts() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("vision", "idea-research", "grounding-dino-base");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("detector.onnx"), b"not-a-real-model").unwrap();
+        let card = std::collections::HashMap::from([(
+            "license".to_string(),
+            serde_json::json!("apache-2.0"),
+        )]);
+        let recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some("IDEA-Research/grounding-dino-base".to_string()),
+            upstream_revision: Some("main".to_string()),
+            pipeline_tag: Some("zero-shot-object-detection".to_string()),
+            release_date: Some("2026-09-05".to_string()),
+            download_url: Some(
+                "https://huggingface.co/IDEA-Research/grounding-dino-base".to_string(),
+            ),
+            model_card: Some(card.clone()),
+            license_status: Some("apache-2.0".to_string()),
+            ..Default::default()
+        };
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = DownloadCompletionInfo {
+            download_id: "dl-grounding-dino".to_string(),
+            dest_dir: model_dir.clone(),
+            filename: "detector.onnx".to_string(),
+            filenames: vec!["detector.onnx".to_string()],
+            download_request: crate::model_library::DownloadRequest {
+                repo_id: "IDEA-Research/grounding-dino-base".to_string(),
+                family: "idea-research".to_string(),
+                official_name: "grounding-dino-base".to_string(),
+                model_type: Some("vision".to_string()),
+                quant: None,
+                filename: None,
+                filenames: Some(vec!["detector.onnx".to_string()]),
+                pipeline_tag: None,
+                bundle_format: None,
+                pipeline_class: None,
+                release_date: None,
+                download_url: None,
+                model_card_json: None,
+                license_status: None,
+            },
+            known_sha256: None,
+            huggingface_evidence: None,
+        };
+
+        let result = importer.finalize_downloaded_directory(&info).await.unwrap();
+        assert!(result.success);
+        let persisted = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(persisted.model_card, Some(card));
+        assert_eq!(persisted.release_date, recorded.release_date);
+        assert_eq!(persisted.download_url, recorded.download_url);
+        assert_eq!(persisted.pipeline_tag, recorded.pipeline_tag);
+        assert_eq!(persisted.license_status.as_deref(), Some("apache-2.0"));
+    }
+
+    /// A recovered quant download finalizes under the artifact identity its
+    /// folder recorded, although recovery rebuilt its request as a file list.
+    #[tokio::test]
+    async fn a_recovered_quant_download_finalizes_with_its_recorded_identity() {
+        let (_temp_dir, library) = setup().await;
+        let importer = ModelImporter::new(library.clone());
+        let model_dir = library.build_model_path("llm", "acme", "example-gguf");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let weights = "example-Q4_K.gguf".to_string();
+        std::fs::write(
+            model_dir.join(&weights),
+            crate::model_library::test_gguf_with_string_keys(
+                &[("general.architecture", "llama"), ("general.type", "model")],
+                64,
+            ),
+        )
+        .unwrap();
+        let files = vec![weights.clone()];
+        let original = crate::model_library::DownloadRequest {
+            repo_id: "Acme/Example-GGUF".to_string(),
+            family: "acme".to_string(),
+            official_name: "Example-GGUF".to_string(),
+            model_type: Some("llm".to_string()),
+            quant: Some("Q4_K".to_string()),
+            filename: None,
+            filenames: None,
+            pipeline_tag: None,
+            bundle_format: None,
+            pipeline_class: None,
+            release_date: None,
+            download_url: None,
+            model_card_json: None,
+            license_status: None,
+        };
+        let revision = DownloadRevision::legacy_main();
+        let mut recorded = ModelMetadata {
+            model_id: library.get_model_id(&model_dir),
+            repo_id: Some(original.repo_id.clone()),
+            expected_files: Some(files.clone()),
+            match_source: Some("download_partial".to_string()),
+            ..Default::default()
+        };
+        apply_download_artifact_metadata_at_revision(
+            &mut recorded,
+            &original,
+            Some(&HuggingFaceEvidence {
+                selected_filenames: Some(files.clone()),
+                ..Default::default()
+            }),
+            &revision,
+        );
+        let recorded_id = recorded.selected_artifact_id.clone().unwrap();
+        assert!(recorded_id.ends_with("__q4_k"), "{recorded_id}");
+        library.save_metadata(&model_dir, &recorded).await.unwrap();
+
+        let info = DownloadCompletionInfo {
+            download_id: "dl-recovered-quant".to_string(),
+            dest_dir: model_dir.clone(),
+            filename: weights.clone(),
+            filenames: files.clone(),
+            download_request: crate::model_library::DownloadRequest {
+                quant: None,
+                filenames: Some(files.clone()),
+                ..original
+            },
+            known_sha256: None,
+            huggingface_evidence: None,
+        };
+        let result = importer.finalize_downloaded_directory(&info).await.unwrap();
+        assert!(result.success);
+        let persisted = library.load_metadata(&model_dir).unwrap().unwrap();
+        assert_eq!(
+            persisted.selected_artifact_id.as_deref(),
+            Some(recorded_id.as_str())
+        );
+        assert_eq!(persisted.selected_artifact_quant.as_deref(), Some("q4_k"));
+        assert_eq!(persisted.selected_artifact_files, Some(files));
     }
 
     #[tokio::test]

@@ -245,10 +245,8 @@ pub(crate) fn library_drive_failure(
     error: &std::io::Error,
 ) -> Option<(VolumeRefusalCode, String)> {
     let shown = dir.display();
-    let code = write_failure_code(error).or_else(|| {
-        (cfg!(unix) && error.kind() == std::io::ErrorKind::PermissionDenied)
-            .then_some(VolumeRefusalCode::NotWritable)
-    })?;
+    let code = write_failure_code(error)
+        .or_else(|| access_denied(error).then_some(VolumeRefusalCode::NotWritable))?;
     let reason = match code {
         VolumeRefusalCode::InsufficientSpace => format!(
             "the library's drive is full: {shown} cannot take a link ({error}); free some \
@@ -261,6 +259,22 @@ pub(crate) fn library_drive_failure(
         _ => format!("{shown} cannot be written ({error})"),
     };
     Some((code, reason))
+}
+
+/// Whether a Unix write failed on directory permissions (`EACCES`). Not
+/// `EPERM`, which Rust also reports as `PermissionDenied`: Linux gives that
+/// for `symlink(2)` on a filesystem without symbolic links (FAT, exFAT),
+/// which is a missing feature of the drive, not a permission.
+fn access_denied(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::EACCES)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
 }
 
 fn symlink_refusal(link_dir: &Path, label: &str, error: &std::io::Error) -> VolumeRefusal {
@@ -519,8 +533,7 @@ mod platform {
     ];
     /// FUSE filesystems that only ever reach their files over a network, by
     /// subtype, when their mount source does not already say so
-    /// (`host:/path`). rclone and gvfs also serve local storage (crypt or
-    /// union remotes, MTP devices), so they count only by their source.
+    /// (`host:/path`).
     const NETWORK_FUSE_SUBTYPES: &[&str] = &[
         "sshfs",
         "s3fs",
@@ -534,6 +547,11 @@ mod platform {
         "davfs",
         "glusterfs",
     ];
+    /// FUSE filesystems whose mount source is a configured remote's name
+    /// (`crypt:`, `pool:/models`), not a host, and which also serve local
+    /// storage (rclone crypt, union and alias remotes; gvfs MTP devices).
+    /// Pumas cannot tell which from the mount, so it treats them as local.
+    const NAMED_REMOTE_FUSE_SUBTYPES: &[&str] = &["rclone", "gvfsd-fuse"];
 
     pub(super) fn discover(path: &Path) -> FilesystemFacts {
         let mut facts = FilesystemFacts::default();
@@ -563,6 +581,9 @@ mod platform {
 
     pub(super) fn remote_fuse(fstype: &str, source: &str) -> bool {
         let subtype = fstype.strip_prefix("fuse.").unwrap_or(fstype);
+        if NAMED_REMOTE_FUSE_SUBTYPES.contains(&subtype) {
+            return false;
+        }
         // `host:/path` names a remote host; a local pool such as mergerfs
         // names its branches (`1:2`, `/mnt/a:/mnt/b`) and is not one.
         // VMware's shared folders (`.host:/`) are this computer's own
@@ -845,6 +866,24 @@ mod tests {
         assert_eq!(entries(&volume), 0, "the probe file is removed");
     }
 
+    /// Linux refuses `symlink(2)` on FAT and exFAT with `EPERM`, which is a
+    /// drive without symbolic links; `EACCES` is a directory Pumas may not
+    /// write.
+    #[cfg(unix)]
+    #[test]
+    fn eperm_means_no_symbolic_links_and_eacces_means_not_writable() {
+        let library = Path::new("/library");
+        let eperm = std::io::Error::from_raw_os_error(libc::EPERM);
+        let refusal = symlink_refusal(library, "Drive", &eperm);
+        assert_eq!(refusal.code, VolumeRefusalCode::SymlinksUnavailable);
+        assert!(library_drive_failure(library, &eperm).is_none());
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(
+            symlink_refusal(library, "Drive", &eacces).code,
+            VolumeRefusalCode::NotWritable
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_without_developer_mode_names_what_to_turn_on() {
@@ -1051,9 +1090,12 @@ mod tests {
     #[test]
     fn fuse_mounts_are_network_only_when_they_reach_a_host() {
         assert!(platform::remote_fuse("fuse.sshfs", "me@host:/srv"));
-        // rclone and gvfs can serve local storage too: remote only by source.
+        // rclone and gvfs sources name a configured remote, not a host, and
+        // can be local storage: never refused on that guess.
         assert!(!platform::remote_fuse("fuse.rclone", "crypt:"));
-        assert!(platform::remote_fuse("fuse.rclone", "nas:/models"));
+        assert!(!platform::remote_fuse("fuse.rclone", "crypt:/"));
+        assert!(!platform::remote_fuse("fuse.rclone", "pool:/models"));
+        assert!(!platform::remote_fuse("fuse.gvfsd-fuse", "gvfsd-fuse"));
         assert!(platform::remote_fuse("fuse.s3fs", "s3fs"));
         assert!(!platform::remote_fuse("fuseblk", "/dev/sdb1"));
         assert!(!platform::remote_fuse("fuse.exfat", "/dev/sdc1"));

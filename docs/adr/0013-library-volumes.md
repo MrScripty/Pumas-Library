@@ -148,8 +148,11 @@ There are no hard-coded paths. A person registers a directory with
   - is reached over a network (`network_filesystem`; see below);
   - cannot be the target of a symbolic link made on the library's drive
     (`symlinks_unavailable`). A real link into the folder is made in the
-    library's state directory, read back and removed. On Windows without
-    Developer Mode the reason says to turn it on;
+    library's state directory, read back and removed. A library on a drive
+    without symbolic links (FAT or exFAT, where Linux answers `EPERM`) gets
+    this code, not `not_writable`, which is kept for a directory Pumas may
+    not write (`EACCES`). On Windows without Developer Mode the reason says
+    to turn it on;
   - holds the marker of a volume this library has no record of. The reason
     says that the folder's `.pumas-volume` holds another library's model
     weights, so nobody deletes it to make the refusal go away;
@@ -281,8 +284,10 @@ Allowing shares with a warning would leave every one of these to surface as a
 hang or a crash later, so Pumas refuses them with the reason instead. What is
 not recognised as remote is treated as local, never refused on a guess: 9P
 (how WSL2 mounts the Windows drives and VMs share host folders), local FUSE
-pools such as mergerfs, rclone and gvfs mounts whose source names no host
-(they also serve local storage), and macFUSE disks without `MNT_LOCAL`.
+pools such as mergerfs, rclone and gvfs mounts (their source names a
+configured remote, not a host, and they also serve local storage such as
+crypt or union remotes and MTP devices, so they are never refused on the
+source's shape), and macFUSE disks without `MNT_LOCAL`.
 
 A model's files move between the primary volume and one additional volume.
 A model on one additional volume is moved to another through the primary

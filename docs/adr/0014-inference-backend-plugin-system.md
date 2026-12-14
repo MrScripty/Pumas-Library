@@ -1290,8 +1290,9 @@ runtime adds no library code unless it needs a code rule.
   and are never sent as `unverified` (section 1). This is the one change
   to an existing response field's shape before deprecation, required by
   the owner's decision to drop that label; the other removals in this
-  section follow the announced deprecation route. It is announced in phase 1, and the fields are removed in
-  phase 5 with the other deprecated aliases.
+  section follow the announced deprecation route. It is announced in
+  phase 1, and the fields are removed in phase 5 with the other deprecated
+  aliases.
 - **Rust library API.** Native consumers (Pantograph, Eidetic) link
   `pumas-core`, where `RuntimeProviderId`, `RuntimeProviderMode` and `AppId`
   are public types, so replacing them breaks those consumers.
@@ -1373,9 +1374,9 @@ planned reasons of their variants.
   cores and keeps its reserved scheduler cores, so
   `VLLM_CPU_OMP_THREADS_BIND` stays at its default. Pumas passes the
   fraction from that node's free memory at launch, as section 8 does for
-  GPUs, and never leaves vLLM's default. CPU tensor parallelism across NUMA nodes belongs to ADR 0015.
-  `--kv-cache-memory-bytes`, which replaces `VLLM_CPU_KVCACHE_SPACE`, is
-  not used.
+  GPUs, and never leaves vLLM's default. CPU tensor parallelism across
+  NUMA nodes belongs to ADR 0015. `--kv-cache-memory-bytes`, which replaces
+  `VLLM_CPU_KVCACHE_SPACE`, is not used.
 
 **WSL2 notes.** These are notes, not refusals.
 - The GPU belongs to the Windows NVIDIA driver, which is host-owned. Pumas

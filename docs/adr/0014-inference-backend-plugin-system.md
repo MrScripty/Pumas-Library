@@ -368,10 +368,12 @@ Field rules:
   - `requires` has two kinds of keys. Install requirements (`cpuFeatures`,
     `glibc`) decide whether a build can run on the host at all, and gate
     install. Driver requirements (`cudaDriverMajor`, `computeCapability`)
-    are checked at launch, where a failure is refused with the driver
-    download offer, as trellis.cpp and ONNX Runtime do today; at install
-    they only rank. A variant fits when the host meets its `os`, `arch` and
-    install requirements.
+    are checked at launch, as trellis.cpp and ONNX Runtime do today. A
+    driver too old for `cudaDriverMajor` is refused with the driver
+    download offer; a GPU below `computeCapability` is refused with that
+    minimum and the GPU's own value, since no driver can raise it. At
+    install they only rank. A variant fits when the host meets its `os`,
+    `arch` and install requirements.
   - Device observations rank variants; they do not gate them. `cpu` is
     always observed. `cuda` is observed by the shared NVIDIA driver probe,
     `rocm` on Linux by `/dev/kfd`, `vulkan` and `sycl` on Linux by render
@@ -379,14 +381,19 @@ Field rules:
     combinations, such as Vulkan, HIP or SYCL on Windows, have no
     observation and are judged at launch, as today. ADR 0015 refines these
     probes.
-  - The default ranking among fitting `qualified` variants puts a variant
-    whose device is observed and whose driver requirements are met first:
-    GPU before NPU before CPU, and the highest `cudaDriverMajor` the host
-    meets before a lower one. Manifest order breaks ties. New manifests use
-    it. Existing providers keep today's selection in phase 1 as a Tier 3
-    `variant_selection` part (section 4): llama.cpp lists its builds in
-    today's order with no recommendation, and trellis.cpp keeps ROCm on AMD,
-    Vulkan otherwise, and CUDA 13 or 12 by compute capability.
+  - The default choice among fitting `qualified` variants is one whose
+    device is observed and whose driver requirements are met: GPU before
+    NPU before CPU, and the highest `cudaDriverMajor` the host meets before
+    a lower one. Manifest order breaks ties. When no fitting variant meets
+    that, there is no default, and the dialog lists the fitting variants
+    with their warnings. Plugins added from this ADR on (vLLM, MLX, SGLang
+    and later ones) use this rule.
+  - All six existing providers keep today's selection in phase 1, as a
+    Tier 3 `variant_selection` part (section 4) where it is code:
+    llama.cpp and ONNX Runtime list their builds in today's order with no
+    recommendation; trellis.cpp keeps ROCm on AMD, Vulkan otherwise, and
+    CUDA 13 or 12 by compute capability; Torch keeps its install strategy's
+    choice; Basalt and Ollama have one build per platform.
   - The user may install any fitting `qualified` variant, including one
     whose device is not observed or whose driver requirement is not met;
     that is shown as a warning, not a block, so every build that can be
@@ -453,7 +460,9 @@ Field rules:
     declares a macOS x86_64 variant. Pumas refuses such a host with that
     reason before variant fit, so a variant without `arch` never matches
     it. This drops the ONNX Runtime builds for Intel Macs that ADR 0009
-    lists (`osx-x86_64`, `osx-universal2`).
+    lists (`osx-x86_64`, and `osx-universal2` as an Intel build), and
+    llama.cpp's `macos-x64` build. Apple Silicon keeps `osx-universal2` as
+    its fallback for older ONNX Runtime releases without `osx-arm64`.
 - **Version windows are compatibility facts, not pins.**
   `release.compatibleVersions` states the oldest upstream release that
   works, such as Basalt's 0.5.6 floor or the ONNX C API floor in ADR 0009.
@@ -1275,22 +1284,27 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04` runners, with the runner's CPU flags recorded and a recorded run on a host without `avx512f`, such as the owner's machine once downloads resume; until one exists the variant stays `planned`. Source `cpu-wheel`; requires `avx2`, and the glibc of the asset's manylinux tag (2.39 for 0.35.0); preloads `libiomp5.so`. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`. That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2`, and the glibc of the asset's manylinux tag (2.39 for 0.35.0); preloads `libiomp5.so`. |
+| `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc. NEON is part of every AArch64 CPU, so it has no `cpuFeatures`. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2 to use vLLM" |
 | `macos` | `out_of_scope`; "vLLM's macOS support is experimental and CPU-only. On Apple Silicon, use the MLX plugin" |
 
-**How the variant is chosen.** The section 1 fit order applies: a host
-that meets a `qualified` GPU variant's `requires` gets it. Any other Linux
-host that meets a `qualified` CPU variant's `requires` gets that. Other
-hosts, such as x86_64 without AVX2, a glibc older than every listed
-release's manylinux tag, or another architecture, are refused before
-download with the failed requirement. The install and launch dialogs show
-the chosen variant and let the user pick another variant that also fits,
-such as CPU on a GPU host. A `planned` variant that fits is listed with its
+**How the variant is chosen.** The section 1 default applies: a host
+with an observed NVIDIA GPU that meets a `qualified` GPU variant's driver
+requirements gets it. Any other Linux host that meets a `qualified` CPU
+variant's install requirements gets that. A host where no variant fits,
+such as one with a glibc older than every listed release's manylinux tag
+or another architecture, is refused before download with the failed
+requirement. A host where only a GPU variant fits but its device is not
+observed, such as x86_64 without AVX2 and without an NVIDIA GPU, gets no
+default; the GPU variant is listed with its warning. The install and
+launch dialogs show the chosen variant and let the user pick another
+variant that also fits, such as CPU on a GPU host. A `planned` variant that fits is listed with its
 reason and is not chosen. Until CUDA passes live acceptance, which waits
 for downloads to resume, an NVIDIA host is offered the CPU variant, with
-the CUDA variant listed as planned.
+the CUDA variant listed as planned. Until the x86_64 CPU variant has its
+evidence, x86_64 hosts are refused with both planned reasons.
 - The manifest pull request sets each variant to `qualified` only after its
   evidence run passes.
 - GPU variants offer device modes `gpu` and `specific_device`. CPU variants
@@ -1316,7 +1330,7 @@ the CUDA variant listed as planned.
   mount, which has no file system UUID, is for ADR 0013 to decide; it does
   not address it today.
 - WSL1 is treated as any Linux host: not refused, with no evidence of its
-  own. It has no GPU access, so only a CPU variant can fit there. WSL2 also
+  own. It has no GPU access, so only a CPU variant can be its default. WSL2 also
   has no evidence host; it is covered by the Linux evidence. Upstream
   documents neither WSL version for CPU.
 - ROCm under WSL2 depends on AMD's WSL support, and is decided with the
@@ -1450,9 +1464,9 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime no longer lists Intel Mac builds, with `planned` and `out_of_scope` platforms refused at managed launch as today and reasons reworded as plans; variant selection for llama.cpp and trellis.cpp unchanged; new descriptor fields are additive. The build lists llama.cpp and trellis.cpp offer on each platform, and their recommended builds, are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, with `planned` and `out_of_scope` platforms refused at managed launch as today and reasons reworded as plans; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
-| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, variant fields and `github_release` wheel path the vLLM CPU variants need, and the per-variant evidence harness (Appendix A). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 evidence including a host without `avx512f`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, native and in a container, stays pending until downloads are allowed, and is reported as pending, not passed. |
+| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, variant fields and `github_release` wheel path the vLLM CPU variants need, and the per-variant evidence harness (Appendix A). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 evidence including a host without `avx512f`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, native and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
 | 5. Provider-free shared code | Capability-named enums everywhere; remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. The deprecated Rust aliases and RPC shims removed in a release that announces it. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a scanning test). The frontend names no plugin. |
 
@@ -1660,7 +1674,7 @@ former number is in brackets.
 | --- | --- | --- |
 | Torch worker distribution [1] | As recommended, `torch-server/` gets its own release file: a `worker-torch-v*` release asset built from this repository (not a new repository), downloaded and verified like other plugins. For: the worker and Pumas update independently, several worker versions can sit side by side, and Torch is treated like every other plugin. Against: a second release stream, protocol-version matching (negotiation replaces "every runtime runs the sidecar of the running Pumas"), and signing (open question 3). | Sections 4 and 9, phase 4 |
 | Who may add plugins [2] | As recommended: only reviewed manifests in this repository. There is no developer mode and no third-party manifest index. | Section 9 |
-| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA now, ROCm later, CPU on x86_64 and AArch64. The fit order picks a qualified GPU variant when the host meets it, otherwise the qualified CPU variant. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
+| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA now, ROCm later, CPU on x86_64 and AArch64. By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants |
@@ -1722,7 +1736,9 @@ result as the plugin's evidence.
     "sources": [
       {"id": "pypi-cuda", "kind": "python_index", "installer": "python_index",
        "project": "vllm", "venv": true,
-       "indexes": ["https://pypi.org/simple", "https://download.pytorch.org/whl/cu130"]},
+       "indexes": ["https://pypi.org/simple", "https://download.pytorch.org/whl/cu130"],
+       "preferIndexFor": {"https://download.pytorch.org/whl/cu130":
+                            ["torch", "torchvision", "torchaudio"]}},
       {"id": "rocm", "kind": "python_index", "installer": "python_index",
        "project": "vllm", "venv": true,
        "indexes": ["https://pypi.org/simple", "https://wheels.vllm.ai/rocm/"],
@@ -1745,6 +1761,9 @@ result as the plugin's evidence.
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
      "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5"},
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
+    {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
+     "qualification": "planned",
+     "reason": "CUDA on AArch64 (such as GH200 and DGX Spark) comes later"},
     {"id": "linux-x86_64-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
      "source": "rocm", "deviceModes": ["gpu", "specific_device"],
      "qualification": "planned", "reason": "ROCm support comes later"},

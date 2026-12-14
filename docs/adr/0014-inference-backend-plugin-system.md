@@ -387,7 +387,9 @@ Field rules:
     a lower one. Manifest order breaks ties. When no fitting variant meets
     that, there is no default, and the dialog lists the fitting variants
     with their warnings. Plugins added from this ADR on (vLLM, MLX, SGLang
-    and later ones) use this rule.
+    and later ones) use this rule. sd.cpp (#235) and Strata (#236) keep the
+    selection and refusal timing of their own ADRs (0011 and 0012) when
+    they migrate, as the six existing providers do.
   - All six existing providers keep today's selection in phase 1, as a
     Tier 3 `variant_selection` part (section 4) where it is code:
     llama.cpp and ONNX Runtime list their builds in today's order with no
@@ -414,6 +416,11 @@ Field rules:
     `/dev/dxg`). The sysfs scan stays for AMD and Intel only. `cpuFeatures`
     names are Pumas-defined and mapped from the kernel's CPU flags (`avx2`,
     `avx512f`).
+  - A `preferIndexFor` entry for PyTorch's index covers the Torch family:
+    the `torch*` projects PyTorch publishes that the install's metadata
+    names (today `torch`, `torchvision`, `torchaudio`, `torchcodec`). A CI
+    check fails when a new upstream release names a `torch*` project that a
+    source's list lacks.
   - `preload` names libraries inside the install, on Linux variants only.
     One that is missing is reported as a note at launch, never skipped
     silently. Pumas does not preload host libraries.
@@ -435,8 +442,9 @@ Field rules:
     `platform_launch_refusal` does today, and installs that work today
     (such as Ollama's Windows and macOS archives) still work. A later
     manifest pull request may move a provider to install-time refusal.
-    Reasons copied from `process_owner.rs` are reworded as plans, without
-    "not yet qualified".
+    `planned` reasons copied from `process_owner.rs` are reworded as plans,
+    without "not yet qualified"; `out_of_scope` reasons keep their
+    explanation.
   - `qualified` means supported: offered for install and launch. Its bar is
     the same for every plugin: recorded evidence of install, protocol and
     adapter tests on the variant's OS and architecture, plus a served
@@ -1300,11 +1308,12 @@ requirement. A host where only a GPU variant fits but its device is not
 observed, such as x86_64 without AVX2 and without an NVIDIA GPU, gets no
 default; the GPU variant is listed with its warning. The install and
 launch dialogs show the chosen variant and let the user pick another
-variant that also fits, such as CPU on a GPU host. A `planned` variant that fits is listed with its
-reason and is not chosen. Until CUDA passes live acceptance, which waits
-for downloads to resume, an NVIDIA host is offered the CPU variant, with
-the CUDA variant listed as planned. Until the x86_64 CPU variant has its
-evidence, x86_64 hosts are refused with both planned reasons.
+variant that also fits, such as CPU on a GPU host. A `planned` variant
+that fits is listed with its reason and is not chosen. Until CUDA passes
+live acceptance, which waits for downloads to resume, an NVIDIA host is
+offered the CPU variant, with the CUDA variant listed as planned. Until
+the x86_64 CPU variant has its evidence, x86_64 hosts are refused with the
+planned reasons of their variants.
 - The manifest pull request sets each variant to `qualified` only after its
   evidence run passes.
 - GPU variants offer device modes `gpu` and `specific_device`. CPU variants
@@ -1358,11 +1367,9 @@ manifest needs three more things.
   `vllm-project/vllm` whose `+cpu` wheel assets the `python_index`
   installer puts into a venv.
   - The asset is verified by the `digest` the GitHub release API reports.
-  - `preferIndexFor` takes the Torch family (`torch`, `torchvision`,
-    `torchaudio`, `torchcodec`: the `torch*` projects PyTorch publishes)
-    only from the PyTorch CPU index, as upstream's `--torch-backend cpu`
-    does. Other dependencies come from PyPI. A CI check fails when a new
-    release names a `torch*` project the list lacks.
+  - `preferIndexFor` takes the Torch family (section 1) only from the
+    PyTorch CPU index, as upstream's `--torch-backend cpu` does. Other
+    dependencies come from PyPI.
   - A direct-URL requirement in the wheel's metadata takes precedence over
     `preferIndexFor`, and is allowed only from a declared origin. Upstream's
     x86_64 CPU requirements name the project `triton` by a URL on the
@@ -1464,9 +1471,9 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, with `planned` and `out_of_scope` platforms refused at managed launch as today and reasons reworded as plans; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans and `out_of_scope` reasons kept; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
-| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, variant fields and `github_release` wheel path the vLLM CPU variants need, and the per-variant evidence harness (Appendix A). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 evidence including a host without `avx512f`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, native and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
+| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, variant fields and `github_release` wheel path the vLLM CPU variants need, and the per-variant evidence harness (Appendix A). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with the x86_64 variants refused while it is pending; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, native and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
 | 5. Provider-free shared code | Capability-named enums everywhere; remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. The deprecated Rust aliases and RPC shims removed in a release that announces it. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a scanning test). The frontend names no plugin. |
 
@@ -1738,7 +1745,7 @@ result as the plugin's evidence.
        "project": "vllm", "venv": true,
        "indexes": ["https://pypi.org/simple", "https://download.pytorch.org/whl/cu130"],
        "preferIndexFor": {"https://download.pytorch.org/whl/cu130":
-                            ["torch", "torchvision", "torchaudio"]}},
+                            ["torch", "torchvision", "torchaudio", "torchcodec"]}},
       {"id": "rocm", "kind": "python_index", "installer": "python_index",
        "project": "vllm", "venv": true,
        "indexes": ["https://pypi.org/simple", "https://wheels.vllm.ai/rocm/"],

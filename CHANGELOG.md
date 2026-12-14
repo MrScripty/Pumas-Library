@@ -24,10 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - The default is up to 4 slots (llama.cpp's own automatic choice), as many
     as fit beside the model in free memory. The memory estimate counts their
     KV cache.
-  - A count that does not fit is refused before launch with the memory it
-    needs and how many fit.
-  - Ollama and Basalt keep their own default of 1. The router keeps 4 shared
-    slots.
+  - A count, the run's or its preset's, that does not fit is refused before
+    launch with the memory it needs and how many fit. So are counts above
+    llama.cpp's 256 slots.
+  - Ollama and Basalt keep their own default of 1 (for Ollama, unless Pumas
+    was started with `OLLAMA_NUM_PARALLEL`). The router keeps 4 shared slots.
   - `get_serving_status` reports each served model's `request_capacity`: the
     slots, the busy count, the context per request and the source. These are
     read from llama.cpp's and Basalt's `/slots` where they answer.

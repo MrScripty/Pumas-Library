@@ -280,7 +280,9 @@ split into one pool per node (`host:node<n>`, from
 `MemAvailable`: `host` free is shared out in proportion to each node's
 `MemFree + Active(file) + Inactive(file) + SReclaimable - Mapped`), so
 `host` is their sum and no running model's pages count as free. Node pools
-partition `host`; they are not further pools. A CPU charge goes to the node
+partition `host` free (shares of the capped figure); node totals are
+reported uncapped, so under a cgroup limit they need not sum to `host`
+total. They are not further pools. A CPU charge goes to the node
 the runtime is bound to, or to `host` when it is unbound, and `host` counts
 both; a launch bound to several nodes (CPU tensor parallelism) charges each
 node its rank's share of the runtime's split. A shared role draws from
@@ -303,7 +305,11 @@ stay as deprecated adapters over the report, so no public item is removed
 Each probe reports a state: `found` (devices and pools), `none_found` (it
 ran and saw no device), or `unavailable` with a reason ("`amd-smi` not on
 PATH", "parse failed at line 3", "built without the `gpu-monitor`
-feature"). A missing source is never a silent zero. Sources, in order of
+feature"). `gpu-monitor` gates only vendor-tool runs (`nvidia-smi`,
+`amd-smi`, `xpu-smi`, `tegrastats`), as documented today; system sources
+stay ungated, and the CUDA driver probe stays under `nvidia-driver`;
+phase 0 updates `rust/README.md` to say so. A missing source is never a
+silent zero. Sources, in order of
 preference:
 
 1. **System sources without a vendor SDK**: Linux sysfs (PCI, DRM, accel
@@ -420,7 +426,9 @@ Neural Engine is a `coreml` NPU (section 4).
   [W1]; on a `UMA` adapter the local segment is system memory [W3], so the
   probe never adds the two.
 - **DGX Spark (GB10).** The NVIDIA probe keeps a GPU whose memory is "Not
-  Supported" and gives it a shared role. NVIDIA suggests reading
+  Supported" and gives it `integrated: true` and a shared role: [N3]'s UMA
+  memory, reported that way, is GB10's documented integrated signal,
+  alongside the CUDA attribute. NVIDIA suggests reading
   `/proc/meminfo` and considering swap reclamation, and free huge pages
   when huge pages are configured [N3]. The host pool keeps section 1's
   `MemAvailable` without swap; when `HugePages_Total` is above zero, the
@@ -465,7 +473,7 @@ units) so saved profiles do not change, and its `reason` says the ANE may
 be used; `specific_device` on the Metal GPU gives CPU and GPU only. `auto`
 keeps each runtime's own default: CoreML's includes the ANE, OpenVINO's is
 the CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
-`gpu` or `hybrid` mode with no selection writes `GGML_OPENVINO_DEVICE` with
+`gpu` mode with no selection writes `GGML_OPENVINO_DEVICE` with
 the GPU names from the runtime's self-report, as a list (`GPU.0,GPU.1`)
 when the mode uses several [L4]. For
 builds whose backends cannot target a GPU (`cann`, `xdna`), `auto` and
@@ -510,9 +518,10 @@ Selectors read the report instead of probing. Flavours map to backends:
   probe: system access checks can still make them `not_accessible`, but
   only their child or runtime probe makes them `accessible`.
 - **Ranking.** From phase 0, three tiers: accelerator builds whose backend
-  is accessible, or `unknown` on a GPU the system probes found; then `cpu`
-  builds, followed by builds `unknown` on an OS with no system GPU probe yet
-  (Windows before phase 2, keeping its CPU default); then builds whose
+  is accessible, or `unknown` on a device the system probes found; then
+  `cpu` builds, followed by every other `unknown` build (an OS with no
+  system GPU probe yet, Windows before phase 2, keeps its CPU default);
+  then builds whose
   backend is `none_found` or only `not_accessible`, or whose `requires` the
   report already fails on every device (`cudaDriverMajor`,
   `computeCapability`), each with its reason and still installable. Within a
@@ -520,7 +529,10 @@ Selectors read the report instead of probing. Flavours map to backends:
   version list the classifier's order, so a host whose Vulkan is only
   `unknown` (an embedding host without child probes, or a probe timeout)
   keeps Vulkan ahead of an accessible `rocm` or `sycl` until phase 3. The
-  default build is the first ranked. These defaults change on purpose, and
+  default build is the first ranked. When the system probes themselves are
+  `unavailable` (sysfs unreadable in a sandbox), the installer keeps
+  today's heuristic (device nodes, then its flavour order) and says so.
+  These defaults change on purpose, and
   the release notes list them: on Windows, llama.cpp's installer today picks
   the CPU archive and now picks the first GPU build the driver can run (a
   CUDA 12 driver gets `cuda-12`); on Linux, a host whose Vulkan is
@@ -600,7 +612,9 @@ plugins.
   `memory_bands` resolve them through the report to the device subset the
   runtime will see, as the planner does today, and an inherited value that
   does not resolve keeps today's behaviour (the reason is logged and
-  llama.cpp places on its own). New variables join the child
+  llama.cpp places on its own). The one no-selection write is OpenVINO's
+  `gpu` mode (section 4), since its runtime default is the CPU. New
+  variables join the child
   environment's allowlist in the phase that adds their backend.
 - ADR 0014's `deviceSelection` names the entry it uses, or its own
   variable or flag.
@@ -696,8 +710,9 @@ Additive in the JSON contract:
   first NVIDIA GPU as `nvidia-smi` reports it (DGX Spark and Jetson
   included), and existing estimate fields and `placements` are computed as
   today. Every new meaning (other vendors, shared pools, splits, carve-outs,
-  per-build modes) appears only in new fields, so no existing value
-  changes.
+  per-build modes) appears only in new fields, so no computed value
+  changes; the one user-initiated change is a profile re-saved from the new
+  picker, whose `device_id` may become UUIDs (section 6).
 - New fields are `Option<T>`; where `Deserialize` is derived they take
   `#[serde(default)]`, and under the `uniffi` feature `#[uniffi(default =
   None)]`, with each type deriving its UniFFI record. Sets that grow
@@ -795,17 +810,17 @@ an existing field.
   `CUDA_DEVICE_ORDER=PCI_BUS_ID` (without it, today's logged fallback to
   llama.cpp's own placement stays), the planner and fit use GPU 1 only; the
   default llama.cpp build is unchanged on this host and on an embedding host
-  without child probes, on AMD and Intel Linux embedding-host fixtures
-  (Vulkan stays the default), and a Windows NVIDIA fixture picks `cuda-13`,
-  or `cuda-12` on a CUDA 12 driver; an NVIDIA Linux fixture without a
-  Vulkan ICD picks the CUDA build; an AMD legacy-index profile still
-  accepts a matching request; a declared device appears with `"sources":
-  ["user"]`, and a probed device marked unusable keeps its probe finding;
-  Ollama and llama.cpp CPU mode launch on this host and on an AMD fixture as
-  today; a CPU launch writes only its build's backends' variables, or
-  today's writes where section 6 keeps them; Ollama CPU mode sets its
-  documented Vulkan hide-all value (and ROCm's once the `-rocm` add-on is
-  installed, phase 3).
+  without child probes, on AMD and Intel Linux embedding-host fixtures, and
+  on a Linux fixture with the sysfs probe `unavailable` (Vulkan stays the
+  default), and a Windows NVIDIA fixture picks `cuda-13`, or `cuda-12` on a
+  CUDA 12 driver; an NVIDIA Linux fixture without a Vulkan ICD picks the
+  CUDA build; an AMD legacy-index profile still accepts a matching request;
+  a declared device appears with `"sources": ["user"]`, and a probed device
+  marked unusable keeps its probe finding; Ollama and llama.cpp CPU mode
+  launch on this host and on an AMD fixture as today; a CPU launch writes
+  only its build's backends' variables, or today's writes where section 6
+  keeps them; Ollama CPU mode sets its documented Vulkan hide-all value (and
+  ROCm's once the `-rocm` add-on is installed, phase 3).
 
 **Phase 1, Apple Silicon.** (Until then, phase 0 marks `metal` accessible
 on `apple:gpu` for every macOS arm64 host, so today's macOS builds carry no
@@ -865,7 +880,8 @@ that.
   can be requested, not placed on.
 - A saved `cuda:N` (the form the run panel's hint suggests) resolves to
   its GPU and is written as a UUID; today CUDA rejects it, so such a
-  profile that ran on the CPU now loads into VRAM.
+  profile that ran on the CPU (llama.cpp) or failed to load (Torch) now
+  loads into VRAM.
 - A saved legacy `0` with a Vulkan build now writes
   `GGML_VK_VISIBLE_DEVICES`, so a multi-GPU host uses that one GPU where
   today Vulkan ignores the CUDA and HIP writes and uses all of them.

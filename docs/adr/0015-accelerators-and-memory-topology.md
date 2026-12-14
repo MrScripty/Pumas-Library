@@ -48,8 +48,10 @@ from here are:
 - `variants[].accelerator` and `placement.controls[].accelerators` use the
   backend set of section 1, whose classes give ADR 0014's order. A build
   needing several backends is several variants sharing one asset, which
-  are one install under one version tag (the asset key's build). Ollama's
-  add-ons are `companions` of the base asset. A build's backend set is the
+  are one install under one version tag (the asset key's build). Each
+  Ollama add-on set is its own asset key (the base glob with that add-on as
+  a companion) under its own build tag, so an add-on is fetched only when
+  that set is chosen. A build's backend set is the
   union of the accelerators of every variant whose asset is in the
   installed set, and section 6 uses it.
 - ADR 0014's device observations, and its phase-3 move of the NVIDIA, Torch
@@ -70,6 +72,7 @@ from here are:
 Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `platform/child_environment.rs`, `serving/` (including `run_options.rs`),
 `runtime_profiles/`, `api/state_runtime_profiles.rs`, `models/responses.rs`,
+`models/runtime_profile.rs`, `models/serving.rs`,
 `network/github.rs`; `pumas-app-manager`'s installers,
 `trellis_cpp_distribution.rs`, `torch_alternatives.rs`, `torch_preview.rs`
 and `torch_client.rs`; `pumas-rpc` (methods, contract export,
@@ -172,7 +175,7 @@ like the existing resource types):
        {"api": "vulkan", "access": {"state": "accessible"}},
        {"api": "sycl", "access": {"state": "not_accessible", "reasons": [
          {"code": "user_space_driver_missing",
-          "detail": "libze_loader.so.1 and libze_intel_gpu.so.1 are not installed",
+          "detail": "Intel's GPU compute runtime (libze_intel_gpu.so.1) is not installed",
           "guidance": "https://github.com/intel/compute-runtime"}]}},
        {"api": "openvino", "access": {"state": "not_accessible", "reasons": [
          {"code": "user_space_driver_missing",
@@ -187,7 +190,7 @@ like the existing resource types):
         "detail": "/dev/accel/accel0 is root:render 0660 and this user is not in group render",
         "guidance": "https://github.com/intel/linux-npu-driver"},
        {"code": "user_space_driver_missing",
-        "detail": "the Level Zero loader and Intel NPU driver packages are not installed (libze_loader.so.1, libze_intel_npu.so.1, libnpu_driver_compiler.so)",
+        "detail": "the Intel NPU user-space driver packages are not installed (libze_intel_npu.so.1, libnpu_driver_compiler.so)",
         "guidance": "https://github.com/intel/linux-npu-driver"}]}}],
      "memory": [{"pool": "host", "role": "shared"}],
      "access": {"state": "not_accessible"},
@@ -237,7 +240,8 @@ like the existing resource types):
   [I4]; i915's memory regions without a device region [I7]; CUDA's
   `CU_DEVICE_ATTRIBUTE_INTEGRATED` through `nvidia_driver.rs`'s existing
   attribute call [N6]; `hasUnifiedMemory` [P1]; otherwise Vulkan's
-  `INTEGRATED_GPU` type [V4]. Only an integrated GPU gets a shared role. A
+  `INTEGRATED_GPU` type [V4]. Among GPUs, only an integrated GPU gets a
+  shared role. A
   discrete GPU's GTT or shared range is ignored. When no signal is readable
   (no render-node access), `integrated` is `null` and the fit is `unknown`
   with that reason.
@@ -290,9 +294,12 @@ probe through `/usr/lib/wsl/lib` supplies the device, with its identity from
 - `permission`: the node (`/dev/accel/accelN`, `/dev/kfd`, `/dev/davinciN`)
   fails `access(2)` for read and write, so nothing is opened; the detail
   names the node's group and mode.
-- `user_space_driver_missing`: the kernel driver is bound but a named
-  library is not found by the dynamic loader, checked in a child probe
-  under the environment the runtime gets.
+- `user_space_driver_missing`: the kernel driver is bound but a host-owned
+  user-space driver is not found by the dynamic loader (libcuda, a Vulkan
+  ICD, Intel's compute runtime, the NPU driver). Libraries a build may
+  bundle (HIP and ROCr, the SYCL runtime, the Level Zero loader, OpenVINO)
+  are never checked here; a build's own library check runs at launch under
+  that build's environment and its reason attaches to that launch only.
 - `kernel_driver_missing`: the PCI device has no bound driver.
 - `resource_limit`: a documented limit is too low, such as XDNA's locked
   memory [X1].
@@ -410,8 +417,8 @@ NPU is chosen explicitly through `specific_device` with its
 each runtime's own default: CoreML's includes the ANE, OpenVINO's is the
 CPU [L4], and the estimate's `reason` says which. An OpenVINO build in
 `gpu` or `hybrid` mode with no selection writes `GGML_OPENVINO_DEVICE` with
-the GPU name from the runtime's self-report; with several GPUs (`GPU.<n>`)
-it is refused with that reason until one is selected [L4]. For
+the GPU names from the runtime's self-report, as a list (`GPU.0,GPU.1`)
+when the mode uses several [L4]. For
 builds whose only accelerator backend is NPU class (`cann`, `xdna`), `auto`
 and `gpu` mean that NPU set, and several devices are selected as for
 GPUs. Run options gain an
@@ -431,10 +438,10 @@ Selectors read the report instead of probing. Flavours map to backends:
 
 | Provider | Mapping |
 | --- | --- |
-| llama.cpp | `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
+| llama.cpp | `cpu` → `cpu`; `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
 | Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official prototype wheels [I5]; phase 4 work); macOS `cpu` → `cpu` and `metal`. Its host filter (`visible_build`) is kept in phase 0 as today, matching ADR 0014's "Torch keeps its install strategy's choice". |
-| ONNX Runtime | `+cuda*` → `cuda`; macOS `+cpu` → `cpu`, `coreml` and `metal` |
+| Torch | `detectedGpuVendors` keeps only NVIDIA, AMD and Intel PCI GPUs, so `TorchGpuVendor` is unchanged; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official prototype wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
+| ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 
 - **Observations rank; they never gate install** (as ADR 0014). Install is
@@ -442,7 +449,10 @@ Selectors read the report instead of probing. Flavours map to backends:
   `glibc`), so every build that installs today still does. A build whose
   backend is `none_found` or `unknown` (no probe yet, or `unavailable`)
   installs with that warning; a `not_accessible` device's reasons are
-  shown, and launch refuses that device.
+  shown, and launch refuses that device for that backend.
+- **Backend state.** A backend is `unknown` only when no system-source
+  probe for it ran; a vendor tool's `unavailable` (such as `amd-smi` not on
+  `PATH`) does not override a system source's `none_found`.
 - **Ranking.** From phase 0: builds whose backend is accessible on some
   device first, then unknown backends, then backends that are `none_found`
   or only `not_accessible`, each tier in the selector's current order. From
@@ -519,8 +529,9 @@ plugins.
   backend ordinal (on this host, `0` with a Vulkan build gives the RTX
   5090's Vulkan index). If any entry does not resolve, or resolves to a
   device without the build's backend (a ROCm build with a saved `0` that
-  names an NVIDIA GPU on a mixed host), keeps today's exact CUDA, HIP and
-  ROCR writes, with a note; this is the one exception to writing only the
+  names an NVIDIA GPU on a mixed host), the launch keeps today's exact
+  writes for that path (CUDA, HIP and ROCR; Basalt's override, CUDA only),
+  with a note; this is the one exception to writing only the
   build's variables. A legacy id is never written into a Vulkan, oneAPI or
   OpenVINO variable. llama.cpp's MoE planner takes its devices from the
   resolved selection. A selection saved with `accelerator_ids` that resolve
@@ -588,8 +599,9 @@ Additive in the JSON contract:
   fields; on hosts with no discrete GPU (Apple Silicon, APUs, DGX Spark,
   Jetson, iGPU only) a `gpu` placement's bytes move from `vram_bytes` to
   `ram_bytes`; on multi-GPU hosts an unselected `gpu` placement's
-  `vram_bytes` reflects the split; and `placements` lists only the modes the
-  installed build supports.
+  `vram_bytes` reflects the split; `placements` lists only the modes the
+  installed build supports; and a provider with no installed build reports
+  fit `unknown` instead of an estimate.
 - New fields are `Option<T>`; where `Deserialize` is derived they take
   `#[serde(default)]`, and under the `uniffi` feature `#[uniffi(default =
   None)]`, with each type deriving its UniFFI record. Sets that grow

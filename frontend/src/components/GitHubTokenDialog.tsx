@@ -28,6 +28,9 @@ function sourceSummary(status: GitHubTokenStatusResponse): string {
       ? 'Using PUMAS_GITHUB_TOKEN. The saved token is kept but not used while it is set.'
       : 'Using PUMAS_GITHUB_TOKEN.';
   }
+  if (status.token_source === 'env_var_unusable') {
+    return 'PUMAS_GITHUB_TOKEN is set but is not a single word, so requests are anonymous. Fix or unset it to use a token.';
+  }
   if (status.token_source === 'pumas_keychain') return 'Using the token saved in the OS keychain.';
   return 'No token. GitHub release listings use the anonymous rate limit.';
 }

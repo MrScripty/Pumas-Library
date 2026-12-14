@@ -20,6 +20,8 @@ const ACCOUNT: &str = "default";
 pub struct GitHubTokenStatus {
     /// The token GitHub requests use: `"env_var"` (`PUMAS_GITHUB_TOKEN`),
     /// `"pumas_keychain"` (the saved token) or none (anonymous).
+    /// `"env_var_unusable"`: the variable is set but is not a single word,
+    /// so requests are anonymous (the variable still wins over a saved token).
     pub token_source: Option<String>,
     /// Whether a token is saved in the OS keychain. When the variable is set,
     /// a saved token is kept but not used.
@@ -42,6 +44,14 @@ fn token_changes() -> std::sync::MutexGuard<'static, ()> {
 /// still wins: requests are then anonymous, never sent with the saved token.
 fn env_token_set() -> bool {
     std::env::var_os(GITHUB_API_TOKEN_ENV).is_some_and(|value| !value.is_empty())
+}
+
+fn env_source() -> &'static str {
+    if crate::network::github::GitHubApiToken::env_token_usable() {
+        "env_var"
+    } else {
+        "env_var_unusable"
+    }
 }
 
 fn refused(reason: String) -> PumasError {
@@ -129,7 +139,7 @@ impl PumasApi {
             .await?;
         let saved_token = matches!(saved, Ok(Some(_)));
         let token_source = if env_token_set() {
-            Some("env_var")
+            Some(env_source())
         } else if saved_token {
             Some("pumas_keychain")
         } else {
@@ -172,7 +182,7 @@ mod tests {
 
     fn expected_source(saved: bool) -> Option<String> {
         if env_token_set() {
-            Some("env_var".into())
+            Some(env_source().into())
         } else if saved {
             Some("pumas_keychain".into())
         } else {

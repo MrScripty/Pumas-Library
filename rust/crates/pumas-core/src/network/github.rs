@@ -170,7 +170,7 @@ fn saved_api_token() -> Option<GitHubApiToken> {
 /// A GitHub API token. It is sent only to the GitHub API origin and never
 /// appears in `Debug` output, logs or errors.
 #[derive(Clone)]
-struct GitHubApiToken(crate::secret_store::Secret);
+pub(crate) struct GitHubApiToken(crate::secret_store::Secret);
 
 impl std::fmt::Debug for GitHubApiToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -198,6 +198,13 @@ impl GitHubApiToken {
             warn!("{GITHUB_API_TOKEN_ENV} contains whitespace or control characters; using anonymous GitHub API requests");
         }
         token
+    }
+
+    /// Whether `PUMAS_GITHUB_TOKEN` holds a token requests can use.
+    pub(crate) fn env_token_usable() -> bool {
+        std::env::var_os(GITHUB_API_TOKEN_ENV)
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|value| Self::accept(value.trim()).is_some())
     }
 
     /// A non-empty single header-safe word.

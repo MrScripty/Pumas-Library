@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
   version listings; the additive RPC methods are `set_github_token`,
   `clear_github_token` and `get_github_token_status` (`token_source`
-  `env_var`, `pumas_keychain` or none; `saved_token`; `token_store`).
-  `PUMAS_GITHUB_TOKEN` still wins when set. The token is sent only to the
+  `env_var`, `env_var_unusable`, `pumas_keychain` or none; `saved_token`;
+  `token_store`). `PUMAS_GITHUB_TOKEN` still wins when set, even when its
+  value is unusable (requests are then anonymous). The token is sent only to the
   GitHub API. Without a keychain, saving is refused with the reason.
 
 - Library volumes: the library can keep model files on more than one drive

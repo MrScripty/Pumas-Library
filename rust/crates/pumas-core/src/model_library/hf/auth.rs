@@ -459,23 +459,35 @@ pub(crate) fn save(
 /// entry, so an interruption never leaves a file that would be migrated back.
 /// Blocking. Returns the token still available from `HF_TOKEN` or the
 /// Hugging Face CLI, which Pumas does not own.
-pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, HfTokenChangeError> {
+/// Signing out failed part way.
+#[derive(Debug)]
+pub(crate) struct ClearFailure {
+    pub(crate) error: HfTokenChangeError,
+    /// Set when the plain-text file is already gone and only the keychain
+    /// refused: the token that remains without that file.
+    pub(crate) without_file: Option<ResolvedHfToken>,
+}
+
+pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> {
     if let Some(path) = c.legacy_file.as_deref() {
-        remove_legacy_file(path).map_err(|error| {
-            HfTokenChangeError::LegacyFile(format!(
+        remove_legacy_file(path).map_err(|error| ClearFailure {
+            error: HfTokenChangeError::LegacyFile(format!(
                 "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",
                 error.kind(),
                 path.display()
-            ))
+            )),
+            without_file: None,
         })?;
     }
+    let remaining = resolved(external_token(c), None);
     match c.store.delete(KIND, ACCOUNT) {
         // Without a keychain nothing can have been saved in it: signing out
         // is done once the file is gone.
-        Err(refusal) if !refusal.no_keychain() => {
-            Err(HfTokenChangeError::Keychain(refusal.into_reason()))
-        }
-        _ => Ok(resolved(external_token(c), None)),
+        Err(refusal) if !refusal.no_keychain() => Err(ClearFailure {
+            error: HfTokenChangeError::Keychain(refusal.into_reason()),
+            without_file: Some(remaining),
+        }),
+        _ => Ok(remaining),
     }
 }
 
@@ -729,7 +741,10 @@ mod tests {
         f.memory.fail_next(MemoryOperation::Delete);
         assert!(matches!(
             clear(&f.credentials),
-            Err(HfTokenChangeError::Keychain(_))
+            Err(ClearFailure {
+                error: HfTokenChangeError::Keychain(_),
+                without_file: Some(_),
+            })
         ));
         assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_saved"));
     }

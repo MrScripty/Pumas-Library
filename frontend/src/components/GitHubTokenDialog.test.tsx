@@ -61,6 +61,12 @@ describe('GitHubTokenDialog', () => {
       .toBeInTheDocument();
   });
 
+  it('says an unusable environment variable leaves requests anonymous', async () => {
+    getStatusMock.mockResolvedValue({ ...anonymous, token_source: 'env_var_unusable', saved_token: true });
+    render(<GitHubTokenDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByText(/PUMAS_GITHUB_TOKEN is set but is not a single word/)).toBeInTheDocument();
+  });
+
   it('says why a token cannot be saved and does not offer to save it', async () => {
     getStatusMock.mockResolvedValue({
       ...anonymous,

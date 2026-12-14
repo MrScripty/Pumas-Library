@@ -622,10 +622,26 @@ impl HuggingFaceClient {
     /// or the Hugging Face CLI login if present; Pumas does not own those.
     pub async fn clear_auth_token(&self) -> Result<()> {
         let credentials = self.credentials.clone();
-        let remaining = tokio::task::spawn_blocking(move || auth::clear(&credentials))
+        let cleared = tokio::task::spawn_blocking(move || auth::clear(&credentials))
             .await
-            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
-            .map_err(auth::HfTokenChangeError::into_error)?;
+            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?;
+        let remaining = match cleared {
+            Ok(remaining) => remaining,
+            Err(failure) => {
+                if let Some(without_file) = failure.without_file {
+                    // The plain-text file is gone even though the keychain
+                    // refused: a token read from it is no longer in use.
+                    let source = self.auth_provenance.read().await.source;
+                    if source == Some(auth::HfTokenSource::PumasLegacyFile) {
+                        *self.auth_token.write().await = without_file.token;
+                        *self.auth_provenance.write().await = without_file.provenance;
+                    } else {
+                        self.auth_provenance.write().await.legacy_token_file = None;
+                    }
+                }
+                return Err(failure.error.into_error());
+            }
+        };
         *self.auth_token.write().await = remaining.token;
         *self.auth_provenance.write().await = remaining.provenance;
         info!("HuggingFace auth token cleared");

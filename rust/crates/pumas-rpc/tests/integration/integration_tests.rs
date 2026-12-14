@@ -2249,7 +2249,14 @@ mod tests {
             Ok(response) => response,
             Err(_) => panic!("credential request did not return a JSON-RPC response"),
         };
-        assert!(token_response.get("error").is_none());
+        // Test builds have no OS keychain (never the developer's), so saving is
+        // refused with the reason, and nothing is written to disk.
+        let token_error = token_response
+            .get("error")
+            .expect("saving without a keychain must be refused")
+            .to_string();
+        assert!(token_error.contains("no OS keychain"), "{token_error}");
+        assert!(!token_error.contains(SENTINEL_TOKEN), "{token_error}");
 
         let private_path = env.path().join(SENTINEL_PATH_FRAGMENT);
         let path_response = match rpc_call_raw(

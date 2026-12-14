@@ -28,7 +28,7 @@ mod search;
 mod st_package;
 mod types;
 
-pub use auth::HfAuthStatus;
+pub use auth::{HfAuthStatus, HfLegacyTokenFile};
 pub(crate) use companion_backfill::{
     companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
     CompanionPlanOutcome, LocalWeight, COMPANION_STAGE_PREFIX,
@@ -145,7 +145,11 @@ pub struct HuggingFaceClient {
     /// Optional callback invoked after auxiliary files download but before weight files.
     pub(super) aux_complete_callback: Option<AuxFilesCompleteCallback>,
     /// Authentication token for accessing gated/private models.
-    pub(super) auth_token: Arc<RwLock<Option<String>>>,
+    pub(super) auth_token: Arc<RwLock<Option<crate::secret_store::Secret>>>,
+    /// How the token in use was obtained, for the auth status.
+    auth_provenance: Arc<RwLock<auth::HfTokenProvenance>>,
+    /// Where the token is found and kept.
+    credentials: auth::HfCredentials,
     /// Why download mutations are refused, when persisted download state could
     /// not be restored. Search, library and inference stay available; refusing
     /// writes keeps state this version cannot interpret from being rewritten.
@@ -251,6 +255,8 @@ impl HuggingFaceClient {
             completion_callback: self.completion_callback.clone(),
             aux_complete_callback: self.aux_complete_callback.clone(),
             auth_token: self.auth_token.clone(),
+            auth_provenance: self.auth_provenance.clone(),
+            credentials: self.credentials.clone(),
             downloads_unavailable: self.downloads_unavailable.clone(),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: self.download_base_url.clone(),
@@ -353,15 +359,48 @@ impl HuggingFaceClient {
     /// # Arguments
     ///
     /// * `cache_dir` - Directory for caching API responses
+    ///
+    /// The token comes from the build's default secret store (the OS
+    /// keychain), `HF_TOKEN` or the Hugging Face CLI login; a plain-text token
+    /// file of an earlier Pumas is moved into the keychain first. This blocks
+    /// on the keychain.
     pub fn new(cache_dir: impl Into<PathBuf>) -> Result<Self> {
-        Self::new_with_download_stall(cache_dir, DOWNLOAD_STALL_TIMEOUT)
+        Self::new_with_secret_store(
+            cache_dir,
+            crate::secret_store::SecretStore::platform_default(),
+        )
+    }
+
+    /// [`Self::new`] keeping the token in `store`.
+    pub(crate) fn new_with_secret_store(
+        cache_dir: impl Into<PathBuf>,
+        store: crate::secret_store::SecretStore,
+    ) -> Result<Self> {
+        Self::new_with_options(
+            cache_dir,
+            DOWNLOAD_STALL_TIMEOUT,
+            auth::HfCredentials::ambient(store),
+        )
     }
 
     /// [`Self::new`] with the longest silence a download connection may show
     /// before its attempt fails and is retried.
+    #[cfg(test)]
     pub(crate) fn new_with_download_stall(
         cache_dir: impl Into<PathBuf>,
         stall: Duration,
+    ) -> Result<Self> {
+        Self::new_with_options(
+            cache_dir,
+            stall,
+            auth::HfCredentials::ambient(crate::secret_store::SecretStore::platform_default()),
+        )
+    }
+
+    fn new_with_options(
+        cache_dir: impl Into<PathBuf>,
+        stall: Duration,
+        credentials: auth::HfCredentials,
     ) -> Result<Self> {
         let cache_dir = cache_dir.into();
         std::fs::create_dir_all(&cache_dir)?;
@@ -390,12 +429,9 @@ impl HuggingFaceClient {
             })?,
         );
 
-        let initial_token = auth::resolve_token_from_disk().map(|(token, source)| {
-            info!("HuggingFace auth token found from {}", source);
-            token
-        });
+        let initial = auth::resolve(&credentials);
 
-        Self::from_transport(cache_dir, client, download_client, initial_token)
+        Self::from_transport(cache_dir, client, download_client, credentials, initial)
     }
 
     #[cfg(feature = "test-support")]
@@ -412,7 +448,8 @@ impl HuggingFaceClient {
             cache_dir,
             client,
             crate::acquisition::AcquisitionHttpClient::from(download_client),
-            None,
+            auth::HfCredentials::isolated(crate::secret_store::SecretStore::platform_default()),
+            auth::ResolvedHfToken::default(),
         )?;
         fixture.download_base_url = Some(source.origin().to_owned());
         Ok(fixture)
@@ -422,7 +459,8 @@ impl HuggingFaceClient {
         cache_dir: PathBuf,
         client: Client,
         download_client: crate::acquisition::AcquisitionHttpClient,
-        initial_token: Option<String>,
+        credentials: auth::HfCredentials,
+        initial: auth::ResolvedHfToken,
     ) -> Result<Self> {
         let downloads = Arc::new(RwLock::new(HashMap::new()));
         let download_revision = Arc::new(AtomicU64::new(0));
@@ -463,7 +501,9 @@ impl HuggingFaceClient {
             download_importer: None,
             completion_callback: None,
             aux_complete_callback: None,
-            auth_token: Arc::new(RwLock::new(initial_token)),
+            auth_token: Arc::new(RwLock::new(initial.token)),
+            auth_provenance: Arc::new(RwLock::new(initial.provenance)),
+            credentials,
             downloads_unavailable: Arc::new(std::sync::RwLock::new(None)),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: None,
@@ -546,33 +586,48 @@ impl HuggingFaceClient {
     // Authentication
     // ========================================
 
-    /// Set the HuggingFace authentication token.
+    /// Save the HuggingFace authentication token in the OS keychain and use it.
     ///
-    /// Persists to disk at `{pumas_config_dir}/hf_token` and updates the
-    /// in-memory token for immediate use by subsequent API calls.
+    /// Without a keychain the save is refused with the reason and the
+    /// alternatives (`HF_TOKEN`, the Hugging Face CLI login); the token is
+    /// never written to a file. A plain-text token file of an earlier Pumas
+    /// is deleted, since this token replaces it.
     pub async fn set_auth_token(&self, token: &str) -> Result<()> {
-        let token = token.trim().to_string();
-        let token_for_disk = token.clone();
-        tokio::task::spawn_blocking(move || auth::save_token(&token_for_disk))
-            .await
-            .map_err(|e| {
-                PumasError::Other(format!("Failed to join set_auth_token task: {}", e))
-            })??;
+        let token = token.trim();
+        if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(PumasError::Validation {
+                field: "token".into(),
+                message: "a Hugging Face token is visible ASCII without spaces".into(),
+            });
+        }
+        let token = crate::secret_store::Secret::new(token);
+        let credentials = self.credentials.clone();
+        let stored = token.clone();
+        let legacy_token_file =
+            tokio::task::spawn_blocking(move || auth::save(&credentials, &stored))
+                .await
+                .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
+                .map_err(auth::HfTokenChangeError::into_error)?;
         *self.auth_token.write().await = Some(token);
-        info!("HuggingFace auth token saved");
+        *self.auth_provenance.write().await = auth::HfTokenProvenance {
+            source: Some(auth::HfTokenSource::PumasKeychain),
+            legacy_token_file,
+        };
+        info!("HuggingFace auth token saved in the OS keychain");
         Ok(())
     }
 
-    /// Clear the HuggingFace authentication token.
-    ///
-    /// Removes the persisted token file and clears the in-memory value.
+    /// Remove every Hugging Face token Pumas keeps (the keychain entry and a
+    /// plain-text file of an earlier Pumas). The session then uses `HF_TOKEN`
+    /// or the Hugging Face CLI login if present; Pumas does not own those.
     pub async fn clear_auth_token(&self) -> Result<()> {
-        tokio::task::spawn_blocking(auth::clear_token)
+        let credentials = self.credentials.clone();
+        let remaining = tokio::task::spawn_blocking(move || auth::clear(&credentials))
             .await
-            .map_err(|e| {
-                PumasError::Other(format!("Failed to join clear_auth_token task: {}", e))
-            })??;
-        *self.auth_token.write().await = None;
+            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?
+            .map_err(auth::HfTokenChangeError::into_error)?;
+        *self.auth_token.write().await = remaining.token;
+        *self.auth_provenance.write().await = remaining.provenance;
         info!("HuggingFace auth token cleared");
         Ok(())
     }
@@ -581,26 +636,34 @@ impl HuggingFaceClient {
     ///
     /// Makes a lightweight API call to validate the token and retrieve
     /// the associated username. Returns unauthenticated status if no
-    /// token is configured or if the token is invalid.
+    /// token is configured or if the token is invalid. Also reports whether
+    /// a token can be saved here and any plain-text token file of an earlier
+    /// Pumas still on disk.
     pub async fn get_auth_status(&self) -> Result<HfAuthStatus> {
-        let token = {
-            let guard = self.auth_token.read().await;
-            match guard.as_ref() {
-                Some(t) => t.clone(),
-                None => {
-                    return Ok(HfAuthStatus {
-                        authenticated: false,
-                        username: None,
-                        token_source: None,
-                    });
-                }
-            }
+        let credentials = self.credentials.clone();
+        let token_store = tokio::task::spawn_blocking(move || credentials.store_status())
+            .await
+            .map_err(|_| PumasError::Other("the Hugging Face token task failed".into()))?;
+        let provenance = self.auth_provenance.read().await.clone();
+        let unauthenticated = HfAuthStatus {
+            authenticated: false,
+            username: None,
+            token_source: None,
+            token_store: Some(token_store.clone()),
+            legacy_token_file: provenance.legacy_token_file.clone(),
         };
+        let Some(header) = self.auth_header_value().await else {
+            return Ok(unauthenticated);
+        };
+        let Ok(mut header) = reqwest::header::HeaderValue::from_str(&header) else {
+            return Ok(unauthenticated);
+        };
+        header.set_sensitive(true);
 
         let response = self
             .client
             .get(auth::HF_WHOAMI_URL)
-            .header("Authorization", format!("Bearer {}", token))
+            .header(reqwest::header::AUTHORIZATION, header)
             .send()
             .await;
 
@@ -608,38 +671,23 @@ impl HuggingFaceClient {
             Ok(resp) if resp.status().is_success() => {
                 let body: serde_json::Value = resp.json().await.unwrap_or_default();
                 let username = body.get("name").and_then(|v| v.as_str()).map(String::from);
-                let source = self.resolve_token_source().await;
                 Ok(HfAuthStatus {
                     authenticated: true,
                     username,
-                    token_source: Some(source),
+                    token_source: provenance.source.map(|source| source.label().to_owned()),
+                    ..unauthenticated
                 })
             }
-            _ => Ok(HfAuthStatus {
-                authenticated: false,
-                username: None,
-                token_source: None,
-            }),
+            _ => Ok(unauthenticated),
         }
     }
 
     /// Get the current Bearer header value for authenticated requests.
     pub(super) async fn auth_header_value(&self) -> Option<String> {
         let guard = self.auth_token.read().await;
-        guard.as_ref().map(|t| format!("Bearer {}", t))
-    }
-
-    /// Determine where the current token was resolved from.
-    async fn resolve_token_source(&self) -> String {
-        if let Ok(path) = auth::hf_token_path() {
-            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                return "pumas_config".to_string();
-            }
-        }
-        if std::env::var("HF_TOKEN").is_ok() {
-            return "env_var".to_string();
-        }
-        "hf_cache".to_string()
+        guard
+            .as_ref()
+            .map(|token| format!("Bearer {}", token.expose()))
     }
 
     // ========================================

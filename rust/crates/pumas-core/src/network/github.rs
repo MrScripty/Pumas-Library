@@ -40,6 +40,10 @@ pub use crate::models::{GitHubAsset, GitHubRelease};
 #[path = "github_tags.rs"]
 mod tags;
 
+/// Serializes tests that change the process-wide saved token.
+#[cfg(test)]
+pub(crate) static SAVED_TOKEN_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The releases listed for an app's versions.
 #[derive(Debug, Clone)]
 pub struct ReleaseListing {
@@ -130,14 +134,43 @@ impl RecordedRefreshFailure {
     }
 }
 
-/// Optional token for GitHub API requests. It raises the anonymous rate limit
-/// and is never stored by Pumas; an unset or empty variable means anonymous.
+/// Optional token for GitHub API requests. It raises the anonymous rate limit;
+/// an unset or empty variable means the saved token, if any, or anonymous.
+/// It wins over the saved token.
 pub const GITHUB_API_TOKEN_ENV: &str = "PUMAS_GITHUB_TOKEN";
+
+/// The GitHub API token the owning instance saved in the shared secret store
+/// (ADR 0016), for every GitHub client of this process. The instance loads it
+/// at startup and replaces it when the token is set or cleared; it is used
+/// only where `PUMAS_GITHUB_TOKEN` is unset.
+static SAVED_API_TOKEN: std::sync::RwLock<Option<GitHubApiToken>> = std::sync::RwLock::new(None);
+
+/// Replace the saved token every GitHub client of this process uses. A token
+/// that is not a single header-safe word is not used.
+pub(crate) fn set_saved_api_token(token: Option<&crate::secret_store::Secret>) {
+    let token = token.and_then(|token| GitHubApiToken::accept(token.expose()));
+    *SAVED_API_TOKEN
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = token;
+}
+
+/// The saved token in use, for tests.
+#[cfg(test)]
+pub(crate) fn saved_api_token_value() -> Option<String> {
+    saved_api_token().map(|token| token.0.expose().to_owned())
+}
+
+fn saved_api_token() -> Option<GitHubApiToken> {
+    SAVED_API_TOKEN
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 
 /// A GitHub API token. It is sent only to the GitHub API origin and never
 /// appears in `Debug` output, logs or errors.
 #[derive(Clone)]
-struct GitHubApiToken(String);
+struct GitHubApiToken(crate::secret_store::Secret);
 
 impl std::fmt::Debug for GitHubApiToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -160,11 +193,17 @@ impl GitHubApiToken {
         if value.is_empty() {
             return None;
         }
-        if !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+        let token = Self::accept(value);
+        if token.is_none() {
             warn!("{GITHUB_API_TOKEN_ENV} contains whitespace or control characters; using anonymous GitHub API requests");
-            return None;
         }
-        Some(Self(value.to_string()))
+        token
+    }
+
+    /// A non-empty single header-safe word.
+    fn accept(value: &str) -> Option<Self> {
+        (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic()))
+            .then(|| Self(crate::secret_store::Secret::new(value)))
     }
 }
 
@@ -805,6 +844,8 @@ pub struct GitHubClient {
     http: Arc<HttpClient>,
     api_base: String,
     api_token: Option<GitHubApiToken>,
+    /// Whether the saved token applies: only to the real GitHub API origin.
+    uses_saved_token: bool,
     cache: ReleasesCache,
     /// Whether we're currently fetching releases.
     is_fetching: AtomicBool,
@@ -931,8 +972,10 @@ impl GitHubClient {
             NetworkConfig::GITHUB_API_CONNECT_TIMEOUT,
             NetworkConfig::GITHUB_API_STALL_TIMEOUT,
         )?;
+        let uses_saved_token = api_base.trim_end_matches('/') == NetworkConfig::GITHUB_API_BASE;
         let mut client = Self::with_http(http, cache_dir, ttl, api_base);
         client.api_token = api_token;
+        client.uses_saved_token = uses_saved_token;
         Ok(client)
     }
 
@@ -947,8 +990,15 @@ impl GitHubClient {
             ),
             ("Accept-Encoding".to_string(), "gzip".to_string()),
         ];
-        if let Some(GitHubApiToken(token)) = &self.api_token {
-            headers.push(("Authorization".to_string(), format!("Bearer {token}")));
+        let token = self
+            .api_token
+            .clone()
+            .or_else(|| self.uses_saved_token.then(saved_api_token).flatten());
+        if let Some(GitHubApiToken(token)) = token {
+            headers.push((
+                "Authorization".to_string(),
+                format!("Bearer {}", token.expose()),
+            ));
         }
         headers
     }
@@ -960,6 +1010,7 @@ impl GitHubClient {
             http: Arc::new(http),
             api_base: api_base.trim_end_matches('/').to_string(),
             api_token: None,
+            uses_saved_token: false,
             cache: ReleasesCache::new(cache_dir, ttl),
             is_fetching: AtomicBool::new(false),
             fetch_lock: RwLock::new(()),
@@ -1973,7 +2024,7 @@ mod tests {
         let token = Some(std::ffi::OsString::from("  ghs_example123  "));
         let accepted = GitHubApiToken::for_api_base("https://api.github.com/", token.clone())
             .expect("token for the GitHub API");
-        assert_eq!(accepted.0, "ghs_example123");
+        assert_eq!(accepted.0.expose(), "ghs_example123");
         assert_eq!(format!("{accepted:?}"), "GitHubApiToken(<redacted>)");
         assert!(GitHubApiToken::for_api_base("http://127.0.0.1:9/api", token).is_none());
         for rejected in ["", "   ", "two words", "line\nbreak"] {
@@ -2045,6 +2096,51 @@ mod tests {
         assert!(client
             .api_headers()
             .contains(&("Authorization".into(), "Bearer ghs_example".into())));
+    }
+
+    #[test]
+    fn the_saved_token_applies_to_the_github_api_only_when_the_variable_is_unset() {
+        let _serial = super::SAVED_TOKEN_TESTS.blocking_lock();
+        let root = TempDir::new().unwrap();
+        let mut client = GitHubClient::with_http(
+            HttpClient::new().unwrap(),
+            root.path().to_path_buf(),
+            Duration::from_secs(60),
+            "https://api.github.com".into(),
+        );
+        super::set_saved_api_token(Some(&"ghp_saved".into()));
+        // Not the real-origin client: the saved token never applies.
+        assert!(client
+            .api_headers()
+            .iter()
+            .all(|(name, _)| name != "Authorization"));
+        client.uses_saved_token = true;
+        assert!(client
+            .api_headers()
+            .contains(&("Authorization".into(), "Bearer ghp_saved".into())));
+        // PUMAS_GITHUB_TOKEN wins.
+        client.api_token = Some(super::GitHubApiToken("ghs_env".into()));
+        assert!(client
+            .api_headers()
+            .contains(&("Authorization".into(), "Bearer ghs_env".into())));
+        client.api_token = None;
+        super::set_saved_api_token(Some(&"two words".into()));
+        assert!(client
+            .api_headers()
+            .iter()
+            .all(|(name, _)| name != "Authorization"));
+        super::set_saved_api_token(None);
+        assert!(client
+            .api_headers()
+            .iter()
+            .all(|(name, _)| name != "Authorization"));
+        let fixture = GitHubClient::with_loopback_api(
+            root.path().to_path_buf(),
+            Duration::from_secs(60),
+            "http://127.0.0.1:9".into(),
+        )
+        .unwrap();
+        assert!(!fixture.uses_saved_token);
     }
 
     use super::*;

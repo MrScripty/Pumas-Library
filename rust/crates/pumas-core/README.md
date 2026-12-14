@@ -535,6 +535,18 @@ when no link in the library points into it. A volume belongs to one library;
 that cannot be checked only with `take_over`, and never one its owner still
 uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
 
+### Secrets
+
+`secret_store` is the one place Pumas persists a secret: the OS keychain,
+under `pumas-library.<kind>` (Hugging Face token, GitHub API token, S3 source
+credentials). Values are `Secret`s, which format as `<redacted>` and zero on
+drop. Without a keychain a save is refused with the reason and the
+alternatives; nothing falls back to a file. The plain-text
+`~/.config/pumas/hf_token` of earlier versions is moved into the keychain at
+startup. Test builds default to an in-memory store that reports no keychain;
+`PumasApiBuilder::with_secret_store` supplies another. See
+[ADR 0016](../../../docs/adr/0016-one-secret-store.md).
+
 ### Files, index and downloads
 
 Import, resumable download, finalization, repair, migration, and deletion must

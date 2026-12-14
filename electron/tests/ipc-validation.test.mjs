@@ -25,7 +25,7 @@ test('RPC method registry has stable unique method names', () => {
 });
 
 test('methods Rust decodes as empty refuse any parameter at the IPC boundary', () => {
-  for (const method of ['clear_hf_token', 'clean_broken_links', 'get_torch_runtime_options', 'get_models',
+  for (const method of ['clear_hf_token', 'clear_github_token', 'get_github_token_status', 'clean_broken_links', 'get_torch_runtime_options', 'get_models',
     'get_disk_space', 'list_model_downloads']) {
     assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, {}).params)), {});
     assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload(method, undefined).params)), {});
@@ -326,12 +326,15 @@ test('mutating model and credential requests use the Rust-exported request contr
   const plain = (value) => JSON.parse(JSON.stringify(value));
   const secret = 'hf_synthetic-secret-token';
   assert.deepEqual(plain(validateApiCallPayload('set_hf_token', { token: secret }).params), { token: secret });
-  for (const params of [undefined, {}, { token: '' }, { token: '   ' }, { token: 7 }, { token: secret, extra: true }]) {
-    assert.throws(() => validateApiCallPayload('set_hf_token', params), (error) => {
-      assert.match(error.message, /^Invalid API params for method: set_hf_token/);
-      assert.ok(!error.message.includes('synthetic-secret'), 'rejections never echo the token');
-      return true;
-    });
+  for (const method of ['set_hf_token', 'set_github_token']) {
+    assert.deepEqual(plain(validateApiCallPayload(method, { token: secret }).params), { token: secret });
+    for (const params of [undefined, {}, { token: '' }, { token: '   ' }, { token: 7 }, { token: secret, extra: true }]) {
+      assert.throws(() => validateApiCallPayload(method, params), (error) => {
+        assert.match(error.message, new RegExp(`^Invalid API params for method: ${method}`));
+        assert.ok(!error.message.includes('synthetic-secret'), 'rejections never echo the token');
+        return true;
+      });
+    }
   }
 
   for (const method of ['delete_model_with_cascade', 'finish_retained_import']) {

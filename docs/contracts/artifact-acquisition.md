@@ -546,7 +546,8 @@ above; those remain unchanged.
   and `profile`) in `launcher-data/metadata/s3-sources.json`. A `keychain`
   source's access key, secret and session token are stored only in the OS
   keychain (Keychain on macOS, Credential Manager on Windows, Secret Service
-  over D-Bus on Linux, through the maintained `keyring` crate) under service
+  over D-Bus on Linux, through the shared secret store of
+  [ADR 0016](../adr/0016-one-secret-store.md)) under service
   `pumas-library.s3-source` and the source ID. Results report
   `has_stored_secret`, never the secret; the keychain's own error text is
   never forwarded. `list_s3_sources` also reports the keychain status. Every

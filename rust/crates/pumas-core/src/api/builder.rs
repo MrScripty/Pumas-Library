@@ -50,6 +50,7 @@ pub struct PumasApiBuilder {
     local_start_authority: Option<crate::discovery::LocalStartAuthority>,
     #[cfg(feature = "test-support")]
     hf_loopback_fixture: Option<model_library::test_support::HfLoopbackFixture>,
+    secret_store: crate::secret_store::SecretStore,
 }
 
 // A failed/cancelled startup retains its claiming row. Constructor blocking
@@ -251,7 +252,16 @@ impl PumasApiBuilder {
             enable_model_library_watcher: true,
             #[cfg(feature = "test-support")]
             hf_loopback_fixture: None,
+            secret_store: crate::secret_store::SecretStore::platform_default(),
         }
+    }
+
+    /// Use `store` for the secrets this instance keeps between sessions,
+    /// instead of the OS keychain. For tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_secret_store(mut self, store: crate::secret_store::SecretStore) -> Self {
+        self.secret_store = store;
+        self
     }
 
     /// Select the explicit existing-index query-only profile. Optional client,
@@ -628,14 +638,15 @@ impl PumasApiBuilder {
             #[cfg(feature = "test-support")]
             let fixture_source = self.hf_loopback_fixture.clone();
             let client_lifetime = store_lifetime.clone();
+            let hf_secret_store = self.secret_store.clone();
             match store_lifetime.spawn_blocking(move || {
                 #[cfg(feature = "test-support")]
                 let mut client = match fixture_source {
                     Some(source) => model_library::HuggingFaceClient::new_with_loopback_fixture(hf_cache_dir_for_task, source)?,
-                    None => model_library::HuggingFaceClient::new(&hf_cache_dir_for_task)?,
+                    None => model_library::HuggingFaceClient::new_with_secret_store(&hf_cache_dir_for_task, hf_secret_store)?,
                 };
                 #[cfg(not(feature = "test-support"))]
-                let mut client = model_library::HuggingFaceClient::new(&hf_cache_dir_for_task)?;
+                let mut client = model_library::HuggingFaceClient::new_with_secret_store(&hf_cache_dir_for_task, hf_secret_store)?;
                 client.set_store_lifetime(client_lifetime);
                 if let Err(error) = client.configure_download_destination_root(&model_library_dir_for_task) {
                     tracing::warn!(%error, "Download destination authority unavailable; HuggingFace search remains enabled");
@@ -789,6 +800,17 @@ impl PumasApiBuilder {
             hf_client.clone(),
             runtime_tasks.clone(),
         ));
+        // The saved GitHub API token serves every GitHub client of this
+        // process; a keychain that cannot be read leaves requests anonymous.
+        let github_token_store = self.secret_store.clone();
+        if tokio::task::spawn_blocking(move || {
+            super::github_token::load_saved_token(&github_token_store)
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!("The saved GitHub token could not be loaded");
+        }
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,
@@ -798,6 +820,7 @@ impl PumasApiBuilder {
             system_utils,
             model_library,
             hf_client,
+            secret_store: self.secret_store.clone(),
             acquisition,
             intent_service,
             model_importer,

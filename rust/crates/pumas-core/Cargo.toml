@@ -121,15 +121,20 @@ aws-credential-types = { version = "=1.2.14", optional = true }
 # for explicitly selected ambient/profile S3 sources. No default HTTPS client:
 # credential providers use Pumas' own reqwest transport.
 aws-config = { version = "=1.8.18", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
-# OS keychain (Keychain, Credential Manager, Secret Service over zbus) for the
-# secrets of saved S3 sources; nothing else stores credentials.
-keyring = { version = "=4.2.0", optional = true }
 aws-smithy-runtime-api = { version = "=1.12.3", features = ["client", "http-1x"], optional = true }
 aws-smithy-types = { version = "=1.5.0", features = ["http-body-1-x"], optional = true }
 http = { version = "=1.5.0", optional = true }
 http-body = { version = "=1.1.0", optional = true }
 http-body-util = { version = "=0.1.5", optional = true }
 roxmltree = { version = "=0.21.2", optional = true }
+
+# The one secret store (src/secret_store.rs, ADR 0016): every secret Pumas
+# keeps between sessions (saved S3 source credentials, the Hugging Face token,
+# the GitHub API token) lives in the OS keychain (Keychain, Credential
+# Manager, Secret Service over zbus); Pumas writes no secret to its own files.
+keyring = "=4.2.0"
+# Zeroes secret values on drop. Already in Cargo.lock.
+zeroize = "1.8"
 
 # Cross-language bindings (optional)
 uniffi = { workspace = true, optional = true }
@@ -185,7 +190,7 @@ test-support = ["hf-client"] # Explicit integration-fixture admission; not a run
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI
-s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:keyring", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
+s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
 
 [lints]
 workspace = true

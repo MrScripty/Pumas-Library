@@ -1657,9 +1657,10 @@ impl PumasApi {
     // HuggingFace Authentication
     // ========================================
 
-    /// Set the HuggingFace authentication token.
+    /// Save the HuggingFace authentication token in the OS keychain and use it.
     ///
-    /// Persists to disk and updates the in-memory token for immediate use.
+    /// Refused with the reason when no keychain is available; the token is
+    /// never written to a file (ADR 0016).
     pub async fn set_hf_token(&self, token: &str) -> Result<()> {
         self.try_primary()?;
         if let Some(ref client) = self.primary().hf_client {
@@ -1671,9 +1672,10 @@ impl PumasApi {
         }
     }
 
-    /// Clear the HuggingFace authentication token.
+    /// Clear the HuggingFace authentication token Pumas keeps.
     ///
-    /// Removes the persisted token file and clears the in-memory value.
+    /// Removes the keychain entry and any plain-text token file of an earlier
+    /// Pumas; `HF_TOKEN` and the Hugging Face CLI login remain in use.
     pub async fn clear_hf_token(&self) -> Result<()> {
         self.try_primary()?;
         if let Some(ref client) = self.primary().hf_client {
@@ -1698,6 +1700,8 @@ impl PumasApi {
                 authenticated: false,
                 username: None,
                 token_source: None,
+                token_store: None,
+                legacy_token_file: None,
             })
         }
     }
@@ -4687,6 +4691,7 @@ pub(super) mod tests {
             model_library: library,
             acquisition: client.acquisition.clone(),
             hf_client: Some(client),
+            secret_store: crate::secret_store::SecretStore::platform_default(),
             intent_service,
             runtime_tasks: tasks.clone(),
             reconciliation: Arc::new(ReconciliationCoordinator::new(

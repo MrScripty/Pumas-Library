@@ -23,6 +23,7 @@ import type {
 } from './api-import';
 import type {
   GetHFDownloadDetailsResponse,
+  GitHubTokenStatusResponse,
   HfAuthStatusResponse,
   InferenceParamSchema,
   InferenceSettingsResponse,
@@ -100,6 +101,11 @@ export interface DesktopBridgeModelAPI {
   set_hf_token(token: string): Promise<BaseResponse>;
   clear_hf_token(): Promise<BaseResponse>;
   get_hf_auth_status(): Promise<HfAuthStatusResponse>;
+
+  // GitHub API token (raises the release-listing rate limit)
+  set_github_token(token: string): Promise<BaseResponse>;
+  clear_github_token(): Promise<BaseResponse>;
+  get_github_token_status(): Promise<GitHubTokenStatusResponse>;
 
   // Inference Settings
   /**

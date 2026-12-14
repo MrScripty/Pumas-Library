@@ -66,6 +66,7 @@ import {
   decodeGetHfDownloadDetailsParams,
   decodeRecoverDownloadParams,
   decodeSetHfTokenParams,
+  decodeSetGitHubTokenParams,
   decodeModelIdParams,
   decodeImportBatchParams,
   decodeLibraryUpgradeConfirmation,
@@ -511,6 +512,12 @@ const electronAPI = {
     apiCall('set_hf_token', requireDecoded(decodeSetHfTokenParams({ token }), 'set_hf_token request')),
   clear_hf_token: () => apiCall('clear_hf_token'),
   get_hf_auth_status: () => apiCall('get_hf_auth_status'),
+
+  // GitHub API token (raises the release-listing rate limit)
+  set_github_token: (token: string) =>
+    apiCall('set_github_token', requireDecoded(decodeSetGitHubTokenParams({ token }), 'set_github_token request')),
+  clear_github_token: () => apiCall('clear_github_token'),
+  get_github_token_status: () => apiCall('get_github_token_status'),
 
   // ========================================
   // Model Library Import (Phase 1A)

@@ -1056,6 +1056,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         // Mutating requests the desktop decodes before dispatch (ELE-03).
         EmptyParams,
         SetHfTokenParams,
+        SetGitHubTokenParams,
         ModelIdParams,
         ImportModelParams,
         ImportBatchParams,
@@ -1092,6 +1093,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         FileTypeValidationResponse,
         EmbeddedMetadataOutcome,
         HfAuthOutcome,
+        GitHubTokenOutcome,
         // Model library and links (SF-01 family B2).
         GetRelatedModelsParams,
         RelatedModelsOutcome,

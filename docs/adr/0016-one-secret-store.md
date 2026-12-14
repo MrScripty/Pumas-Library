@@ -1,0 +1,108 @@
+# ADR 0016: One secret store, the OS keychain
+
+Status: Accepted (2026-12-14, owner decision). Additive to every existing API.
+
+Affected boundaries:
+
+- `pumas-core`: `secret_store` (new), the Hugging Face client's token
+  resolution and migration (`model_library::hf::auth`), S3 source secrets
+  (`api::s3_sources`), and the GitHub client's API token
+  (`network::github`, `api::github_token`);
+- `pumas-rpc`: additive fields `token_store` and `legacy_token_file` on
+  `get_hf_auth_status`, and the additive methods `set_github_token`,
+  `clear_github_token` and `get_github_token_status`;
+- the desktop contract, Electron allowlist and the calm GUI token dialogs.
+
+## Context
+
+Pumas kept secrets in two ways. S3 source credentials were in the OS keychain
+through the `keyring` crate, behind the `s3` feature. The Hugging Face token
+was written in plain text to `~/.config/pumas/hf_token` (mode 0600). A GitHub
+API token could only come from `PUMAS_GITHUB_TOKEN`. The owner decided:
+"unify the secure layer for pumas and stop writing keys to plain text.
+Everything that needs secret storage should be using the same system, like
+the OS keyring."
+
+## Decision
+
+**One store.** `pumas_library::secret_store` is the only place Pumas persists
+a secret. It is backed by the OS keychain (`keyring`: Secret Service on
+Linux, Keychain on macOS, Credential Manager on Windows). Each kind of secret
+has its own service name, `pumas-library.<kind>`:
+
+| Kind | Service | Account |
+| --- | --- | --- |
+| S3 source credentials | `pumas-library.s3-source` (unchanged) | source ID |
+| Hugging Face token | `pumas-library.huggingface-token` | `default` |
+| GitHub API token | `pumas-library.github-token` | `default` |
+
+S3 keeps its existing service name and entry format, so credentials saved by
+earlier versions load unchanged. Secret values are held in a `Secret` type
+that formats as `<redacted>` and zeroes its memory on drop. `keyring` is a
+normal dependency of `pumas-core`, no longer gated on `s3`.
+
+**No plain-text fallback.** Without a usable keychain, saving is refused with
+the reason and the alternatives: `HF_TOKEN` or the Hugging Face CLI login
+(`hf auth login`) for Hugging Face, `PUMAS_GITHUB_TOKEN` for GitHub, and an
+AWS profile, the default credential chain or one-off credentials for S3. The
+wording is the existing S3 refusal ("no OS keychain is available on this host
+(on Linux, a Secret Service such as GNOME Keyring or KWallet must be running)
+…"). Status responses carry `token_store` (`available`, or `unavailable` with
+the reason) so the GUI can say why before the user tries.
+
+**Hugging Face token resolution:** the token in the Pumas keychain entry,
+then `HF_TOKEN`, then the Hugging Face CLI login
+(`~/.cache/huggingface/token`). The last two are read only; Pumas never
+writes or deletes them. `token_source` gains the value `pumas_keychain`.
+`pumas_config` is kept, for compatibility, with a narrower meaning: the token
+comes from the plain-text file of an earlier Pumas that could not be
+migrated.
+
+**Migration of `~/.config/pumas/hf_token`.** When the Hugging Face client
+starts and the file exists:
+
+1. If the keychain already holds the same token, the file is the remainder of
+   an interrupted migration: it is deleted.
+2. If the keychain holds a different token, that token is used (it was saved
+   later); the file is left in place and reported.
+3. If the keychain holds none, the token is stored, read back and compared.
+   Only a verified copy leads to deleting the file; an unverified copy is
+   removed again so it cannot win over the file.
+4. If the keychain cannot be read or written, the file is left in place and
+   still used for this session, and `get_hf_auth_status` reports
+   `legacy_token_file` with its path and the reason.
+
+The order store, verify, delete makes the migration crash-safe: killed before
+the delete, the next start finds case 1. It is idempotent and runs at every
+start until the file is gone. A failed delete is reported. Pumas never writes
+the file again: saving a token stores it in the keychain and removes the
+file; signing out removes the file and the keychain entry.
+
+**GitHub token.** A saved token is used for GitHub API requests while
+`PUMAS_GITHUB_TOKEN` is unset; the variable wins. Like the variable, it is
+sent only to the GitHub API origin (`https://api.github.com`), never to
+loopback fixtures or other hosts, and never logged. The owning instance loads
+it at startup and every GitHub client in the process uses it.
+
+**Ephemeral secrets stay out of the store.** Per-process tokens (the Torch
+sidecar and ONNX host tokens, local-client connection tokens) are generated
+for one backend generation and are useless after it. They stay in memory, in
+a child's environment, or (connection tokens) in the 0600 registry database
+row that is removed on clean exit. They do not go into the keychain.
+
+**Tests never touch the developer's keychain or token files.** Test builds
+(`cfg(test)` or the `test-support` feature) default to an in-memory store that
+reports no keychain, and the Hugging Face client in test builds reads no
+legacy file, `HF_TOKEN` or CLI login. Tests that need a working store or
+files supply an in-memory store and scratch paths.
+
+## Consequences
+
+- No Pumas build writes a secret to disk in plain text.
+- On a Linux host without a running Secret Service, a token cannot be saved
+  from Pumas; `HF_TOKEN`, the Hugging Face CLI login and
+  `PUMAS_GITHUB_TOKEN` keep working, and the GUI says so.
+- A legacy token file that cannot be migrated keeps working and stays
+  visible in the auth status until it is migrated or removed by signing out.
+- Additional secrets use `SecretKind` and the same refusal wording; no new
+  storage mechanism is added.

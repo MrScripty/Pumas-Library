@@ -203,6 +203,8 @@ pub(crate) struct PrimaryState {
     pub(crate) system_utils: Arc<system::SystemUtils>,
     pub(crate) model_library: Arc<model_library::ModelLibrary>,
     pub(crate) hf_client: Option<Arc<model_library::HuggingFaceClient>>,
+    /// The one store of secrets kept between sessions (ADR 0016).
+    pub(crate) secret_store: crate::secret_store::SecretStore,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
     pub(crate) model_importer: model_library::ModelImporter,
@@ -1594,6 +1596,7 @@ impl PrimaryState {
             model_library: library,
             acquisition,
             hf_client: None,
+            secret_store: crate::secret_store::SecretStore::platform_default(),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,

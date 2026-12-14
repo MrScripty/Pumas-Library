@@ -109,7 +109,7 @@ pub(crate) use hf::{
 };
 pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
-    DownloadCompletionInfo, HfAuthStatus, HuggingFaceClient,
+    DownloadCompletionInfo, HfAuthStatus, HfLegacyTokenFile, HuggingFaceClient,
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};

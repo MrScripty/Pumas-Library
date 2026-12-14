@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
+  sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
+  version listings; the additive RPC methods are `set_github_token`,
+  `clear_github_token` and `get_github_token_status` (`token_source`
+  `env_var`, `pumas_keychain` or none; `saved_token`; `token_store`).
+  `PUMAS_GITHUB_TOKEN` still wins when set. The token is sent only to the
+  GitHub API. Without a keychain, saving is refused with the reason.
+
 - Library volumes: the library can keep model files on more than one drive
   (ADR 0013). Register a folder on another filesystem under **Library
   maintenance → Library volumes**, then use **Move to …** in a model's details
@@ -270,6 +278,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   operations to see only its own changes.
 
 ### Changed
+
+- One secret store for all of Pumas (ADR 0016): the Hugging Face token, a
+  saved GitHub token and S3 source credentials are kept only in the OS
+  keychain (`pumas-library.<kind>`), never in a plain-text file. The Hugging
+  Face token is resolved from the Pumas keychain entry, then `HF_TOKEN`, then
+  the Hugging Face CLI login; `token_source` gains `pumas_keychain`.
+  `get_hf_auth_status` gains the additive fields `token_store` (whether a
+  token can be saved here, with the reason when not) and `legacy_token_file`.
+  Without a keychain, `set_hf_token` is refused with the reason and the
+  alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
+  saved sources keep their keychain entries unchanged.
 
 - Saved inference settings now apply on every runtime Pumas serves, not only
   Basalt: llama.cpp and Ollama (GGUF text and vision-language models) and
@@ -855,6 +874,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The plain-text Hugging Face token of earlier versions
+  (`~/.config/pumas/hf_token`) is moved into the OS keychain at startup:
+  stored, read back and verified, then the file is deleted. A run killed part
+  way finishes the move at the next start. When the keychain is unavailable
+  the file is kept, still used, and reported in the auth status and the
+  Hugging Face dialog with the reason; Pumas never writes it again.
 - `install_version` refuses a version tag that is not one directory name
   (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
   with a `tag` validation error before it looks up the release or writes

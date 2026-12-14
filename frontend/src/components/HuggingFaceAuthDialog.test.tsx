@@ -70,4 +70,51 @@ describe('HuggingFaceAuthDialog', () => {
         .not.toBeInTheDocument();
     });
   });
+
+  it('says why a token cannot be saved and does not offer to save it', async () => {
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: false,
+      username: null,
+      token_source: null,
+      token_store: { status: 'unavailable', reason: 'no OS keychain is available on this host' },
+      legacy_token_file: null,
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByText(/A token cannot be saved: no OS keychain is available/))
+      .toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Access Token'), { target: { value: 'hf_example' } });
+    expect(screen.getByRole('button', { name: 'Save Token' })).toBeDisabled();
+  });
+
+  it('reports a plain-text token file that could not be migrated', async () => {
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: true,
+      username: 'example-user',
+      token_source: 'pumas_config',
+      token_store: { status: 'unavailable', reason: 'no OS keychain' },
+      legacy_token_file: { path: '/home/example/.config/pumas/hf_token', reason: 'it could not be moved' },
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'A plain-text token from an earlier Pumas is still at /home/example/.config/pumas/hf_token: it could not be moved.'
+    );
+    expect(screen.getByText('Token from a plain-text file from an earlier Pumas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign Out' })).toBeInTheDocument();
+  });
+
+  it('offers no sign-out for a token Pumas does not keep', async () => {
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: true,
+      username: 'example-user',
+      token_source: 'env_var',
+      token_store: { status: 'available' },
+      legacy_token_file: null,
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByText('Token from the HF_TOKEN environment variable')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign Out' })).not.toBeInTheDocument();
+  });
 });

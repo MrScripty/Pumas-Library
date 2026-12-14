@@ -11,6 +11,8 @@ pub use catalog::{
 };
 mod conversion;
 mod declarations;
+mod github_token;
+pub use github_token::GitHubTokenStatus;
 mod hf;
 mod import_source;
 pub(crate) mod instance_shutdown;

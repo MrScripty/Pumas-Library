@@ -414,13 +414,16 @@ Field rules:
     older release that fits stays installable when a newer one does not,
     down to the `compatibleVersions` floor. The failed requirement names the
     release it was judged on.
-  - NVIDIA facts come from the one shared probe, `platform::nvidia_driver`
-    (libcuda's `cuDriverGetVersion` and device attributes), which also works
-    under WSL2 through `/usr/lib/wsl/lib`. Phase 3 moves the other NVIDIA
-    probes onto it: llama.cpp's `/proc/driver/nvidia` and `/dev/nvidia*`
-    check, and Torch's `nvidia-smi` call on Windows and PCI scan in sysfs
-    on Linux (which finds no GPU under WSL2, where it appears as
-    `/dev/dxg`). The sysfs scan stays for AMD and Intel only. `cpuFeatures`
+  - NVIDIA driver facts come from the one shared probe,
+    `platform::nvidia_driver` (libcuda's `cuDriverGetVersion` and device
+    attributes), which also works under WSL2 through `/usr/lib/wsl/lib`.
+    An NVIDIA GPU is present when either that probe or Torch's PCI scan in
+    sysfs finds it; the scan sees a GPU with no driver or with nouveau,
+    and the probe sees it under WSL2, where it appears as `/dev/dxg`. A GPU
+    that is present with its driver missing is treated like a driver too
+    old: a warning and the driver download offer. Phase 3 moves the other
+    NVIDIA checks onto these facts: llama.cpp's `/proc/driver/nvidia` and
+    `/dev/nvidia*` check and Torch's `nvidia-smi` call on Windows. `cpuFeatures`
     names are Pumas-defined and mapped from the kernel's CPU flags (`avx2`,
     `avx512f`; on AArch64, `dotprod` from `asimddp` and `fp16` from
     `asimdhp`).
@@ -761,7 +764,7 @@ A tier is chosen per capability, not per plugin. `adapter.tier` is the
 default, and a manifest may name a different tier for a capability. A Tier 3
 adapter may also supply parts of a plugin's behavior, such as placement
 planning, model registration or variant selection (section 1), while its
-requests stay on Tier 1.
+requests stay on the plugin's own tier (Tier 1 or 2).
 `adapter.custom.parts` lists those parts.
 
 **Tier 1: an OpenAI-compatible HTTP server (manifest only).** A generic
@@ -1033,8 +1036,9 @@ host-owned. They are detected and explained, never installed.
     the same controls.
   - Unified memory, non-NVIDIA accelerators (Apple Silicon for MLX, and
     ROCm later) and fit on system memory for CPU variants follow ADR 0015.
-    Until then, a CPU variant's only check is its fraction from free system
-    memory, refused like a GPU's when it is too small.
+    Until then, a CPU variant's only check is its fraction from the free
+    memory of the NUMA node it binds to, refused like a GPU's when it is
+    too small.
 - **Multi-GPU.** `deviceSelection` says how a device set reaches the
   runtime: an environment variable such as `CUDA_VISIBLE_DEVICES` or
   `HIP_VISIBLE_DEVICES`, or an argument. `tensor_parallel` and
@@ -1282,6 +1286,12 @@ runtime adds no library code unless it needs a code rule.
   shims over the generic profile and model-registration methods.
   - The contract marks them deprecated and names their replacements.
   - They are removed only in a release that says so, after the overlap.
+- **Torch qualification fields.** `TorchRuntimePreview.qualification` and
+  `TorchInstalledRuntime.qualification` change from required to optional
+  and are never sent as `unverified` (section 1). This is the one
+  non-additive contract change, required by the owner's decision to drop
+  that label. It is announced in phase 1, and the fields are removed in
+  phase 5 with the other deprecated aliases.
 - **Rust library API.** Native consumers (Pantograph, Eidetic) link
   `pumas-core`, where `RuntimeProviderId`, `RuntimeProviderMode` and `AppId`
   are public types, so replacing them breaks those consumers.
@@ -1353,11 +1363,12 @@ planned reasons of their variants.
   offer `cpu` only.
 - `tensor_parallel` names the `cuda` and `rocm` accelerators, so it
   applies to GPU variants only. `memory_fraction` applies to every variant.
-  On CPU, vLLM reserves `--gpu-memory-utilization` times total system
-  memory (`vllm/v1/worker/cpu_worker.py`), 0.92 by default, and aborts when
-  less is available. So Pumas always passes the fraction from free system
-  memory at launch, as section 8 does for GPUs, and never leaves vLLM's
-  default. `--kv-cache-memory-bytes`, which replaces
+  On CPU, vLLM reserves `--gpu-memory-utilization` times the total memory
+  of the NUMA node its worker binds to (`vllm/v1/worker/cpu_worker.py`),
+  0.92 by default, and aborts when that node has less free. So Pumas always
+  passes the fraction from that node's free memory at launch, as section 8
+  does for GPUs, and never leaves vLLM's default. CPU tensor parallelism
+  across NUMA nodes belongs to ADR 0015. `--kv-cache-memory-bytes`, which replaces
   `VLLM_CPU_KVCACHE_SPACE`, is not used.
 
 **WSL2 notes.** These are notes, not refusals.
@@ -1911,8 +1922,9 @@ Notes:
   the selected asset's manylinux tag. On x86_64, `preload` adds Intel
   OpenMP from the venv to `LD_PRELOAD`, as the CPU page says
   ([vLLM platform support](#vllm-platform-support)).
-- The CPU variants are `qualified` here as they will be once their CI
-  evidence run passes; the manifest pull request sets that value only then.
+- The CPU variants are `qualified` here as they will be once their
+  evidence runs pass (for x86_64, including the run on a host without
+  `avx512f`); the manifest pull request sets that value only then.
 - No Python ceiling is written. The docs list Python 3.11 to 3.14, and the
   installer takes the range from each release's `Requires-Python` metadata.
 

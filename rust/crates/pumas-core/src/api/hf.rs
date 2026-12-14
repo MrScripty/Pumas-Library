@@ -4811,10 +4811,21 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn ticket_recovery_reports_a_source_that_does_not_find_the_repository() {
+        // Removed (404), and private or removed for this sign-in (401 with the
+        // Hub's error code).
+        for answer in [
+            &b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"[..],
+            &b"HTTP/1.1 401 Unauthorized\r\nx-error-code: RepoNotFound\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"[..],
+        ] {
+            ticket_recovery_reports_unreachable_source(answer).await;
+        }
+    }
+
+    async fn ticket_recovery_reports_unreachable_source(answer: &'static [u8]) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let root = tempfile::TempDir::new().unwrap();
-        // The source answers every request with 404 Not Found.
+        // The source answers every request the same way.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -4829,11 +4840,7 @@ pub(super) mod tests {
                         Err(_) => break,
                     }
                 }
-                let _ = socket
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                    )
-                    .await;
+                let _ = socket.write_all(answer).await;
             }
         });
         let api = recovery_api_fixture(root.path(), Some(format!("http://{address}"))).await;
@@ -4851,12 +4858,8 @@ pub(super) mod tests {
         );
         assert!(result.download_id.is_none());
         assert!(api.list_hf_downloads().await.unwrap().is_empty());
-        // The failed source lookup stays recorded as a failed effect, as any
-        // failed fetch is, so shutdown reports it; nothing else was started.
-        assert!(matches!(
-            api.shutdown_downloads().await,
-            Err(PumasError::DownloadShutdownFailed { failures: 1 })
-        ));
+        // The answer is a reasoned refusal, not a failed effect.
+        api.shutdown_downloads().await.unwrap();
         server.abort();
     }
 

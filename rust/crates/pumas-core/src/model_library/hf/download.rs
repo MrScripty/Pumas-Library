@@ -6278,20 +6278,22 @@ impl HuggingFaceClient {
         let revision = verified.revision.clone();
         let tree = context
             .run_fallible_async_named("load recovery repository files", move || async move {
-                metadata_client
+                // A source that does not find the repository or the recorded
+                // revision (removed, or not visible to the current sign-in) is
+                // an answer, not a failed effect.
+                match metadata_client
                     .get_repo_files_at_revision(&repo_id, &revision)
                     .await
+                {
+                    Ok(tree) => Ok(Some(tree)),
+                    Err(PumasError::NotFound { .. }) => Ok(None),
+                    Err(error) => Err(error),
+                }
             })
             .await
-            .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))?;
-        let tree = match tree {
-            Ok(tree) => tree,
-            // The source did not find the repository or the recorded
-            // revision: removed, or not visible to the current sign-in.
-            Err(PumasError::NotFound { .. }) => {
-                return Ok(RecoveryDownloadAdmission::SourceNotFound);
-            }
-            Err(error) => return Err(error),
+            .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))??;
+        let Some(tree) = tree else {
+            return Ok(RecoveryDownloadAdmission::SourceNotFound);
         };
         let Some(files) = resolve_exact_recovery_files(&tree, &verified.files) else {
             return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable);

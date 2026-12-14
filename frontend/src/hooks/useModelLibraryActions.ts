@@ -65,7 +65,14 @@ export function useModelLibraryActions({
   const [expandedRelated, setExpandedRelated] = useState<Set<string>>(new Set());
   const [recoveringPartialModelIds, setRecoveringPartialModelIds] = useState<Set<string>>(new Set());
   const [recoveryRefusals, setRecoveryRefusals] = useState<Record<string, RecoveryRefusal>>({});
-  const clearRecoveryRefusals = useCallback(() => setRecoveryRefusals({}), []);
+  const clearRecoveryRefusal = useCallback((modelId: string) => {
+    setRecoveryRefusals((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+  }, []);
   const pendingRecoveryModelIds = useRef(new Set<string>());
   const pendingDeletionModelIds = useRef(new Set<string>());
   const [deletionStateByModelId, setDeletionStateByModelId] = useState<Record<string, ModelDeletionState>>({});
@@ -224,7 +231,10 @@ export function useModelLibraryActions({
             ...prev,
             [modelId]: { recoveryToken: recovery.recoveryToken, unavailable },
           }));
-        } else if (result.reason_code !== 'recovery_context_stale') {
+        }
+        // The error stands in when the refreshed row no longer carries the
+        // refused ticket (and so no longer shows its refusal).
+        if (result.reason_code !== 'recovery_context_stale') {
           setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
         }
         if (outOfDate) {
@@ -278,6 +288,7 @@ export function useModelLibraryActions({
     try {
       const result = await modelsAPI.deleteModel(modelId);
       if (result.success) {
+        clearRecoveryRefusal(modelId);
         logger.info('Model deleted', { modelId });
         setDeletionStateByModelId((prev) => {
           const next = { ...prev };
@@ -297,10 +308,10 @@ export function useModelLibraryActions({
     } finally {
       pendingDeletionModelIds.current.delete(modelId);
     }
-  }, [onModelsImported]);
+  }, [clearRecoveryRefusal, onModelsImported]);
 
   return {
-    clearRecoveryRefusals,
+    clearRecoveryRefusal,
     deletionStateByModelId,
     expandedRelated,
     handleDeleteModel,

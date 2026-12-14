@@ -56,8 +56,8 @@ interface LocalModelRowProps {
   /** Where the model's files are when not plainly in the library (ADR 0013). */
   location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
-  /** Lists the models again, which reassesses every partial download. */
-  onCheckRecoveryAgain?: () => void | Promise<void>;
+  /** Checks a partial download again: the backend reassesses it. */
+  onCheckRecoveryAgain?: (modelId: string) => void | Promise<void>;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onOpenMetadata: (modelId: string, modelName: string) => void;
@@ -538,7 +538,7 @@ export function LocalModelRow({
                   onClick={() => {
                     // Listing the models reports its own failures; a failed
                     // check leaves the row as it was.
-                    Promise.resolve(onCheckRecoveryAgain()).catch(() => undefined);
+                    Promise.resolve(onCheckRecoveryAgain(model.id)).catch(() => undefined);
                   }}
                 >
                   <RefreshCw className="i sm" aria-hidden="true" />

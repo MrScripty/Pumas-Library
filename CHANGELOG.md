@@ -378,8 +378,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a missing, linked or moved model folder, linked files, or a folder Pumas
   cannot read. When the folder is a plain folder in the library and the
   download cannot be resumed as it is, the row keeps its remove action in
-  view; otherwise it says what to fix and offers **Check again**, which
-  reassesses the download. `get_models` reports this additively as
+  view (files moved to another library drive included, since an unfinished
+  download cannot be moved back); otherwise it says what to fix and offers
+  **Check again**, which reassesses the download. `get_models` reports this additively as
   `artifact.recoveryUnavailable` (`reasonCode`, `message`, `actions`:
   `remove` or `retry`) on partial rows that have no `artifact.recovery`, and
   a refused `resume_partial_download` now returns the same message as its

@@ -2170,9 +2170,9 @@ impl DownloadRecoveryUnavailable {
             | Self::FilesNotRecorded
             | Self::RevisionNotRecognized
             | Self::FilesNotPublished
+            | Self::FilesOnAnotherDrive
             | Self::DestinationUnsafe => true,
-            Self::FilesOnAnotherDrive
-            | Self::DownloadTrackedElsewhere
+            Self::DownloadTrackedElsewhere
             | Self::DownloadFolderBusy
             | Self::SourceUnreachable
             | Self::LibraryNotConfirmed
@@ -2211,9 +2211,9 @@ impl DownloadRecoveryUnavailable {
                  model again."
             }
             Self::FilesOnAnotherDrive => {
-                "Some of this download's files were moved to another library drive, so \
-                 Pumas will not resume it there. Move the model back to the library in its \
-                 details, then check again."
+                "Some of this download's files were moved to another library drive, and an \
+                 unfinished download can neither be moved back nor resumed there. Remove the \
+                 download, including those files, and download the model again."
             }
             Self::DownloadTrackedElsewhere => {
                 "Another download is tracked for this model's folder, so Pumas will not \
@@ -2227,8 +2227,7 @@ impl DownloadRecoveryUnavailable {
             Self::SourceUnreachable => {
                 "The model's source did not find its repository or the recorded version. \
                  It may have been taken down, or your Hugging Face sign-in may not have \
-                 access to it. Check your sign-in, then check again; if it was taken down, \
-                 delete the download."
+                 access to it. Check your sign-in, then check again."
             }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
@@ -4237,6 +4236,7 @@ mod tests {
                 FilesNotRecorded,
                 RevisionNotRecognized,
                 FilesNotPublished,
+                FilesOnAnotherDrive,
                 DestinationUnsafe
             ]
         );
@@ -4353,11 +4353,12 @@ mod tests {
         );
     }
 
-    /// A file moved to another library drive is the library's own data: the
-    /// download is not called unsafe and removal is not offered for it.
+    /// A file moved to another library drive is the library's own data, not
+    /// an unsafe link. An unfinished download cannot be moved back, so the
+    /// way forward is removing it with those files.
     #[cfg(unix)]
     #[test]
-    fn files_on_another_library_drive_offer_checking_again() {
+    fn files_on_another_library_drive_are_not_called_unsafe() {
         use std::os::unix::fs::symlink;
 
         let temp = TempDir::new().unwrap();
@@ -4376,8 +4377,7 @@ mod tests {
         symlink(&payload, root.join("llm/acme/model/weights.gguf")).unwrap();
         let reason = unavailable_reason(&root, &record);
         assert_eq!(reason, DownloadRecoveryUnavailable::FilesOnAnotherDrive);
-        assert!(!reason.offers_removal());
-        assert!(reason.offers_retry());
+        assert!(reason.offers_removal());
     }
 
     /// A folder the filesystem will not let Pumas read is reported as

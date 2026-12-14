@@ -58,7 +58,7 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
     openRemoteUrl: vi.fn(),
     recoveringPartialModelIds: new Set<string>(),
     recoveryRefusals: {},
-    clearRecoveryRefusals: () => undefined,
+    clearRecoveryRefusal: () => undefined,
     relatedModelsById: {},
   }),
 }));

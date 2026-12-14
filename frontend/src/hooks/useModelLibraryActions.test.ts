@@ -358,10 +358,11 @@ describe('useModelLibraryActions', () => {
     expect(result.current.recoveryRefusals).toEqual({
       'llm/org-model': { recoveryToken: `v1:${'a'.repeat(64)}`, unavailable },
     });
-    expect(result.current.downloadErrors).toEqual({});
+    // The message also stands in should the refreshed row carry another ticket.
+    expect(result.current.downloadErrors).toEqual({ 'llm/org-model': unavailable.message });
     expect(onModelsImported).toHaveBeenCalledOnce();
 
-    act(() => result.current.clearRecoveryRefusals());
+    act(() => result.current.clearRecoveryRefusal('llm/org-model'));
     expect(result.current.recoveryRefusals).toEqual({});
   });
 

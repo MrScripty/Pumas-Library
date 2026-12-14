@@ -212,7 +212,7 @@ export function ModelManager({
 
   const { isOffline, isRateLimited, successRate, circuitBreakerRejections } = useNetworkStatus();
   const {
-    clearRecoveryRefusals,
+    clearRecoveryRefusal,
     expandedRelated,
     deletionStateByModelId,
     handleDeleteModel,
@@ -223,12 +223,18 @@ export function ModelManager({
     recoveryRefusals,
     relatedModelsById,
   } = useModelLibraryActions({ onModelsImported, setDownloadErrors, startDownload });
-  // Checking again forgets refusals found when resuming and asks the backend
-  // afresh for every partial download.
-  const checkRecoveryAgain = useCallback(() => {
-    clearRecoveryRefusals();
+  // Checking a row again forgets what its last resume was refused with and
+  // asks the backend afresh.
+  const checkRecoveryAgain = useCallback((modelId: string) => {
+    clearRecoveryRefusal(modelId);
+    setDownloadErrors((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
     return onModelsImported?.();
-  }, [clearRecoveryRefusals, onModelsImported]);
+  }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
   const { closeHfAuth, isHfAuthOpen, openHfAuth } = useHfAuthPrompt({ downloadErrors, isAuthRequiredError });
   useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported });
 

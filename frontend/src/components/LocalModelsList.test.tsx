@@ -224,7 +224,7 @@ describe('LocalModelsList', () => {
     expect(screen.queryByRole('button', { name: 'Hold to remove this partial download' }))
       .not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
-    expect(onCheckRecoveryAgain).toHaveBeenCalledOnce();
+    expect(onCheckRecoveryAgain).toHaveBeenCalledExactlyOnceWith('llm/llama/test-model');
   });
 
   it('offers a running model to try beside its stop control', () => {

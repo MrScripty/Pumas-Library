@@ -84,8 +84,8 @@ interface LocalModelsListProps {
   onResumeDownload?: (downloadKey: string) => void;
   onCancelDownload?: (downloadKey: string) => void;
   onRecoverPartialDownload?: (model: ModelInfo) => void;
-  /** Lists the models again, which reassesses every partial download. */
-  onCheckRecoveryAgain?: () => void | Promise<void>;
+  /** Checks a partial download again: the backend reassesses it. */
+  onCheckRecoveryAgain?: (modelId: string) => void | Promise<void>;
   recoveringPartialModelIds?: Set<string>;
   downloadErrors?: Record<string, string>;
   deletionStateByModelId?: Record<string, ModelDeletionState>;

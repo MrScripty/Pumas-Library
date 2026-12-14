@@ -345,7 +345,7 @@ async fn partial_downloads_offered_for_removal_are_removed_by_the_api() {
             reason.offers_removal() && *reason != DownloadRecoveryUnavailable::FilesNotPublished
         })
         .collect::<Vec<_>>();
-    assert_eq!(removable.len(), 4);
+    assert_eq!(removable.len(), 5);
     let root = DownloadDestinationRoot::open(library.library_root()).unwrap();
     for expected in removable {
         let name = expected.code().replace('_', "-");
@@ -379,7 +379,22 @@ async fn partial_downloads_offered_for_removal_are_removed_by_the_api() {
         } else {
             std::fs::write(model_dir.join("weights.gguf.part"), b"partial").unwrap();
         }
-        let files = vec!["LICENSE".to_string(), "weights.gguf".to_string()];
+        let mut files = vec!["LICENSE".to_string(), "weights.gguf".to_string()];
+        if expected == DownloadRecoveryUnavailable::FilesOnAnotherDrive {
+            // One file was moved to another library drive; another is still
+            // missing.
+            let payload = temp
+                .path()
+                .join("drive")
+                .join(crate::model_library::volumes::VOLUME_STATE_DIR)
+                .join(crate::model_library::volumes::PAYLOADS_DIR)
+                .join("1f0e6c1e-6b1e-4c43-9d2a-1d3c5b7e9a01")
+                .join("LICENSE");
+            std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+            std::fs::rename(model_dir.join("LICENSE"), &payload).unwrap();
+            symlink(&payload, model_dir.join("LICENSE")).unwrap();
+            files.push("tokenizer.json".to_string());
+        }
         let metadata = ModelMetadata {
             model_id: Some(model_id.clone()),
             family: Some("acme".into()),

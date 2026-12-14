@@ -14,17 +14,31 @@ On acceptance this ADR would amend:
   replaced.
 - [ADR 0002](0002-torch-image-provider-protocol.md). The private Torch
   protocol becomes the general Pumas provider protocol. The split between the
-  public facade and the private protocol stays.
+  public facade and the private protocol stays. Two of its rules change:
+  - the exact-match protocol rule becomes "a protocol in the set the running
+    Pumas supports" (section 12);
+  - the sidecar moves out of the Pumas package.
 - [ADR 0009](0009-onnx-runtime-downloaded-runtime.md). Its "Host form"
   (`pumas-rpc --onnx-host`) is replaced by a separately distributed host
   program. Its version management, execution-provider, CUDA, telemetry and
   refusal decisions stay.
+- ADR 0011 (stable-diffusion.cpp, #235) and ADR 0012 (Strata, #236), once
+  merged. Their runtime-specific registrations move into manifests and
+  adapters; their decisions stay.
 
-It builds on [ADR 0005](0005-modality-primitives.md) (capabilities follow
-declared modalities), [ADR 0007](0007-model-declarations.md) (Pumas reads
-declarations and holds no per-model code) and
-[ADR 0010](0010-video-and-3d-modalities.md) (artifacts and long-running
-generation).
+It builds on:
+
+- [ADR 0005](0005-modality-primitives.md): capabilities follow declared
+  modalities;
+- [ADR 0007](0007-model-declarations.md): Pumas reads declarations and holds
+  no per-model code;
+- [ADR 0010](0010-video-and-3d-modalities.md): artifacts and long-running
+  generation;
+- [ADR 0013](0013-library-volumes.md): every online volume's payload
+  directory is a model containment root, which worker model roots must
+  include. This ADR also depends on a payload path resolver and on volume
+  moves treating served models as held (section 8). These may need their own
+  amendment to ADR 0013.
 
 Affected boundaries:
 
@@ -34,17 +48,26 @@ Affected boundaries:
   - `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`);
   - `config.rs` (`AppId`);
   - `plugins/` (`PluginConfig`, `PluginLoader`);
+  - `model_library/volumes/` (a payload path resolver; the move's holder
+    check for served models);
   - `serving/` (placement, run options);
   - `runtime_profiles/` (launch specs, launch strategy, the platform
     qualification table in `process_owner.rs`);
   - `models/inference_defaults.rs`;
-  - `onnx_runtime/`.
+  - `runtime_profiles.rs` (`RuntimeProviderAdapter`,
+    `RuntimeProviderAdapters`);
+  - the `*_distribution.rs` modules;
+  - `onnx_runtime/`;
+  - the public Rust API in `lib.rs`, which native consumers link.
 - `pumas-app-manager`: `version_manager/installer.rs` (`NativeRuntime`) and
   `installer/*`.
 - `pumas-rpc`:
   - `handlers/serving*.rs` and `openai_gateway*.rs`;
   - `handlers/model_operations*`;
   - `onnx_host.rs` and the `--onnx-host` flag;
+  - `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`)
+    and the provider-named JSON-RPC methods (`ollama_*`, `torch_*`,
+    `launch_*`, `stop_*`, `is_*_running`);
   - the `inference-plugins` feature;
   - a new gateway namespace for native passthrough
     (`/v1/providers/<plugin>/<profile>/...`), additive;
@@ -89,9 +112,34 @@ ADR 0001 introduced a provider model. A backend is:
   consumer name;
 - a partial JSON manifest in `launcher-data/plugins/<id>.json`. It holds
   identity, display, `installationType`, connection port and health path,
-  version filter, supported formats, Python config, stats endpoints and panel
-  layout. `PluginLoader` reads it from the launcher root at runtime for
-  presentation (`get_plugins`), not for behavior;
+  version filter, supported formats, Python config, stats and lifecycle
+  request templates, and panel layout. `PluginLoader` reads it from the
+  launcher root at runtime.
+  - The calm shell uses only `id`, `displayName` and `description` from
+    `get_plugins`. Its icons come from a map in `calm/engines.ts`, and no
+    frontend code renders `panelLayout`.
+  - Two RPCs do act on the file. `check_plugin_health` probes
+    `connection.defaultPort` plus `healthEndpoint`. `call_plugin_endpoint`
+    sends requests built from the `api.*` templates (Ollama's load and
+    unload, for example) through `PluginApiProxy`.
+  - So a writable copy in the launcher root already shapes HTTP requests that
+    Pumas sends;
+- a `RuntimeProviderAdapter` implementation registered in
+  `RuntimeProviderAdapters::builtin()` (`pumas-core/src/runtime_profiles.rs`),
+  which validates profiles per provider. This is a second per-provider
+  registry beside `ProviderRegistry`;
+- a `<provider>_distribution.rs` module in `pumas-core` (Basalt, llama.cpp,
+  ONNX Runtime, trellis.cpp), plus `trellis_runtime.rs` in `pumas-rpc`. These
+  hold asset selection, required-file lists, host GPU probes, model-file
+  lists, version windows and restart policy;
+- provider-named public JSON-RPC methods:
+  - the `ollama_*` and `torch_*` families;
+  - `launch_ollama` and `launch_torch`;
+  - `stop_ollama` and `stop_torch`;
+  - `is_ollama_running` and `is_torch_running`;
+- for Basalt, a Cargo feature (`basalt`) and
+  `basalt_distribution::available()`, which decide whether it is registered
+  at all;
 - a serving handler (`pumas-rpc/src/handlers/serving_<provider>.rs`) and
   gateway and model-operation adapters (`openai_gateway*.rs`,
   `handlers/model_operations/`);
@@ -126,9 +174,14 @@ still match on them.
 | stable-diffusion.cpp | #235 (open, draft) | 63 | +7,095 |
 | Strata | #236 (open) | 53 | +5,717 |
 
-Each of these touched the provider enum, the provider registry, launch specs,
-launch strategy, the process owner's platform table, the serving dispatch,
-model operations, the RPC contract, the desktop contract and the frontend.
+Each one touched most of these:
+
+- the provider enum and the provider registry;
+- launch specs and launch strategy;
+- the process owner's platform table;
+- the serving dispatch and model operations;
+- the RPC contract and the desktop contract;
+- the frontend.
 
 Shared code that names providers today:
 
@@ -137,13 +190,26 @@ Shared code that names providers today:
   kind:
   - the six-arm serving dispatch in `handlers/serving.rs`;
   - `model_operations.rs`, `runtime_modalities.rs` and `speech.rs`;
-  - the platform tables in `process_owner.rs`.
-- 37 equality checks against a provider id sit in 11 production files, 16 of
-  them in `model_operations.rs` and 7 in `openai_gateway.rs`.
-- In the frontend, Basalt is named in 5 files and trellis.cpp in 3. These
-  include `PROVIDER_IDS` in `useServingStatus.ts`, which drops snapshot rows
-  for an unknown provider, and the label tables in
-  `runtimeProviderDescriptors.ts`.
+  - the platform tables in `process_owner.rs`;
+  - the `matches!` that picks a health-check URL in `launch_specs.rs`.
+- 37 lines in 11 production files compare a value with a `RuntimeProviderId`
+  variant using `==` or `!=`. 16 of them are in `model_operations.rs` and 7
+  in `openai_gateway.rs`.
+  - The count is of matches of `(==|!=) *(crate::models::)?RuntimeProviderId::`
+    outside test files and test modules.
+  - A pattern without the `crate::models::` prefix finds 36 in 10 files.
+- In the frontend, about 19 non-test files name a provider or app id. They
+  include:
+  - `PROVIDER_IDS` in `useServingStatus.ts`, which drops snapshot rows for an
+    unknown provider;
+  - the label tables in `runtimeProviderDescriptors.ts`;
+  - `SHIPPED_ICONS` in `calm/engines.ts`;
+  - the `appId === 'torch'` branches in `InstallDialog.tsx`;
+  - the `'ollama'` defaults in `useVersions.ts` and
+    `useInstallationManager.ts`;
+  - the legacy start and stop in `App.tsx`;
+  - `TorchStartupTrial.tsx`;
+  - the Ollama section of `EnginePage.tsx`.
 
 ### Cross-cutting behavior is duplicated or missing
 
@@ -173,20 +239,34 @@ Other per-provider stages:
   several add non-OpenAI endpoints.
 - **Runtimes that are libraries.** ONNX Runtime and PyTorch have no upstream
   server, so Pumas supplies the worker program: `pumas-rpc --onnx-host`
-  (ADR 0009) and `torch-server/` (49 Python files, ADR 0002). The Torch
-  sidecar already speaks a versioned private protocol behind the public
-  gateway (`/api/load`, `/api/slots`, `/api/images/generate`,
-  `/api/videos/generate` with NDJSON progress, `/api/audio/*`; handshake
-  `{status, protocol, capabilities}` on `/health`). The ONNX host speaks a
-  different private protocol of the same shape (`/v1/sessions/load`,
-  `/v1/embeddings`, `/v1/rerank`; `onnx_runtime/host_protocol.rs`). The owner
-  asked why ONNX, and Torch, are exceptions instead of plugins.
+  (ADR 0009) and `torch-server/` (26 Python source files and 23 test files,
+  ADR 0002).
+  - **The Torch sidecar** speaks a versioned private protocol behind the
+    public gateway:
+    - handshake `{status, protocol, capabilities}` on `/health`;
+    - control routes `/api/load`, `/api/unload`, `/api/slots`, `/api/status`,
+      `/api/devices` and `/api/configure`;
+    - work routes `/api/images/generate`, `/api/videos/generate` (with
+      NDJSON progress), `/api/audio/*`, `/api/text/embeddings` and
+      `/api/text/rerank`;
+    - OpenAI-shaped text routes mounted under `/v1` (`/v1/models`,
+      `/v1/chat/completions`, `/v1/completions`), which the gateway proxies.
+  - **The ONNX host** speaks a different private protocol, with a different
+    shape:
+    - its `/health` returns `{ready, runtime_version, execution_provider,
+      error}`, with no protocol number and no capability list;
+    - its routes are `/v1/sessions/load`, `/v1/embeddings` and `/v1/rerank`;
+    - it has its own token header and passes the model root with each load
+      request (`onnx_runtime/host_protocol.rs`).
+
+  The owner asked why ONNX and Torch are exceptions instead of plugins.
 
 The ONNX host's form is the clearest exception. It is a flag on the main
 executable, so the `inference-plugins` feature links `pumas-library/onnx-runtime`
 into `pumas-rpc`. The Torch sidecar's source ships inside every inference
 build. Under the 2026-12-01 clarification, the inference feature is "plugin
-code"; nothing is loaded at runtime.
+code". No plugin code is loaded at runtime. Only the ONNX host loads a
+library at runtime, the ONNX Runtime library.
 
 ## Decision
 
@@ -220,19 +300,30 @@ worked examples further down are real.
 
   "release": {
     "sources": [
-      {"kind": "github_release", "repo": "owner/name",
+      {"kind": "python_index", "installer": "python_index", "project": "example",
+       "indexes": ["https://pypi.org/simple"]},
+      {"kind": "github_release", "installer": "native_archive", "repo": "owner/name",
        "assets": {"linux-x86_64+cuda12": "name-*-linux-x64-cuda12.tar.gz"}},
-      {"kind": "python_index", "project": "example", "indexes": ["https://pypi.org/simple"]},
-      {"kind": "oci_layer", "image": "ghcr.io/owner/name", "path": "/app/bin"},
-      {"kind": "git_source", "repo": "https://github.com/owner/name", "ref": "main"}
+      {"kind": "oci_layer", "installer": "oci_layer", "image": "ghcr.io/owner/name",
+       "path": "/app/bin"},
+      {"kind": "git_source", "installer": "source_build",
+       "repo": "https://github.com/owner/name", "ref": "main"}
     ],
-    "installer": "native_archive | python_index | oci_layer | source_build | pumas_release",
     "acquisitionConsumer": "runtime.example",
     "includePrereleases": false,
+    "compatibleVersions": ">=1.4",
     "versionTag": "{upstream_tag}+{variant}",
     "entry": {"linux": "bin/example-server", "windows": "bin/example-server.exe"},
+    "python": null,
     "cudaLibraries": {"from": "python_index", "packages": ["nvidia-cuda-runtime"]},
     "hostTools": [{"name": "cmake", "minVersion": "3.24"}]
+  },
+
+  "storage": {
+    "versionsDir": "example-versions",
+    "activeVersionMarker": ".active-version-example",
+    "runtimeDirSegment": "example",
+    "appIdAliases": ["example.cpp"]
   },
 
   "variants": [
@@ -245,24 +336,34 @@ worked examples further down are real.
   "worker": {
     "program": "upstream | pumas",
     "pumasProgram": {"artifact": "pumas-example-host", "protocols": [4]},
-    "modes": [{"id": "serve", "label": "Serve", "processPerModel": true}],
+    "modes": [{"id": "example_serve", "label": "Serve", "processPerModel": true}],
     "transport": "private_socket | stdio | loopback_http",
+    "container": null,
     "launch": {
-      "args": ["serve", "{model_path}", "--host", "{host}", "--port", "{port}",
-               {"when": "context_size", "args": ["--max-model-len", "{context_size}"]}],
+      "args": ["serve", "{model_path}", "--host", "{host}", "--port", "{port}"],
       "env": {"EXAMPLE_NO_TELEMETRY": "1"},
       "auth": {"kind": "env | file | loopback_only", "var": "EXAMPLE_API_KEY"}
     },
+    "serveOptions": [
+      {"key": "loop_passes", "type": "integer", "min": 2, "max": 8,
+       "requiresComponentRole": "adapter", "args": ["--loop-passes", "{value}"]}
+    ],
     "readiness": {
-      "health": {"path": "/health", "expect": {"status": 200}},
+      "health": {"path": "/health", "expect": {"status": 200},
+                 "report": {"model": "/model", "loaded": "/loaded",
+                            "contextSize": "/max_context", "imageInput": "/images"}},
       "modelListed": {"path": "/v1/models", "field": "$.data[*].id"},
       "logLine": "listening on http://",
-      "readyFile": null
+      "readyFile": null,
+      "failureLog": {"files": ["engine.log", "server.log"], "lastLines": 20}
     },
     "prepare": null,
-    "unload": "stop_process | protocol_unload | http_request",
+    "admission": "serial | runtime",
+    "unload": "stop_process | protocol_unload | router_unload | http_request",
+    "unloadRequest": null,
     "cancellation": "close_connection | protocol_checkpoint | job_cancel | restart_process",
-    "privacy": {"env": {"DO_NOT_TRACK": "1"}, "reviewed": "2026-12-14"},
+    "privacy": {"env": {"DO_NOT_TRACK": "1"}, "reviewedThrough": "1.4.2",
+                "reviewed": "2026-12-14"},
     "offline": {"env": {"HF_HUB_OFFLINE": "1"}}
   },
 
@@ -283,7 +384,7 @@ worked examples further down are real.
 
   "adapter": {
     "tier": "openai_compatible | pumas_protocol | custom",
-    "custom": null,
+    "custom": {"id": "example", "parts": ["placement", "model_registration"]},
     "endpoints": {
       "chat": "/v1/chat/completions",
       "completion": "/v1/completions",
@@ -291,15 +392,24 @@ worked examples further down are real.
       "rerank": "/v1/rerank"
     },
     "modelIdPolicy": "library_model_id | gateway_alias",
-    "modalities": {"source": "runtime | declared",
-                   "declared": {"input": ["text"], "output": ["text"]}}
+    "gatewayAliasPolicy": "library_model_id | ollama_model_name",
+    "modalities": {
+      "runtime": {"path": "/v1/models", "input": "$.data[*].architecture.input_modalities"},
+      "byModelType": {"llm": {"input": ["text"], "output": ["text"]},
+                      "vlm": {"input": ["text", "image"], "output": ["text"]}}
+    }
   },
 
   "models": {
     "formats": ["safetensors"],
     "layout": "package_directory | primary_file",
-    "components": {"slots": [{"id": "vae", "required": true, "role": "weights",
-                              "arg": ["--vae", "{file}"]}]}
+    "paths": "resolved_files | resolved_directory_view",
+    "components": {
+      "recipe": "none | optional | required",
+      "slots": [{"id": "vae", "required": false, "role": "weights",
+                 "arg": ["--vae", "{file}"]}],
+      "alternatives": [{"requiredAny": ["tae", "vae"]}]
+    }
   },
 
   "placement": {
@@ -314,11 +424,16 @@ worked examples further down are real.
   },
 
   "pipeline": {
-    "settings": [{"key": "temperature", "type": "number", "min": 0,
-                  "request": "temperature"}],
+    "settings": [
+      {"key": "temperature", "target": "request", "field": "temperature"},
+      {"key": "context_length", "target": "control", "control": "context_size"},
+      {"key": "sampler", "target": "request", "field": "sample_method",
+       "choices": {"from": "runtime"}}
+    ],
     "thinking": {"none": {"chat_template_kwargs": {"enable_thinking": false}},
                  "high": {"reasoning_effort": "high"},
-                 "unsupported": ["minimal", "max"],
+                 "max": {"reasoning_effort": "max"},
+                 "aliases": {"xhigh": "max"},
                  "explicitAliases": ["reasoning_effort", "chat_template_kwargs.enable_thinking"]},
     "reasoningField": "reasoning_content",
     "usage": {"source": "response_usage", "streamOption": "stream_options.include_usage"},
@@ -327,8 +442,6 @@ worked examples further down are real.
   },
 
   "presentation": {
-    "panelLayout": [{"type": "version_manager"}, {"type": "runtime_profiles"},
-                    {"type": "model_library"}],
     "sidebarPriority": 30,
     "enabledByDefault": true
   }
@@ -337,47 +450,138 @@ worked examples further down are real.
 
 Field rules:
 
-- **Identity.** `id` is the app id, `[a-z0-9-]`; `providerId` is the persisted
-  provider id, `[a-z0-9_]`, defaulting to `id` with `-` replaced by `_`. The
-  existing six keep their exact values (`llama-cpp` / `llama_cpp`,
-  `onnx-runtime` / `onnx_runtime`, and so on). Mode ids are the persisted
-  `RuntimeProviderMode` values: `<providerId>_<mode>` unless the manifest
-  gives one (existing values such as `llama_cpp_router` and `onnx_serve` are
-  kept verbatim).
-- **Templates are argument vectors, never shell text.** Each array element is
-  one argv element. `{name}` substitutes one typed value from a closed set
-  Pumas defines: `host`, `port`, `model_path`, `model_dir`, `alias`,
-  `context_size`, `runtime_dir`, `scratch_dir`, `api_key_file`,
-  `socket_path`, `file`, `value`. A `{"when": var, "args": [...]}` element is
-  included only when the
-  variable has a value. There are no expressions, conditionals on values,
-  loops or string functions. Anything that needs them belongs in an adapter.
+- **Identity.**
+  - `id` is the app id, matching `[a-z0-9-]`.
+  - `providerId` is the persisted provider id, matching `[a-z0-9_]`. It
+    defaults to `id` with `-` replaced by `_`.
+  - The existing six keep their exact values (`llama-cpp` / `llama_cpp`,
+    `onnx-runtime` / `onnx_runtime`, and so on).
+  - Mode ids are written out in full in the manifest and must be unique
+    across all plugins. They are the persisted `RuntimeProviderMode` values.
+    Existing values (`llama_cpp_router`, `onnx_serve`, `trellis_serve`, and
+    `sd_serve` once #235 merges) are kept verbatim. New plugins start their
+    mode ids with their provider id by convention.
+- **Persisted install state keeps its names.** `storage` records each name
+  today's code derives:
+  - the versions directory (`<id>-versions`);
+  - the active-version marker (`.active-version` is shared by Ollama and
+    llama.cpp today, `.active-version-<id>` for the others);
+  - the runtime-profile directory segment;
+  - the `AppId::from_str` input aliases (`llamacpp`, `llama.cpp`,
+    `trellis.cpp`, and so on).
+
+  The six existing manifests copy today's values, so no file moves.
+  `acquisitionConsumer` keeps the persisted acquisition names in the same
+  way.
+- **Templates are argument vectors, never shell text.**
+  - Each array element is one argv element.
+  - `{name}` substitutes one typed value from a closed set Pumas defines:
+    `host`, `port`, `model_path`, `model_dir`, `alias`, `context_size`,
+    `device_mode`, `runtime_dir`, `scratch_dir`, `api_key_file`,
+    `socket_path`, `file`, `value`.
+  - A `{"when": var, "args": [...]}` element is included only when the
+    variable has a value.
+  - Path variables are filled by the model path resolver (section 8). They
+    are real paths, or container-side paths for a containerized worker,
+    never library paths that go through a symlink.
+  - Each flag has one source. A placement control or serve option emits its
+    own arguments; the launch template does not repeat them.
+  - There are no expressions, conditionals on values, loops or string
+    functions. Anything that needs them belongs in an adapter.
+
   This keeps the manifest data, satisfies the standards rule on generated
-  command text (structured arguments, no concatenation), and prevents the
+  command text (structured arguments, no concatenation), and keeps the
   manifest from turning into a scripting language.
-- **Secrets never go on argv.** Pumas generates the worker's key for each
-  launch and never persists it. `auth.kind` says how the key reaches the
-  worker: `env`, or `file` (a file in the profile's scratch directory, mode
-  0600, as sd.cpp's `--api-key-file` in #235). A runtime with no such channel
-  declares `loopback_only`. Its port is then usable by any local program,
-  which the manifest review must accept explicitly (section 2).
-- **Privacy is declared and reviewed.** `privacy.env` lists every opt-out the
-  runtime documents. `offline.env` keeps runtimes from fetching models or code
-  (Pumas, not the runtime, downloads; ADR 0012 in #236 states the same rule).
-  Both are set in addition to the child-environment allowlist
-  (`platform::child_environment`). A manifest without a `privacy.reviewed`
-  date is refused at load.
+- **Serve options.** `serveOptions` declares the extra typed options a serve
+  request may carry for this plugin, with bounds and the arguments they emit.
+  An example is Strata's `loop_passes`, which #236 adds to
+  `ModelServingConfig`.
+  - A typed field that already exists in `ModelServingConfig` keeps its name
+    and its place in the public request.
+  - New plugin options go in one additive `options` object on the serve
+    request.
+  - Pumas validates them against the manifest and refuses any undeclared
+    option with its reason.
+- **Secrets never go on argv.** `auth.kind` says how the key reaches the
+  worker:
+  - `env`;
+  - `file`: a file in the profile's scratch directory, mode 0600, as sd.cpp's
+    `--api-key-file` in #235;
+  - `loopback_only`, for a runtime with no such channel. Its port is then
+    usable by any local program, which the manifest review must accept
+    explicitly (section 2).
+
+  Tier 2 workers keep today's per-backend-process token, which reaches them
+  only through the environment. That keeps today's rule that a worker left
+  running by an earlier backend refuses the new one. Tier 1 workers get a key
+  generated for each launch.
+- **Privacy is declared and reviewed.**
+  - `privacy.env` lists every environment opt-out the runtime documents.
+  - `offline.env` keeps runtimes from fetching models or code. Pumas, not the
+    runtime, downloads; ADR 0012 in #236 states the same rule.
+  - Both are set in addition to the child-environment allowlist
+    (`platform::child_environment`).
+  - An opt-out that needs an API call instead of an environment variable,
+    such as ONNX Runtime's on Windows (ADR 0009), can only exist in a
+    Pumas-maintained worker, which makes the call itself.
+  - `privacy.reviewedThrough` names the newest upstream version reviewed. How
+    newer versions are treated is in section 9.
 - **Variants replace hard-coded platform tables.** The qualified, planned and
-  out-of-scope reasons now in `process_owner.rs` (`platform_plan`) and the
-  build lists in ADR 0009, ADR 0010 and #235 become `variants` entries. The
-  host fit order is derived from `requires` against observed host facts
-  (driver CUDA major version, compute capability, glibc).
-- **Everything is validated before use.** The registry decodes each manifest
-  with its schema version, rejects unknown fields, checks every cross-field
-  rule (each mode has a launch, each declared endpoint belongs to a declared
-  task, each control has an argument, ids are unique), and refuses an invalid
-  manifest with its reason. A refused manifest disables that plugin only. It
-  never yields a partial plugin, and it never fails startup.
+  out-of-scope reasons now in `process_owner.rs` (`platform_plan`), and the
+  build lists in ADR 0009, ADR 0010 and #235, become `variants` entries.
+  Variant ids are unique within a manifest. The host fit order is derived
+  from `requires` against observed host facts (driver CUDA major version,
+  compute capability, glibc).
+- **Version windows are compatibility facts, not pins.**
+  `release.compatibleVersions` states the oldest upstream release the plugin
+  works with (Basalt's 0.5.6 floor today, the ONNX C API floor in ADR 0009).
+  Newer releases are listed without a ceiling unless the manifest records
+  why one exists.
+- **Modalities come from the runtime first.**
+  - `adapter.modalities.runtime` says where the running worker reports them
+    (`/v1/models` architecture, a health field, a Tier 2 load result).
+  - `byModelType` supplies them per library model type when the runtime
+    reports none. Torch's audio models, ONNX pooled output and a VLM on vLLM
+    therefore each get the right set.
+  - A plugin never declares one static set for every model.
+- **Admission is declared.**
+  - `serial`: Pumas admits one generation per profile and refuses others as
+    busy, as for trellis.cpp today.
+  - `runtime`: the runtime queues and batches itself (vLLM, llama-server);
+    Pumas applies only its shared admission permits.
+  - Device leases inside a Tier 2 worker stay the worker's.
+- **Everything is validated before it ships.** Manifests are compiled in, so
+  an invalid manifest is a build defect.
+  - A test in the plugin registry decodes every embedded manifest with its
+    schema version, rejects unknown fields, and checks every cross-field
+    rule. The rules: each mode has a launch; each endpoint belongs to a
+    declared task; each control has arguments; each component alternative
+    names declared slots; ids are unique.
+  - CI fails on any violation.
+  - The runtime decoder applies the same checks, so a defect that slips
+    through disables only that plugin, with its reason. It never yields a
+    partial plugin and never fails startup.
+- **Required and optional sections.** Identity, `release`, `variants`,
+  `worker` and `adapter` are required. The others are optional, each with
+  one documented default:
+  - `storage` defaults to names derived from `id`;
+  - `access` defaults to managed only, with no native API;
+  - `pipeline` defaults to no saved settings applied, no Thinking mapping and
+    no error mapping;
+  - `presentation` defaults to the end of the list, disabled.
+
+  Optional is not the same as unknown: a field the schema does not define is
+  still rejected.
+- **Where the registry lives.**
+  - The manifest schema, decoder and registry are in `pumas-core`, which takes
+    manifests as input and embeds none.
+  - `pumas-rpc`, the composition root, embeds the manifests at build time and
+    passes them in. The basalt feature includes `basalt.json` only when it is
+    enabled, which replaces `basalt_distribution::available()` as the
+    registration switch.
+  - The library-only build passes no manifests, so it carries no launch
+    templates.
+  - Tier 3 adapters live in `pumas-rpc/src/plugins/<id>/`.
 
 ### 2. Plugin processes are private workers
 
@@ -387,42 +591,108 @@ worker** of Pumas, not a server for anyone else:
 
 - A worker's address is never part of a public contract. It is not listed in
   `/v1/served-models` or `/v1/capabilities`, and the GUI and documentation do
-  not offer it as something to connect to. The engine view's
-  `connection_info` panel stops showing a worker URL and shows the gateway
-  instead, unless the user has turned on direct access for that profile
-  (section 3). External profiles, which point at a server the user runs, are the
-  user's own servers and are unaffected.
-- Today this is not true everywhere. The Torch sidecar listens on a loopback
-  HTTP port (default 8400) that any local program can reach. Its token
-  protects every route except `/health`, but the port is still a second
-  address beside the gateway, which ADR 0002 warned against.
+  not offer it as something to connect to.
+- The calm engine view stops showing a worker URL (`Engine.endpointUrl`, and
+  the URL passed to the Ollama section of `EnginePage.tsx`) and shows the
+  gateway instead. The exception is a profile on which the user has turned
+  on direct access (section 3).
+- External profiles point at a server the user runs. They are the user's own
+  servers and are unaffected.
+- Today this is not true everywhere. Managed profiles listen on loopback TCP
+  ports derived from a base port plus a hash of the profile id: Torch
+  8401–18400, llama.cpp from 18081, and so on (`launch_specs.rs`). The legacy
+  `launch_torch` path uses 8400. Any local program can reach these ports.
+  The Torch token protects every route except `/health`, but the port is
+  still a second address beside the gateway, which ADR 0002 warned against.
+
+**Existing address fields and settings.**
+
+- `RuntimeProfileStatus.endpoint_url`, `ServedModelStatus.endpoint_url` and
+  `ServingEndpointStatus.endpoint_url` are already optional. They stay in
+  the contracts with their meaning:
+  - they are absent for a `private_socket` worker, whose address is not a URL
+    and not public;
+  - they carry the loopback URL for a `loopback_http` worker, as now;
+  - an additive `transport` field says which case applies.
+- `RuntimeEndpointUrl` stays an http(s) URL type. The socket or pipe address
+  is internal process-owner state and never enters a contract.
+- A persisted explicit `port` or `endpoint_url` on a managed third-party
+  engine's profile (for example the default Ollama profile's
+  `127.0.0.1:11434`) is honored as before (section 3, "Upgrade"). It is shown as **direct access on loopback** (section 3), so
+  nothing a user or tool relies on changes silently. Only implicit ports
+  change, from hash-derived to random per launch.
+- RPCs that take a caller-named `connection_url` (`torch_*`, `ollama_*`)
+  keep working for servers the caller names. For an owned worker they
+  resolve the worker through the process owner instead of a URL; see
+  section 10 for their future.
+- `check_plugin_health` and `call_plugin_endpoint` resolve the profile's
+  worker through the registry and the process owner, not through
+  `defaultPort`.
 
 **Transport is a manifest field** (`worker.transport`). The protocol messages
 do not change with it.
 
 | Transport | Used by | Address |
 | --- | --- | --- |
-| `private_socket` | Workers Pumas maintains (Tier 2: ONNX host, Torch sidecar) | A Unix domain socket in a directory Pumas creates for the instance with mode 0700 (Linux, macOS). A named pipe with a random name, created by Pumas as its first instance, with a security descriptor that admits only the current user (Windows). Passed to the worker as `{socket_path}`. |
+| `private_socket` | Workers Pumas maintains (Tier 2: ONNX host, Torch sidecar) | Linux and macOS: a Unix domain socket in a short directory Pumas creates for the instance with mode 0700. Windows: a named pipe with a random name, restricted to the current user. Passed to the worker as `{socket_path}`; details below. |
 | `stdio` | Allowed for a worker that serves one request at a time | The worker's stdin and stdout, which Pumas holds |
 | `loopback_http` | Third-party engines that only offer HTTP (vLLM, SGLang, llama-server, Basalt, trellis-server, sd-server, Strata) | A random free loopback port chosen by Pumas, with a per-launch key where the engine supports one |
 
 **For Pumas-maintained workers, `private_socket` replaces the listening
-port.** HTTP/1.1 runs unchanged over the socket or pipe. The Rust side
-(`hyper`) and the Python side (an ASGI server bound to a Unix socket) both
-already support this, so the Pumas provider protocol keeps its paths, JSON
-bodies, NDJSON streams and error shapes. What changes is who can connect:
+port.** HTTP/1.1 runs unchanged over the socket or pipe, so the Pumas
+provider protocol keeps its paths, JSON bodies, NDJSON streams and error
+shapes. What changes is who can connect:
 
 - There is no port to allocate and none can conflict.
-- Other programs cannot reach the worker. On Linux and macOS only the
-  socket's owner can open it. On Windows only the current user can open the
-  pipe, and Pumas creates it before the worker starts, so no other process
-  can claim the name.
-- The worker dies with Pumas. The existing parent-death machinery stays
-  (`PR_SET_PDEATHSIG`, the kill-on-close Job, the macOS watcher, the
-  parent-PID variable). In addition, a worker whose socket directory has
-  gone, or whose parent has closed the connection, has no further callers.
+- Other programs cannot reach the worker. Only the current user can open the
+  socket or pipe (details below).
+- The worker dies with Pumas. The existing parent-death machinery stays:
+  `PR_SET_PDEATHSIG`, the kill-on-close Job, the macOS watcher and the
+  parent-PID variable.
 - The per-backend token stays as defense in depth, but it no longer guards
   the only boundary.
+
+Mechanics the implementation must follow:
+
+- **Unix socket path.** `sun_path` holds 108 bytes on Linux and 104 on macOS,
+  and a launcher root can be longer than that by itself. The socket
+  therefore never lives under the launcher root:
+  - Linux: `$XDG_RUNTIME_DIR/pumas/<random>/w.sock`, or
+    `/tmp/pumas-<uid>/<random>/w.sock` when that variable is unset;
+  - macOS: `$TMPDIR/pumas/<random>/w.sock`.
+
+  Each directory is mode 0700 and owned by the user. Pumas removes it when
+  the worker stops, and removes orphans at startup, along with the stale-
+  instance scans.
+- **Windows named pipe.** The worker is the pipe server and creates every
+  instance itself, one per concurrent connection, with
+  `PIPE_UNLIMITED_INSTANCES`:
+  - Pumas chooses a random name `\\.\pipe\pumas-<random>` and passes it to
+    the worker;
+  - the worker creates the first instance with
+    `FILE_FLAG_FIRST_PIPE_INSTANCE` and a security descriptor that admits
+    only the current user, so a squatter who created the name first makes
+    the launch fail instead of being trusted;
+  - Pumas treats the pipe as ready only after the custody check below.
+- **Custody and readiness.** Today ownership is proven by attributing a TCP
+  listener to the owned process tree (`owns_listener`, the Job's TCP table on
+  Windows, `lsof` on macOS). For sockets and pipes it is proven by the
+  server-side process id:
+  - `SO_PEERCRED` on Linux;
+  - `LOCAL_PEERPID` on macOS;
+  - `GetNamedPipeServerProcessId` on Windows.
+
+  That pid must belong to the instance's owned process tree. Readiness is
+  that check plus the protocol handshake. A worker that fails it is stopped
+  and the launch is refused with the reason.
+- **Client.** The provider clients use reqwest for TCP today. Over a socket
+  or pipe they use hyper's HTTP/1.1 client on a tokio `UnixStream` or named
+  pipe client, behind the same provider-client type, so callers do not
+  change.
+- **Server.** The Rust ONNX host serves with hyper on the same streams. The
+  Torch worker's ASGI server must bind a Unix socket on Linux and macOS, and
+  a named pipe or an `AF_UNIX` socket on Windows. The Windows case is a risk
+  to prove in phase 4 (see Risks).
 
 Behavior over the private transport:
 
@@ -523,13 +793,14 @@ three directions, and Pumas offers them in this order of preference.
   - SGLang's native routes;
   - the Ollama native API.
 
-  Any other path is refused with `unsupported` and the list of declared
-  routes.
+  Any other path is refused with HTTP 404 and `invalid_request`, and the
+  reason lists the declared routes.
 - The client authenticates to the gateway as for any other route. Pumas adds
   the worker's per-launch key itself, so the worker key never leaves Pumas.
 - Pumas knows the profile's lifecycle. A request for a profile that is
-  stopped, starting or being replaced is refused with the profile state as
-  the reason, instead of failing at a dead port.
+  stopped, starting or being replaced is refused with
+  `capability_unavailable` and the profile state as the reason, instead of
+  failing at a dead port.
 - A route marked `generation: true` uses the shared generation transport and
   admission permits. Other routes use the bounded non-generation transport.
   Both keep the gateway's body bounds.
@@ -575,6 +846,13 @@ default).**
   profile's status (`direct_access: {url, exposure: "loopback" | "lan"}`),
   and turned off by the same setting. Workers of profiles without it keep
   the default rule.
+- **Upgrade.** A profile that already has a saved explicit port or endpoint
+  (the default Ollama profile's `127.0.0.1:11434`, for example) starts with
+  direct access on loopback, so nothing that relies on it breaks. Where the
+  engine has no key channel (Ollama), the status says so. A saved port on a
+  Pumas-maintained worker's profile (Torch) is not kept, because those
+  workers never get direct access; the profile shows a notice saying so.
+  Every other profile starts with direct access off.
 
 **3. External profiles: the reverse direction.**
 
@@ -595,7 +873,13 @@ default).**
 
 ### 4. Adapter tiers
 
-Each plugin selects exactly one tier.
+A tier is chosen per capability, not per plugin.
+
+- Most plugins use one tier for everything. `adapter.tier` is the default,
+  and a manifest may name a different tier for a capability.
+- A Tier 3 adapter may also supply parts of a plugin's behavior (placement
+  planning, model registration) while its requests stay on Tier 1.
+  `adapter.custom.parts` lists which parts.
 
 **Tier 1: OpenAI-compatible HTTP server (manifest only).** This is a generic
 adapter in Pumas, driven by the manifest. It launches the declared command,
@@ -628,6 +912,12 @@ runtime is a library or because the OpenAI API cannot carry the work:
   - slot control (`/api/load`, `/api/unload`, `/api/slots`);
   - one private endpoint per capability, for image, video, audio,
     embedding, rerank and mesh;
+  - text generation, which the Torch sidecar serves today on OpenAI-shaped
+    `/v1` routes that the gateway proxies. Protocol 4 keeps it as a
+    capability on the private transport. The routes stay private, so ADR
+    0002's rule against a second public `/v1` still holds;
+  - status, device and configuration routes (`/api/status`, `/api/devices`,
+    `/api/configure`);
   - NDJSON progress events;
   - cancellation at checkpoints when the caller disconnects;
   - typed refusal codes in `detail: {code, message}`.
@@ -638,8 +928,12 @@ runtime is a library or because the OpenAI API cannot carry the work:
   `PUMAS_PROVIDER_MODEL_ROOTS`, `PUMAS_PROVIDER_OUTPUT_ROOT`).
 - The ONNX host's sessions, embeddings and rerank endpoints are folded in as
   capabilities.
-- The first general version is protocol 4. Torch protocol 3 and the current
-  ONNX host protocol stay supported for the migration overlap (section 12).
+- The first general version is protocol 4.
+  - Torch protocol 3 stays supported for the migration overlap (section 12).
+  - The current ONNX host protocol has no protocol number or capability
+    list, so there is nothing to negotiate. It is not carried over. The ONNX
+    host moves to protocol 4 in the same release that ships it as a separate
+    program, and `pumas-rpc --onnx-host` is removed in that release.
 
 Why this protocol exists beside the OpenAI-compatible tier:
 
@@ -682,10 +976,30 @@ bar:
 - Shared code never imports the adapter or compares a plugin id. It calls the
   trait through the registry.
 
-A Tier 3 adapter may also cover only part of a plugin. llama.cpp uses Tier 1
-for chat, completions and embeddings, plus a custom router and MoE placement
-planner. That planner is the code in `serving_llama_cpp_router.rs` and
-`runtime_profiles/llama_cpp_placement.rs`, which no other runtime shares.
+llama.cpp is the main mixed case:
+
+- Its chat, completions and embeddings use Tier 1.
+- Its custom parts are the router (presets, router unload) and the layer and
+  MoE placement planner. This is the code in `serving_llama_cpp_router.rs`
+  and `runtime_profiles/llama_cpp_placement.rs`, which no other runtime
+  shares.
+- Its audio paths (`/props`, `/tts`) also stay custom.
+
+So section 8's planners are not generic. A plugin's placement controls are
+data, but a planner that turns free memory into layer or expert counts is
+Tier 3 code named in `adapter.custom.parts`.
+
+Ollama is Tier 3 for everything except chat:
+
+- `/api/create` registers a library model under an Ollama name;
+- its gateway alias policy is the Ollama model name;
+- its load and unload go through the Ollama API (`keep_alive`);
+- it has no API key channel and no private transport, so it is
+  `loopback_only`.
+
+When Pumas manages Ollama, it launches `ollama serve` with `OLLAMA_HOST` set
+to a random loopback port. The persisted default `127.0.0.1:11434` is
+honored as direct access (section 2).
 
 ### 5. Shared request pipeline stages
 
@@ -696,31 +1010,60 @@ handler codes any of them per provider.
 1. **Admission.** Capability and modality checks (ADR 0005), unchanged.
 2. **Settings merge.** Saved per-model inference settings
    (`get_inference_settings`, `InferenceParamSchema`) fill each request option
-   the caller omitted. `pipeline.settings` lists the keys the plugin accepts,
-   their request field and bounds. Keys it does not list are not offered in
-   the GUI and are refused if a caller sets them, with the reason (as
-   `options.sampling is unavailable for this provider` is today). The settings
-   schema the GUI edits is derived from the same list, replacing the
-   per-format tables in `inference_defaults.rs`. The llama.cpp and Ollama fix
-   now in flight becomes the first consumer of this stage when it lands.
+   the caller omitted.
+   - Settings stay per model. They are stored per model and their schema
+     follows the model's type and format, so a model served by two plugins
+     keeps one set of saved values. The per-format tables in
+     `inference_defaults.rs` stay the schema source.
+   - `pipeline.settings` says which keys the plugin can apply and where each
+     goes: a request field, or a launch control. For example,
+     `context_length` becomes the `context_size` control, applied at the next
+     launch. Choices may come from the runtime (`choices.from: runtime`), as
+     sd.cpp's sampler and scheduler lists do in #256.
+   - The GUI edits the per-model schema and shows, for each key, whether the
+     serving plugin applies it.
+   - A saved key the plugin cannot apply is skipped, and the skip is
+     reported in the response's Pumas metadata. The saved value stays.
+   - Caller fields are never refused for being outside `pipeline.settings`.
+     The `/v1` gateway passes through fields it does not model, as now. Only
+     model-operations options, which are Pumas's typed contract, keep today's
+     refusals (`options.sampling is unavailable for this provider`).
+   - The llama.cpp and Ollama fix now in flight becomes the first consumer of
+     this stage when it lands.
 3. **Thinking Level mapping.** Pumas owns one vocabulary (`none`, `minimal`,
-   `low`, `medium`, `high`, `max`). `pipeline.thinking` maps each level to the
-   request fields the runtime understands (`reasoning_effort`,
-   `chat_template_kwargs.enable_thinking`, a token budget). A level the
-   runtime cannot express is refused with the reason, never rounded.
-   `explicitAliases` is the table `has_explicit_option` hard-codes for Basalt
-   today: a caller field in that list counts as an explicit choice, so the
-   saved level does not override it.
+   `low`, `medium`, `high`, `max`).
+   - `pipeline.thinking` maps each level to the request fields the runtime
+     understands (`reasoning_effort`, `chat_template_kwargs.enable_thinking`,
+     a token budget).
+   - The GUI offers only the levels the serving plugin maps.
+   - A level the caller sends explicitly that the runtime cannot express is
+     refused with `invalid_request` and the reason. It is never rounded.
+   - A saved level the runtime cannot express is skipped and reported, like
+     any other saved setting (stage 2). A saved value never fails requests.
+   - `explicitAliases` is the table `has_explicit_option` hard-codes for
+     Basalt today. A caller field in that list counts as an explicit choice,
+     so the saved level does not override it.
+   - Dialect values map onto the vocabulary. Basalt's `xhigh`, which
+     `inference_defaults.rs` accepts as an alias of `max`, is declared as
+     `"aliases": {"xhigh": "max"}`.
 4. **Response normalization.** `reasoningField` names the runtime's reasoning
    output, projected to the public field. `usage` names where token usage
    comes from (the response `usage`, or the final stream chunk when
    `stream_options.include_usage` is set). Pumas projects usage to the public
    shape and never estimates it. A runtime that reports none yields none.
 5. **Error and refusal mapping.** `pipeline.errors` maps a runtime's status
-   plus message pattern to a Pumas code (`request_limit`, `out_of_memory`,
-   `unsupported_modality`). The runtime's message is kept as the reason.
-   Anything unmapped stays `provider_failure` with the runtime's message.
-   There is no default reinterpretation.
+   plus a message pattern to an existing model-operations code
+   (`request_limit`, `capability_unavailable`, `unsupported_modality`,
+   `invalid_request`).
+   - Out of memory maps to `capability_unavailable`, with a reason that
+     names the memory fact the runtime reported.
+   - Anything unmapped stays `provider_failure`. There is no default
+     reinterpretation.
+   - A new code is a contract change made in model-operations, never in a
+     manifest.
+   - The runtime's message becomes the reason after the gateway's redaction:
+     absolute paths are reduced to library-relative ones, keys and tokens
+     are removed, and the length is bounded.
 6. **Generation lifetime and disconnect.** Every plugin uses the one
    [generation lifetime](../contracts/generation-lifetime.md) transport. The
    manifest's `worker.cancellation` says what a disconnect does:
@@ -737,14 +1080,14 @@ handler codes any of them per provider.
 | --- | --- |
 | `RuntimeProviderId` (closed enum) | `PluginId`: a validated string newtype. The six existing values serialize exactly as now, so persisted runtime profiles (schema 2) and routes load unchanged. |
 | `RuntimeProviderMode` (closed enum) | `PluginModeId`: a validated string, declared per plugin. Existing values are kept. |
-| `AppId` (closed enum), `NativeRuntime` | The manifest `id` and `release.installer`. `acquisitionConsumer` keeps today's persisted names (`runtime.llama.cpp`, `runtime.onnx-runtime`, and so on) verbatim. |
+| `AppId` (closed enum), `NativeRuntime` | The manifest `id`, the `storage` names and each release source's `installer` strategy. `acquisitionConsumer` keeps today's persisted names (`runtime.llama.cpp`, `runtime.onnx-runtime`, and so on) verbatim. |
 | `ProviderBinaryLaunchTarget` | `worker.launch` template, per mode |
 | `ProviderLaunchKind::InProcessRuntime`, `ProviderInProcessRuntimeTarget` | Deleted. No provider declares them. |
 | `ProviderServingAdapterKind` | `AdapterTier { OpenAiCompatible, PumasProtocol, Custom(id) }` |
-| `ProviderServingPlacementPolicy` | `placement.controls`: the declared `ServingRequestControl` set per mode, plus a placement planner named by capability (`layer_offload`, `moe_expert_offload`, `memory_fraction`, `tensor_parallel`). |
-| `ProviderUnloadBehavior` | `UnloadBehavior { StopProcess, ProtocolUnload, HttpRequest, RouterUnload }` |
+| `ProviderServingPlacementPolicy` | `placement.controls`: the declared `ServingRequestControl` set per mode. `memory_fraction`, `tensor_parallel` and `tensor_split` are added to `ServingRequestControl`, and to `ModelServingConfig` as optional fields. A planner, where one exists, is Tier 3 code (section 4). |
+| `ProviderUnloadBehavior` | `UnloadBehavior { StopProcess, ProtocolUnload, RouterUnload, HttpRequest }`. `HttpRequest` uses the manifest's `worker.unloadRequest` template (method, path, JSON body with the same closed variables), which replaces the `api.*` templates of today's JSON files. |
 | `ProviderModelIdPolicy`, `ProviderGatewayAliasPolicy` | Unchanged values, declared in `adapter.modelIdPolicy`. |
-| `ServingTask`, `OpenAiGatewayEndpoint`, `ExecutableArtifactFormat`, `Modality` | Stay closed. They are Pumas's own capability vocabulary. Adding one is a Pumas change, because it changes what the gateway and library understand. |
+| `ServingTask`, `OpenAiGatewayEndpoint`, `ExecutableArtifactFormat`, `Modality` | Stay closed. They are Pumas's own capability vocabulary. Adding one is a Pumas change, because it changes what the gateway and library understand. A plugin for a new artifact format (MLX directories, TensorRT-LLM engines) is therefore not manifest-only: the format is added to the library first. |
 
 Widening `RuntimeProviderId` from an enum to a string is additive under the
 API rules: consumers must already accept new enum values. The desktop
@@ -755,16 +1098,20 @@ which drops rows for an id it does not know, is removed.
 
 Installation stays in the version manager and the shared acquisition owner
 (resumable, publisher digest, custody, receipts, restart reconciliation). The
-per-runtime code in `NativeRuntime` matches becomes five strategies driven by
-the manifest:
+per-runtime code in the `NativeRuntime` matches and the `*_distribution.rs`
+modules becomes five strategies driven by the manifest.
+
+Each release source names its strategy, so a plugin with several sources can
+use several. Strata, for example, would use an official release where one
+exists, and `source_build` only for what none publishes.
 
 | Strategy | Built from | Used by |
 | --- | --- | --- |
 | `native_archive` | The current native path: asset glob per variant, publisher SHA-256, extraction, entry check, `native_links` | llama.cpp, trellis.cpp, Basalt, ONNX Runtime from GitHub |
-| `python_index` | `python_index.rs`, `onnx_runtime_wheels.rs`, `torch_wheels.rs`: PEP 691 index, PEP 658 metadata, wheel digest. Either extract native libraries from wheels (no Python), or a managed venv installed `--no-index --require-hashes` from verified files. | ONNX Runtime wheels, NVIDIA CUDA libraries, Torch, vLLM, SGLang |
+| `python_index` | `python_index.rs`, `onnx_runtime_wheels.rs`, `torch_wheels.rs`: PEP 691 index, PEP 658 metadata, wheel digest. Either extract native libraries from wheels (no Python), or a managed venv installed `--no-index --require-hashes` from verified files. The generic venv mode is new work: `torch.rs` builds its venv with Torch-specific resolution (`resolve_runtime.py`) today. | ONNX Runtime wheels, NVIDIA CUDA libraries, Torch, vLLM, SGLang |
 | `oci_layer` | #235: an image tag's config and layer by content digest, with the revision label checked | sd.cpp Linux CUDA |
 | `source_build` | #236: a declared git ref listed at its head, fetched by commit, host tools checked first, toolchain from verified wheels, `BUILD.json` record. Only allowed when upstream publishes no binary for the needed capability. | Strata |
-| `pumas_release` | `native_archive` pointed at Pumas's own GitHub releases, selected by protocol compatibility rather than newest tag | ONNX host program, Torch sidecar |
+| `pumas_release` | `native_archive` pointed at Pumas's own GitHub releases under a separate tag namespace (section 9), selected by protocol compatibility rather than newest tag | ONNX host program, Torch sidecar |
 
 Shared steps (`cudaLibraries`, ELF `DT_NEEDED` and symbol-version checks from
 #235, host-tool checks, host driver checks) are options of any strategy, not
@@ -802,34 +1149,134 @@ explained, never installed.
   `tensor_split` are controls a plugin may declare. A request for a control
   the plugin does not declare is refused with `unsupported_placement`, as
   today.
-- **Derived per-model caches** (Strata's pack in #236) are a declared
-  `worker.prepare` step:
-  - a command template;
-  - a cache key from the model file identity;
-  - an owned child process;
-  - a disposable cache under `launcher-data/cache/<plugin>/`, pruned by the
-    same rules #236 states.
+- **Launch preparation** is a declared `worker.prepare` step, in one of two
+  forms:
+  - A derived per-model cache (Strata's pack in #236): a command template, a
+    cache key from the model file identity, an owned child process, and a
+    disposable cache at the path #236 uses (`strata-packs`), pruned by the
+    rules #236 states.
+  - A launch argument that Pumas computes (Basalt's `--gpu-plan`, built from
+    observed free memory). The computation is Tier 3 code.
+- **Readiness reports.**
+  - `readiness.health.report` maps fields of the health body into the
+    profile status, such as Basalt's `max_context` and `images`.
+  - `readiness.readyFile` covers runtimes that signal readiness with a file
+    (Strata).
+  - `failureLog` names the log files whose last lines are quoted in a failed
+    launch's reason.
+
+**Model paths are resolved real paths.** Library volumes (ADR 0013) keep each
+model directory on the primary volume and put moved weight files on other
+drives behind absolute symlinks. The owner's host mixes ext4 and NTFS drives,
+and containerized engines see a bind-mounted library folder with dangling
+links. So plugins never receive a path that depends on a symlink:
+
+- **One resolver.** Every path a launch or request template receives
+  (`{model_path}`, `{model_dir}`, `{file}`, the component slots' files, Tier 2
+  model roots) comes from one backend resolver in `pumas-core`'s model
+  library. For each payload file it returns the file's actual location: the
+  file in the model directory when it is on the primary volume, or its copy
+  under `<volume>/.pumas-volume/payloads/<payload_id>/` when it is placed.
+  - No plugin, adapter or handler joins `library_root` and a model id to
+    build a path for a runtime.
+  - Paths are absolute and contain no symlink components. The resolver
+    checks every link with ADR 0013's lexical placed-payload rule and
+    refuses any other link. It never follows a link it did not classify.
+  - A placed payload on an offline volume is refused before launch with
+    `model_not_executable`, and the reason names the volume.
+- **Directory-layout models.** A runtime that takes a model directory (vLLM,
+  SGLang, Transformers) gets a directory that holds every payload file at its
+  relative path:
+  - the model directory when nothing is placed;
+  - the payload directory when the payload is placed.
+
+  ADR 0013 makes this possible: a move takes every payload file of a model
+  to one volume and refuses split placements, so a placed payload directory
+  is complete. `models.paths` says which form a plugin takes
+  (`resolved_files` or `resolved_directory_view`). If a later change allows
+  split payloads, the resolver must build a directory view without symlinks,
+  or refuse with that reason; it must never fall back to the library path.
+- **Containerized plugins.** A manifest may set `worker.container`, for
+  engines run from an image (vLLM or SGLang in Docker, for example).
+  - The container engine (Docker, Podman) is host-owned, like the GPU driver:
+    detected and explained, never installed.
+  - The image is named by digest, from a declared source (section 9).
+  - Model files become visible through `worker.container.models`:
+    `{"kind": "bind_mounts", "readOnly": true, "target": "/pumas/models"}`.
+    The resolver returns the set of real directories the launch needs. Each
+    is bind-mounted read-only at `/pumas/models/<n>`, and the template
+    variables receive the container-side paths. Each mount source is a real
+    path, so no link inside the container dangles.
+  - Only the directories of the models the launch uses are mounted, never
+    the library root.
+  - Where the engine restricts which host paths it can mount (Docker Desktop
+    on Windows and macOS), Pumas checks each directory first. It refuses with
+    the directory named and the setting to change.
+  - The port is published on `127.0.0.1` only, at the random port of section
+    2. The privacy and offline variables are passed in.
+  - The process owner names each container for its instance, stops it
+    through the engine, and removes orphaned Pumas-labeled containers at
+    startup, as it does stale instances. The kill-on-close Job and
+    `PR_SET_PDEATHSIG` do not reach a container the engine's daemon runs, so
+    this cleanup is the only guarantee there.
+- **Moves during serving.** Resolved paths are fixed for an instance's life.
+  A model loaded by a running instance must not have its files moved, because
+  a runtime that reopens a file later would find it gone. The volume move
+  therefore treats a served model as held: it refuses with that reason, or
+  waits, and says which.
+- **Symlinks are a compatibility layer only**, for outside apps that browse
+  the library folder (ADR 0013's app links). No plugin may depend on them.
+
+ADR 0013 rejected recording a location per model and resolving paths through
+it, because "hundreds of call sites join `library_root` and `model_id`". This
+ADR needs the resolver only at the plugin boundary, not at every call site.
+It still depends on that resolver existing, and on moves respecting served
+models. Both may need their own amendment to ADR 0013.
 
 ### 9. Trust model
 
 - **Who may add a plugin.** Only the repository owner, through a reviewed
-  pull request that adds or changes a manifest in this repository. Manifests
-  are compiled into the build (embedded at build time from
-  `launcher-data/plugins/`). The launcher root's copy is no longer read for
-  behavior, because a writable file that carries launch templates would be an
-  execution path. Users cannot add plugins at runtime in this ADR; see the
-  open questions.
+  pull request that adds or changes a manifest in this repository.
+  - A `CODEOWNERS` entry for `launcher-data/plugins/`, `torch-server/` and
+    the worker programs requires the owner's review. The agents' standing
+    grant to merge green pull requests does not cover these paths.
+  - Manifests are compiled into the build (embedded at build time from
+    `launcher-data/plugins/`).
+  - The launcher root's copy is no longer read for behavior. It already
+    drives `check_plugin_health` and `call_plugin_endpoint` today, and a
+    writable file that carries launch templates would be an execution path.
+  - Users cannot add plugins at runtime in this ADR; see the open questions.
 - **What a manifest may fetch.** Only from the sources it declares. Each
   download needs the publisher's digest: a GitHub asset digest, a package
   index SHA-256, an OCI content digest, or, for a git source, the commit hash
   checked by git. A download without one is refused with that reason, as
   today. A manifest that adds an extra package index (SGLang's FlashInfer
   wheels, for example) declares it, and review accepts it explicitly.
+- **Transitive dependencies.** A Python runtime brings hundreds of packages.
+  - Each comes from a declared index, by hash, through the resolution the
+    installer records.
+  - Review covers the declared indexes and the top-level project, not each
+    transitive package.
+  - The installed set and its hashes are recorded in the install receipt,
+    so what was installed can always be answered later.
 - **Pumas-maintained worker programs** (ONNX host, Torch sidecar) are built by
-  Pumas's release workflow. They are published as Pumas GitHub release assets
-  with SHA-256 digests, an SBOM and third-party notices, and signed and
-  notarized with Pumas's own identities on Windows and macOS. They are
-  selected by the protocol versions the running Pumas supports.
+  Pumas's release workflow.
+  - They are published as GitHub release assets with SHA-256 digests, an
+    SBOM and third-party notices.
+  - Their releases use their own tag namespace (`worker-onnx-host-v*`,
+    `worker-torch-v*`). The launcher updater, which takes the newest GitHub
+    release, is changed to consider only launcher tags, so it never takes a
+    worker release for a launcher release.
+  - A Pumas release that needs a new protocol ships after the worker release
+    that provides it. The release workflow checks this order.
+  - The ONNX host is a native binary, signed and notarized on Windows and
+    macOS. The Torch sidecar is Python source, which cannot be notarized.
+    Its archive is covered by the release digest and a detached signature
+    that Pumas verifies.
+  - `resolve_runtime.py`, compiled into `pumas-app-manager` today
+    (`include_str!`), moves into the Torch sidecar archive.
+  - Workers are selected by the protocol versions the running Pumas
+    supports.
 - **What a running plugin may do.** Each runtime runs as the user, with the
   child-environment allowlist, the declared privacy and offline variables,
   its own scratch directory, a per-launch key when it supports one, and the
@@ -838,50 +1285,88 @@ explained, never installed.
   makes **no isolation promise**. A runtime is trusted at the level of its
   review, like any program the user installs. Containment of model roots and
   output staging is enforced by Pumas-side path checks, as today.
-- **Telemetry.** Third-party telemetry is always disabled. A manifest whose
-  runtime has telemetry with no documented opt-out is refused in review.
-  Manifest updates re-check this, because new upstream versions are not
-  pinned.
+- **Telemetry.** Third-party telemetry is always disabled.
+  - A manifest whose runtime has telemetry with no documented opt-out is
+    refused in review.
+  - Upstream versions are not pinned. A version newer than
+    `privacy.reviewedThrough` is listed as **not yet reviewed for
+    telemetry**, with that reason, and installs only after the user
+    confirms. Versions within the reviewed range are offered as usual.
+  - A scheduled CI job re-checks the documented opt-outs against each
+    manifest's newest upstream release, and opens an issue when they
+    change.
+
+  This is a review fact shown to the user, not a version pin.
 
 ### 10. Frontend projection
 
 The frontend renders backend descriptors only:
 
 - `get_runtime_providers` gains the manifest's labels, mode labels, icon,
-  panel layout, settings schema, Thinking Level availability, request
-  controls, variants with reasons, and the tier.
+  settings applicability, Thinking Level availability, request controls,
+  serve options, variants with reasons, and tiers.
 - `get_plugins` remains for compatibility. It becomes a projection of the
   same registry.
 - These are removed from the frontend:
   - `providerLabels` and `modeLabels` in `runtimeProviderDescriptors.ts`;
   - `PROVIDER_IDS` in `useServingStatus.ts`;
+  - `SHIPPED_ICONS` in `calm/engines.ts`, replaced by the manifest icon,
+    chosen from a fixed icon set;
+  - the `appId === 'torch'` branches in `InstallDialog.tsx` and the
+    `'ollama'` defaults in the version hooks, replaced by descriptor
+    properties;
   - the `llama_cpp_dedicated || basalt_serve` check in
-    `RuntimeProfileSettingsActions.tsx`, replaced by a declared mode property;
-  - the format extension list in `model-import/metadataUtils.ts`, replaced by
-    the formats the backend reports;
+    `RuntimeProfileSettingsActions.tsx`, replaced by a declared mode
+    property;
+  - the format extension list in `model-import/metadataUtils.ts`, replaced
+    by the formats the backend reports;
   - the `.basalt` check in `ModelMetadataModalContent.tsx`.
-- Panel section types stay a closed set the frontend implements
-  (`version_manager`, `runtime_profiles`, `model_library`,
-  `torch_model_slots`, and so on). A plugin chooses from them and cannot add
-  UI code.
+- `panelLayout` is dropped. No frontend code renders it today, and the calm
+  shell lays out every engine the same way.
+- Engine-specific views (`TorchStartupTrial.tsx`, the Ollama section of
+  `EnginePage.tsx`) become views keyed on declared capabilities, such as
+  slot control or a native model registry, not on plugin ids.
+- The legacy start and stop in `App.tsx` move to the runtime-profile
+  lifecycle.
 
 ### 11. Component declarations belong to the plugin
 
 #235 and #236 both add `components: {runtime, recipe, slots}` and register
 slot vocabularies in `model_library/components.rs`. Under this ADR the
-vocabulary (slot ids, required flags, roles, launch arguments, recipe use) is
-the manifest's `models.components`. The library record and its RPC methods
-are unchanged. The registry supplies vocabularies, so a new multi-component
-runtime adds no library code.
+vocabulary is the manifest's `models.components`:
+
+- slot ids, required flags, roles and launch arguments;
+- whether a recipe is required, optional or absent (`RecipeRule`);
+- alternatives, such as "one of `tae` or `vae`".
+
+Some of it stays code or stays with the runtime:
+
+- A rule the data cannot express, like #235's `ExtraRule` hook, stays code
+  in the plugin's Tier 3 adapter, behind a `validate_components` function of
+  `ServingAdapter`.
+- The runtime's own recipe stays the authority, as #236 states. The manifest
+  names the recipe; the runtime's reading of it decides.
+- Choices a runtime reports at run time, such as #256's samplers and
+  schedulers, come from the runtime (`choices.from: runtime`). They are
+  never copied into the manifest.
+
+The library record and its RPC methods are unchanged. The registry supplies
+vocabularies, so a new multi-component runtime adds no library code unless
+it needs a code rule.
 
 ### 12. Versioning
 
-- **Manifest.** `manifestVersion` is an integer. Pumas states the versions it
-  reads. Within a version, the schema only gains optional fields. A manifest
-  with an unsupported version is refused with `unsupported` and the
-  supported set. Because manifests are compiled in, producer and consumer
-  change together (an internal coordinated contract). The version exists for
-  the later case of manifests distributed outside a build.
+- **Manifest.** `manifestVersion` is an integer, and Pumas states the
+  versions it reads.
+  - Manifests are compiled in, so producer and consumer change together (an
+    internal coordinated contract).
+  - Unknown fields are rejected. A new field arrives in the same change as
+    the code that reads it, so it needs no version bump.
+  - A field whose meaning changes needs a new `manifestVersion`.
+  - A manifest with an unsupported version fails the registry test. At run
+    time it is refused with the supported set as the reason.
+  - The version exists for the later case of manifests distributed outside a
+    build. That case would first need a rule for unknown fields.
 - **Pumas provider protocol.** This is a distributed, independently deployed
   contract, because worker programs are separate downloads:
   - the handshake's `protocol` must be in the set the running Pumas
@@ -896,8 +1381,22 @@ runtime adds no library code.
   namespace. Its routing and refusals are Pumas's contract; its bodies are
   the engine's and carry no Pumas compatibility promise.
 - **Public API.** The `/v1` routes, `model-operations-v1` and the runtime
-  profile schema do not change shape. New plugins only add enum values and
-  descriptors, which is additive under contract v1.
+  profile schema do not change shape. New plugins only add enum values,
+  optional fields and descriptors, which is additive under contract v1.
+- **Provider-named JSON-RPC methods** (`ollama_*`, `torch_*`,
+  `launch_ollama`, `launch_torch`, `stop_*`, `is_*_running`) stay as thin
+  shims over the generic profile and model-registration methods. The
+  contract marks them deprecated and names their replacements. They are
+  removed only in a release that says so, after the overlap.
+- **Rust library API.** Native consumers (Pantograph, Eidetic) link
+  `pumas-core`, and `RuntimeProviderId`, `RuntimeProviderMode` and `AppId`
+  are public types in it. Replacing them breaks those consumers.
+  - The enums stay for one release as deprecated aliases with conversions to
+    `PluginId` and `PluginModeId`.
+  - The release notes announce the change with the migration.
+  - The ONNX embedding API that Eidetic uses stays in `pumas-core`; it is
+    the client side of the ONNX host protocol. Only the host program leaves
+    the `pumas-rpc` binary, so embedding callers see no change.
 
 ## Worked examples
 
@@ -918,21 +1417,21 @@ result as the plugin's evidence.
   "maintainer": "upstream",
   "license": {"spdx": "Apache-2.0", "source": "https://github.com/vllm-project/vllm"},
   "release": {
-    "sources": [{"kind": "python_index", "project": "vllm",
-                 "indexes": ["https://pypi.org/simple"]}],
-    "installer": "python_index",
+    "sources": [{"kind": "python_index", "installer": "python_index",
+                 "project": "vllm", "indexes": ["https://pypi.org/simple"],
+                 "venv": true}],
     "acquisitionConsumer": "runtime.vllm",
     "versionTag": "{upstream_tag}+{variant}",
     "entry": {"linux": "venv/bin/vllm"}
   },
   "variants": [
-    {"id": "cuda", "os": "linux", "arch": "x86_64", "accelerator": "cuda",
+    {"id": "linux-cuda", "os": "linux", "arch": "x86_64", "accelerator": "cuda",
      "requires": {"cudaDriverMajor": 12}, "qualification": "planned"},
-    {"id": "rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
+    {"id": "linux-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
      "qualification": "planned", "reason": "ROCm support comes later"},
-    {"id": "none", "os": "windows", "qualification": "out_of_scope",
+    {"id": "windows", "os": "windows", "qualification": "out_of_scope",
      "reason": "vLLM publishes no Windows build"},
-    {"id": "none", "os": "macos", "qualification": "out_of_scope",
+    {"id": "macos", "os": "macos", "qualification": "out_of_scope",
      "reason": "vLLM publishes no macOS GPU build"}
   ],
   "worker": {
@@ -941,16 +1440,17 @@ result as the plugin's evidence.
     "transport": "loopback_http",
     "launch": {
       "args": ["serve", "{model_dir}", "--host", "{host}", "--port", "{port}",
-               "--served-model-name", "{alias}",
-               {"when": "context_size", "args": ["--max-model-len", "{context_size}"]}],
+               "--served-model-name", "{alias}"],
       "auth": {"kind": "env", "var": "VLLM_API_KEY"}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}},
                   "modelListed": {"path": "/v1/models", "field": "$.data[*].id"}},
+    "admission": "runtime",
     "unload": "stop_process",
     "cancellation": "close_connection",
     "privacy": {"env": {"VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1",
-                        "HF_HUB_DISABLE_TELEMETRY": "1"}, "reviewed": "2026-12-14"},
+                        "HF_HUB_DISABLE_TELEMETRY": "1"},
+                "reviewedThrough": "<current release at review>", "reviewed": "2026-12-14"},
     "offline": {"env": {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}}
   },
   "access": {
@@ -967,8 +1467,12 @@ result as the plugin's evidence.
     "endpoints": {"chat": "/v1/chat/completions", "completion": "/v1/completions",
                   "embedding": "/v1/embeddings", "rerank": "/v1/rerank"},
     "modelIdPolicy": "library_model_id",
-    "modalities": {"source": "runtime",
-                   "declared": {"input": ["text"], "output": ["text"]}}
+    "modalities": {
+      "runtime": {"path": "/v1/models"},
+      "byModelType": {"llm": {"input": ["text"], "output": ["text"]},
+                      "vlm": {"input": ["text", "image"], "output": ["text"]},
+                      "embedding": {"input": ["text"], "output": ["embedding"]}}
+    }
   },
   "models": {"formats": ["safetensors"], "layout": "package_directory"},
   "placement": {
@@ -983,33 +1487,48 @@ result as the plugin's evidence.
   },
   "pipeline": {
     "settings": [
-      {"key": "temperature", "type": "number", "min": 0, "request": "temperature"},
-      {"key": "top_p", "type": "number", "min": 0, "max": 1, "request": "top_p"},
-      {"key": "top_k", "type": "integer", "min": -1, "request": "top_k"},
-      {"key": "max_tokens", "type": "integer", "min": 1, "request": "max_tokens"}
+      {"key": "temperature", "target": "request", "field": "temperature"},
+      {"key": "top_p", "target": "request", "field": "top_p"},
+      {"key": "top_k", "target": "request", "field": "top_k"},
+      {"key": "max_tokens", "target": "request", "field": "max_tokens"},
+      {"key": "context_length", "target": "control", "control": "context_size"}
     ],
     "thinking": {
       "none": {"chat_template_kwargs": {"enable_thinking": false}},
       "medium": {"chat_template_kwargs": {"enable_thinking": true}},
-      "unsupported": ["minimal", "low", "high", "max"],
       "explicitAliases": ["chat_template_kwargs.enable_thinking"]
     },
     "reasoningField": "reasoning_content",
     "usage": {"source": "response_usage", "streamOption": "stream_options.include_usage"},
     "errors": [{"status": 400, "match": "maximum context length", "code": "request_limit"}]
   },
-  "presentation": {
-    "panelLayout": [{"type": "version_manager"}, {"type": "runtime_profiles"},
-                    {"type": "model_library", "config": {"filter": "safetensors"}}],
-    "sidebarPriority": 30,
-    "enabledByDefault": false
-  }
+  "presentation": {"sidebarPriority": 30, "enabledByDefault": false}
 }
 ```
 
-The thinking table is an example for template-driven models. The real
-mapping depends on the reasoning parser the profile enables, and the manifest
-pull request decides it from observed behavior.
+Notes:
+
+- The thinking table is an example for template-driven models. Levels it
+  does not map are not offered. The real mapping depends on the reasoning
+  parser the profile enables, and the manifest pull request decides it from
+  observed behavior.
+- `storage` is omitted, so the derived names apply (`vllm-versions`,
+  `.active-version-vllm`).
+- `context_size` reaches vLLM only through its placement control. The launch
+  template does not repeat the flag.
+- The modality names are illustrative; the manifest uses Pumas's closed
+  `Modality` values.
+
+vLLM is not manifest-only today. Its manifest needs these Pumas changes
+first, and phase 3 includes them:
+
+- the generic venv mode of the `python_index` strategy (section 7);
+- `memory_fraction` and `tensor_parallel` in `ServingRequestControl` and
+  `ModelServingConfig` (section 6);
+- the generic Tier 1 adapter.
+
+After those land, a manifest pull request for an engine like vLLM changes
+only data.
 
 ### SGLang (Tier 1, Linux CUDA)
 
@@ -1021,9 +1540,9 @@ Only the sections that differ from vLLM are shown:
   "displayName": "SGLang",
   "license": {"spdx": "Apache-2.0", "source": "https://github.com/sgl-project/sglang"},
   "release": {
-    "sources": [{"kind": "python_index", "project": "sglang",
-                 "indexes": ["https://pypi.org/simple"]}],
-    "installer": "python_index",
+    "sources": [{"kind": "python_index", "installer": "python_index",
+                 "project": "sglang", "indexes": ["https://pypi.org/simple"],
+                 "venv": true}],
     "acquisitionConsumer": "runtime.sglang",
     "entry": {"linux": "venv/bin/python"}
   },
@@ -1034,16 +1553,16 @@ Only the sections that differ from vLLM are shown:
     "launch": {
       "args": ["-m", "sglang.launch_server", "--model-path", "{model_dir}",
                "--host", "{host}", "--port", "{port}",
-               "--served-model-name", "{alias}",
-               {"when": "context_size", "args": ["--context-length", "{context_size}"]}],
+               "--served-model-name", "{alias}"],
       "auth": {"kind": "loopback_only"}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}},
                   "modelListed": {"path": "/v1/models", "field": "$.data[*].id"}},
+    "admission": "runtime",
     "unload": "stop_process",
     "cancellation": "close_connection",
     "privacy": {"env": {"DO_NOT_TRACK": "1", "HF_HUB_DISABLE_TELEMETRY": "1"},
-                "reviewed": "2026-12-14"},
+                "reviewedThrough": "<current release at review>", "reviewed": "2026-12-14"},
     "offline": {"env": {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}}
   },
   "access": {
@@ -1087,16 +1606,19 @@ reviewed under section 9.
   "license": {"spdx": "MIT", "source": "https://github.com/microsoft/onnxruntime"},
   "release": {
     "sources": [
-      {"kind": "python_index", "project": "onnxruntime",
-       "indexes": ["https://pypi.org/simple"]},
-      {"kind": "python_index", "project": "onnxruntime-gpu",
+      {"kind": "python_index", "installer": "python_index", "project": "onnxruntime",
+       "indexes": ["https://pypi.org/simple"], "venv": false},
+      {"kind": "python_index", "installer": "python_index", "project": "onnxruntime-gpu",
        "indexes": ["https://pypi.org/simple",
                    "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple",
-                   "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-13/pypi/simple"]},
-      {"kind": "github_release", "repo": "microsoft/onnxruntime"}
+                   "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-13/pypi/simple"],
+       "venv": false},
+      {"kind": "github_release", "installer": "native_archive", "repo": "microsoft/onnxruntime",
+       "assets": {"windows-x86_64+cpu": "onnxruntime-win-x64-*.zip",
+                  "macos-arm64+coreml": "onnxruntime-osx-arm64-*.tgz"}}
     ],
-    "installer": "python_index",
     "acquisitionConsumer": "runtime.onnx-runtime",
+    "compatibleVersions": ">=<ADR 0009 C API floor>",
     "versionTag": "v{upstream_tag}+{variant}",
     "cudaLibraries": {"from": "python_index", "metadata": "onnxruntime-gpu extras"}
   },
@@ -1118,32 +1640,45 @@ reviewed under section 9.
       "auth": {"kind": "env", "var": "PUMAS_PROVIDER_TOKEN"}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}}},
+    "admission": "runtime",
     "unload": "protocol_unload",
-    "cancellation": "protocol_checkpoint",
-    "privacy": {"env": {"ORT_DISABLE_TELEMETRY": "1"}, "reviewed": "2026-12-14"}
+    "cancellation": "close_connection",
+    "privacy": {"env": {"ORT_DISABLE_TELEMETRY": "1"},
+                "reviewedThrough": "<current release at review>", "reviewed": "2026-12-14"}
   },
   "access": {"managed": true, "external": {"supported": false},
              "nativeApi": {"public": false}},
   "adapter": {
     "tier": "pumas_protocol",
     "modelIdPolicy": "library_model_id",
-    "modalities": {"source": "declared",
-                   "declared": {"input": ["text"], "output": ["vector"]}}
+    "modalities": {"runtime": {"from": "load_result"},
+                   "byModelType": {"embedding": {"input": ["text"], "output": ["embedding"]},
+                                   "reranker": {"input": ["text"], "output": ["score"]}}}
   },
   "models": {"formats": ["onnx"], "layout": "package_directory"},
   "placement": {"deviceModes": ["auto", "cpu", "gpu"], "controls": {}},
-  "presentation": {
-    "panelLayout": [{"type": "version_manager"}, {"type": "runtime_profiles"},
-                    {"type": "model_library", "config": {"filter": "onnx"}}],
-    "sidebarPriority": 22,
-    "enabledByDefault": true
-  }
+  "presentation": {"sidebarPriority": 22, "enabledByDefault": true}
 }
 ```
 
-The variant list is shortened. The real one carries every build ADR 0009
-lists, including Windows, macOS CoreML and the arm64 wheels, with their
-reasons. `device_mode` would join the closed variable set.
+Notes:
+
+- The variant list is shortened. The real one carries every build ADR 0009
+  lists, including Windows, macOS CoreML and the arm64 wheels, with their
+  reasons.
+- Each source names its strategy. Wheels are read without a venv; the
+  GitHub archives cover the builds no wheel provides. There is no implicit
+  fallback between them: each variant's source is the one whose assets
+  match it.
+- Embeddings and rerank are short requests, so a disconnect simply closes
+  the connection. No checkpoint is needed.
+- The telemetry switch on Windows is an API call, not an environment
+  variable (ADR 0009). The host program makes the call itself, which is
+  possible only because the program is Pumas's (section 1).
+- The model roots the host may open are every online volume's payload
+  directory (ADR 0013), passed through `PUMAS_PROVIDER_MODEL_ROOTS`.
+  Today's host receives one root per load request; protocol 4 moves the
+  check to the worker's start, against the full set.
 
 What changes for ONNX:
 
@@ -1175,11 +1710,11 @@ venv. The inference build stops shipping it.
 
 | Backend | Tier | What moves | What stays custom |
 | --- | --- | --- | --- |
-| Basalt | 1 | Settings and Thinking tables out of `inference_defaults.rs` and `serving_basalt.rs`; launch and readiness into the manifest; the `reasoning_content` and vision special cases into `pipeline` and modalities. `serving_basalt.rs` is deleted. | Nothing expected |
-| Ollama | 1 | Launch, health (`/api/version`), load and unload request templates (already in `ollama.json` `api`), alias policy, its native API as passthrough routes, external profiles | Modelfile import (`importCommand`), until it is shown to fit a `prepare` step |
+| Basalt | 1 + 3 | Settings and Thinking tables (with the `xhigh` alias) out of `inference_defaults.rs` and `serving_basalt.rs`; launch, version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`, into the manifest; the `reasoning_content` and vision special cases into `pipeline` and modalities. `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | The `--gpu-plan` computation (`prepare_launch`) |
+| Ollama | 1 + 3 | Chat on Tier 1. Launch, health (`/api/version`), the `keep_alive` load and unload templates (now `ollama.json` `api`), its native API as passthrough routes, external profiles. A managed Ollama moves to a random port; the persisted `11434` profile is honored as direct access. | Model registration (`/api/create`, `importCommand`) and the Ollama-name alias policy |
 | llama.cpp | 1 + 3 | Dedicated mode launch, chat, completions, embeddings, rerank, `systemone`, `tts`, modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), MoE and layer placement planner (`llama_cpp_placement.rs`), `mmproj` pairing |
-| ONNX Runtime | 2 | Host becomes `pumas-onnx-host`, speaking protocol 4. Installer becomes the `python_index` strategy with `native_archive` fallback. | Nothing in shared code. The host program is Pumas's. |
-| Torch | 2 | Sidecar becomes a `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4 over a private socket instead of port 8400. `torch_works_for` and the `served.provider == Torch` checks become capability queries. | Modality-set resolution stays in the Torch installer strategy options (`resolve_runtime.py`) |
+| ONNX Runtime | 2 | Host becomes `pumas-onnx-host`, speaking protocol 4. Installer becomes per-source strategies: `python_index` for wheels, `native_archive` for the GitHub builds no wheel covers. The embedding client API stays in `pumas-core`. | Nothing in shared code. The host program is Pumas's. |
+| Torch | 2 | Sidecar becomes a `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4 over a private socket instead of a hash-derived TCP port. `torch_works_for` and the `served.provider == Torch` checks become capability queries. `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the sidecar archive and run by the Torch install strategy |
 | trellis.cpp | 3 | Launch, variants, driver check, readiness (log line plus health plus weight files), `restart_process` cancellation | Log-line progress parser and GLB check (`model_operations/mesh/`) |
 
 ### The `launcher-data/plugins` files
@@ -1187,14 +1722,18 @@ venv. The inference build stops shipping it.
 - Each existing JSON file becomes that plugin's full manifest in place.
   Today's fields are kept or renamed one to one:
   - `githubRepo` and `versionFilter` become `release.sources` and `variants`;
-  - `connection` becomes `worker.readiness` and a port preference;
+  - `connection` becomes `worker.readiness`. `defaultPort` is dropped for
+    managed workers; an explicit port the user saved on a profile is kept as
+    direct access;
   - `modelCompatibility.supportedFormats` becomes `models.formats`;
   - `pythonConfig` becomes Torch's `pumasProgram` and venv options;
-  - `api.*` becomes Ollama's lifecycle templates and `presentation.stats`;
-  - `panelLayout`, `sidebarPriority` and `enabledByDefault` move into
-    `presentation`.
+  - `api.*` becomes Ollama's `worker.unloadRequest` and load templates, and
+    `presentation.stats`;
+  - `sidebarPriority` and `enabledByDefault` move into `presentation`;
+  - `panelLayout` is dropped, since nothing renders it (section 10).
 - The behavior sections come from the `ProviderBehavior` constructors.
-- `installationType` is replaced by `release.installer` and `worker.program`,
+- `installationType` is replaced by the sources' `installer` strategies and
+  `worker.program`,
   and the unused `in-process` value is deleted.
 - `torch.json` already names `MrScripty/Pumas-Library` as its repository. It
   becomes the Torch runtime's `python_index` source plus the sidecar's
@@ -1239,17 +1778,20 @@ carries half a phase and stays releasable. No phase changes the public
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted; open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1, embedded manifests, registry decoding with typed refusals. `ProviderBehavior` derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization. Delete the `InProcessRuntime` leftovers. Frontend reads labels and modes from the backend; `PROVIDER_IDS` and label tables removed. | `get_runtime_providers` and `get_plugins` output for the six providers equals today's (contract fixture). Existing `runtime-profiles` files and routes load unchanged (round-trip fixture). The library-only build is unaffected. |
-| 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping as declared stages. Basalt's code becomes manifest data, and the llama.cpp and Ollama settings fix is moved onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama (focused tests per stage, plus one live chat per provider when GPU time allows). |
-| 3. Tier 1 and installers | Generic OpenAI-compatible adapter. `NativeRuntime` matches become strategies, with `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part. Migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Add the vLLM manifest. Native passthrough, the direct-access setting and external profiles, all driven by `access`. | The vLLM pull request changes only its manifest, icon and runtime doc page. Passthrough refuses undeclared routes with the declared list. Direct access is off for every existing profile after upgrade and is never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM stays pending until downloads are allowed and is reported as pending, not passed. |
-| 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch sidecar as a `pumas_release` artifact; release workflow publishes, signs and notarizes worker programs. | `--onnx-host` removed; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; Torch and ONNX workers listen on no TCP port (private socket or pipe on all three platforms, except Torch on Windows while the risk below stays open); desktop packages contain no `torch-server/`; protocol 3 and the old host protocol accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
-| 5. Provider-free shared code | Capability-named enums everywhere; the remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a test that scans for them). Frontend names no plugin. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, the old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. Delete the `InProcessRuntime` leftovers. Frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture); the new descriptor fields are additive. Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data, and the llama.cpp and Ollama settings fix is moved onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields are still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
+| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities. Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, with `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part. Migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, the direct-access setting and external profiles, driven by `access`. Add the vLLM manifest, then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon and runtime doc page. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and is never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM, native and in a container, stays pending until downloads are allowed and is reported as pending, not passed. |
+| 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch sidecar as a `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; release workflow publishes worker programs, signs and notarizes the native ones, and signs the sidecar archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while the risk below stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
+| 5. Provider-free shared code | Capability-named enums everywhere; the remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. Removal of the deprecated Rust aliases and RPC shims in a release that announces it. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a test that scans for them). Frontend names no plugin. |
 
 ## Success measures
 
-- A new backend with an OpenAI-compatible server is added by a manifest and
-  its documentation, with no Rust or TypeScript change. Today the cheapest
+- A new backend with an OpenAI-compatible server, whose model format and
+  placement controls Pumas already knows, is added by a manifest and its
+  documentation, with no Rust or TypeScript change. Today the cheapest
   comparable addition, Basalt, touched 82 files.
+- No path given to a plugin depends on a symlink, on any filesystem or in a
+  container.
 - A non-standard backend is added by a manifest plus one adapter module and
   its tests. It does not touch the serving dispatch, gateway, model
   operations, process owner, version manager or frontend. #198 and #235
@@ -1379,6 +1921,23 @@ seams and registry as a whole.
   own message.
 - **Profiles that name a removed plugin** are listed as unavailable with the
   reason, rather than failing the whole snapshot.
+- **Containerized workers.**
+  - The container engine's daemon, not Pumas, is the containers' parent.
+    Parent-death cleanup is replaced by named containers and a startup sweep.
+    A Pumas crash can leave a container running until the next start.
+  - GPU access in containers depends on the host's container toolkit, which
+    is host-owned.
+  - Pulling an image through the engine would be a download outside Pumas's
+    acquisition pipeline. It must instead be fetched by digest through the
+    `oci_layer` acquisition and loaded into the engine, or the pull must be
+    shown to verify the same digest (open question 11).
+- **Served models and volume moves.** Holding served models against moves
+  adds a dependency from the volume move to the serving state. If ADR 0013's
+  amendment chooses to wait instead of refuse, a long-running profile can
+  delay a move indefinitely, so the move must report what it waits on.
+- **Rust API break.** Native consumers must move off the provider enums
+  within the deprecation release. Pantograph and Eidetic need a coordinated
+  change.
 
 ## Consequences
 
@@ -1405,10 +1964,11 @@ seams and registry as a whole.
    repository. Alternatives: a local developer mode that loads unreviewed
    manifests marked as such, or a signed manifest index so new plugins arrive
    between releases.
-3. **Signing beyond digests.** Are SHA-256 digests from Pumas's GitHub
-   releases enough for Pumas-maintained worker programs, or should they also
-   carry a detached signature (minisign or Sigstore), with the key
-   management that brings?
+3. **Signing beyond digests.** The native ONNX host is signed and notarized
+   as Pumas is. The Torch sidecar is Python source and cannot be notarized,
+   so this ADR proposes a detached signature for its archive. Which scheme
+   (minisign or Sigstore), with the key management it brings? Or are release
+   digests enough for it?
 4. **vLLM and SGLang scope.** Both are Linux-only upstream (CUDA now, ROCm
    later). Is Linux-only acceptable for them, and which comes first?
 5. **Order of #235 and #236.** Merge both first, #235 then #236, and migrate
@@ -1427,3 +1987,18 @@ seams and registry as a whole.
    key, wanted at all?
 10. **Usage.** Is per-response usage projection enough, or should Pumas also
     keep per-model usage totals?
+11. **Containerized engines.** Which container engines count as supported
+    host software (Docker, Podman, both)? Must images come through Pumas's
+    own `oci_layer` acquisition and be loaded into the engine (recommended,
+    to keep one download pipeline), or may the engine pull them by digest?
+12. **Plugin review and the agents' merge grant.** This ADR puts manifests,
+    `torch-server/` and worker programs under `CODEOWNERS`, outside the
+    standing grant that lets agents merge green pull requests. Is that the
+    intended line?
+13. **Moving a served model.** Should a volume move refuse while a running
+    profile serves the model (recommended: refuse, with the profile named),
+    or wait until it stops?
+14. **Unreviewed upstream versions.** A runtime version newer than the one
+    reviewed for telemetry is listed as "not yet reviewed" and installs only
+    after the user confirms. Is a confirmation enough, or should such
+    versions be hidden until a manifest update reviews them?

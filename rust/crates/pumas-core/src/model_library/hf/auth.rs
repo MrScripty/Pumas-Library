@@ -293,7 +293,15 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
 
 /// Remove the legacy file durably. A missing file is already removed. Once
 /// the file is unlinked it is gone; a failed directory sync is only logged.
+/// A symbolic link is refused: unlinking it would leave the plain-text file
+/// it points to while reporting the token as moved.
 fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the legacy token file is a symbolic link",
+        ));
+    }
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -309,6 +317,17 @@ fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Why the legacy file could not be deleted, for the notice.
+fn removal_failure(path: &Path, error: &std::io::Error) -> String {
+    match std::fs::read_link(path) {
+        Ok(target) => format!(
+            "it is a link to {}, which holds the token in plain text; delete both",
+            target.display()
+        ),
+        Err(_) => error.kind().to_string(),
+    }
 }
 
 /// The token Pumas keeps (the keychain entry, or the legacy file while it
@@ -354,7 +373,7 @@ fn pumas_token(
                     path,
                     format!(
                         "the token is in the OS keychain, but this plain-text copy could not be deleted ({}); delete it",
-                        error.kind()
+                        removal_failure(path, &error)
                     ),
                 )
             });
@@ -440,7 +459,7 @@ fn migrate(
                 path,
                 format!(
                     "the token was moved into the OS keychain, but this plain-text copy could not be deleted ({}); delete it",
-                    error.kind()
+                    removal_failure(path, &error)
                 ),
             )),
         ),
@@ -564,7 +583,7 @@ pub(crate) fn save(
                 path,
                 format!(
                     "the new token is in the OS keychain, but this plain-text file of an earlier Pumas could not be deleted ({}); delete it",
-                    error.kind()
+                    removal_failure(path, &error)
                 ),
             )
         })
@@ -590,7 +609,7 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
         remove_legacy_file(path).map_err(|error| ClearFailure {
             error: HfTokenChangeError::LegacyFile(format!(
                 "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",
-                error.kind(),
+                removal_failure(path, &error),
                 path.display()
             )),
             without_file: None,
@@ -1001,6 +1020,35 @@ mod tests {
                 .as_deref(),
             Some("hf_set_by_user")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_legacy_file_is_moved_but_its_target_is_reported() {
+        let f = fixture();
+        let target = f.legacy.parent().unwrap().join("dotfiles-hf-token");
+        std::fs::write(&target, "hf_linked").unwrap();
+        std::os::unix::fs::symlink(&target, &f.legacy).unwrap();
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_linked"));
+        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_linked"));
+        assert!(target.exists());
+        let notice = resolved.provenance.legacy_token_file.expect("reported");
+        assert!(
+            notice.reason.contains("it is a link to"),
+            "{}",
+            notice.reason
+        );
+        assert!(
+            notice.reason.contains("dotfiles-hf-token"),
+            "{}",
+            notice.reason
+        );
+        // Signing out refuses rather than leave the target behind silently.
+        assert!(clear(&f.credentials).is_err());
+        assert!(target.exists());
     }
 
     #[test]

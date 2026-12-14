@@ -198,6 +198,11 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                         'Sign Out'
                       )}
                     </button>
+                  ) : authState.storeUnavailableReason ? (
+                    <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
+                      This token is not one Pumas keeps. Pumas could not check the OS keychain for a
+                      saved token: {authState.storeUnavailableReason}.
+                    </p>
                   ) : (
                     <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
                       Pumas does not keep this token. Change it where it is set.

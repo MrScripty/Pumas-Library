@@ -54,7 +54,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -157,6 +157,8 @@ pub struct HuggingFaceClient {
     /// Held across a whole save or sign-out (keychain change and in-memory
     /// update), so concurrent ones cannot interleave.
     auth_changes: Arc<Mutex<()>>,
+    /// Set while a status request resolves the saved token again.
+    auth_resolving: Arc<AtomicBool>,
     /// Why download mutations are refused, when persisted download state could
     /// not be restored. Search, library and inference stay available; refusing
     /// writes keeps state this version cannot interpret from being rewritten.
@@ -177,6 +179,9 @@ impl std::fmt::Debug for HuggingFaceClient {
             .finish()
     }
 }
+
+/// How long an auth status waits for the saved token to be resolved again.
+const STATUS_RESOLUTION_WAIT: Duration = Duration::from_secs(5);
 
 /// The token in use and how it is changed, apart from the rest of the client.
 #[derive(Clone)]
@@ -383,6 +388,7 @@ impl HuggingFaceClient {
             credentials: self.credentials.clone(),
             auth_generation: self.auth_generation.clone(),
             auth_changes: self.auth_changes.clone(),
+            auth_resolving: self.auth_resolving.clone(),
             downloads_unavailable: self.downloads_unavailable.clone(),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: self.download_base_url.clone(),
@@ -659,6 +665,7 @@ impl HuggingFaceClient {
             credentials,
             auth_generation: Arc::new(AtomicU64::new(0)),
             auth_changes: Arc::new(Mutex::new(())),
+            auth_resolving: Arc::new(AtomicBool::new(false)),
             downloads_unavailable: Arc::new(std::sync::RwLock::new(None)),
             #[cfg(any(test, feature = "test-support"))]
             download_base_url: None,
@@ -773,19 +780,31 @@ impl HuggingFaceClient {
     }
 
     /// Resolve the saved token again when the keychain refused last time.
+    ///
+    /// One resolution at a time, and the status waits for it only briefly: a
+    /// keychain read can wait on an unlock prompt, and the status must not.
+    /// A resolution still running then finishes on its own.
     async fn resolve_again_if_refused(&self) -> Result<()> {
         let refused = matches!(
             self.auth_provenance.read().await.token_store,
             Some(SecretStoreStatus::Unavailable { .. })
         );
-        if refused {
-            let auth = self.auth();
+        if !refused || self.auth_resolving.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let auth = self.auth();
+        let resolving = self.auth_resolving.clone();
+        let resolution = tokio::spawn(async move {
             let generation = auth.generation.load(Ordering::SeqCst);
             let credentials = auth.credentials.clone();
             let resolved =
-                crate::secret_store::off_runtime(move || auth::resolve(&credentials)).await?;
-            auth.replace_if_current(generation, resolved).await;
-        }
+                crate::secret_store::off_runtime(move || auth::resolve(&credentials)).await;
+            if let Ok(resolved) = resolved {
+                auth.replace_if_current(generation, resolved).await;
+            }
+            resolving.store(false, Ordering::SeqCst);
+        });
+        let _ = tokio::time::timeout(STATUS_RESOLUTION_WAIT, resolution).await;
         Ok(())
     }
 

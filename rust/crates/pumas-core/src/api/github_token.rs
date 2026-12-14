@@ -55,6 +55,9 @@ fn env_source() -> &'static str {
     }
 }
 
+/// Why a removal is refused when the keychain could not be reached.
+const UNREACHABLE_CLEAR: &str = "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service was running when Pumas started), so a GitHub token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and remove it again";
+
 fn refused(reason: String) -> PumasError {
     PumasError::Validation {
         field: "github_token.keychain".into(),
@@ -112,17 +115,19 @@ impl PumasApi {
             .blocking(|store| {
                 let _changes = token_changes();
                 match store.delete(KIND, ACCOUNT) {
+                    // Never report a removal that may have left a saved token.
+                    Err(refusal) if refusal.unreachable() => {
+                        return Err(UNREACHABLE_CLEAR.to_owned())
+                    }
                     // Without a keychain nothing can have been saved in it.
-                    Err(refusal) if !refusal.no_keychain() => return Err(refusal),
+                    Err(refusal) if !refusal.no_keychain() => return Err(refusal.into_reason()),
                     _ => {}
                 }
                 set_saved_api_token(None);
                 Ok(())
             })
             .await?
-            .map_err(|refusal: crate::secret_store::SecretStoreRefusal| {
-                refused(refusal.into_reason())
-            })?;
+            .map_err(refused)?;
         tracing::info!("GitHub API token cleared");
         Ok(())
     }
@@ -260,6 +265,23 @@ mod tests {
             status.token_store,
             SecretStoreStatus::Unavailable { ref reason } if reason.contains("PUMAS_GITHUB_TOKEN")
         ));
+    }
+
+    #[tokio::test]
+    async fn removing_with_an_unreachable_keychain_says_a_saved_token_may_remain() {
+        let _serial = SAVED_TOKEN_TESTS.lock().await;
+        set_saved_api_token(None);
+        let root = TempDir::new().unwrap();
+        let (store, memory) = SecretStore::in_memory();
+        memory.put(KIND, ACCOUNT, "ghp_saved");
+        let api = api(&root, store).await;
+        memory.set_unreachable(true);
+
+        let message = api.clear_github_token().await.unwrap_err().to_string();
+        assert!(message.contains("may be used again"), "{message}");
+        assert!(message.contains("restart Pumas"), "{message}");
+        assert_eq!(memory.get(KIND, ACCOUNT).as_deref(), Some("ghp_saved"));
+        set_saved_api_token(None);
     }
 
     #[tokio::test]

@@ -123,6 +123,22 @@ describe('HuggingFaceAuthDialog', () => {
     expect(screen.queryByRole('button', { name: 'Sign Out' })).not.toBeInTheDocument();
   });
 
+  it('says when the keychain could not be checked for a token Pumas keeps', async () => {
+    getAuthStatusMock.mockResolvedValue({
+      success: true,
+      authenticated: true,
+      username: 'example-user',
+      token_source: 'env_var',
+      token_store: { status: 'unavailable', reason: 'the OS keychain refused access (it may be locked)' },
+      legacy_token_file: null,
+      pumas_token_saved: false,
+    });
+    render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
+    expect(await screen.findByText(/Pumas could not check the OS keychain for a saved token/))
+      .toHaveTextContent('it may be locked');
+    expect(screen.queryByText(/Pumas does not keep this token/)).not.toBeInTheDocument();
+  });
+
   it('offers to remove a saved token Hugging Face does not accept', async () => {
     getAuthStatusMock.mockResolvedValue({
       success: true,

@@ -4,6 +4,7 @@ import { modelsAPI } from '../api/models';
 import { APIError } from '../errors';
 import type { ModelInfo, RelatedModelsState } from '../types/apps';
 import { getLogger } from '../utils/logger';
+import type { RecoveryRefusal } from '../utils/recoveryRefusals';
 import { openExternalUrl } from '../components/ui/openExternalUrl';
 
 const logger = getLogger('useModelLibraryActions');
@@ -63,6 +64,8 @@ export function useModelLibraryActions({
 }: UseModelLibraryActionsOptions) {
   const [expandedRelated, setExpandedRelated] = useState<Set<string>>(new Set());
   const [recoveringPartialModelIds, setRecoveringPartialModelIds] = useState<Set<string>>(new Set());
+  const [recoveryRefusals, setRecoveryRefusals] = useState<Record<string, RecoveryRefusal>>({});
+  const clearRecoveryRefusals = useCallback(() => setRecoveryRefusals({}), []);
   const pendingRecoveryModelIds = useRef(new Set<string>());
   const pendingDeletionModelIds = useRef(new Set<string>());
   const [deletionStateByModelId, setDeletionStateByModelId] = useState<Record<string, ModelDeletionState>>({});
@@ -207,13 +210,21 @@ export function useModelLibraryActions({
         });
         // A refused, stale or vanished ticket means the row's projection is
         // out of date: list the models again so it shows the backend's
-        // current reason and actions, or a fresh ticket. A stale ticket is
-        // not an error the user must act on; the fresh one resumes.
+        // current reason and actions, or a fresh ticket. A refusal with a
+        // reason stands for this ticket, which the catalog may issue again;
+        // the row shows that reason and its actions instead of an error. A
+        // stale ticket is not an error the user must act on.
         const outOfDate =
           result.reason_code === 'recovery_unavailable' ||
           result.reason_code === 'recovery_context_stale' ||
           result.reason_code === 'model_not_found';
-        if (result.reason_code !== 'recovery_context_stale') {
+        const unavailable = result.recovery_unavailable;
+        if (unavailable) {
+          setRecoveryRefusals((prev) => ({
+            ...prev,
+            [modelId]: { recoveryToken: recovery.recoveryToken, unavailable },
+          }));
+        } else if (result.reason_code !== 'recovery_context_stale') {
           setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
         }
         if (outOfDate) {
@@ -289,6 +300,7 @@ export function useModelLibraryActions({
   }, [onModelsImported]);
 
   return {
+    clearRecoveryRefusals,
     deletionStateByModelId,
     expandedRelated,
     handleDeleteModel,
@@ -296,6 +308,7 @@ export function useModelLibraryActions({
     handleToggleRelated,
     openRemoteUrl,
     recoveringPartialModelIds,
+    recoveryRefusals,
     relatedModelsById,
   };
 }

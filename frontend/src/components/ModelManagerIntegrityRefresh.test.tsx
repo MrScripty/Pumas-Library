@@ -105,6 +105,8 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
     handleToggleRelated: vi.fn(),
     openRemoteUrl: vi.fn(),
     recoveringPartialModelIds: new Set<string>(),
+    recoveryRefusals: {},
+    clearRecoveryRefusals: () => undefined,
     relatedModelsById: {},
   }),
 }));

@@ -2121,6 +2121,8 @@ fn refine_named(name: &str, schema: &mut Value) {
                 properties["message"]["pumasUtf8Max"] = 1024.into();
                 properties["message"]["pumasCanonicalText"] = true.into();
                 properties["actions"]["uniqueItems"] = true.into();
+                // Every reason offers a way forward.
+                properties["actions"]["minItems"] = 1.into();
             }
             "RecoverDownloadParams" => {
                 properties["recoveryToken"]["pattern"] = "^v1:[0-9a-f]{64}$".into();

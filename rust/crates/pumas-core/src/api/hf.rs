@@ -1310,6 +1310,11 @@ impl PumasApi {
                     model_library::RecoveryDownloadAdmission::ContextMismatch => {
                         Ok(partial_download_unavailable("recovery_context_stale"))
                     }
+                    model_library::RecoveryDownloadAdmission::TrackedElsewhere => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::DownloadTrackedElsewhere,
+                        ))
+                    }
                     // The source no longer publishes the recorded files at the
                     // recorded revision: a fresh ticket would fail the same way.
                     model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {

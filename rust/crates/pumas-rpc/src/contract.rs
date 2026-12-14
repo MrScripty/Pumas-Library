@@ -3909,6 +3909,7 @@ enum CatalogRecoveryUnavailableReason {
     RevisionNotRecognized,
     FilesNotPublished,
     FilesOnAnotherDrive,
+    DownloadTrackedElsewhere,
     LibraryNotConfirmed,
     LibraryUnreadable,
     DestinationNotManaged,
@@ -3918,12 +3919,13 @@ enum CatalogRecoveryUnavailableReason {
 
 #[cfg(test)]
 impl CatalogRecoveryUnavailableReason {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::SourceNotRecorded,
         Self::FilesNotRecorded,
         Self::RevisionNotRecognized,
         Self::FilesNotPublished,
         Self::FilesOnAnotherDrive,
+        Self::DownloadTrackedElsewhere,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,
@@ -4551,6 +4553,11 @@ pub(crate) struct PartialDownloadOutcome {
     status: Option<DownloadStatus>,
     reason_code: Option<PartialDownloadReason>,
     error: Option<Cow<'static, str>>,
+    /// Why a refused resume (`reason_code: recovery_unavailable`) cannot
+    /// proceed and what can be done, as on a catalog row. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    recovery_unavailable: Option<CatalogRecoveryUnavailable>,
 }
 
 impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
@@ -4630,19 +4637,22 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
         }
 
         // Free-form detail can carry paths or upstream errors, so only the
-        // library's own recovery reasons pass through to the caller.
-        let error = (!success).then(|| {
-            let reason = matches!(
+        // library's own recovery reasons pass through to the caller. The
+        // library sets exactly one of its fixed reason texts on such a
+        // refusal, which identifies the reason.
+        let reason = (!success
+            && matches!(
                 reason_code,
                 Some(PartialDownloadReason::RecoveryUnavailable)
-            )
-            .then(|| {
-                DownloadRecoveryUnavailable::ALL
-                    .iter()
-                    .copied()
-                    .find(|reason| action.message.as_deref() == Some(reason.message()))
-            })
-            .flatten();
+            ))
+        .then(|| {
+            DownloadRecoveryUnavailable::ALL
+                .iter()
+                .copied()
+                .find(|reason| action.message.as_deref() == Some(reason.message()))
+        })
+        .flatten();
+        let error = (!success).then(|| {
             Cow::Borrowed(reason.map_or(
                 "The partial download could not be resumed.",
                 DownloadRecoveryUnavailable::message,
@@ -4655,6 +4665,7 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
             status: action.status,
             reason_code,
             error,
+            recovery_unavailable: reason.map(CatalogRecoveryUnavailable::from),
         })
     }
 }
@@ -9618,28 +9629,31 @@ mod tests {
             .into_value()
             .unwrap()
         };
-        for reason in DownloadRecoveryUnavailable::ALL {
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
             let value = outcome("recovery_unavailable", reason.message().to_string());
             assert_eq!(value["reason_code"], "recovery_unavailable");
             assert_eq!(value["error"], reason.message());
+            // The refusal names its reason and actions, as a catalog row does.
+            assert_eq!(
+                value["recovery_unavailable"],
+                serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap()
+            );
         }
         let generic = "The partial download could not be resumed.";
-        assert_eq!(
-            outcome(
-                "recovery_unavailable",
-                format!("directory not found: {PRIVATE_PATH}")
-            )["error"],
-            generic
+        let private = outcome(
+            "recovery_unavailable",
+            format!("directory not found: {PRIVATE_PATH}"),
         );
-        assert_eq!(
-            outcome(
-                "recovery_context_stale",
-                DownloadRecoveryUnavailable::DestinationUnsafe
-                    .message()
-                    .to_string()
-            )["error"],
-            generic
+        assert_eq!(private["error"], generic);
+        assert!(private.get("recovery_unavailable").is_none());
+        let stale = outcome(
+            "recovery_context_stale",
+            DownloadRecoveryUnavailable::DestinationUnsafe
+                .message()
+                .to_string(),
         );
+        assert_eq!(stale["error"], generic);
+        assert!(stale.get("recovery_unavailable").is_none());
     }
 
     #[test]

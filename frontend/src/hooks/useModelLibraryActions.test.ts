@@ -335,6 +335,36 @@ describe('useModelLibraryActions', () => {
     }
   });
 
+  it('holds a reasoned refusal for the refused ticket instead of an error', async () => {
+    const unavailable = {
+      reasonCode: 'files_not_published',
+      message: 'The model\'s source no longer publishes the files this download needs. Remove it.',
+      actions: ['remove'],
+    };
+    resumePartialDownloadMock.mockResolvedValueOnce({
+      success: false,
+      action: 'none',
+      reason_code: 'recovery_unavailable',
+      error: unavailable.message,
+      recovery_unavailable: unavailable,
+    });
+    const onModelsImported = vi.fn();
+    const { result } = renderLibraryActions({ onModelsImported });
+
+    await act(async () => {
+      await result.current.handleRecoverPartialDownload(partialModel());
+    });
+
+    expect(result.current.recoveryRefusals).toEqual({
+      'llm/org-model': { recoveryToken: `v1:${'a'.repeat(64)}`, unavailable },
+    });
+    expect(result.current.downloadErrors).toEqual({});
+    expect(onModelsImported).toHaveBeenCalledOnce();
+
+    act(() => result.current.clearRecoveryRefusals());
+    expect(result.current.recoveryRefusals).toEqual({});
+  });
+
   it('deletes the exact model without cancelling a download based on repository or quant labels', async () => {
     const cancelDownload = vi.fn().mockResolvedValue(undefined);
     const onModelsImported = vi.fn();

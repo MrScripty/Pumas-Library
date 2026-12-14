@@ -2097,6 +2097,9 @@ pub enum DownloadRecoveryUnavailable {
     /// Some of the download's files were moved to another library drive
     /// (ADR 0013); a download is only resumed with its files in its folder.
     FilesOnAnotherDrive,
+    /// Another tracked download (a different source, version or file set)
+    /// owns the model folder. Found only when resuming.
+    DownloadTrackedElsewhere,
     /// The library folder could not be confirmed as the same folder.
     LibraryNotConfirmed,
     /// The library folder or its identity file could not be read.
@@ -2118,6 +2121,7 @@ impl DownloadRecoveryUnavailable {
         Self::RevisionNotRecognized,
         Self::FilesNotPublished,
         Self::FilesOnAnotherDrive,
+        Self::DownloadTrackedElsewhere,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,
@@ -2133,6 +2137,7 @@ impl DownloadRecoveryUnavailable {
             Self::RevisionNotRecognized => "revision_not_recognized",
             Self::FilesNotPublished => "files_not_published",
             Self::FilesOnAnotherDrive => "files_on_another_drive",
+            Self::DownloadTrackedElsewhere => "download_tracked_elsewhere",
             Self::LibraryNotConfirmed => "library_not_confirmed",
             Self::LibraryUnreadable => "library_unreadable",
             Self::DestinationNotManaged => "destination_not_managed",
@@ -2153,6 +2158,7 @@ impl DownloadRecoveryUnavailable {
             | Self::FilesNotPublished
             | Self::DestinationUnsafe => true,
             Self::FilesOnAnotherDrive
+            | Self::DownloadTrackedElsewhere
             | Self::LibraryNotConfirmed
             | Self::LibraryUnreadable
             | Self::DestinationNotManaged
@@ -2192,6 +2198,11 @@ impl DownloadRecoveryUnavailable {
                 "Some of this download's files were moved to another library drive, so \
                  Pumas will not resume it there. Move the model back to the library in its \
                  details, then check again."
+            }
+            Self::DownloadTrackedElsewhere => {
+                "Another download is tracked for this model's folder, so Pumas will not \
+                 start a second one there. Resume, finish or cancel that download in \
+                 Downloads, then check again."
             }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
@@ -2242,6 +2253,9 @@ pub(crate) enum RecoveryDownloadAdmission {
         download_id: String,
     },
     ContextMismatch,
+    /// Another tracked download for a different source, version or file set
+    /// owns the destination; a fresh ticket would meet it again.
+    TrackedElsewhere,
     BoundFilesUnavailable,
     /// The destination failed its admission preflight for this reason.
     CapabilityUnavailable(DownloadRecoveryUnavailable),

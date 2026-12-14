@@ -6283,7 +6283,16 @@ impl HuggingFaceClient {
                     .await
             })
             .await
-            .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))??;
+            .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))?;
+        let tree = match tree {
+            Ok(tree) => tree,
+            // The repository or the recorded revision is gone upstream: the
+            // recorded files are not published there any more.
+            Err(PumasError::NotFound { .. }) => {
+                return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable);
+            }
+            Err(error) => return Err(error),
+        };
         let Some(files) = resolve_exact_recovery_files(&tree, &verified.files) else {
             return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable);
         };
@@ -6335,7 +6344,7 @@ impl HuggingFaceClient {
                         .get(&download_id)
                         .expect("recovery context was resolved from this map");
                     if state.revision != verified.revision {
-                        return Ok(RecoveryDownloadAdmission::ContextMismatch);
+                        return Ok(RecoveryDownloadAdmission::TrackedElsewhere);
                     }
                     let task = self.download_tasks.snapshot(&download_id);
                     if let Some(admission) = admitted_existing_recovery(state, task.as_ref()) {
@@ -6347,7 +6356,7 @@ impl HuggingFaceClient {
                     RecoveryLaunchPlan::Existing { download_id }
                 }
                 RecoveryContext::Mismatch => {
-                    return Ok(RecoveryDownloadAdmission::ContextMismatch);
+                    return Ok(RecoveryDownloadAdmission::TrackedElsewhere);
                 }
                 RecoveryContext::Missing => RecoveryLaunchPlan::New {
                     download_id: uuid::Uuid::new_v4().to_string(),
@@ -12109,7 +12118,15 @@ mod tests {
         assert_eq!(
             outcomes
                 .iter()
-                .filter(|outcome| matches!(outcome, RecoveryDownloadAdmission::ContextMismatch))
+                .filter(|outcome| {
+                    // The loser meets the winner's tracked download, or the
+                    // winner's transition while it is still admitting.
+                    matches!(
+                        outcome,
+                        RecoveryDownloadAdmission::TrackedElsewhere
+                            | RecoveryDownloadAdmission::ContextMismatch
+                    )
+                })
                 .count(),
             1
         );
@@ -12269,7 +12286,7 @@ mod tests {
                 .admit_recovery_download(&verified, Some("llm".to_string()))
                 .await
                 .unwrap(),
-            RecoveryDownloadAdmission::ContextMismatch
+            RecoveryDownloadAdmission::TrackedElsewhere
         ));
         {
             let downloads = client.downloads.read().await;

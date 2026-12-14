@@ -756,6 +756,7 @@ test('actual producer catalog and FTS cross the generated decoder', () => {
   assert.equal(models.status, 'valid');
   assert.equal(search.status, 'valid');
   assert.equal(Object.isFrozen(models.value.models), true);
+  assert.equal(models.value.models['llm/example/partial'].artifact.downloadedBytes, 5);
   for (const model of search.value.models) assert.deepEqual(models.value.models[model.id], model);
   assert.deepEqual(search.value.models.map(model => model.id), ['llm/example/complete','llm/example/partial','llm/example/duplicate','llm/example/duplicate-peer']);
 });
@@ -773,6 +774,9 @@ test('map identity, duplicate consistency and partial progress cannot be weakene
     value => { value.models['llm/example/duplicate'].integrity.count = 9; },
     value => { value.models['llm/example/partial'].artifact.downloadProgressFraction = 1; },
     value => { value.models['llm/example/partial'].artifact.reasons = []; },
+    value => { value.models['llm/example/partial'].artifact.downloadedBytes = -1; },
+    value => { value.models['llm/example/partial'].artifact.downloadedBytes = 1.5; },
+    value => { value.models['llm/example/partial'].artifact.downloadedBytes = 9007199254740992; },
     value => { value.models['llm/example/complete'].sizeBytes = 9007199254740992; },
     value => { value.models['llm/example/complete'].displayName = '   '; },
     value => { value.models['llm/example/partial'].artifact.recovery.selectedArtifactId = ' '; },

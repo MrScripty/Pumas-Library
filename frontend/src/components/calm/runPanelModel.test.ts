@@ -114,6 +114,12 @@ describe('parallel requests', () => {
     for (const text of ['0', '-1', '1.5', 'two']) {
       expect(parseParallelEntry(text).kind).toBe('invalid');
     }
+    // The runtime's most, from the backend's plan.
+    expect(parseParallelEntry('8', 8)).toEqual({ kind: 'count', count: 8 });
+    expect(parseParallelEntry('9', 8)).toEqual({
+      kind: 'invalid',
+      reason: 'This engine serves at most 8 requests at once.',
+    });
     const dedicated = profile({ provider_mode: 'llama_cpp_dedicated' });
     const controls = runControls(requestControlsFor(testRuntimeProvider('llama_cpp'), dedicated), 'gpu');
     expect(buildServingConfig(dedicated, { ...draft, parallelRequests: '0' }, controls)).toBeNull();

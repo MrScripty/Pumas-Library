@@ -425,7 +425,9 @@ export function RunPanel({
   const contextRefusal = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry : null;
   // The backend's plan for this run's parallel requests, when it offers one.
   const slotPlan = runOption?.parallel_requests ?? null;
-  const parallelRefusal = draftParallel?.kind === 'invalid' ? draftParallel : null;
+  // Checked again against the runtime's most, which the plan carries.
+  const parallelEntry = controls.parallelRequests ? parseParallelEntry(draft.parallelRequests, slotPlan?.maximum) : null;
+  const parallelRefusal = parallelEntry?.kind === 'invalid' ? parallelEntry : null;
   const parallelNoteId = `par-note-${model.id}`;
   const parallelIssueId = `par-issue-${model.id}`;
   const contextError =

@@ -407,16 +407,20 @@ export type ParallelEntry =
 
 /**
  * Reads the typed number of requests served at once. Empty lets the backend
- * choose; anything but a whole number of at least one is refused with the
- * reason. Whether the count fits in memory is the backend's answer.
+ * choose; anything but a whole number from one to the backend's `maximum`
+ * for the runtime is refused with the reason. Whether the count fits in
+ * memory is the backend's answer.
  */
-export function parseParallelEntry(text: string): ParallelEntry {
+export function parseParallelEntry(text: string, maximum?: number | null): ParallelEntry {
   const trimmed = text.trim();
   if (!trimmed) {
     return { kind: 'default' };
   }
   if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > REQUEST_CONTEXT_MAX) {
     return { kind: 'invalid', reason: 'Enter a whole number of requests, at least 1, or leave it empty.' };
+  }
+  if (maximum != null && Number(trimmed) > maximum) {
+    return { kind: 'invalid', reason: `This engine serves at most ${maximum} requests at once.` };
   }
   return { kind: 'count', count: Number(trimmed) };
 }

@@ -110,8 +110,6 @@ export interface ServingStatusSnapshot {
   served_models: ServedModelStatus[];
   last_errors: ModelServeError[];
   router_profiles?: RouterProfileSyncStatus[];
-  /** Read when the status is requested; absent from update events. */
-  request_capacity?: ServedRequestCapacity[];
 }
 
 /** How many requests one served model's runtime takes at once, and from where that is known. */
@@ -127,6 +125,8 @@ export interface ServedRequestCapacity {
 
 export interface ServingStatusResponse extends BaseResponse {
   snapshot: ServingStatusSnapshot;
+  /** Read when the status is requested; update events carry none. */
+  request_capacity?: ServedRequestCapacity[];
 }
 
 // Declared once by the backend (`/events/serving-status-updates`) and generated.

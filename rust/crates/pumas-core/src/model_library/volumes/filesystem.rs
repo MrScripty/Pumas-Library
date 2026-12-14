@@ -982,6 +982,36 @@ mod tests {
         );
     }
 
+    /// A real directory Pumas may not write (mode 0555) is `not_writable`
+    /// at registration and at a move's start, and nothing is left in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_without_write_permission_is_not_writable() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (_temp, volume, library) = dirs();
+        if std::fs::metadata(&volume).unwrap().uid() == 0 {
+            eprintln!("skipped: root writes into any directory");
+            return;
+        }
+        let probe = FilesystemProbe {
+            facts: local,
+            ..FilesystemProbe::SYSTEM
+        };
+        std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let refusal = admit_volume(&probe, &volume, &library, "Second drive").unwrap_err();
+        let moved_home = admit_writes(&probe, &volume, "Second drive").unwrap_err();
+        std::fs::set_permissions(&volume, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            refusal.code,
+            VolumeRefusalCode::NotWritable,
+            "{}",
+            refusal.reason
+        );
+        assert_eq!(moved_home.code, VolumeRefusalCode::NotWritable);
+        assert_eq!(entries(&volume), 0);
+        assert_eq!(entries(&library), 0);
+    }
+
     #[test]
     fn files_over_the_volume_limit_are_named() {
         let facts = fat(Path::new("/"));

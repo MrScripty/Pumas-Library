@@ -102,6 +102,35 @@ fn assert_untouched(fixture: &Fixture, dir: &Path, files: &[&str]) {
     assert_eq!(probes(&state), 0);
 }
 
+/// A refused move home left the placed model as it was: still links into
+/// its one payload, and nothing written on the primary volume (no journal,
+/// no staging, no probe).
+fn assert_still_placed(fixture: &Fixture, dir: &Path, files: &[&str]) {
+    let state = fixture
+        .library_root
+        .join(crate::model_library::volumes::LIBRARY_STATE_DIR);
+    let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
+    assert_eq!(count(state.join("moves")), 0, "no journal");
+    assert_eq!(count(state.join(STAGING_DIR)), 0, "no staging");
+    assert_eq!(count(payloads_root(&fixture.drive)), 1, "the payload stays");
+    for name in files {
+        assert!(is_link(&dir.join(name)), "{name} stays placed");
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
+    }
+    let probes = std::fs::read_dir(&state).map_or(0, |entries| {
+        entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".pumas-probe")
+            })
+            .count()
+    });
+    assert_eq!(probes, 0, "the probe is removed");
+}
+
 #[tokio::test]
 async fn a_model_moves_to_a_volume_and_back_through_this_platforms_links() {
     let fixture = fixture().await;
@@ -229,13 +258,14 @@ async fn a_move_is_refused_before_any_copy_by_what_the_volume_cannot_do() {
     fixture.library.set_filesystem_probe(with_facts(read_only));
     let (code, _) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(code, VolumeRefusalCode::NotWritable);
+    assert_still_placed(&fixture, &dir, &files);
     fixture
         .library
         .set_filesystem_probe(with_facts(small_files));
     let (code, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(code, VolumeRefusalCode::FileTooLargeForVolume);
     assert!(reason.contains(PRIMARY_VOLUME_LABEL), "{reason}");
-    assert!(is_link(&dir.join("model.gguf")), "the model stays placed");
+    assert_still_placed(&fixture, &dir, &files);
     fixture
         .library
         .set_filesystem_probe(FilesystemProbe::SYSTEM);

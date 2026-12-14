@@ -461,9 +461,11 @@ link is resolved. That is left as a follow-up for the owner to decide.
   price of verifying before the source is removed.
 - What a volume's filesystem cannot do is found before anything is copied:
   symbolic links (a real probe link), writes (a probe file), the largest file
-  (FAT), and network storage. Each is a refusal with a code and reason, at
-  registration and again at each move's start, because a drive can be
-  remounted read-only or fill up after it is registered.
+  (FAT), and network storage. Each is a refusal with a code and reason. The
+  links, writes and network checks run at registration and again at each
+  move's start, because a drive can be remounted read-only or fill up after
+  it is registered; the largest-file check runs at each move's start, when
+  the files are known.
 - Network filesystems cannot be library volumes. A share that should hold
   models has to be mounted where Pumas can treat it as local storage, which
   is outside Pumas.

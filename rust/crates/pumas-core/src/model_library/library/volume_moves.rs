@@ -1506,7 +1506,8 @@ impl ModelLibrary {
         let journals = &self.volumes.journals;
         let mut journal = plan.journal.clone();
         if let Err(error) = journals.write(&journal) {
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            let (code, reason) = self.copy_failure(&journal, &error);
+            return MoveEnd::Failed(code, reason);
         }
         let staging = match self.prepare_volume_staging(plan) {
             Ok(staging) => staging,
@@ -1586,8 +1587,9 @@ impl ModelLibrary {
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
         if let Err(error) = journals.write(&journal) {
+            let (code, reason) = self.copy_failure(&journal, &error);
             self.discard_unswitched(&journal);
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            return MoveEnd::Failed(code, reason);
         }
         let payload = plan.payload_dir();
         for (index, file) in journal.files.iter().enumerate() {
@@ -1665,7 +1667,8 @@ impl ModelLibrary {
         let journals = &self.volumes.journals;
         let mut journal = plan.journal.clone();
         if let Err(error) = journals.write(&journal) {
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            let (code, reason) = self.copy_failure(&journal, &error);
+            return MoveEnd::Failed(code, reason);
         }
         let staging = journals.primary_staging(&journal.move_id);
         if let Err(error) = std::fs::create_dir_all(&staging) {
@@ -1747,8 +1750,9 @@ impl ModelLibrary {
         entry.set_phase(ModelMovePhase::Switching);
         journal.phase = JournalPhase::Switching;
         if let Err(error) = journals.write(&journal) {
+            let (code, reason) = self.copy_failure(&journal, &error);
             self.discard_unswitched(&journal);
-            return MoveEnd::Failed(VolumeRefusalCode::CopyFailed, error.to_string());
+            return MoveEnd::Failed(code, reason);
         }
         for (index, file) in journal.files.iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Switching, index) {
@@ -2561,9 +2565,10 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
 }
 
 /// How a move ends when an original could not be replaced before anything
-/// was switched: in use elsewhere (Windows) is `file_in_use`, symbolic links
-/// no longer allowed is `symlinks_unavailable`, a file that went away is
-/// `changed_during_move`, anything else `copy_failed`. The model was not
+/// was switched (the original is still there): the library's drive full or
+/// not writable is `insufficient_space` or `not_writable`, in use elsewhere
+/// (Windows) is `file_in_use`, symbolic links no longer allowed is
+/// `symlinks_unavailable`, anything else `copy_failed`. The model was not
 /// changed in every case.
 fn unswitched_failure(original: &Path, relative: &Path, error: &std::io::Error) -> MoveEnd {
     let file = relative.display();
@@ -2590,13 +2595,8 @@ fn unswitched_failure(original: &Path, relative: &Path, error: &std::io::Error) 
             ),
         );
     }
-    let code = if error.kind() == std::io::ErrorKind::NotFound {
-        VolumeRefusalCode::ChangedDuringMove
-    } else {
-        VolumeRefusalCode::CopyFailed
-    };
     MoveEnd::Failed(
-        code,
+        VolumeRefusalCode::CopyFailed,
         format!("{file} could not be replaced ({error}); the model was not changed"),
     )
 }

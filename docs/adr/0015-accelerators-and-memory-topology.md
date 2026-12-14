@@ -95,11 +95,11 @@ Affected boundaries: `pumas-core` `system/`, `platform/nvidia_driver.rs`,
 `models/runtime_profile.rs`, `models/serving.rs`, `onnx_runtime/`
 (`real.rs`, `host_protocol.rs`), `onnx_runtime_distribution.rs`,
 `trellis_cpp_distribution.rs`, `network/github.rs`; `pumas-app-manager`'s
-installers, `torch_alternatives.rs`, `torch_preview.rs`,
-`torch_client.rs` and `managed_python.rs`; `pumas-rpc` (methods, contract export,
+installers, `torch_alternatives.rs`, `torch_preview.rs`, `torch_client.rs`
+and `managed_python.rs`; `pumas-rpc` (methods, contract export,
 `TorchGpuVendor`, `handlers/serving_torch.rs`); `pumas-uniffi`;
-`torch-server/device_manager.py` and `validation.py`; the
-frontend `MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
+`torch-server/device_manager.py` and `validation.py`; the frontend
+`MemoryBand.tsx`, `calm/engines.ts`, `Rail.tsx`, `EnginePage.tsx`,
 `RunPanel.tsx`, `runPanelModel.ts`, `RuntimeProfileSettingsFields.tsx`,
 `App.tsx` and their types; `.github/workflows/build.yml` (Linux aarch64,
 phase 2).
@@ -230,12 +230,13 @@ like the existing resource types):
 
 - **Kind**: `gpu`, `npu` (Ascend included) or `accelerator` (e.g.
   Cambricon). **Vendor** is an open string from the PCI vendor ID. A PCI
-  display device whose bound driver supports no compute backend (a server's
-  ASPEED BMC on `ast`, QEMU, Bochs, virtio or Hyper-V video, WSL2's
-  Microsoft vPCI adapter) is not an accelerator: it is left out of
-  `devices`, so it changes neither topology nor the `integrated` rule. An
-  unbound device from a vendor with a backend in the set (an NVIDIA GPU
-  whose module failed to load) is kept, `not_accessible` with
+  display device from a vendor with no backend in the set (a server's
+  ASPEED BMC, QEMU, Bochs, virtio or Hyper-V video, WSL2's Microsoft vPCI
+  adapter) is not an accelerator: it is left out of `devices`, so it
+  changes neither topology nor the `integrated` rule. A device from a
+  vendor with a backend is kept whatever driver is bound; unbound (an
+  NVIDIA GPU whose module failed to load) or bound to a non-compute driver
+  (`vfio-pci`, `radeon`), it is `not_accessible` with
   `kernel_driver_missing` and an empty backend list, and Torch's vendor
   detection counts it as today.
   Vulkan devices of CPU type (llvmpipe) never become devices; one without
@@ -364,7 +365,10 @@ host bus id, so it is left out as above and the CUDA driver probe through
 
 - `permission`: the node (`/dev/accel/accelN`, `/dev/kfd`, `/dev/davinciN`)
   fails `access(2)` for read and write, so nothing is opened; the detail
-  names the node's group and mode.
+  names the node's group and mode, and the guidance says that joining the
+  group takes effect after a new login and a Pumas restart. When the group
+  database lists the user but the process lacks the group, the detail says
+  a restart is needed.
 - `user_space_driver_missing`: the kernel driver is bound but a host-owned
   user-space driver is not found (by the dynamic loader for libcuda, Intel's
   compute runtime and the NPU driver; for Vulkan only the child probe
@@ -525,7 +529,7 @@ Selectors read the report instead of probing. Flavours map to backends:
 | --- | --- |
 | llama.cpp | `cpu` → `cpu`; `metal`; `cuda-*` → `cuda`; `rocm`, Windows `hip` → `rocm`; `sycl*` → `sycl`; `vulkan`; `openvino` (phase 4). Qualcomm `snapdragon` and `opencl-adreno` builds are tracked, not listed. No MUSA or CANN archives exist [L1], [L2]. |
 | Ollama | base → `cpu` plus its runners' GPU backends; base plus the `-rocm` add-on → adds `rocm`; base plus the `-jetpack6` add-on → `cuda` (Jetson), each installed as one set, like llama.cpp's Windows CUDA archive with its cudart archive; `-mlx` tracked, not listed |
-| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel, so `TorchGpuVendor` is unchanged; a report whose GPU probes were all `unavailable` gives today's "inconclusive" status; `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
+| Torch | `detectedGpuVendors` comes from the report's GPUs on any bus (Jetson's GPU is a platform device), keeping only NVIDIA, AMD and Intel, so `TorchGpuVendor` is unchanged; a report whose GPU probes were all `unavailable` gives today's "inconclusive" status, while a Windows host whose probes ran and found no NVIDIA GPU now gets `none` (release notes); `cu*` → `cuda`; `rocm*` → `rocm`; `xpu` → `sycl` (official XPU wheels [I5]; phase 4 work); `cpu` → `cpu`, and on macOS also `metal`. Its host filter (`visible_build`) is kept as today, an explicit exception to "observations never gate install", until ADR 0014's manifests replace Torch's install strategy. |
 | ONNX Runtime | `+cuda*` → `cuda`; `+cpu` → `cpu`, and on macOS also `coreml` and `metal` |
 | trellis.cpp | `cuda*` → `cuda`; `rocm`; `vulkan` |
 | Basalt | every build → `cuda` |
@@ -561,9 +565,12 @@ Selectors read the report instead of probing. Flavours map to backends:
   accessible `rocm` or `sycl` until phase 3. The default build is the first
   ranked; when only tier 3 has builds (trellis.cpp on a host with no
   matching GPU), the first is preselected with its warning, as trellis.cpp's
-  Vulkan is today. When the system probes themselves are `unavailable`
-  (sysfs unreadable in a sandbox), the installer keeps today's heuristic
-  (device nodes, then its flavour order) and says so. These defaults change
+  Vulkan is today. When an OS's system probes exist and are themselves
+  `unavailable` (sysfs unreadable in a sandbox), the installer keeps today's
+  heuristic (device nodes, then its flavour order) and says so. On an OS
+  with no system probe yet (Windows before phase 2, macOS before phase 1),
+  the vendor and child probes decide, and "found by the system probes"
+  means found by any probe that reports a PCI identity. These defaults change
   on purpose, and the release notes list them: on Windows, llama.cpp's
   installer today picks the CPU archive and now picks the first GPU build
   the driver can run (a CUDA 12 driver gets `cuda-12`); on Linux, a host
@@ -741,7 +748,11 @@ plugins.
   (discrete GPUs, Ascend HBM); on a device with a shared role (Mac, APU
   even with its carve-out, DGX Spark, Jetson) moving experts to the CPU
   frees nothing, so llama.cpp always places on its own and the reason is
-  logged, as today where the planner has no GPU reading.
+  logged, as today where the planner has no GPU reading. The planner
+  refuses only on a device whose free figure is device-wide and from a
+  probe the support record lists as checked (today NVIDIA's); on any other
+  device (AMD, Intel, a Windows OS budget) it places the experts when they
+  fit and otherwise lets llama.cpp place, with the reason logged.
 
 ### 7. Contract and GUI
 
@@ -758,10 +769,15 @@ Additive in the JSON contract:
   shared use never gets its own bar. On this host: Memory and the RTX
   5090's VRAM.
 - A JSON-RPC method `get_accelerator_report` re-runs every probe, replaces
-  the cache and returns the report, so a fix the user made on the host
-  shows without a restart; the native binding gains the same function
-  and a `memory_bands` accessor, so native consumers get the backend's
-  bands rather than computing them.
+  the cache and returns the report, so a user-space driver the user
+  installed shows without a restart (a group change needs one, section 2);
+  the native binding gains the same function and a `memory_bands` accessor,
+  so native consumers get the backend's bands rather than computing them.
+- `get_accelerator_overrides` and `set_accelerator_overrides` (section
+  2), and a native call that registers the executable child probes run,
+  generalizing today's `register_onnx_host_executable`.
+- A ROCm build's recorded `unsupported_device` results are stored beside
+  that install, not in the overrides file, which holds only user choices.
 - `ModelRunOptions` gains `pools` and per-accelerator estimates;
   `PlacementEstimate` gains `pool_fit`, `charges`, `pool` and `reason`.
 - Existing fields keep today's values exactly: `gpu` and `vram_*` stay the
@@ -849,7 +865,8 @@ an existing field.
   `HostGpu`, Torch's vendor scan and Windows driver probe, and the llama.cpp
   installer read the report; build mapping and ranking; per-backend
   visibility (Ollama included); `accelerator_ids` with legacy resolution;
-  the user override store and methods; `get_accelerator_report`,
+  the user override store and methods; child-probe executable
+  registration; `get_accelerator_report`,
   `memory_bands` and `MemoryBand.tsx`, including "present, not accessible";
   run options' `profile_id`, per-build device modes, `charges` and
   per-accelerator estimates; fresh free-memory reads; support record.

@@ -499,7 +499,8 @@ Field rules:
     manifest pull request may move a provider to install-time refusal.
     `planned` reasons copied from `process_owner.rs` are reworded as plans,
     without "not yet qualified"; `out_of_scope` reasons keep their
-    explanation.
+    explanation. The refusal's list of "the managed runtimes qualified
+    there" (`platform_launch_refusal`) becomes "supported there".
   - `qualified` means supported: offered for install and launch. Its bar is
     the same for every plugin: recorded evidence of install, protocol and
     adapter tests on the variant's OS and architecture, plus a served
@@ -725,9 +726,12 @@ request at a time and controls its output may choose it.
   manifest review records that residual exposure. So are the routes
   outside a partial key's `auth.guards`. vLLM's key guards only `/v1`,
   `/v2`, `/inference` and `/cohere`, so its `/invocations`, `/pooling`,
-  `/score`, tokenizer and control routes stay open to local programs (its
-  security guide). Under WSL2 that may include Windows programs, through
-  WSL's localhost forwarding.
+  `/score`, tokenizer and `/scale_elastic_ep` routes stay open to local
+  programs (its security guide). Its security guide also lists `/pause`,
+  `/update_weights` and other RL routes, but the v0.35.0 source registers
+  them only under `VLLM_SERVER_DEV_MODE`, which Pumas never sets; review
+  checks the worker's environment for it. Under WSL2 the open routes may
+  be reachable by Windows programs, through WSL's localhost forwarding.
 - Liveness-only health endpoints that engines leave unauthenticated reveal
   nothing else. A health route that runs the engine, such as vLLM's
   `/health_generate`, is in `auth.unguarded` like any other.
@@ -793,7 +797,7 @@ default).**
   the shared generation lifetime.
 - When the key is partial, the status and the GUI also list the routes in
   `auth.unguarded` that it leaves open (for vLLM, `/invocations`,
-  `/pooling`, `/update_weights` and the rest of its `auth.unguarded`
+  `/pooling`, `/scale_elastic_ep` and the rest of its `auth.unguarded`
   list), as they say for an engine with no key channel.
 - Pumas keeps lifecycle control. Restarts, unloads, model swaps and version
   changes still happen, and direct clients see dropped connections. Pumas
@@ -1456,7 +1460,8 @@ planned reasons of their variants.
   or HBM node), taking the one with the most free memory, and refuses with
   that reason when none qualifies. A host with no NUMA sysfs (WSL1, or a
   kernel built without NUMA) is treated as one node with system-wide
-  memory, as vLLM does, and `CPU_VISIBLE_MEMORY_NODES` is not set. Pumas
+  `MemTotal` and `MemAvailable` and no cgroup clamp, exactly as vLLM
+  does, and `CPU_VISIBLE_MEMORY_NODES` is not set. Pumas
   also sets the worker's CPU affinity to the chosen node's CPUs before it
   starts: before 0.26.0, vLLM reserves memory on the node of the first
   allowed CPU and only warns when that node is not visible, so with the
@@ -1642,7 +1647,7 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans and `out_of_scope` reasons kept; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry; the launcher-root JSON is no longer read for behavior. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers` and `get_plugins` return today is unchanged for the six providers (contract fixture), except that ONNX Runtime and llama.cpp no longer list Intel Mac builds, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
 | 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction`, `tensor_parallel` and `tensor_split` controls; serve `options`; runtime-reported modalities; the host facts, per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
@@ -1982,9 +1987,7 @@ result as the plugin's evidence.
       "auth": {"kind": "env", "var": "VLLM_API_KEY",
                "guards": ["/v1", "/v2", "/inference", "/cohere"],
                "unguarded": ["/invocations", "/generative_scoring", "/pooling",
-                             "/classify", "/score", "/rerank", "/pause", "/resume",
-                             "/abort_requests", "/scale_elastic_ep",
-                             "/init_weight_transfer_engine", "/update_weights",
+                             "/classify", "/score", "/rerank", "/scale_elastic_ep",
                              "/tokenize", "/detokenize", "/metrics", "/load",
                              "/health_generate"]}
     },
@@ -2101,8 +2104,9 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
   limit (v2 `memory.max` and `memory.current`, or v1
   `memory.limit_in_bytes` and `usage_in_bytes`) is below the node total,
   total is the limit and available is `min(node available, limit -
-  usage)`; and hosts without NUMA sysfs fall back to system-wide numbers
-  as one node, with no `CPU_VISIBLE_MEMORY_NODES`. Also the worker's CPU
+  usage)`; and hosts without NUMA sysfs fall back to system-wide
+  `MemTotal` and `MemAvailable` as one node, with no cgroup clamp (vLLM
+  returns before it) and no `CPU_VISIBLE_MEMORY_NODES`. Also the worker's CPU
   affinity set to the chosen node's CPUs;
 - a generic per-variant evidence harness in CI, to which a plugin adds
   matrix entries, including a headless Linux aarch64 build of `pumas-rpc`

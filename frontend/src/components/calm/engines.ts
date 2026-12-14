@@ -6,6 +6,9 @@ import type {
 import type { ServedModelStatus } from '../../types/api-serving';
 import type { AppIconState } from '../../types/apps';
 import type { EnginePip, EngineState } from './EngineGlyph';
+// The same files ship in public/ with their attribution; these copies become the masks.
+import ollamaMark from '../../../public/ollama-icon.svg?raw';
+import llamaCppMark from '../../../public/llama-cpp-icon.svg?raw';
 
 /** Display facts an engine's plugin manifest declares (`get_plugins`). */
 export interface EnginePluginInfo {
@@ -41,16 +44,40 @@ export interface Engine {
 const ACTIVE_LOAD_STATES = new Set(['requested', 'loading', 'loaded', 'unloading']);
 const RUNNING_STATES = new Set(['running', 'external']);
 
+const OLLAMA_ICON = './ollama-icon.svg';
+const LLAMA_CPP_ICON = './llama-cpp-icon.svg';
+
 /** Shipped icons; another engine uses `./{appId}-icon.svg` and falls back to a monogram. */
 const SHIPPED_ICONS: Record<string, string> = {
-  ollama: './ollama-icon.png',
+  ollama: OLLAMA_ICON,
   torch: './torch-icon.svg',
-  'llama-cpp': './llama-cpp-icon.svg',
+  'llama-cpp': LLAMA_CPP_ICON,
   'onnx-runtime': './onnx-runtime-icon.svg',
 };
 
+/**
+ * Shipped single-colour marks, keyed by their icon path. They are drawn in the
+ * theme's text colour through a CSS mask, because an `<img>` cannot inherit
+ * `currentColor` and a black mark would vanish on the dark theme. The mask is
+ * a `data:` URL built into the bundle: Chromium fetches mask images in CORS
+ * mode, which a `file://` page may refuse, while `data:` needs no fetch.
+ */
+const MONOCHROME_MARKS: ReadonlyMap<string, string> = new Map([
+  [OLLAMA_ICON, svgDataUrl(ollamaMark)],
+  [LLAMA_CPP_ICON, svgDataUrl(llamaCppMark)],
+]);
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 export function engineIconSrc(appId: string): string {
   return SHIPPED_ICONS[appId] ?? `./${appId}-icon.svg`;
+}
+
+/** The mask for a shipped single-colour mark, or null for a full-colour icon. */
+export function monochromeMarkUrl(src: string): string | null {
+  return MONOCHROME_MARKS.get(src) ?? null;
 }
 
 /** Validates the subset of a `get_plugins` answer the shell reads. */

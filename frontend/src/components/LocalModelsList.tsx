@@ -1,6 +1,6 @@
 /**
  * The library's model list: a Starred group, then one group per model kind,
- * or the single group a filter chip selects (running, downloading, one kind).
+ * or the single group the Filter menu selects (running, downloading, one kind).
  */
 
 import { useMemo, useState, type ReactNode } from 'react';
@@ -29,7 +29,7 @@ interface LibraryGroup {
   models: ModelInfo[];
 }
 
-/** The groups a filter shows. Pure, so the chips and the list agree. */
+/** The groups a filter shows. Pure, so the Filter menu counts and the list agree. */
 export function groupLibrary(
   modelGroups: readonly ModelCategory[],
   filter: LibraryFilter,

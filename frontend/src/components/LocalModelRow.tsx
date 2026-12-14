@@ -23,6 +23,7 @@ import { HoldToDeleteButton, Tooltip } from './ui';
 import { getLocalModelRowState, type LocalModelRowState } from './LocalModelRowState';
 import { RelatedModelsPanel } from './RelatedModelsPanel';
 import { hueStyle } from './calm/EngineGlyph';
+import { EngineIcon } from './calm/EngineIcon';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
 import { formatDownloadedBytes } from '../utils/formatters';
@@ -310,7 +311,7 @@ function RowStatus({
         <span className="badge" style={hueStyle(servedStatus.provider)}>
           <span className="sr">{text}</span>
           <span className="e">
-            <img src={engine.iconSrc} alt="" />
+            {engine.iconSrc && <EngineIcon src={engine.iconSrc} />}
             <span className="pip" />
           </span>
           <span className="where">{placementIcon(servedStatus)}</span>

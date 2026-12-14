@@ -62,7 +62,7 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | --- | --- | --- |
 | Title bar: brand, search, gateway address, downloads count, theme, window controls | `Header`, `HeaderControls`, `HeaderStatus` badge, `HeaderResourceStrip` | `get_serving_status` (gateway URL), download list/progress feed, `get_status` + launcher update checks, network status |
 | Rail: Library, Find models, one engine glyph per provider with state ring, RAM/VRAM arcs, loaded dot | `AppSidebar`, `AppIcon`, `AppIndicator` | `get_runtime_providers`, runtime profile snapshot + feed (lifecycle), installed versions, serving snapshot (loaded models), status telemetry |
-| Library: header (count, disk), Import, Find models, filter chips (All, Running, Downloading, one per model kind present), Starred group then one group per kind | `ModelManager` (local mode), `ModelSearchBar` (local), `LocalModelsList`, `LocalModelGroupHeader` | `get_models` / catalog, model library update feed, downloads, serving snapshot |
+| Library: one header row (count, disk; a Filter popover with All, Running, Downloading and one entry per model kind present, plus a removable chip for the filter in effect; an Import menu; open folder; Library maintenance), Starred group then one group per kind | `ModelManager` (local mode), `ModelSearchBar` (local), `LocalModelsList`, `LocalModelGroupHeader` | `get_models` / catalog, model library update feed, downloads, serving snapshot |
 | Library row: star, kind, name/org, format, quant, size, inputs to outputs, status (download progress, damaged file, engine badge with memory and placement), actions (info, convert, hold-delete, run/stop, redownload) | `LocalModelRow` and its actions | catalog model (category, modalities, format, quant, size, integrity), download status, served model status |
 | Run panel: 1 engine, 2 where it runs + fit check, 3 context length, More settings (preset, GPU layers, keep loaded, alias, save as preset); loading and running states with copyable address | `ModelServeDialog` and `model-serve/*` form components | **new** `get_model_run_options` (engines with refusal reasons, memory estimate and fit per placement), runtime providers (device modes, controls), runtime profiles, `validate_model_serving`, `serve_model`, `unserve_model`, serving feed |
 | Engine page (installed): header with state, Log, Start/Stop; facts (version and update, address, memory in use, how it runs); Loaded now; Library models it can run (Ollama link toggle); Presets; Recent log | `LlamaCppPanel`, `OllamaPanel`, `OnnxRuntimePanel`, `TorchPanel`, `VersionManagementPanel`, `RuntimeProfileSettingsSection`, the per-engine library sections | versions RPCs, runtime profiles, serving snapshot, `get_model_run_options` per model (compatibility), Ollama link state, profile `log_path` |
@@ -75,8 +75,8 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 
 | Function today | Where it lives in the calm GUI |
 | --- | --- |
-| Import from files, drop on window | Library header Import; drop zone unchanged |
-| Import from S3, persisted S3 imports, transfer retry | Library header Import menu, S3 entry |
+| Import from files, drop on window | Library header Import menu, "From files…"; drop zone unchanged |
+| Import from S3, persisted S3 imports, transfer retry | Library header Import menu, "From S3…" |
 | HF search, cached search, kind filter, developer search | Find models |
 | Download pause / resume / cancel / recover partial / retained failures | Library rows (Downloading filter) and the title bar downloads button |
 | Metadata, notes, documents, related models, runtime route editor | Row info action opens the existing metadata modal |
@@ -88,7 +88,7 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | Runtime profiles | Engine page Presets |
 | Serve / unload | Row run/stop and the run panel; engine page Loaded now |
 | Torch probe, startup trial, install preview | Torch engine page sections |
-| Link health, migration reports, companion backfill | Library page footer section "Library maintenance" |
+| Link health, library volumes, migration reports, companion backfill, source lookups, saved S3 sources, generated files | Library maintenance page, opened from the wrench on the Library header (the rail keeps Library current) |
 | Launcher update, HF sign-in, choose library root | Title bar menu |
 | Network and rate-limit status, startup notices | Title bar status and the notices banner |
 

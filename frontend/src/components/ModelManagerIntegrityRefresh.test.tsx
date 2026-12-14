@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LibraryFilter } from './calm/navigation';
 import type { ModelLibraryUpdateNotification } from '../types/api';
 import type { CatalogModel } from '@pumas/desktop-contract';
 import type { DownloadStatus } from '../hooks/modelDownloadState';
@@ -181,6 +183,8 @@ function makeRecord(id: string, hasIntegrityIssue: boolean): CatalogModel {
   };
 }
 
+const harnessInitialFilter: { value: LibraryFilter } = { value: 'all' };
+
 function Harness() {
   getElectronAPIMock.mockReturnValue({
     get_launcher_root_bootstrap: () => ({ status: 'ready', selectionAction: 'select-library', libraryScopeId }),
@@ -193,25 +197,35 @@ function Harness() {
 
 function HarnessContent() {
   const { modelGroups, libraryLoadStatus, fetchModels } = useModels();
+  const [mode, setMode] = useState<'library' | 'maintenance'>('library');
+  const [filter, setFilter] = useState<LibraryFilter>(harnessInitialFilter.value);
 
   return (
-    <ModelManager
-      mode="library"
-      searchQuery=""
-      filter="all"
-      onFilterChange={vi.fn()}
-      onShowDiscover={vi.fn()}
-      engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
-      modelGroups={modelGroups}
-      libraryLoadStatus={libraryLoadStatus}
-      starredModels={new Set()}
-      excludedModels={new Set()}
-      onToggleStar={vi.fn()}
-      onToggleLink={vi.fn()}
-      selectedAppId="ollama"
-      onChooseExistingLibrary={vi.fn()}
-      onModelsImported={fetchModels}
-    />
+    <>
+      {/* Stands in for the rail's Library, a way back that is not the page's Back. */}
+      <button type="button" onClick={() => setMode('library')}>Rail library</button>
+      {/* Stands in for the title bar's Downloads, which also switches the filter. */}
+      <button type="button" onClick={() => { setFilter('downloads'); setMode('library'); }}>Bar downloads</button>
+      <ModelManager
+        mode={mode}
+        searchQuery=""
+        filter={filter}
+        onFilterChange={setFilter}
+        onShowDiscover={vi.fn()}
+        onShowMaintenance={() => setMode('maintenance')}
+        onShowLibrary={() => setMode('library')}
+        engineInfo={(provider) => ({ name: provider, iconSrc: '' })}
+        modelGroups={modelGroups}
+        libraryLoadStatus={libraryLoadStatus}
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        selectedAppId="ollama"
+        onChooseExistingLibrary={vi.fn()}
+        onModelsImported={fetchModels}
+      />
+    </>
   );
 }
 
@@ -251,11 +265,90 @@ describe('ModelManager integrity refresh acceptance', () => {
     isApiAvailableMock.mockReturnValue(true);
     localStorage.clear();
     getElectronAPIMock.mockReturnValue(null);
+    harnessInitialFilter.value = 'all';
   });
 
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+  });
+
+  it('keeps the library header to one row with filter, import and maintenance controls', async () => {
+    vi.useRealTimers();
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+
+    // The rail owns Find models; the header no longer repeats it, and no filter chip shows for "All".
+    expect(screen.queryByRole('button', { name: 'Find models' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('toolbar', { name: 'Show' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    // The maintenance page is mounted but hidden, so its runs survive a trip to the list.
+    expect(screen.queryByRole('heading', { name: 'Library maintenance' })).not.toBeInTheDocument();
+    const hiddenHeading = screen.getByRole('heading', { name: 'Library maintenance', level: 1, hidden: true });
+    expect(hiddenHeading).not.toBeVisible();
+
+    const filterButton = screen.getByRole('button', { name: 'Filter models' });
+    await userEvent.click(filterButton);
+    const filters = await screen.findByRole('dialog', { name: 'Filter models' });
+    expect(within(filters).getByRole('group', { name: 'Show' })).toBeVisible();
+    expect(within(filters).getByRole('button', { name: 'All, 1' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(within(filters).getByRole('button', { name: 'Language models, 1' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filter models' })).not.toBeInTheDocument());
+    await waitFor(() => expect(filterButton).toHaveFocus());
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filter: Language models' }));
+    expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument();
+    expect(filterButton).toHaveFocus();
+
+    const maintenanceButton = screen.getByRole('button', { name: 'Library maintenance' });
+    await userEvent.click(maintenanceButton);
+    const heading = screen.getByRole('heading', { name: 'Library maintenance', level: 1 });
+    expect(heading).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'Library maintenance' })).toBeVisible();
+    // The list stays mounted but hidden, so a maintenance run keeps refreshing it.
+    expect(screen.getByText('Qwen Test')).not.toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Library' }));
+    expect(heading).not.toBeVisible();
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Library maintenance' })).toHaveFocus();
+    expect(heading).toBe(hiddenHeading);
+  });
+
+  it('returns the list to its scroll position however the user leaves maintenance', async () => {
+    vi.useRealTimers();
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(await screen.findByText('Qwen Test')).toBeVisible();
+    const region = screen.getByRole('region', { name: 'Model library' });
+    // jsdom has no layout, so give the region a scroll position it keeps.
+    let scrollTop = 0;
+    Object.defineProperty(region, 'scrollTop', { get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+
+    scrollTop = 240;
+    await userEvent.click(screen.getByRole('button', { name: 'Library maintenance' }));
+    expect(scrollTop).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Rail library' }));
+    expect(screen.getByText('Qwen Test')).toBeVisible();
+    expect(scrollTop).toBe(240);
+
+    // Coming back to a different list (Downloads) starts at its top.
+    await userEvent.click(screen.getByRole('button', { name: 'Library maintenance' }));
+    expect(scrollTop).toBe(0);
+    scrollTop = 50; // the maintenance page itself was scrolled
+    await userEvent.click(screen.getByRole('button', { name: 'Bar downloads' }));
+    expect(screen.getByRole('button', { name: 'Clear filter: Downloading' })).toBeVisible();
+    expect(scrollTop).toBe(0);
+  });
+
+  it('keeps Downloading in the filter menu while it is the filter, even with no downloads', async () => {
+    vi.useRealTimers();
+    harnessInitialFilter.value = 'downloads';
+    getModelsMock.mockResolvedValue({ success: true, models: { qwen: makeRecord('qwen', false) } });
+    render(<Harness />);
+    expect(screen.getByRole('button', { name: 'Clear filter: Downloading' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Filter models' }));
+    const filters = await screen.findByRole('dialog', { name: 'Filter models' });
+    expect(within(filters).getByRole('button', { name: 'Downloading, 0' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('shows picker failure with keyboard retry and disables import while choosing', async () => {
@@ -271,7 +364,10 @@ describe('ModelManager integrity refresh acceptance', () => {
     pickerState.error = null;
     pickerState.busy = true;
     rerender(<Harness />);
-    expect(screen.getByRole('button', { name: 'Import models' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Import models' }));
+    const importMenu = await screen.findByRole('dialog', { name: 'Import models' });
+    expect(within(importMenu).getByRole('button', { name: 'From files…' })).toBeDisabled();
+    expect(within(importMenu).getByRole('button', { name: 'From S3…' })).toBeEnabled();
     expect(screen.getByText('Choosing model files…')).toHaveAttribute('role', 'status');
     expect(screen.queryByRole('button', { name: 'Retry model selection' })).not.toBeInTheDocument();
   });

@@ -294,7 +294,9 @@ describe('useModelLibraryActions', () => {
     });
 
     const startDownload = vi.fn();
+    const onModelsImported = vi.fn();
     const { result } = renderLibraryActions({
+      onModelsImported,
       startDownload,
     });
 
@@ -306,11 +308,13 @@ describe('useModelLibraryActions', () => {
     expect(result.current.downloadErrors).toEqual({
       'llm/org-model': 'HuggingFace rate-limited the request. Try again shortly.',
     });
+    // A transient failure leaves the row's projection as it is.
+    expect(onModelsImported).not.toHaveBeenCalled();
     expect(result.current.recoveringPartialModelIds.size).toBe(0);
   });
 
-  it('lists the models again when a ticket is refused or stale', async () => {
-    for (const reasonCode of ['recovery_unavailable', 'recovery_context_stale']) {
+  it('lists the models again when a ticket is refused, stale or gone', async () => {
+    for (const reasonCode of ['recovery_unavailable', 'recovery_context_stale', 'model_not_found']) {
       resumePartialDownloadMock.mockResolvedValueOnce({
         success: false,
         action: 'none',
@@ -325,6 +329,9 @@ describe('useModelLibraryActions', () => {
       });
 
       expect(onModelsImported).toHaveBeenCalledOnce();
+      // A stale ticket is replaced by the fresh one, not reported.
+      expect(Boolean(result.current.downloadErrors['llm/org-model']))
+        .toBe(reasonCode !== 'recovery_context_stale');
     }
   });
 

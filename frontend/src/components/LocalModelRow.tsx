@@ -533,7 +533,14 @@ export function LocalModelRow({
               {rowState.canRetryRecovery && onCheckRecoveryAgain && (
                 // The backend names something the user can fix; this checks
                 // the download again once they have.
-                <Act label="Check again" onClick={() => void onCheckRecoveryAgain()}>
+                <Act
+                  label="Check again"
+                  onClick={() => {
+                    // Listing the models reports its own failures; a failed
+                    // check leaves the row as it was.
+                    Promise.resolve(onCheckRecoveryAgain()).catch(() => undefined);
+                  }}
+                >
                   <RefreshCw className="i sm" aria-hidden="true" />
                 </Act>
               )}

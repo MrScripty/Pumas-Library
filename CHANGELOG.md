@@ -368,20 +368,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   identity (such as its quantization) that its folder recorded, for `main`
   downloads too, instead of being renamed to a file group, and keeps the
   recorded model card, release date, download URL, task tag and Hugging Face
-  evidence of the same repository and version.
+  evidence and license of the same repository and version.
 - A partial download that cannot be resumed says why, with a reason code and
   a message from the library: no recorded repository or files, an unknown
-  source version, an unconfirmed or unreadable library folder, a missing,
-  linked or moved model folder, linked files, or a folder Pumas cannot read.
-  When the folder is a plain folder in the library, the row keeps its remove
-  action in view; otherwise it says what to fix and offers **Check again**,
-  which reassesses the download. `get_models` reports
-  this additively as `artifact.recoveryUnavailable` (`reasonCode`, `message`,
-  `actions`: `remove` or `retry`) on partial rows that have no
-  `artifact.recovery`, and a refused `resume_partial_download` now returns the
-  same message as its `error`; the Library then lists the models again so the
-  row shows its current state. Recovery tickets issued before this release
-  read as stale once; the next library refresh issues current ones.
+  source version, files its source no longer publishes at that version, files
+  moved to another library drive, an unconfirmed or unreadable library folder,
+  a missing, linked or moved model folder, linked files, or a folder Pumas
+  cannot read. When the folder is a plain folder in the library and the
+  download cannot be resumed as it is, the row keeps its remove action in
+  view; otherwise it says what to fix and offers **Check again**, which
+  reassesses the download. `get_models` reports this additively as
+  `artifact.recoveryUnavailable` (`reasonCode`, `message`, `actions`:
+  `remove` or `retry`) on partial rows that have no `artifact.recovery`, and
+  a refused `resume_partial_download` now returns the same message as its
+  `error`; the Library then lists the models again so the row shows its
+  current state. Recovery tickets issued before this release read as stale
+  once; the next library refresh issues current ones.
 - The run panel's context length reads correctly for long-context models and
   can be typed. Token counts use M for mebi-token multiples, so a model trained
   on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading and

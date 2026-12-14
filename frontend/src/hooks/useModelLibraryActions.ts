@@ -205,14 +205,18 @@ export function useModelLibraryActions({
           reasonCode: result.reason_code,
           error: errorMsg,
         });
-        setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
-        // A refused or stale ticket means the row's projection is out of
-        // date: list the models again so it shows the backend's current
-        // reason and actions, or a fresh ticket.
-        if (
+        // A refused, stale or vanished ticket means the row's projection is
+        // out of date: list the models again so it shows the backend's
+        // current reason and actions, or a fresh ticket. A stale ticket is
+        // not an error the user must act on; the fresh one resumes.
+        const outOfDate =
           result.reason_code === 'recovery_unavailable' ||
-          result.reason_code === 'recovery_context_stale'
-        ) {
+          result.reason_code === 'recovery_context_stale' ||
+          result.reason_code === 'model_not_found';
+        if (result.reason_code !== 'recovery_context_stale') {
+          setDownloadErrors((prev) => ({ ...prev, [modelId]: errorMsg }));
+        }
+        if (outOfDate) {
           onModelsImported?.();
         }
         return;

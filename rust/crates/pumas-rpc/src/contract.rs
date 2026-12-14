@@ -3907,6 +3907,8 @@ enum CatalogRecoveryUnavailableReason {
     SourceNotRecorded,
     FilesNotRecorded,
     RevisionNotRecognized,
+    FilesNotPublished,
+    FilesOnAnotherDrive,
     LibraryNotConfirmed,
     LibraryUnreadable,
     DestinationNotManaged,
@@ -3916,10 +3918,12 @@ enum CatalogRecoveryUnavailableReason {
 
 #[cfg(test)]
 impl CatalogRecoveryUnavailableReason {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::SourceNotRecorded,
         Self::FilesNotRecorded,
         Self::RevisionNotRecognized,
+        Self::FilesNotPublished,
+        Self::FilesOnAnotherDrive,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,

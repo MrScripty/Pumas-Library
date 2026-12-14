@@ -339,7 +339,11 @@ async fn partial_downloads_offered_for_removal_are_removed_by_the_api() {
     let removable = DownloadRecoveryUnavailable::ALL
         .iter()
         .copied()
-        .filter(|reason| reason.offers_removal())
+        // Files the source no longer publishes are found only when resuming
+        // (see `ticket_recovery_reports_files_its_source_no_longer_publishes`).
+        .filter(|reason| {
+            reason.offers_removal() && *reason != DownloadRecoveryUnavailable::FilesNotPublished
+        })
         .collect::<Vec<_>>();
     assert_eq!(removable.len(), 4);
     let root = DownloadDestinationRoot::open(library.library_root()).unwrap();
@@ -436,9 +440,9 @@ async fn partial_downloads_offered_for_removal_are_removed_by_the_api() {
     api.shutdown_downloads().await.unwrap();
 }
 
-// Starts the HuggingFace client, which only `hf-client` builds compile in.
 /// A ticket whose download became unresumable after it was issued is refused
 /// with the library's reason, before anything is written.
+// Starts the HuggingFace client, which only `hf-client` builds compile in.
 #[cfg(feature = "hf-client")]
 #[tokio::test]
 async fn ticket_recovery_reports_why_a_download_became_unresumable() {

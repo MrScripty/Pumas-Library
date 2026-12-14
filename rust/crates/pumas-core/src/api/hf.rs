@@ -1307,9 +1307,15 @@ impl PumasApi {
                             message: Some("tracked download was cancelled".to_string()),
                         })
                     }
-                    model_library::RecoveryDownloadAdmission::ContextMismatch
-                    | model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {
+                    model_library::RecoveryDownloadAdmission::ContextMismatch => {
                         Ok(partial_download_unavailable("recovery_context_stale"))
+                    }
+                    // The source no longer publishes the recorded files at the
+                    // recorded revision: a fresh ticket would fail the same way.
+                    model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::FilesNotPublished,
+                        ))
                     }
                     model_library::RecoveryDownloadAdmission::CapabilityUnavailable(reason) => {
                         Ok(recovery_unavailable_action(reason))
@@ -4785,6 +4791,46 @@ pub(super) mod tests {
             .list_downloads()
             .await
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn ticket_recovery_reports_files_its_source_no_longer_publishes() {
+        let root = tempfile::TempDir::new().unwrap();
+        // A closed port: nothing may be fetched.
+        let api = recovery_api_fixture(root.path(), Some("http://127.0.0.1:9".into())).await;
+        let (model_id, token, _) = indexed_partial_ticket(&api).await;
+        let tree = model_library::RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: vec![model_library::LfsFileInfo {
+                filename: "renamed.gguf".into(),
+                size: 12,
+                sha256: "a".repeat(64),
+            }],
+            regular_files: Vec::new(),
+            regular_file_details: None,
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: crate::model_library::REPO_FILE_TREE_VERSION,
+        };
+        std::fs::write(
+            root.path().join("cache/hf_acme_model_files.json"),
+            serde_json::to_vec(&tree).unwrap(),
+        )
+        .unwrap();
+
+        let result = api
+            .resume_partial_download_with_ticket(&model_id, &token)
+            .await
+            .unwrap();
+        assert_eq!(result.action, "none");
+        assert_eq!(result.reason_code.as_deref(), Some("recovery_unavailable"));
+        assert_eq!(
+            result.message.as_deref(),
+            Some(model_library::DownloadRecoveryUnavailable::FilesNotPublished.message())
+        );
+        assert!(result.download_id.is_none());
+        assert!(api.list_hf_downloads().await.unwrap().is_empty());
+        api.shutdown_downloads().await.unwrap();
     }
 
     #[tokio::test]

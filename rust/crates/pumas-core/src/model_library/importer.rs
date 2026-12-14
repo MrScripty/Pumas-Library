@@ -954,6 +954,7 @@ impl ModelImporter {
         );
         keep(&mut spec.release_date, &recorded.release_date);
         keep(&mut spec.download_url, &recorded.download_url);
+        keep(&mut spec.license_status, &recorded.license_status);
         if spec.model_card_json.is_none() {
             spec.model_card_json = recorded
                 .model_card
@@ -4896,6 +4897,7 @@ mod tests {
                 "https://huggingface.co/IDEA-Research/grounding-dino-base".to_string(),
             ),
             model_card: Some(card.clone()),
+            license_status: Some("apache-2.0".to_string()),
             ..Default::default()
         };
         library.save_metadata(&model_dir, &recorded).await.unwrap();
@@ -4932,6 +4934,7 @@ mod tests {
         assert_eq!(persisted.release_date, recorded.release_date);
         assert_eq!(persisted.download_url, recorded.download_url);
         assert_eq!(persisted.pipeline_tag, recorded.pipeline_tag);
+        assert_eq!(persisted.license_status.as_deref(), Some("apache-2.0"));
     }
 
     /// A recovered quant download finalizes under the artifact identity its

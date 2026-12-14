@@ -2091,6 +2091,12 @@ pub enum DownloadRecoveryUnavailable {
     FilesNotRecorded,
     /// The recorded source revision is neither `main` nor a full commit.
     RevisionNotRecognized,
+    /// The upstream repository no longer publishes the recorded files, with
+    /// their sizes, at the recorded revision. Found only when resuming.
+    FilesNotPublished,
+    /// Some of the download's files were moved to another library drive
+    /// (ADR 0013); a download is only resumed with its files in its folder.
+    FilesOnAnotherDrive,
     /// The library folder could not be confirmed as the same folder.
     LibraryNotConfirmed,
     /// The library folder or its identity file could not be read.
@@ -2110,6 +2116,8 @@ impl DownloadRecoveryUnavailable {
         Self::SourceNotRecorded,
         Self::FilesNotRecorded,
         Self::RevisionNotRecognized,
+        Self::FilesNotPublished,
+        Self::FilesOnAnotherDrive,
         Self::LibraryNotConfirmed,
         Self::LibraryUnreadable,
         Self::DestinationNotManaged,
@@ -2123,6 +2131,8 @@ impl DownloadRecoveryUnavailable {
             Self::SourceNotRecorded => "source_not_recorded",
             Self::FilesNotRecorded => "files_not_recorded",
             Self::RevisionNotRecognized => "revision_not_recognized",
+            Self::FilesNotPublished => "files_not_published",
+            Self::FilesOnAnotherDrive => "files_on_another_drive",
             Self::LibraryNotConfirmed => "library_not_confirmed",
             Self::LibraryUnreadable => "library_unreadable",
             Self::DestinationNotManaged => "destination_not_managed",
@@ -2140,8 +2150,10 @@ impl DownloadRecoveryUnavailable {
             Self::SourceNotRecorded
             | Self::FilesNotRecorded
             | Self::RevisionNotRecognized
+            | Self::FilesNotPublished
             | Self::DestinationUnsafe => true,
-            Self::LibraryNotConfirmed
+            Self::FilesOnAnotherDrive
+            | Self::LibraryNotConfirmed
             | Self::LibraryUnreadable
             | Self::DestinationNotManaged
             | Self::DestinationUnreadable => false,
@@ -2171,6 +2183,16 @@ impl DownloadRecoveryUnavailable {
                 "This download records a source version Pumas cannot use, so it cannot \
                  be resumed. Remove it and download the model again."
             }
+            Self::FilesNotPublished => {
+                "The model's source no longer publishes the files this download needs at \
+                 its recorded version, so it cannot be resumed. Remove it and download the \
+                 model again."
+            }
+            Self::FilesOnAnotherDrive => {
+                "Some of this download's files were moved to another library drive, so \
+                 Pumas will not resume it there. Move the model back to the library in its \
+                 details, then check again."
+            }
             Self::LibraryNotConfirmed => {
                 "Pumas could not confirm the library folder, so this download cannot be \
                  resumed right now. Check that the library drive is connected, then \
@@ -2178,8 +2200,9 @@ impl DownloadRecoveryUnavailable {
             }
             Self::LibraryUnreadable => {
                 "Pumas could not read the library folder or its identity file \
-                 (.pumas-library-id.json), so this download cannot be resumed. Check that \
-                 the folder and that file can be read, then check again."
+                 (.pumas-library-id.json), or that file is damaged, so this download cannot \
+                 be resumed. Check that the folder and that file can be read, then check \
+                 again."
             }
             Self::DestinationNotManaged => {
                 "The model folder is missing, is a link, or is not where the library \
@@ -2483,6 +2506,19 @@ fn recovery_snapshot(library_root: &Path, record: &ModelRecord) -> Result<Recove
         selected_artifact_quant,
         files,
     } = source;
+
+    // A file moved to another library drive is a placed payload link; it is
+    // the library's own data, not an unsafe destination to remove.
+    if files.iter().any(|file| {
+        crate::model_library::volumes::placement::placed_payload(
+            &destination.display_path.join(file),
+        )
+        .is_some()
+    }) {
+        return Ok(Unavailable(
+            DownloadRecoveryUnavailable::FilesOnAnotherDrive,
+        ));
+    }
 
     if let Some(reason) = destination.preflight_reason(&files) {
         return Ok(Unavailable(reason));
@@ -4157,6 +4193,7 @@ mod tests {
                 SourceNotRecorded,
                 FilesNotRecorded,
                 RevisionNotRecognized,
+                FilesNotPublished,
                 DestinationUnsafe
             ]
         );
@@ -4271,6 +4308,33 @@ mod tests {
             unavailable_reason(&root, &linked),
             DownloadRecoveryUnavailable::DestinationNotManaged
         );
+    }
+
+    /// A file moved to another library drive is the library's own data: the
+    /// download is not called unsafe and removal is not offered for it.
+    #[cfg(unix)]
+    #[test]
+    fn files_on_another_library_drive_offer_checking_again() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let payload = temp
+            .path()
+            .join("drive")
+            .join(crate::model_library::volumes::VOLUME_STATE_DIR)
+            .join(crate::model_library::volumes::PAYLOADS_DIR)
+            .join("1f0e6c1e-6b1e-4c43-9d2a-1d3c5b7e9a01")
+            .join("weights.gguf");
+        std::fs::create_dir_all(payload.parent().unwrap()).unwrap();
+        std::fs::write(&payload, b"weights").unwrap();
+
+        let record = partial_record(&root, vec!["weights.gguf", "tokenizer.json"]);
+        symlink(&payload, root.join("llm/acme/model/weights.gguf")).unwrap();
+        let reason = unavailable_reason(&root, &record);
+        assert_eq!(reason, DownloadRecoveryUnavailable::FilesOnAnotherDrive);
+        assert!(!reason.offers_removal());
+        assert!(reason.offers_retry());
     }
 
     /// A folder the filesystem will not let Pumas read is reported as

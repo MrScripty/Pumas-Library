@@ -46,15 +46,31 @@ describe('EngineIcon', () => {
     }
   });
 
-  it('ships each monochrome mark as inert drawing only', () => {
+  it('ships each monochrome mark as well-formed, inert drawing only', () => {
+    // Allowlist, not denylist: the mask may carry shapes and nothing else, so no
+    // script, external reference, style, font or literal colour can slip in.
+    const allowed: Record<string, ReadonlySet<string>> = {
+      svg: new Set(['xmlns', 'viewBox', 'fill']),
+      path: new Set(['d', 'fill', 'fill-opacity', 'fill-rule', 'clip-rule']),
+    };
     for (const appId of MONOCHROME_ENGINES) {
       const svg = readFileSync(publicFile(engineIconSrc(appId)), 'utf8');
-      // The attribution comment names URLs; the drawing after it must not reference anything.
-      const drawing = svg.replace(/^<!--[\s\S]*?-->\s*/, '');
-      expect(drawing).toMatch(/^<svg [^>]*fill="currentColor"/);
-      // No script, external reference, embedded style or font: the mask carries shape only.
-      expect(drawing).not.toMatch(/<script|<style|<foreignObject|<image|<use|<font|href=|url\(|@import|\son[a-z]+=/i);
-      expect(drawing).not.toMatch(/(fill|stroke)="(?!currentColor")[^"]*"/);
+      const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      // A malformed file (e.g. `--` inside the attribution comment) would paint a blank mask.
+      expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
+      // Only the attribution comment may precede the drawing.
+      const leading = [...doc.childNodes].filter((node) => node !== doc.documentElement);
+      expect(leading.map((node) => node.nodeType)).toEqual([Node.COMMENT_NODE]);
+      expect(doc.documentElement.getAttribute('fill')).toBe('currentColor');
+      for (const element of [doc.documentElement, ...doc.documentElement.querySelectorAll('*')]) {
+        const permitted = allowed[element.localName];
+        expect(permitted, `<${element.localName}> in ${appId}`).toBeDefined();
+        for (const attribute of element.getAttributeNames()) {
+          expect(permitted?.has(attribute),`${attribute} on <${element.localName}> in ${appId}`).toBe(true);
+        }
+        const fill = element.getAttribute('fill');
+        if (fill !== null) expect(['currentColor', 'none']).toContain(fill);
+      }
     }
   });
 });

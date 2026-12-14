@@ -51,6 +51,9 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
   // Inference settings state
   const [inferenceSettings, setInferenceSettings] = useState<InferenceParamSchema[]>([]);
   const [inferenceSettingsError, setInferenceSettingsError] = useState<string | null>(null);
+  // The backend declares whether Pumas applies these settings (a fixed schema)
+  // or stores them for other apps (a schema the user may extend).
+  const [settingsAppliedByPumas, setSettingsAppliedByPumas] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -142,6 +145,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
 
         if (settingsRead.status === 'fulfilled'
             && settingsRead.value.model_id === modelId) {
+          setSettingsAppliedByPumas(settingsRead.value.applied_by_pumas);
           setInferenceSettings(settingsRead.value.inference_settings.map((param) => ({
             ...param,
             constraints: param.constraints == null ? param.constraints : {
@@ -182,7 +186,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
         return prev;
       }
       const updated = { ...param };
-      if (value === '' && (param.param_type !== 'String' || param.key === 'reasoning_effort')) {
+      if (value === '' && (param.param_type !== 'String' || param.blank_means != null)) {
         updated.default = null;
       } else if (param.param_type === 'Integer') {
         const parsed = parseInt(value, 10);
@@ -228,7 +232,12 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
     setSaveError(null);
     setSaveSuccess(false);
     try {
-      await modelsAPI.updateInferenceSettings(modelId, inferenceSettings);
+      // Blank meanings and runtime declarations are read-only projections of
+      // the backend surface; a save submits only the values.
+      await modelsAPI.updateInferenceSettings(
+        modelId,
+        inferenceSettings.map(({ blank_means: _blank, runtimes: _runtimes, ...setting }) => setting),
+      );
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch {
@@ -335,6 +344,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
               expandedFieldKeys={expandedFieldKeys}
             inferenceSettings={inferenceSettings}
             inferenceSettingsError={inferenceSettingsError}
+            settingsAppliedByPumas={settingsAppliedByPumas}
             modelId={modelId}
             modelName={modelName}
             newParam={newParam}

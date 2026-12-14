@@ -1,6 +1,8 @@
 import { useId } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { InferenceParamSchema } from '../types/api';
+import type { InferenceSettingRuntime } from '../types/api-models';
+import { providerLabel } from '../utils/runtimeProviderDescriptors';
 import {
   normalizeAllowedOption,
   normalizeStringDefault,
@@ -10,6 +12,8 @@ import {
 
 interface ModelInferenceSettingsEditorProps {
   addingParam: boolean;
+  /** Pumas applies these settings: the backend owns their schema. */
+  appliedByPumas: boolean;
   inferenceSettings: InferenceParamSchema[];
   newParam: {
     key: string;
@@ -19,7 +23,6 @@ interface ModelInferenceSettingsEditorProps {
   saveError: string | null;
   saveSuccess: boolean;
   saving: boolean;
-  schemaEditable: boolean;
   onAddParam: () => void;
   onNewParamChange: (
     updater: (
@@ -40,14 +43,28 @@ interface ModelInferenceSettingsEditorProps {
   onSetAddingParam: (next: boolean) => void;
 }
 
+/** One line per runtime the backend declares, in its own words. */
+function runtimeLines(runtimes: readonly InferenceSettingRuntime[]): string[] {
+  const plain = runtimes.filter((runtime) => runtime.applied && !runtime.note);
+  const lines = plain.length > 0
+    ? [`Sent to ${plain.map((runtime) => providerLabel(runtime.provider)).join(' and ')}`]
+    : [];
+  for (const runtime of runtimes) {
+    if (!runtime.note) continue;
+    const label = providerLabel(runtime.provider);
+    lines.push(runtime.applied ? `${label}: ${runtime.note}` : `Not sent to ${label}: ${runtime.note}`);
+  }
+  return lines;
+}
+
 export function ModelInferenceSettingsEditor({
   addingParam,
+  appliedByPumas,
   inferenceSettings,
   newParam,
   saveError,
   saveSuccess,
   saving,
-  schemaEditable,
   onAddParam,
   onNewParamChange,
   onParamDefaultChange,
@@ -56,11 +73,23 @@ export function ModelInferenceSettingsEditor({
   onSetAddingParam,
 }: ModelInferenceSettingsEditorProps) {
   const idPrefix = useId();
+  // Settings Pumas applies have a schema the backend owns; settings kept for
+  // other apps may be extended here.
+  const schemaEditable = !appliedByPumas;
   return (
     <div className="space-y-4 max-h-80 overflow-y-auto">
+      {inferenceSettings.length > 0 && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">
+          {appliedByPumas
+            ? 'Pumas sends these values when a request leaves them out. A value the request sets always wins.'
+            : 'Pumas stores these settings for other apps; it does not send them to a runtime.'}
+        </p>
+      )}
       {inferenceSettings.length === 0 ? (
         <div className="text-center py-4 text-[hsl(var(--text-muted))] text-sm">
-          No inference settings configured for this model.
+          {appliedByPumas
+            ? 'The runtimes serving this model take no saved settings.'
+            : 'No inference settings configured for this model.'}
         </div>
       ) : (
         <div className="space-y-2">
@@ -70,6 +99,7 @@ export function ModelInferenceSettingsEditor({
               .filter((option): option is SelectAllowedOption => option !== null);
 
             const controlId = `${idPrefix}-${param.key}`;
+            const notes = runtimeLines(param.runtimes ?? []);
             return (
               <div key={param.key} className="flex items-center gap-2">
                 <div className="flex-1 min-w-0">
@@ -103,7 +133,7 @@ export function ModelInferenceSettingsEditor({
                       onChange={(event) => onParamDefaultChange(index, event.target.value)}
                       className="w-full px-2 py-1 text-sm bg-[hsl(var(--surface-high))] border border-[hsl(var(--border-default))] rounded text-[hsl(var(--text-primary))]"
                     >
-                      {param.key === 'reasoning_effort' && <option value="">Model default</option>}
+                      {param.blank_means != null && <option value="">{param.blank_means}</option>}
                       {allowedOptions.map((option) => (
                         <option
                           key={`${option.label}:${option.value}`}
@@ -119,12 +149,17 @@ export function ModelInferenceSettingsEditor({
                       type={param.param_type === 'String' ? 'text' : 'number'}
                       value={param.default == null ? '' : String(param.default)}
                       onChange={(event) => onParamDefaultChange(index, event.target.value)}
-                      placeholder={param.description || param.key}
+                      placeholder={param.blank_means ?? (param.description || param.key)}
                       min={param.constraints?.min ?? undefined}
                       max={param.constraints?.max ?? undefined}
                       step={param.param_type === 'Integer' ? 1 : 'any'}
                       className="w-full px-2 py-1 text-sm bg-[hsl(var(--surface-high))] border border-[hsl(var(--border-default))] rounded text-[hsl(var(--text-primary))]"
                     />
+                  )}
+                  {notes.length > 0 && (
+                    <ul className="mt-0.5 space-y-0.5 text-[11px] leading-snug text-[hsl(var(--text-muted))]">
+                      {notes.map((line) => <li key={line}>{line}</li>)}
+                    </ul>
                   )}
                 </div>
                 {schemaEditable && (

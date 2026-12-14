@@ -62,6 +62,7 @@ describe('ModelMetadataModal', () => {
     getInferenceSettingsMock.mockResolvedValue({
       success: true,
       model_id: modelId,
+      applied_by_pumas: true,
       inference_settings: [
         {
           key: 'reasoning_effort',
@@ -69,8 +70,17 @@ describe('ModelMetadataModal', () => {
           param_type: 'String',
           default: null,
           constraints: { allowed_values: ['none', 'low', 'high'] },
+          blank_means: 'Model default',
+          runtimes: [{ provider: 'basalt', applied: true }],
         },
-        { key: 'temperature', label: 'Temperature', param_type: 'Number', default: 0.7 },
+        {
+          key: 'temperature',
+          label: 'Temperature',
+          param_type: 'Number',
+          default: 0.7,
+          blank_means: 'Model default',
+          runtimes: [{ provider: 'basalt', applied: true }],
+        },
       ],
     });
     updateInferenceSettingsMock.mockResolvedValue(undefined);
@@ -79,15 +89,38 @@ describe('ModelMetadataModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
     const thinking = await screen.findByRole('combobox', { name: /Thinking Level/ });
     expect(thinking).toHaveDisplayValue('Model default');
+    // The schema is the backend's: no parameter can be added or removed.
+    expect(screen.queryByRole('button', { name: /Add Parameter/ })).toBeNull();
+    expect(screen.queryByTitle('Remove parameter')).toBeNull();
     fireEvent.change(thinking, { target: { value: 'high' } });
     fireEvent.change(screen.getByRole('spinbutton', { name: /Temperature/ }), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 
     await screen.findByText('Saved');
+    // Only values are submitted; runtime declarations are read-only.
     expect(updateInferenceSettingsMock).toHaveBeenCalledWith(modelId, [
-      expect.objectContaining({ key: 'reasoning_effort', default: 'high' }),
-      expect.objectContaining({ key: 'temperature', default: null }),
+      { key: 'reasoning_effort', label: 'Thinking Level', param_type: 'String', default: 'high', constraints: { allowed_values: ['none', 'low', 'high'] } },
+      { key: 'temperature', label: 'Temperature', param_type: 'Number', default: null },
     ]);
+  });
+
+  it('lets the user extend settings Pumas stores for other apps', async () => {
+    const modelId = 'llm/other/app-model';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true,
+      model_id: modelId,
+      applied_by_pumas: false,
+      inference_settings: [
+        { key: 'temperature', label: 'Temperature', param_type: 'Number', default: 0.7 },
+      ],
+    });
+    render(<ModelMetadataModal modelId={modelId} modelName="Other" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
+    expect(await screen.findByText(/stores these settings for other apps/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add Parameter/ })).toBeInTheDocument();
+    expect(screen.getByTitle('Remove parameter')).toBeInTheDocument();
   });
 
   it('lazy loads read-only execution facts when the execution tab is selected', async () => {

@@ -32,7 +32,7 @@ import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
 import { formatDownloadedBytes } from '../utils/formatters';
 import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
 export interface RowEngineInfo {
@@ -148,11 +148,11 @@ function downloadPercent(rowState: LocalModelRowState): number {
   return Math.round(rowState.ringDegrees / 3.6);
 }
 
-/** "42%", "3.83 GB downloaded", or empty when the backend reports neither. */
+/** "42%", "<1%", "3.83 GB downloaded", or empty when the backend reports neither. */
 function partialProgressText(progress: PartialProgress): string {
   switch (progress.kind) {
     case 'percent':
-      return `${progress.percent}%`;
+      return progress.belowOne ? '<1%' : `${progress.percent}%`;
     case 'bytes':
       return formatDownloadedBytes(progress.bytes);
     case 'unknown':
@@ -172,20 +172,26 @@ function resumePartialLabel(progress: PartialProgress): string {
  * partial the backend says cannot be resumed also carries a mark.
  */
 function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState: LocalModelRowState }) {
+  const reasonId = useId();
   const progress = rowState.partialProgress;
   const text = partialProgressText(progress);
+  const spoken = progress.kind === 'percent' && progress.belowOne ? 'less than 1%' : text;
   const label = [
-    text ? `Partial download, ${text}` : 'Partial download, progress unknown',
+    spoken ? `Partial download, ${spoken}` : 'Partial download, progress unknown',
     rowState.recoveryUnavailable ? 'cannot be resumed' : null,
   ].filter(Boolean).join(', ');
+  const reason = rowState.partialError ?? 'Some expected files are missing.';
   const percent = progress.kind === 'percent' ? progress.percent : undefined;
   return (
-    <Tooltip content={rowState.partialError ?? 'Some expected files are missing.'} className="partial">
+    // The bar spans the status cell near the window's right edge; a long
+    // reason centred over it would run past that edge.
+    <Tooltip content={reason} className="partial" position="left">
       <div className="prog paused">
         <div
           className="track"
           role="progressbar"
           aria-label={`${model.name} download`}
+          aria-describedby={reasonId}
           aria-valuemin={percent === undefined ? undefined : 0}
           aria-valuemax={percent === undefined ? undefined : 100}
           aria-valuenow={percent}
@@ -193,6 +199,8 @@ function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState
         >
           {percent !== undefined && <div className="fill" style={{ width: `${percent}%` }} />}
         </div>
+        {/* The tooltip is for the pointer; the bar itself carries the reason. */}
+        <span id={reasonId} className="sr">{reason}</span>
         {text && <span>{text}</span>}
         {rowState.recoveryUnavailable && (
           // The reason is in the tooltip and the note under the row; the

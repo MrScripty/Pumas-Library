@@ -14,7 +14,7 @@ export interface ModelLibrarySnapshot {
 }
 
 const DISPLAY_STRINGS = ['format', 'quant', 'date', 'integrityIssueMessage'] as const;
-const DISPLAY_NUMBERS = ['size', 'downloadProgress', 'dependencyCount'] as const;
+const DISPLAY_NUMBERS = ['size', 'downloadProgress', 'downloadedBytes', 'dependencyCount'] as const;
 const DISPLAY_FLAGS = ['isPartialDownload', 'hasDependencies', 'hasIntegrityIssue'] as const;
 const DISPLAY_KEYS = new Set<string>([
   'id', 'name', 'category', ...DISPLAY_STRINGS, ...DISPLAY_NUMBERS, ...DISPLAY_FLAGS,
@@ -53,6 +53,7 @@ function decodeDisplayModel(value: unknown, category: string): ModelInfo | null 
   }
   if (typeof value['downloadProgress'] === 'number' && value['downloadProgress'] >= 1) return null;
   if (typeof value['size'] === 'number' && !Number.isSafeInteger(value['size'])) return null;
+  if (typeof value['downloadedBytes'] === 'number' && !Number.isSafeInteger(value['downloadedBytes'])) return null;
   if (typeof value['dependencyCount'] === 'number' && !Number.isSafeInteger(value['dependencyCount'])) return null;
   return { ...value, id: value['id'], name: value['name'], category, provenance: 'cached' };
 }

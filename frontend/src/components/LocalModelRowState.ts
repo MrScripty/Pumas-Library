@@ -6,7 +6,8 @@ import type { ModelInfo, RelatedModelsState } from '../types/apps';
  * nothing.
  */
 export type PartialProgress =
-  | { kind: 'percent'; percent: number }
+  /** `belowOne`: some bytes are there, but fewer than rounds to 1%. */
+  | { kind: 'percent'; percent: number; belowOne: boolean }
   | { kind: 'bytes'; bytes: number }
   | { kind: 'unknown' };
 
@@ -80,7 +81,8 @@ function getPartialProgress(model: ModelInfo): PartialProgress {
   const fraction = model.downloadProgress;
   if (typeof fraction === 'number' && Number.isFinite(fraction)) {
     // A partial download never reads as complete.
-    return { kind: 'percent', percent: Math.min(99, Math.round(Math.max(0, fraction) * 100)) };
+    const percent = Math.min(99, Math.round(Math.max(0, fraction) * 100));
+    return { kind: 'percent', percent, belowOne: percent === 0 && fraction > 0 };
   }
   const bytes = model.downloadedBytes;
   if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0) {

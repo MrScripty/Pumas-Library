@@ -3973,10 +3973,11 @@ enum CatalogArtifactState {
         )]
         #[cfg_attr(feature = "export-contract", schemars(with = "f64"))]
         download_progress_fraction: Option<f64>,
-        /// Bytes of the selected artifact already on disk, complete files
-        /// and `.part` files together. Present whenever the library recorded
-        /// it, including when the total is unknown and
-        /// `downloadProgressFraction` is absent.
+        /// Bytes already on disk: the expected files and the `.part` files
+        /// standing in for them, or the whole model folder's payload when
+        /// no files are expected. Reported whether or not the total is
+        /// known (`downloadProgressFraction` is absent when it is not), and
+        /// absent only from a record written without the count.
         #[serde(rename = "downloadedBytes", skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "export-contract", schemars(with = "u64"))]
         downloaded_bytes: Option<u64>,
@@ -4407,8 +4408,8 @@ fn catalog_artifact_state(
     let progress = optional_progress_fraction(metadata, model_id)?;
 
     if incomplete {
-        // Display-only: a record without the count lists the model with its
-        // progress unknown rather than refusing it.
+        // A record without the count is listed with the count omitted; a
+        // malformed count is refused like any other malformed field.
         let downloaded_bytes = optional_js_safe_u64(metadata, "downloaded_size_bytes", model_id)?;
         if progress.is_some_and(|value| value >= 1.0) {
             return Err(invalid_catalog_record(

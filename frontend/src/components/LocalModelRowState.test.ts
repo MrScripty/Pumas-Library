@@ -52,8 +52,10 @@ describe('getLocalModelRowState', () => {
   });
 
   it.each([
-    [{ downloadProgress: 0.42, downloadedBytes: 10 }, { kind: 'percent', percent: 42 }],
-    [{ downloadProgress: 0.996 }, { kind: 'percent', percent: 99 }],
+    [{ downloadProgress: 0.42, downloadedBytes: 10 }, { kind: 'percent', percent: 42, belowOne: false }],
+    [{ downloadProgress: 0.996 }, { kind: 'percent', percent: 99, belowOne: false }],
+    [{ downloadProgress: 0.003 }, { kind: 'percent', percent: 0, belowOne: true }],
+    [{ downloadProgress: 0 }, { kind: 'percent', percent: 0, belowOne: false }],
     [{ downloadedBytes: 2048 }, { kind: 'bytes', bytes: 2048 }],
     [{ downloadedBytes: 0 }, { kind: 'bytes', bytes: 0 }],
     [{}, { kind: 'unknown' }],

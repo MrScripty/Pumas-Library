@@ -210,8 +210,8 @@ describe('LocalModelsList', () => {
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onRecoverPartialDownload={vi.fn()} onDeleteModel={vi.fn()}
     />);
-    // The tooltip that describes the bar, which holds the backend's reason.
-    const reasonOf = (bar: HTMLElement) => {
+    // The pointer's tooltip over the bar, which shows the backend's reason.
+    const tooltipOf = (bar: HTMLElement) => {
       const describedBy = bar.closest('.prog')?.getAttribute('aria-describedby');
       return describedBy ? document.getElementById(describedBy) : null;
     };
@@ -230,8 +230,19 @@ describe('LocalModelsList', () => {
       expect(screen.getByText('42%')).toBeVisible();
       expect(screen.queryByText(/Partial download/)).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Resume partial download (42%)' })).toBeEnabled();
-      // The backend's reason is still the bar's tooltip.
-      expect(reasonOf(bar)).toHaveTextContent('Some expected files are missing.');
+      // The backend's reason is the bar's description and its tooltip.
+      expect(bar).toHaveAccessibleDescription('Some expected files are missing.');
+      expect(tooltipOf(bar)).toHaveTextContent('Some expected files are missing.');
+    });
+
+    it('says less than 1% rather than 0% when some bytes are there', () => {
+      renderPartial(partial({ downloadProgress: 0.003 }));
+
+      const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
+      expect(bar).toHaveAttribute('aria-valuenow', '0');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, less than 1%');
+      expect(screen.getByText('<1%')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Resume partial download (<1%)' })).toBeInTheDocument();
     });
 
     it('shows the bytes on disk when the total is unknown', () => {
@@ -253,7 +264,7 @@ describe('LocalModelsList', () => {
       expect(bar).not.toHaveAttribute('aria-valuenow');
       expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, progress unknown');
       expect(container.querySelector('.prog .fill')).toBeNull();
-      expect(container.querySelector('.prog > span')).toBeNull();
+      expect(container.querySelector('.prog > span:not(.sr)')).toBeNull();
       expect(screen.getByRole('button', { name: 'Resume partial download' })).toBeInTheDocument();
     });
 
@@ -268,7 +279,8 @@ describe('LocalModelsList', () => {
       const bar = screen.getByRole('progressbar', { name: 'Test Model download' });
       expect(bar).toHaveAttribute('aria-valuetext', 'Partial download, 42%, cannot be resumed');
       expect(container.querySelector('.prog .warn svg')).not.toBeNull();
-      expect(reasonOf(bar)).toHaveTextContent(message);
+      expect(bar).toHaveAccessibleDescription(message);
+      expect(tooltipOf(bar)).toHaveTextContent(message);
       expect(screen.getAllByText(message).find((element) => element.closest('.row-extra'))).toBeVisible();
     });
   });

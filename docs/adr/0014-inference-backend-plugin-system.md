@@ -1419,7 +1419,7 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`. That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host offers one (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1` and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |
@@ -1431,9 +1431,10 @@ requirements gets it. Any other Linux host that meets a `qualified` CPU
 variant's install requirements gets that. A host where no variant fits,
 such as one with a glibc older than every listed release's manylinux tag
 or another architecture, is refused before download with the failed
-requirement. A host where only GPU variants fit but no device is
-observed, such as x86_64 without AVX2 and without a GPU, gets no default;
-the GPU variants are listed with their warnings. The install and
+requirement. A host where only `qualified` GPU variants fit but no
+device is observed gets no default; they are listed with their warnings.
+A host with no fitting `qualified` variant, such as x86_64 without AVX2
+while CUDA is `planned`, is refused with its variants' reasons. The install and
 launch dialogs show the chosen variant and let the user pick another
 variant that also fits, such as CPU on a GPU host. A `planned` variant
 that fits is listed with its reason and is not chosen. Until CUDA passes
@@ -1453,11 +1454,18 @@ planned reasons of their variants.
   chooses the node itself, among nodes in its `Mems_allowed_list` that
   have at least one CPU in its affinity mask (so never a memory-only CXL
   or HBM node), taking the one with the most free memory, and refuses with
-  that reason when none qualifies. It passes
-  its id through `CPU_VISIBLE_MEMORY_NODES`, vLLM's CPU device-control
-  variable (`vllm/utils/cpu_resource_utils.py`), as a CPU-variant
-  `deviceSelection`. vLLM's `auto` thread binding then uses that node's
-  cores and keeps its reserved scheduler cores, so
+  that reason when none qualifies. A host with no NUMA sysfs (WSL1, or a
+  kernel built without NUMA) is treated as one node with system-wide
+  memory, as vLLM does, and `CPU_VISIBLE_MEMORY_NODES` is not set. Pumas
+  also sets the worker's CPU affinity to the chosen node's CPUs before it
+  starts: before 0.26.0, vLLM reserves memory on the node of the first
+  allowed CPU and only warns when that node is not visible, so with the
+  affinity set every release from 0.24.0 agrees. The manifest pull
+  request confirms this on a multi-node host or records it as untested.
+  Pumas passes the node's id through `CPU_VISIBLE_MEMORY_NODES`, vLLM's
+  CPU device-control variable (`vllm/utils/cpu_resource_utils.py`), as a
+  CPU-variant `deviceSelection`. vLLM's `auto` thread binding then uses
+  that node's cores and keeps its reserved scheduler cores, so
   `VLLM_CPU_OMP_THREADS_BIND` stays at its default. Pumas passes the
   fraction from that node's free memory at launch, as section 8 does for
   GPUs, and never leaves vLLM's default. Unlike dedicated VRAM, that memory
@@ -1845,7 +1853,7 @@ former number is in brackets.
 | --- | --- | --- |
 | Torch worker distribution [1] | As recommended, `torch-server/` gets its own release file: a `worker-torch-v*` release asset built from this repository (not a new repository), downloaded and verified like other plugins. For: the worker and Pumas update independently, several worker versions can sit side by side, and Torch is treated like every other plugin. Against: a second release stream, protocol-version matching (negotiation replaces "every runtime runs the sidecar of the running Pumas"), and signing (open question 3). | Sections 4 and 9, phase 4 |
 | Who may add plugins [2] | As recommended: only reviewed manifests in this repository. There is no developer mode and no third-party manifest index. | Section 9 |
-| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
+| vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default, and a host with no fitting qualified variant is refused with the variants' reasons. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
@@ -2093,8 +2101,9 @@ vLLM is not manifest-only today. These Pumas changes come first, in phase 3:
   limit (v2 `memory.max` and `memory.current`, or v1
   `memory.limit_in_bytes` and `usage_in_bytes`) is below the node total,
   total is the limit and available is `min(node available, limit -
-  usage)`; and hosts without NUMA sysfs
-  fall back to system-wide numbers;
+  usage)`; and hosts without NUMA sysfs fall back to system-wide numbers
+  as one node, with no `CPU_VISIBLE_MEMORY_NODES`. Also the worker's CPU
+  affinity set to the chosen node's CPUs;
 - a generic per-variant evidence harness in CI, to which a plugin adds
   matrix entries, including a headless Linux aarch64 build of `pumas-rpc`
   for the AArch64 evidence job.

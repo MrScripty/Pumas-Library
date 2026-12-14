@@ -287,7 +287,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a setting's range or choices; it accepts settings as
   `get_inference_settings` returns them. Keys the model's runtimes do not
   take (such as an old `gpu_layers`) are stored for other apps, as before,
-  and not applied. Values import wrote before this release are read as
+  listed by `get_inference_settings` as received by no runtime, and not
+  applied. A save replaces only the settings it submits. Values import wrote before this release are read as
   blank, and a stored value a setting cannot take is shown blank and kept
   until a value is saved for that setting. Other
   stored values, such as a top P of 0.95, now reach the runtime. The Torch

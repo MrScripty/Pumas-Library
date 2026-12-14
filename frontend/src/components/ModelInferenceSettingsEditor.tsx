@@ -43,16 +43,26 @@ interface ModelInferenceSettingsEditorProps {
   onSetAddingParam: (next: boolean) => void;
 }
 
-/** One line per runtime the backend declares, in its own words. */
+/**
+ * The runtimes the backend declares, in its own words: one line per note,
+ * naming every runtime that shares it.
+ */
 function runtimeLines(runtimes: readonly InferenceSettingRuntime[]): string[] {
   const plain = runtimes.filter((runtime) => runtime.applied && !runtime.note);
   const lines = plain.length > 0
     ? [`Sent to ${plain.map((runtime) => providerLabel(runtime.provider)).join(' and ')}`]
     : [];
+  const noted = new Map<string, { applied: boolean; note: string; labels: string[] }>();
   for (const runtime of runtimes) {
     if (!runtime.note) continue;
-    const label = providerLabel(runtime.provider);
-    lines.push(runtime.applied ? `${label}: ${runtime.note}` : `Not sent to ${label}: ${runtime.note}`);
+    const key = `${runtime.applied}:${runtime.note}`;
+    const entry = noted.get(key) ?? { applied: runtime.applied, note: runtime.note, labels: [] };
+    entry.labels.push(providerLabel(runtime.provider));
+    noted.set(key, entry);
+  }
+  for (const { applied, note, labels } of noted.values()) {
+    const names = labels.join(' and ');
+    lines.push(applied ? `${names}: ${note}` : `Not sent to ${names}: ${note}`);
   }
   return lines;
 }

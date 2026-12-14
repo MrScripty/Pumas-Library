@@ -218,11 +218,13 @@ pub(super) async fn load_inference_settings_view(
     } = load_inference_snapshot(library, model_dir, model_id, TemplateRead::Required).await?;
 
     if let Some(surface) = surface {
+        // The surface's settings, then any stored for other apps, which
+        // declare that no runtime receives them.
+        let stored = metadata.inference_settings.as_deref();
+        let mut settings = surface.read_stored(stored, metadata.inference_settings_revision);
+        settings.extend(surface.stored_for_other_apps(stored));
         return Ok(models::InferenceSettingsView {
-            settings: surface.read_stored(
-                metadata.inference_settings.as_deref(),
-                metadata.inference_settings_revision,
-            ),
+            settings,
             applied_by_pumas: true,
         });
     }
@@ -309,30 +311,42 @@ pub(super) async fn store_inference_settings_for_model(
             ),
         });
     }
-    let chosen = if applied.is_empty() {
+    // An empty list clears the surface's values; otherwise a save replaces
+    // only the settings it submits.
+    let clear = applied.is_empty() && others.is_empty();
+    let submitted: Vec<String> = applied.iter().map(|setting| setting.key.clone()).collect();
+    let chosen: Vec<_> = if applied.is_empty() {
         Vec::new()
     } else {
         models::persisted_form(surface.validate(applied)?)
+            .into_iter()
+            .filter(|setting| submitted.contains(&setting.key))
+            .collect()
     };
     let others = models::persisted_form(others);
-    // Stored entries the surface does not list (such as an old gpu_layers)
-    // are kept unless this save replaces them, and a stored value the
-    // surface cannot take is kept while the save leaves that setting blank:
-    // a save never erases a value the user was not shown. The merge reads
-    // the record under the metadata update, so a concurrent change is not
-    // lost.
+    // The merge reads the record under the metadata update, so a concurrent
+    // change is not lost. Stored entries this save does not submit are kept
+    // as they are, and a stored value the surface cannot take is kept while
+    // the save leaves that setting blank: a save never erases a value the
+    // user was not shown. Moving a record to the current revision drops the
+    // importer's placeholders, which were never choices.
     library
         .update_metadata(&model_dir, move |metadata| {
-            let saved = !chosen.is_empty();
             let stored = metadata.inference_settings.take().unwrap_or_default();
+            let revision = metadata.inference_settings_revision;
+            let upgrading = !chosen.is_empty();
+            let placeholder = |entry: &models::InferenceParamSchema| {
+                surface.is_import_placeholder(revision, &entry.key, &entry.default)
+            };
             let unshown = |key: &str| {
                 stored.iter().find(|entry| {
                     entry.key == key
                         && !entry.default.is_null()
+                        && !placeholder(entry)
                         && !surface.takes_value(key, &entry.default)
                 })
             };
-            let chosen: Vec<_> = chosen
+            let chosen = chosen
                 .into_iter()
                 .map(|setting| match unshown(&setting.key) {
                     Some(entry) if setting.default.is_null() => models::InferenceParamSchema {
@@ -340,9 +354,14 @@ pub(super) async fn store_inference_settings_for_model(
                         ..setting
                     },
                     _ => setting,
-                })
-                .collect();
-            let kept: Vec<_> = stored
+                });
+            let unsubmitted_owned = stored.iter().filter(|entry| {
+                owned.contains(&entry.key)
+                    && !submitted.contains(&entry.key)
+                    && !clear
+                    && (!upgrading || !placeholder(entry))
+            });
+            let kept_others: Vec<_> = stored
                 .iter()
                 .filter(|entry| {
                     !owned.contains(&entry.key)
@@ -350,10 +369,19 @@ pub(super) async fn store_inference_settings_for_model(
                 })
                 .cloned()
                 .collect();
-            let settings: Vec<_> = chosen.into_iter().chain(others).chain(kept).collect();
+            let settings: Vec<_> = chosen
+                .chain(unsubmitted_owned.cloned())
+                .chain(others)
+                .chain(kept_others)
+                .collect();
             metadata.inference_settings = (!settings.is_empty()).then_some(settings);
-            metadata.inference_settings_revision =
-                saved.then_some(models::INFERENCE_SETTINGS_REVISION);
+            metadata.inference_settings_revision = if upgrading {
+                Some(models::INFERENCE_SETTINGS_REVISION)
+            } else if clear {
+                None
+            } else {
+                revision
+            };
             metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
         })
         .await?;
@@ -663,9 +691,13 @@ impl PumasApi {
             .await
     }
 
-    /// Replace the inference settings schema for a model.
+    /// Save inference settings for a model.
     ///
-    /// Pass an empty `Vec` to clear all settings (reverts to lazy defaults).
+    /// For a model whose settings Pumas applies, a save replaces only the
+    /// settings it submits; keys its runtimes do not take are stored for
+    /// other apps. An empty `Vec` clears the applied settings and keeps
+    /// those stored for other apps. For any other model it replaces all
+    /// settings, and an empty `Vec` reverts to lazy defaults.
     pub async fn update_inference_settings(
         &self,
         model_id: &str,

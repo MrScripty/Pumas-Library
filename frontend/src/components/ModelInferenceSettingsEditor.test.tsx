@@ -65,8 +65,8 @@ describe('ModelInferenceSettingsEditor', () => {
     expect(topK).toHaveAttribute('placeholder', 'Model default');
     expect(screen.getByText('Sent to llama.cpp')).toBeInTheDocument();
     expect(screen.getByText('Not sent to Ollama: Ollama has no field for this setting')).toBeInTheDocument();
-    expect(screen.getByText('llama.cpp: Chat requests only')).toBeInTheDocument();
-    expect(screen.getByText('Ollama: Chat requests only')).toBeInTheDocument();
+    // Runtimes sharing a note share one line.
+    expect(screen.getByText('llama.cpp and Ollama: Chat requests only')).toBeInTheDocument();
 
     const thinking = screen.getByRole('combobox', { name: /Thinking Level/ });
     expect(thinking).toHaveDisplayValue('Off');

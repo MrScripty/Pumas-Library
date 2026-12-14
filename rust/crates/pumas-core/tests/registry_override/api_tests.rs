@@ -881,7 +881,8 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
                 {"key": "gpu_layers", "label": "GPU Layers", "param_type": "Integer", "default": -1},
                 {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7},
                 {"key": "top_p", "label": "Top P", "param_type": "Number", "default": 0.8},
-                {"key": "top_k", "label": "Top K", "param_type": "Integer", "default": -5}
+                {"key": "top_k", "label": "Top K", "param_type": "Integer", "default": -5},
+                {"key": "seed", "label": "Seed", "param_type": "Integer", "default": -1}
             ]
         }))
         .unwrap(),
@@ -896,8 +897,19 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
             .find(|setting| setting.key == key)
             .map(|setting| setting.default.clone())
     };
-    // Run options own placement; the import placeholder is not a choice.
-    assert_eq!(value(&settings, "gpu_layers"), None);
+    // Run options own placement: a stored gpu_layers is listed for other
+    // apps, and no runtime receives it.
+    let gpu_layers = settings
+        .iter()
+        .find(|setting| setting.key == "gpu_layers")
+        .unwrap();
+    assert!(gpu_layers.blank_means.is_none());
+    assert!(gpu_layers
+        .runtimes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|runtime| !runtime.applied));
     assert_eq!(
         value(&settings, "temperature"),
         Some(serde_json::Value::Null)
@@ -973,6 +985,10 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(stored_settings
         .iter()
         .any(|setting| setting["key"] == "top_k" && setting["default"] == -5));
+    // The importer's seed -1 was never a choice: the revision 2 record drops it.
+    assert!(stored_settings
+        .iter()
+        .all(|setting| setting["key"] != "seed" || setting["default"].is_null()));
 
     // At the saved revision 0.7 is a choice, and it is applied.
     let applied = api.get_applied_inference_settings(model_id).await.unwrap();
@@ -982,19 +998,49 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
         Some(serde_json::json!("none"))
     );
     assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+    assert_eq!(value(&applied, "gpu_layers"), None);
+
+    // A save replaces only what it submits: the other saved values stay.
+    let mut temperature = settings
+        .iter()
+        .find(|setting| setting.key == "temperature")
+        .unwrap()
+        .clone();
+    temperature.default = serde_json::json!(0.5);
+    api.update_inference_settings(model_id, vec![temperature])
+        .await
+        .unwrap();
+    let applied = api.get_applied_inference_settings(model_id).await.unwrap();
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
+    assert_eq!(value(&applied, "top_p"), Some(serde_json::json!(0.8)));
+    assert_eq!(
+        value(&applied, "reasoning_effort"),
+        Some(serde_json::json!("none"))
+    );
 
     // The view and every request read the same template: once the template
-    // has no thinking controls, the saved level is neither shown nor sent.
+    // has no thinking controls, the saved level is not offered or sent. It
+    // stays stored, listed as a value no runtime receives.
     std::fs::write(
         model_dir.join("model.gguf"),
         gguf_with_string_keys(&[("tokenizer.chat_template", "{{ messages }} plain")]),
     )
     .unwrap();
     let settings = api.get_inference_settings(model_id).await.unwrap();
-    assert_eq!(value(&settings, "reasoning_effort"), None);
+    let thinking = settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .unwrap();
+    assert!(thinking.blank_means.is_none());
+    assert!(thinking
+        .runtimes
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|runtime| !runtime.applied));
     let applied = api.get_applied_inference_settings(model_id).await.unwrap();
     assert_eq!(value(&applied, "reasoning_effort"), None);
-    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
 
     // An unreadable template refuses the view with its reason; a request
     // still gets the other saved values, without a thinking level.
@@ -1007,7 +1053,7 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(error.contains("could not be read"), "{error}");
     let applied = api.get_applied_inference_settings(model_id).await.unwrap();
     assert_eq!(value(&applied, "reasoning_effort"), None);
-    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.7)));
+    assert_eq!(value(&applied, "temperature"), Some(serde_json::json!(0.5)));
 }
 
 #[tokio::test]

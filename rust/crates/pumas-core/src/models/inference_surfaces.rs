@@ -240,10 +240,6 @@ impl InferenceSurface {
         let Some(stored) = stored else {
             return settings;
         };
-        // Basalt settings were blank until a user chose a value, so every
-        // stored Basalt value is a choice whatever its revision.
-        let legacy = self != Self::Basalt
-            && revision.is_none_or(|revision| revision < INFERENCE_SETTINGS_REVISION);
         for entry in &mut settings {
             let Some(value) = stored
                 .iter()
@@ -253,7 +249,7 @@ impl InferenceSurface {
             else {
                 continue;
             };
-            if legacy && is_legacy_placeholder(&entry.key, value) {
+            if self.is_import_placeholder(revision, &entry.key, value) {
                 continue;
             }
             match check_value(self, entry, value) {
@@ -290,6 +286,46 @@ impl InferenceSurface {
             }
         }
         Ok(settings)
+    }
+
+    /// Whether a stored value is a placeholder the importer wrote before
+    /// Pumas applied settings: shown as a default, never chosen or sent.
+    /// Only records below the current revision on surfaces the importer
+    /// filled carry them; Basalt and video settings were blank until chosen.
+    pub fn is_import_placeholder(self, revision: Option<u32>, key: &str, value: &Value) -> bool {
+        matches!(self, Self::GgufText { .. } | Self::TorchImage)
+            && revision.is_none_or(|revision| revision < INFERENCE_SETTINGS_REVISION)
+            && is_legacy_placeholder(key, value)
+    }
+
+    /// Stored entries this surface does not list, kept for other apps: each
+    /// declares that no runtime receives it, and has no blank meaning.
+    pub fn stored_for_other_apps(
+        self,
+        stored: Option<&[InferenceParamSchema]>,
+    ) -> Vec<InferenceParamSchema> {
+        let keys = self.keys();
+        let mut seen = std::collections::BTreeSet::new();
+        stored
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| !keys.contains(&entry.key.as_str()) && seen.insert(entry.key.clone()))
+            .map(|entry| InferenceParamSchema {
+                blank_means: None,
+                runtimes: Some(
+                    self.providers()
+                        .iter()
+                        .map(|provider| InferenceSettingRuntime {
+                            provider: *provider,
+                            applied: false,
+                            refusal: Some(InferenceSettingRefusal::NotAcceptedByRuntime),
+                            note: Some(OTHER_APPS_NOTE.into()),
+                        })
+                        .collect(),
+                ),
+                ..entry.clone()
+            })
+            .collect()
     }
 
     /// Whether this surface takes `value` for the setting `key`.
@@ -491,6 +527,9 @@ impl Projection {
         }
     }
 }
+
+const OTHER_APPS_NOTE: &str =
+    "Stored for other apps; Pumas does not send it. Load settings such as GPU layers belong to the run options";
 
 const OLLAMA_NO_FIELD: &str =
     "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting";

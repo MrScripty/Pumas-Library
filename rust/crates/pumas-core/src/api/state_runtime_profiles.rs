@@ -334,6 +334,13 @@ async fn prepare_runtime_profile_launch_spec(
                     .await
                 }
             };
+            if let Some(message) = crate::serving::parallel_requests::slot_count_refusal(
+                crate::serving::parallel_requests::SlotRuntime::LlamaCppDedicated,
+                slots,
+                context,
+            ) {
+                return Err(PumasError::InvalidParams { message });
+            }
             // A set context is each request's own, so the cache holds it once
             // per slot (see `serving::parallel_requests`).
             let reserved_context = apply_llama_cpp_slot_args(&mut launch_spec, slots, context);
@@ -844,7 +851,8 @@ fn arg_value(args: &[String], flag: &str) -> Option<u64> {
 
 /// Gives a dedicated llama.cpp launch `slots` slots, each with `context`
 /// tokens of its own when the run sets a context, and returns the tokens the
-/// KV cache then holds.
+/// KV cache then holds. The caller has refused counts whose cache would pass
+/// llama.cpp's `int` context (`slot_count_refusal`), so the product fits.
 fn apply_llama_cpp_slot_args(
     launch_spec: &mut RuntimeProfileLaunchSpec,
     slots: u32,

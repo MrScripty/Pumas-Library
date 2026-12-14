@@ -372,6 +372,8 @@ fn profile_runtime_extra_args(
 
 /// The slots a managed profile's runtime is launched with per model: the
 /// preset's setting, else the runtime's default (see `parallel_requests`).
+/// Ollama's default is the `OLLAMA_NUM_PARALLEL` Pumas itself was started
+/// with, as Ollama would have read it, else Ollama's own 1.
 /// A dedicated llama.cpp launch keeps the preset's setting here and settles
 /// the count when its model and context are known. `None` where Pumas does
 /// not set the slots.
@@ -388,11 +390,21 @@ fn launched_parallel_requests(
             RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
         ) => preset,
         RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe
-            | RuntimeProfileBinaryLaunchKind::BasaltServe,
+            RuntimeProfileBinaryLaunchKind::OllamaServe,
+        ) => Some(preset.or_else(inherited_ollama_slots).unwrap_or(1)),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => Some(preset.unwrap_or(1)),
         _ => None,
     }
+}
+
+/// A positive `OLLAMA_NUM_PARALLEL` in Pumas' own environment.
+fn inherited_ollama_slots() -> Option<u32> {
+    std::env::var(OLLAMA_NUM_PARALLEL_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|slots| *slots > 0)
 }
 
 /// The `--onnx-device-mode` spelling of a profile's device mode.

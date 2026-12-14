@@ -79,17 +79,23 @@ async fn capacity_of(
         if let Some(live) = read_live_slots(&endpoint).await {
             capacity.slots = Some(live.slots);
             capacity.busy = Some(live.busy);
-            capacity.context_per_request = live.context_per_request;
             capacity.source = RequestCapacitySource::Runtime;
-            return capacity;
+            // Basalt's slots each keep the whole context Pumas gave them.
+            if runtime == SlotRuntime::Basalt {
+                capacity.context_per_request = live.context_per_request;
+            }
         }
     }
-    capacity.slots = slots;
-    if slots.is_some() {
-        capacity.source = RequestCapacitySource::Launch;
+    if capacity.source == RequestCapacitySource::Unknown {
+        capacity.slots = slots;
+        if slots.is_some() {
+            capacity.source = RequestCapacitySource::Launch;
+        }
     }
-    // A dedicated llama.cpp run's set context is each request's own; the
-    // router and Ollama size a model's context themselves.
+    // A dedicated llama.cpp run's set context is each request's own. Without
+    // one its slots share a unified cache, and `/slots` lists that whole
+    // cache as every slot's `n_ctx`, which no single request is promised;
+    // the router and Ollama size a model's context themselves.
     if runtime == SlotRuntime::LlamaCppDedicated {
         capacity.context_per_request = model.context_size;
     }
@@ -157,6 +163,50 @@ mod tests {
         assert_eq!(capacity.busy, None);
         assert_eq!(capacity.context_per_request, Some(8192));
         assert_eq!(capacity.source, RequestCapacitySource::Launch);
+    }
+
+    /// A fake runtime answering `/slots` once with `body`.
+    async fn fake_slots(body: &'static str) -> RuntimeEndpointUrl {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 1024];
+            let _ = socket.read(&mut request).await.unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        RuntimeEndpointUrl::parse(format!("http://{address}")).unwrap()
+    }
+
+    /// Slots sharing a unified cache each list the whole cache as `n_ctx`;
+    /// that is not reported as a per-request context.
+    #[tokio::test]
+    async fn shared_slots_report_live_counts_but_no_per_request_context() {
+        let profile = profile(
+            RuntimeProviderId::LlamaCpp,
+            RuntimeProviderMode::LlamaCppDedicated,
+        );
+        let endpoint = fake_slots(
+            r#"[{"id":0,"n_ctx":32768,"is_processing":true},{"id":1,"n_ctx":32768,"is_processing":true},{"id":2,"n_ctx":32768,"is_processing":false},{"id":3,"n_ctx":32768,"is_processing":false}]"#,
+        )
+        .await;
+        let capacity = capacity_of(
+            &served(RuntimeProviderId::LlamaCpp, None),
+            Some(&profile),
+            Some(ProviderServingAdapterKind::LlamaCppRuntime),
+            Some((Some(4), endpoint)),
+        )
+        .await;
+        assert_eq!(
+            (capacity.slots, capacity.busy, capacity.source),
+            (Some(4), Some(2), RequestCapacitySource::Runtime)
+        );
+        assert_eq!(capacity.context_per_request, None);
     }
 
     #[tokio::test]

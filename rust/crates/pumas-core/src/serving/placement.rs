@@ -31,19 +31,26 @@ fn validate_parallel_requests(
     profile: &ServingValidationProfile,
     behavior: &ProviderBehavior,
 ) -> Vec<ModelServeError> {
-    if request.config.parallel_requests.is_none()
-        || behavior
-            .serving_placement_policy
-            .request_controls(profile.provider_mode)
-            .contains(&ServingRequestControl::ParallelRequests)
-    {
+    let Some(slots) = request.config.parallel_requests else {
         return Vec::new();
-    }
+    };
     let runtime = SlotRuntime::of(
         behavior.serving_adapter_kind,
         profile.provider_mode,
         profile.management_mode,
     );
+    if behavior
+        .serving_placement_policy
+        .request_controls(profile.provider_mode)
+        .contains(&ServingRequestControl::ParallelRequests)
+    {
+        return runtime
+            .and_then(|runtime| {
+                parallel_requests::slot_count_refusal(runtime, slots, request.config.context_size)
+            })
+            .map(|reason| vec![unsupported_placement(model_id, request, reason)])
+            .unwrap_or_default();
+    }
     let reason = parallel_requests::per_run_refusal(runtime)
         .unwrap_or("selected provider does not take parallel requests per run");
     vec![unsupported_placement(model_id, request, reason)]
@@ -231,7 +238,7 @@ fn validate_profile_only_placement(
 fn unsupported_placement(
     model_id: &str,
     request: &ServeModelRequest,
-    message: &'static str,
+    message: impl Into<String>,
 ) -> ModelServeError {
     ModelServeError::non_critical(ModelServeErrorCode::UnsupportedPlacement, message)
         .for_model(model_id)

@@ -7,7 +7,7 @@ use crate::models::{
     ServingStatusSnapshot, ServingStatusUpdateFeed, ServingStatusUpdateFeedResponse,
 };
 use crate::providers::ExecutableArtifactFormat;
-use crate::serving::parallel_requests::{slot_memory_refusal, SlotRuntime};
+use crate::serving::parallel_requests::{slot_count_refusal, slot_memory_refusal, SlotRuntime};
 use crate::serving::{
     plan_model_run_options, ModelRunOptions, RunOptionFacts, RunOptionProfile, RunOptionsDraft,
     ServingValidationContext, ServingValidationProfile,
@@ -63,6 +63,11 @@ impl PumasApi {
         let reranker_without_ranking_head = artifact.reranker_without_ranking_head;
 
         let runtime_snapshot = self.get_runtime_profiles_snapshot().await?.snapshot;
+        let preset_slots = runtime_snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.profile_id == request.config.profile_id)
+            .and_then(|profile| profile.scheduler.parallel_requests);
         let profile = runtime_snapshot
             .profiles
             .iter()
@@ -103,7 +108,12 @@ impl PumasApi {
         let mut response = primary.serving_service.validate_request(&request, &context);
         if response.valid {
             if let Some(error) = self
-                .slot_memory_error(&request, context.profile.as_ref(), artifact.primary_path)
+                .slot_memory_error(
+                    &request,
+                    context.profile.as_ref(),
+                    preset_slots,
+                    artifact.primary_path,
+                )
                 .await
             {
                 response.errors.push(error);
@@ -113,18 +123,20 @@ impl PumasApi {
         Ok(response)
     }
 
-    /// Refuses a dedicated llama.cpp run whose parallel requests, each with
-    /// the run's context, outgrow the free memory sampled now (see
-    /// [`slot_memory_refusal`]).
+    /// Refuses a dedicated llama.cpp run whose parallel requests, the run's
+    /// own or else its preset's, each with the run's context, outgrow the free
+    /// memory sampled now (see [`slot_memory_refusal`]). Slots Pumas chooses
+    /// itself already fit by construction.
     async fn slot_memory_error(
         &self,
         request: &ServeModelRequest,
         profile: Option<&ServingValidationProfile>,
+        preset_slots: Option<u32>,
         model_path: Option<std::path::PathBuf>,
     ) -> Option<ModelServeError> {
         let profile = profile?;
         let (Some(slots), Some(context)) = (
-            request.config.parallel_requests,
+            request.config.parallel_requests.or(preset_slots),
             request.config.context_size,
         ) else {
             return None;
@@ -141,6 +153,16 @@ impl PumasApi {
         ) != Some(SlotRuntime::LlamaCppDedicated)
         {
             return None;
+        }
+        if let Some(reason) =
+            slot_count_refusal(SlotRuntime::LlamaCppDedicated, slots, Some(context))
+        {
+            return Some(
+                ModelServeError::non_critical(ModelServeErrorCode::UnsupportedPlacement, reason)
+                    .for_model(&request.model_id)
+                    .for_profile(request.config.profile_id.clone())
+                    .for_provider(request.config.provider),
+            );
         }
         let memory =
             serving_slots::slot_memory_facts(primary, &request.model_id, model_path.as_deref())
@@ -166,12 +188,23 @@ impl PumasApi {
     /// Run options for the run a client is setting up: with the draft's
     /// preset, context and parallel requests, the draft's provider also
     /// reports the slots the run would get and each placement counts their
-    /// KV cache. A draft naming an unknown preset plans like no draft.
+    /// KV cache. A draft naming an unknown preset plans like no draft; a
+    /// draft context or request count of 0 is refused, as a run would be.
     pub async fn get_model_run_options_for_draft(
         &self,
         model_id: &str,
         draft: RunOptionsDraft,
     ) -> Result<ModelRunOptions> {
+        for (field, value) in [
+            ("context_size", draft.context_size),
+            ("parallel_requests", draft.parallel_requests),
+        ] {
+            if value == Some(0) {
+                return Err(PumasError::InvalidParams {
+                    message: format!("draft {field} must be at least 1"),
+                });
+            }
+        }
         self.try_primary()?;
         let primary = self.primary();
         let model_id = model_id.trim();

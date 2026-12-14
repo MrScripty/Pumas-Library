@@ -188,6 +188,16 @@ fn preset_defaults_follow_each_runtimes_evidence() {
     let basalt = plan_slots(SlotRuntime::Basalt, auto, &facts);
     assert_eq!(basalt.slots, 1);
     assert_eq!(basalt.maximum, Some(BASALT_MAX_SLOTS));
+    // Basalt's slots keep the whole context whether or not the run sets one.
+    let unset = plan_slots(
+        SlotRuntime::Basalt,
+        SlotRequest {
+            preset: Some(3),
+            ..request(None, RuntimeDeviceMode::Auto)
+        },
+        &facts,
+    );
+    assert_eq!(unset.context_sharing, ContextSharing::PerRequest);
 }
 
 #[test]
@@ -198,6 +208,13 @@ fn preset_settings_are_refused_with_reasons() {
     assert!(basalt.contains("at most 8"), "{basalt}");
     assert!(preset_refusal(Some(SlotRuntime::Basalt), BASALT_MAX_SLOTS).is_none());
     assert!(preset_refusal(None, 2).is_some());
+    let llama = preset_refusal(Some(SlotRuntime::LlamaCppRouter), LLAMA_CPP_MAX_SLOTS + 1).unwrap();
+    assert!(llama.contains("at most 256"), "{llama}");
+    assert!(preset_refusal(Some(SlotRuntime::LlamaCppRouter), LLAMA_CPP_MAX_SLOTS).is_none());
+    // A cache past llama.cpp's int context is refused before launch.
+    let huge = slot_count_refusal(SlotRuntime::LlamaCppDedicated, 256, Some(16_777_216)).unwrap();
+    assert!(huge.contains("largest context"), "{huge}");
+    assert!(slot_count_refusal(SlotRuntime::LlamaCppDedicated, 4, Some(1_048_576)).is_none());
 }
 
 #[test]
@@ -256,6 +273,18 @@ fn budgets_follow_the_placement() {
     assert_eq!(
         placement_budget(RuntimeDeviceMode::Hybrid, observed),
         Some(16 * GIB)
+    );
+    // An automatic placement keeps the default slots on a measured GPU.
+    assert_eq!(
+        placement_budget(RuntimeDeviceMode::Auto, observed),
+        Some(6 * GIB)
+    );
+    let mut no_gpu = observed;
+    no_gpu.vram_total_bytes = None;
+    no_gpu.vram_free_bytes = None;
+    assert_eq!(
+        placement_budget(RuntimeDeviceMode::Auto, no_gpu),
+        Some(10 * GIB)
     );
     assert_eq!(
         total_budget(RuntimeDeviceMode::Gpu, observed),

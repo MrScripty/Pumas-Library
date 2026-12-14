@@ -50,6 +50,13 @@ pub const AGENT_CLIENT_SLOTS: u32 = 4;
 /// in `serve/config.py` of 0.5.6 and 0.5.7); Basalt refuses more at startup.
 pub const BASALT_MAX_SLOTS: u32 = 8;
 
+/// llama.cpp's most sequences per context (`LLAMA_MAX_SEQ`): b10883 refused
+/// `--parallel 257` with "n_seq_max must be <= 256".
+pub const LLAMA_CPP_MAX_SLOTS: u32 = 256;
+
+/// The largest `--ctx-size` llama.cpp reads: it parses the value as a C `int`.
+const LLAMA_CPP_MAX_CONTEXT: u64 = i32::MAX as u64;
+
 /// Bytes per KV cache element at llama.cpp's default cache type (F16).
 pub const KV_CACHE_ELEMENT_BYTES: u64 = 2;
 
@@ -167,7 +174,8 @@ impl SlotRuntime {
     pub(crate) fn maximum(self) -> Option<u32> {
         match self {
             Self::Basalt => Some(BASALT_MAX_SLOTS),
-            _ => None,
+            Self::LlamaCppDedicated | Self::LlamaCppRouter => Some(LLAMA_CPP_MAX_SLOTS),
+            Self::Ollama => None,
         }
     }
 
@@ -231,8 +239,9 @@ pub fn preset_parallel_requests(
         SlotRuntime::Ollama => (
             Some(1),
             "Requests Ollama serves at once for each model it loads (OLLAMA_NUM_PARALLEL). Each \
-             reserves its own context, so a model's context memory grows with them. Unset, 1, \
-             Ollama's own default. Applies when this preset's Ollama next starts."
+             reserves its own context, so a model's context memory grows with them. Unset, the \
+             OLLAMA_NUM_PARALLEL Pumas was started with, else 1, Ollama's own default. Applies \
+             when this preset's Ollama next starts."
                 .to_string(),
         ),
         SlotRuntime::Basalt => (
@@ -275,10 +284,43 @@ pub(crate) fn preset_refusal(runtime: Option<SlotRuntime>, slots: u32) -> Option
                 .to_string(),
         );
     };
-    match runtime.maximum() {
-        Some(maximum) if slots > maximum => Some(format!(
-            "Basalt serves at most {maximum} requests at once (its --parallel range); choose {maximum} or fewer"
-        )),
+    slot_count_refusal(runtime, slots, None)
+}
+
+/// Why `slots` slots, each with `context` tokens where the run sets them,
+/// cannot be launched on `runtime`: outside its slot range, or a llama.cpp
+/// cache larger than the context it can read.
+pub(crate) fn slot_count_refusal(
+    runtime: SlotRuntime,
+    slots: u32,
+    context: Option<u32>,
+) -> Option<String> {
+    if slots == 0 {
+        return Some("parallel requests must be at least 1".to_string());
+    }
+    match (runtime, runtime.maximum()) {
+        (SlotRuntime::Basalt, Some(maximum)) if slots > maximum => {
+            return Some(format!(
+                "Basalt serves at most {maximum} requests at once (its --parallel range); choose {maximum} or fewer"
+            ));
+        }
+        (_, Some(maximum)) if slots > maximum => {
+            return Some(format!(
+                "llama.cpp serves at most {maximum} requests at once (LLAMA_MAX_SEQ); choose {maximum} or fewer"
+            ));
+        }
+        _ => {}
+    }
+    let total = context.map(|context| u64::from(context).saturating_mul(u64::from(slots)));
+    match (runtime, total) {
+        (SlotRuntime::LlamaCppDedicated, Some(total)) if total > LLAMA_CPP_MAX_CONTEXT => {
+            Some(format!(
+                "{slots} parallel requests of {} tokens each need a {total}-token cache, more than \
+                 llama.cpp's largest context ({LLAMA_CPP_MAX_CONTEXT}); choose fewer requests or a \
+                 shorter context",
+                context.unwrap_or_default()
+            ))
+        }
         _ => None,
     }
 }
@@ -315,8 +357,9 @@ pub(crate) fn plan_slots(
     let per_request = match runtime {
         // The router's slots share the context of each model's preset entry.
         SlotRuntime::LlamaCppRouter => false,
-        SlotRuntime::LlamaCppDedicated | SlotRuntime::Basalt => context.is_some(),
-        SlotRuntime::Ollama => true,
+        SlotRuntime::LlamaCppDedicated => context.is_some(),
+        // Basalt gets `--slot-full-context` whenever it has more than one.
+        SlotRuntime::Basalt | SlotRuntime::Ollama => true,
     };
     let default_slots = match runtime {
         SlotRuntime::LlamaCppDedicated => request
@@ -364,9 +407,11 @@ pub(crate) fn plan_slots(
 }
 
 /// The most slots, up to [`AGENT_CLIENT_SLOTS`], whose per-request contexts
-/// fit beside the weights in the placement's free memory. Without a context,
-/// llama.cpp's slots share one cache and cost no more memory, so all of them;
-/// without the facts to check the fit, the same.
+/// fit beside the weights in the placement's free memory (see
+/// [`placement_budget`]). Like the run-options estimate, it leaves out
+/// llama.cpp's compute buffers, which do not grow with the slots. Without a
+/// context, llama.cpp's slots share one cache and cost no more memory, so all
+/// of them; without the facts to check the fit, the same.
 fn memory_aware_default(
     context: Option<u64>,
     device_mode: RuntimeDeviceMode,
@@ -393,14 +438,19 @@ pub fn kv_bytes(per_token: u64, context: u64, slots: u32) -> u64 {
         .saturating_mul(u64::from(slots))
 }
 
-/// Free memory a placement may fill: system memory for the CPU, GPU memory
-/// for the GPU, both where the runtime spreads the model over the two.
-/// `None` when the sample lacks a reading the placement needs.
+/// Free memory the default slots may fill: system memory for the CPU, GPU
+/// memory for the GPU, and GPU memory for an automatic placement on a machine
+/// with a measured GPU, so more slots never push a model that fit on the GPU
+/// into system memory. Only a hybrid placement, which asks for both, counts
+/// both. `None` when the sample lacks a reading the placement needs.
 pub fn placement_budget(mode: RuntimeDeviceMode, memory: FreeMemoryObservation) -> Option<u64> {
+    let gpu_measured = memory.vram_total_bytes.is_some_and(|total| total > 0);
     match mode {
         RuntimeDeviceMode::Cpu => memory.ram_free_bytes,
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => memory.vram_free_bytes,
-        RuntimeDeviceMode::Hybrid | RuntimeDeviceMode::Auto => memory
+        RuntimeDeviceMode::Auto if gpu_measured => memory.vram_free_bytes,
+        RuntimeDeviceMode::Auto => memory.ram_free_bytes,
+        RuntimeDeviceMode::Hybrid => memory
             .ram_free_bytes
             .map(|ram| ram.saturating_add(memory.vram_free_bytes.unwrap_or(0))),
     }

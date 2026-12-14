@@ -793,6 +793,39 @@ mod tests {
         }
     }
 
+    /// A dedicated llama.cpp run is refused, with a reason, the slot counts
+    /// and caches llama.cpp cannot start with.
+    #[test]
+    fn dedicated_parallel_requests_beyond_llama_cpp_are_refused() {
+        let registry = ProviderRegistry::builtin();
+        let behavior = registry.get(RuntimeProviderId::LlamaCpp).unwrap();
+        let mut request = request();
+        request.config.provider = RuntimeProviderId::LlamaCpp;
+        let mut context = valid_context();
+        let profile = context.profile.as_mut().unwrap();
+        profile.provider = RuntimeProviderId::LlamaCpp;
+        profile.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
+        let refusal = |request: &ServeModelRequest| {
+            validate_provider_placement(
+                "models/example",
+                request,
+                context.profile.as_ref().unwrap(),
+                &context,
+                behavior,
+            )
+            .into_iter()
+            .find(|error| error.code == ModelServeErrorCode::UnsupportedPlacement)
+            .map(|error| error.message)
+        };
+        request.config.parallel_requests = Some(256);
+        assert_eq!(refusal(&request), None);
+        request.config.parallel_requests = Some(257);
+        assert!(refusal(&request).unwrap().contains("at most 256"));
+        request.config.parallel_requests = Some(256);
+        request.config.context_size = Some(16_777_216);
+        assert!(refusal(&request).unwrap().contains("largest context"));
+    }
+
     fn onnx_request() -> ServeModelRequest {
         let mut request = request();
         request.config.provider = RuntimeProviderId::OnnxRuntime;

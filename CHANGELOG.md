@@ -283,11 +283,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   length are set only as run options. `get_inference_settings` adds
   `applied_by_pumas` and, for applied settings, `blank_means` and `runtimes`
   (additive). `update_inference_settings` on a model whose settings Pumas
-  applies refuses, with the setting and reason, keys its runtimes do not
-  take, duplicates, and values outside a setting's range or choices; it
-  accepts settings as `get_inference_settings` returns them. Stored values
-  outside the model's settings (such as an old `gpu_layers`) are kept and not
-  applied. Values import wrote before this release are read as blank. Other
+  applies refuses, with the setting and reason, duplicates and values outside
+  a setting's range or choices; it accepts settings as
+  `get_inference_settings` returns them. Keys the model's runtimes do not
+  take (such as an old `gpu_layers`) are stored for other apps, as before,
+  and not applied. Values import wrote before this release are read as
+  blank, and a stored value a setting cannot take is shown blank and kept
+  until a value is saved for that setting. Other
   stored values, such as a top P of 0.95, now reach the runtime. The Torch
   sidecar advertises `image_sampling`; video slots report `sampling_options`.
   See [Saved inference settings](docs/runtimes/inference-settings.md).

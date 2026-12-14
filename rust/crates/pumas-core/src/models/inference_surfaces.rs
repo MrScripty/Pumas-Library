@@ -292,6 +292,14 @@ impl InferenceSurface {
         Ok(settings)
     }
 
+    /// Whether this surface takes `value` for the setting `key`.
+    pub fn takes_value(self, key: &str, value: &Value) -> bool {
+        self.settings()
+            .iter()
+            .find(|entry| entry.key == key)
+            .is_some_and(|entry| check_value(self, entry, value).is_ok())
+    }
+
     /// Check request options against this surface's constraints, for
     /// typed operations that carry the same settings per request.
     pub fn validate_request_options(self, options: &Map<String, Value>) -> crate::Result<()> {
@@ -749,9 +757,11 @@ fn check_value(
         if surface == InferenceSurface::Basalt && value.as_str() == Some("xhigh") {
             return Ok(json!("max"));
         }
-        let offered = allowed
-            .iter()
-            .any(|choice| choice == value || choice.get("value") == Some(value));
+        // A labelled choice offers its `value`; a plain choice offers itself.
+        let offered = allowed.iter().any(|choice| match choice.get("value") {
+            Some(offered) => offered == value,
+            None => choice == value,
+        });
         return if offered {
             Ok(value.clone())
         } else {

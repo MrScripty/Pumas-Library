@@ -326,12 +326,11 @@ pub(super) async fn dispatch_video(
         .await
     {
         Ok(saved) => saved,
+        // Video generation served requests before it took saved settings;
+        // an unreadable record leaves the request unchanged.
         Err(error) => {
-            tracing::warn!(
-                "Saved settings of {} could not be read: {error}",
-                served.model_id
-            );
-            return unavailable("the video model's saved settings could not be read");
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            Vec::new()
         }
     };
     let (mut prepared, image) = match prepare(&request, &facts, &saved) {

@@ -846,6 +846,8 @@ async fn handle_image_generation(
     };
     debug_assert_eq!(request.n, 1);
     debug_assert_eq!(request.response_format, "b64_json");
+    // Image generation served requests before it took saved settings; an
+    // unreadable record leaves the request unchanged, as for llama.cpp.
     let saved = match state
         .api
         .get_applied_inference_settings(&served.model_id)
@@ -853,10 +855,8 @@ async fn handle_image_generation(
     {
         Ok(saved) => saved,
         Err(error) => {
-            return openai_public_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                PublicError::from(&error),
-            );
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            Vec::new()
         }
     };
     let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);

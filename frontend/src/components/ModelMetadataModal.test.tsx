@@ -115,9 +115,11 @@ describe('ModelMetadataModal', () => {
         { key: 'top_p', label: 'Top P', param_type: 'Number', default: null, blank_means: 'Model default' },
       ],
     });
-    updateInferenceSettingsMock.mockRejectedValue(new Error(
-      "Error invoking remote method 'api:call': Error: Inference setting top_p was refused: the value is outside the allowed range",
+    updateInferenceSettingsMock.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'api:call': Error: Invalid parameters: Inference setting top_p was refused: the value is outside the allowed range",
     ));
+    // A transport failure after the request left: the outcome is unknown.
+    updateInferenceSettingsMock.mockRejectedValueOnce(new Error('RPC request timeout'));
     render(<ModelMetadataModal modelId={modelId} modelName="Refused" onClose={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
@@ -125,8 +127,11 @@ describe('ModelMetadataModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 
     expect(await screen.findByText(
-      'Save failed: Inference setting top_p was refused: the value is outside the allowed range. Your settings draft is preserved.',
+      'Save refused: Inference setting top_p was refused: the value is outside the allowed range. Your settings draft is preserved.',
     )).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+    expect(await screen.findByText(/Save could not be confirmed/)).toBeInTheDocument();
   });
 
   it('lets the user extend settings Pumas stores for other apps', async () => {

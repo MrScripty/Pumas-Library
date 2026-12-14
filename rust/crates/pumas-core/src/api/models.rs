@@ -295,29 +295,62 @@ pub(super) async fn store_inference_settings_for_model(
         .into_iter()
         .map(|setting| setting.key)
         .collect();
-    let chosen = if settings.is_empty() {
+    // Settings the surface does not list are stored for other apps, as on a
+    // model Pumas does not apply settings to; they are never applied.
+    let (applied, others): (Vec<_>, Vec<_>) = settings
+        .into_iter()
+        .partition(|setting| owned.contains(&setting.key));
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(duplicate) = others.iter().find(|setting| !seen.insert(&setting.key)) {
+        return Err(PumasError::InvalidParams {
+            message: format!(
+                "Inference setting {} was refused: it appears more than once",
+                duplicate.key
+            ),
+        });
+    }
+    let chosen = if applied.is_empty() {
         Vec::new()
     } else {
-        models::persisted_form(surface.validate(settings)?)
+        models::persisted_form(surface.validate(applied)?)
     };
-    // Stored entries the surface does not list (values saved before it, such
-    // as gpu_layers) are kept as they are: a save replaces only what the
-    // surface owns. The merge reads the record under the metadata update, so
-    // a concurrent change to those entries is not lost.
+    let others = models::persisted_form(others);
+    // Stored entries the surface does not list (such as an old gpu_layers)
+    // are kept unless this save replaces them, and a stored value the
+    // surface cannot take is kept while the save leaves that setting blank:
+    // a save never erases a value the user was not shown. The merge reads
+    // the record under the metadata update, so a concurrent change is not
+    // lost.
     library
         .update_metadata(&model_dir, move |metadata| {
             let saved = !chosen.is_empty();
-            let settings: Vec<_> = chosen
+            let stored = metadata.inference_settings.take().unwrap_or_default();
+            let unshown = |key: &str| {
+                stored.iter().find(|entry| {
+                    entry.key == key
+                        && !entry.default.is_null()
+                        && !surface.takes_value(key, &entry.default)
+                })
+            };
+            let chosen: Vec<_> = chosen
                 .into_iter()
-                .chain(
-                    metadata
-                        .inference_settings
-                        .take()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|stored| !owned.contains(&stored.key)),
-                )
+                .map(|setting| match unshown(&setting.key) {
+                    Some(entry) if setting.default.is_null() => models::InferenceParamSchema {
+                        default: entry.default.clone(),
+                        ..setting
+                    },
+                    _ => setting,
+                })
                 .collect();
+            let kept: Vec<_> = stored
+                .iter()
+                .filter(|entry| {
+                    !owned.contains(&entry.key)
+                        && !others.iter().any(|other| other.key == entry.key)
+                })
+                .cloned()
+                .collect();
+            let settings: Vec<_> = chosen.into_iter().chain(others).chain(kept).collect();
             metadata.inference_settings = (!settings.is_empty()).then_some(settings);
             metadata.inference_settings_revision =
                 saved.then_some(models::INFERENCE_SETTINGS_REVISION);

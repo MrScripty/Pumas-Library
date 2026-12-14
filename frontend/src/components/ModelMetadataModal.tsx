@@ -23,14 +23,12 @@ interface ModelMetadataModalProps {
 }
 
 /**
- * The backend's reason from a bridged error message, without the IPC
- * wrapper Electron adds ("Error invoking remote method '…': Error: ").
+ * The backend's refusal of a setting ("Inference setting <key> was refused:
+ * <reason>") from a bridged error message, or null for any other failure,
+ * whose outcome is unknown (a timeout may follow a completed write).
  */
-function backendReason(message: string): string {
-  return message
-    .replace(/^Error invoking remote method '[^']*': /, '')
-    .replace(/^(?:\w*Error: )+/, '')
-    .trim();
+function settingRefusal(message: string): string | null {
+  return /Inference setting \S+ was refused: .+$/.exec(message)?.[0].trim() ?? null;
 }
 
 export const ModelMetadataModal: React.FC<ModelMetadataModalProps> = (props) => (
@@ -252,10 +250,10 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch (e) {
-      // The backend names the refused setting and why; show its reason.
-      const reason = e instanceof Error ? backendReason(e.message) : '';
-      setSaveError(reason
-        ? `Save failed: ${reason}. Your settings draft is preserved.`
+      // A refusal names the setting and why; nothing was saved.
+      const refusal = e instanceof Error ? settingRefusal(e.message) : null;
+      setSaveError(refusal
+        ? `Save refused: ${refusal}. Your settings draft is preserved.`
         : 'Save could not be confirmed. Your settings draft is preserved; reopen the model to check stored values before retrying.');
     } finally {
       setSaving(false);

@@ -880,7 +880,8 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
             "inference_settings": [
                 {"key": "gpu_layers", "label": "GPU Layers", "param_type": "Integer", "default": -1},
                 {"key": "temperature", "label": "Temperature", "param_type": "Number", "default": 0.7},
-                {"key": "top_p", "label": "Top P", "param_type": "Number", "default": 0.8}
+                {"key": "top_p", "label": "Top P", "param_type": "Number", "default": 0.8},
+                {"key": "top_k", "label": "Top K", "param_type": "Integer", "default": -5}
             ]
         }))
         .unwrap(),
@@ -936,6 +937,17 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
             _ => setting.default.clone(),
         };
     }
+    // A key the runtimes do not take is stored for other apps, not refused.
+    chosen.push(pumas_library::models::InferenceParamSchema {
+        key: "num_ctx".into(),
+        label: "Other app context".into(),
+        param_type: pumas_library::models::ParamType::Integer,
+        default: serde_json::json!(8192),
+        description: None,
+        constraints: None,
+        blank_means: None,
+        runtimes: None,
+    });
     api.update_inference_settings(model_id, chosen)
         .await
         .unwrap();
@@ -952,6 +964,15 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(stored_settings
         .iter()
         .any(|setting| setting["key"] == "gpu_layers" && setting["default"] == -1));
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "num_ctx" && setting["default"] == 8192));
+    // A stored value the surface cannot take was shown blank and left blank:
+    // the save keeps it rather than erasing it.
+    assert_eq!(value(&settings, "top_k"), Some(serde_json::Value::Null));
+    assert!(stored_settings
+        .iter()
+        .any(|setting| setting["key"] == "top_k" && setting["default"] == -5));
 
     // At the saved revision 0.7 is a choice, and it is applied.
     let applied = api.get_applied_inference_settings(model_id).await.unwrap();

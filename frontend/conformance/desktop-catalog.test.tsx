@@ -948,7 +948,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     render(<LauncherRootRecoveryProvider><Library onStarted={onStarted} /></LauncherRootRecoveryProvider>);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (50%)' }));
-    await waitFor(() => expect(screen.getAllByText('The partial download could not be resumed.')
+    await waitFor(() => expect(screen.getAllByText('The model library is busy. Try again shortly.')
       .find((element) => element.closest('.row-extra'))).toBeVisible());
     expect(onStarted).not.toHaveBeenCalled();
     expect(requests.find((request) => request.method === 'resume_partial_download')?.params)

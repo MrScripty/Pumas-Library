@@ -30,7 +30,7 @@ import { hueStyle } from './calm/EngineGlyph';
 import { EngineIcon } from './calm/EngineIcon';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
-import { formatDownloadedBytes } from '../utils/formatters';
+import { formatDownloadedBytes, formatSpeed } from '../utils/formatters';
 import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
 import { useId, type ReactNode } from 'react';
 
@@ -142,6 +142,11 @@ function DownloadNoticeMark({ notices }: { notices?: string[] }) {
       </span>
     </Tooltip>
   );
+}
+
+/** "18.3 MB/s" once the backend has measured a speed above zero, else empty. */
+function downloadSpeedText(speed: number | undefined): string {
+  return typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? formatSpeed(speed) : '';
 }
 
 function downloadPercent(rowState: LocalModelRowState): number {
@@ -310,13 +315,17 @@ function RowStatus({
   }
   if (rowState.isDownloading) {
     const percent = downloadPercent(rowState);
+    const stopped = rowState.isQueued || rowState.isPaused || model.downloadStatus === 'error';
+    // The backend's measured speed, only while bytes arrive; none before its
+    // first measurement, and none for a stopped download.
+    const speed = stopped ? '' : downloadSpeedText(model.downloadSpeed);
     const label = rowState.isQueued
       ? 'Queued'
       : model.downloadStatus === 'error'
         ? `Failed at ${percent}%`
         : rowState.isPaused
           ? `Paused at ${percent}%`
-          : `Downloading, ${percent}%`;
+          : `Downloading, ${percent}%${speed ? `, ${speed}` : ''}`;
     return (
       <div className={`prog${rowState.isPaused || model.downloadStatus === 'error' ? ' paused' : ''}`}>
         <div
@@ -330,7 +339,7 @@ function RowStatus({
         >
           <div className="fill" style={{ width: `${percent}%` }} />
         </div>
-        <span>{rowState.isQueued ? 'Queued' : `${percent}%`}</span>
+        <span>{rowState.isQueued ? 'Queued' : `${percent}%${speed ? ` · ${speed}` : ''}`}</span>
         <DownloadNoticeMark notices={model.downloadNotices} />
       </div>
     );

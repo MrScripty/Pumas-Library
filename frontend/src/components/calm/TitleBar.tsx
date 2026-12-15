@@ -120,9 +120,19 @@ export function TitleBar({
         <kbd aria-hidden="true">/</kbd>
       </label>
       {status && (
-        <span className="title-status" role="status" aria-live="polite" title={status.text}>
-          <status.icon className={`i xs${status.spinning ? ' animate-spin' : ''}`} aria-hidden="true" />
-          {status.text}
+        <span className="title-status" title={status.detail ? `${status.text} · ${status.detail}` : status.text}>
+          <span className="title-status-text" role="status" aria-live="polite">
+            <status.icon className={`i xs${status.spinning ? ' animate-spin' : ''}`} aria-hidden="true" />
+            <span className="t">{status.text}</span>
+          </span>
+          {/* Outside the live region: a speed that changes every second is
+              readable, but not announced each time. */}
+          {status.detail && (
+            <span className="title-status-detail">
+              <span aria-hidden="true">· </span>
+              <span>{status.detail}</span>
+            </span>
+          )}
         </span>
       )}
       <div className="title-end">

@@ -552,17 +552,17 @@ Field rules:
     others show nothing. Both API fields stay required and are sent as
     `qualified` for every offered or installed version, matching
     `qualified`'s meaning here (supported: offered for install and
-    launch). `unverified` is never sent, and phase 1 removes it from the
-    exported enum (`TorchRuntimePreviewQualification`), so the contract
-    no longer documents that status. The preview's domain string
-    `"unverified"` and the installed runtime's `qualified: false` (from
-    `torch_verified::is_verified`) both project to `qualified`; that bool
-    now feeds the `evidence` field. Narrowing an
-    output-only enum is compatible, since readers already accept
-    `qualified`; the change of meaning is announced (section 12). A
-    version's evidence, where it has a record, is a new optional
-    `evidence` field. Both `qualification` fields, which share that
-    enum, are deprecated in favour of it and kept (section 12). The
+    launch). `unverified` is never sent. It stays in the exported enum
+    (`TorchRuntimePreviewQualification`), documented as deprecated and
+    never sent, so typed consumers that compare against it still compile;
+    it is removed only with the fields, in an announced breaking release.
+    The preview's domain string `"unverified"` and the installed runtime's
+    `qualified: false` (from `torch_verified::is_verified`) both project to
+    `qualified`; that bool now feeds the `evidence` field. The change of
+    meaning is announced (section 12). A version's evidence, where it has
+    a record, is a new optional `evidence` field. Both `qualification`
+    fields, which share that enum, are deprecated in favour of it and kept
+    (section 12). The
     installer's `"qualification": "not verified by Pumas"` in each
     install's `runtime.json` (`installer/torch.rs`), which nothing reads
     back, is dropped in phase 1 too.
@@ -658,8 +658,10 @@ Field rules:
     manifests as input and embeds none.
   - `pumas-rpc`, the composition root, embeds the manifests at build time
     and passes them in.
-  - The basalt feature includes `basalt.json` only when it is enabled. This
-    replaces `basalt_distribution::available()` as the registration switch.
+  - `basalt.json` is embedded under the same condition as today's
+    `basalt_distribution::available()`: the `basalt` feature on a Linux
+    x86_64 build. That embedding replaces `available()` as the registration
+    switch, so other builds still list no Basalt provider.
   - The library-only build passes no manifests and carries no launch
     templates.
   - Tier 3 adapters live in `pumas-rpc/src/plugins/<id>/`.
@@ -917,7 +919,8 @@ adapter in Pumas, driven by the manifest, does the following:
 - it launches the declared command and waits for the declared readiness;
 - it forwards `chat`, `completion`, `embedding`, `image_generation`
   (`/v1/images/generations`) and the declared extensions (`rerank`,
-  `systemone`, `audio_transcription`, `speech`) to the declared paths;
+  `systemone`, and, once phase 3 adds their endpoint and task values,
+  `audio_transcription` and `speech`; section 6) to the declared paths;
 - it applies the shared pipeline stages (section 5);
 - it reads modalities from `/v1/models` `architecture.input_modalities` when
   the runtime reports them, and from the manifest otherwise (ADR 0005).
@@ -1114,7 +1117,7 @@ handler implements one per provider.
 | `RuntimeProviderMode` (closed enum) | `PluginModeId`: a validated string, declared per plugin. Existing values are kept. |
 | `AppId` (closed enum), `NativeRuntime` | The manifest `id`, the `storage` names and each release source's `installer` strategy. `acquisitionConsumer` keeps today's persisted names (`runtime.llama.cpp`, `runtime.onnx-runtime`, and so on) verbatim. |
 | `ProviderBinaryLaunchTarget` | The `worker.launch` template, or a mode's own `launch` |
-| `openai_endpoints` | `adapter.endpoints`, one key per `OpenAiGatewayEndpoint` value except `Models`, which is implied by any other. Tier 2 plugins declare them too: Torch its images endpoint, ONNX Runtime `embedding` and `rerank`. |
+| `openai_endpoints` | `adapter.endpoints`, one key per `OpenAiGatewayEndpoint` value except `Models`, which is implied by any other. Tier 2 plugins declare them too: Torch its images, `embedding` and `rerank` endpoints, ONNX Runtime `embedding` and `rerank`. The speech keys (`audio_transcription`, `speech`, llama.cpp's `tts`) have no `OpenAiGatewayEndpoint` or `ServingTask` value today, because speech is dispatched by a `match` on the provider (`model_operations/speech.rs`). Phase 3 adds those values, a Pumas change, when it removes that dispatch; no manifest declares the keys before then. |
 | `serving_tasks`, `supports_launch_on_serve`, `supports_model_catalog`, `supports_default_profile_fallback`, `managed_runtime_base_port`, the two managed-runtime messages | `adapter.tasks`, `modes[].launchOnServe`, `access.modelCatalog`, `access.defaultProfileFallback`, `worker.basePort` (until phase 3), `worker.messages` |
 | `ProviderLaunchKind::InProcessRuntime`, `ProviderInProcessRuntimeTarget` | No provider declares them. The internal matches on them are deleted in phase 1; the public types stay deprecated until phase 5 (section 12). |
 | `ProviderServingAdapterKind` | `AdapterTier { OpenAiCompatible, PumasProtocol, Custom(id) }` |
@@ -1349,11 +1352,11 @@ moves respecting served models.
   - Review refuses a manifest whose runtime has telemetry with no documented
     opt-out.
   - Upstream versions are not pinned. A version newer than
-    `privacy.reviewedThrough` is listed as **not yet reviewed for
-    telemetry**, with that reason, and installs only after the user confirms
-    (open question 14). That is a review fact shown to the user, not a pin,
-    and a provisional exception to the label decision in section 1,
-    pending open question 14.
+    `privacy.reviewedThrough` is listed like any other, with no label.
+    Installing it asks the user to confirm, with the reason that its
+    telemetry opt-outs have not been reviewed for that release (open
+    question 14). That is a reason given at install, not a pin and not a
+    status label.
   - A scheduled CI job re-checks the documented opt-outs against each
     manifest's newest upstream release, and opens an issue when they change.
     The same job checks CPU variants' `cpuFeatures` floors (section 1).
@@ -1463,10 +1466,10 @@ runtime adds no library code unless it needs a code rule.
   as `qualified`, never `unverified` (section 1), so their shape does not
   change. A new optional `evidence` field carries a version's evidence
   record. `qualified` no longer implies a verified record, so the phase 1
-  release notes announce that change of meaning, and the removal of
-  `unverified` from the exported output-only enum, and point readers to
-  `evidence`. Both `qualification` fields are deprecated in phase 1 and
-  kept, always `qualified`, so the change stays additive. Removing them
+  release notes announce that change of meaning, say that `unverified` is
+  deprecated and never sent, and point readers to `evidence`. Both
+  `qualification` fields are deprecated in phase 1 and kept, always
+  `qualified`, so the change stays additive. Removing them
   would be a breaking change, which needs its own announced decision.
 - **Rust library API.** Native consumers (Pantograph, Eidetic) link
   `pumas-core`, where `RuntimeProviderId`, `RuntimeProviderMode` and `AppId`
@@ -1481,8 +1484,14 @@ runtime adds no library code unless it needs a code rule.
     `ProviderServingAdapterKind`, `ProviderServingPlacementPolicy`,
     `ProviderUnloadBehavior`, and the `builtin()` and per-provider
     constructors of `ProviderRegistry`, `RuntimeProviderAdapters`,
-    `ProviderBehavior` and `RuntimeProviderCapabilities`. The constructors
-    become projections of the registry `pumas-rpc` embeds. Phase 1 deletes
+    `ProviderBehavior` and `RuntimeProviderCapabilities`; the
+    `RuntimeProviderAdapter` trait and the public adapter structs
+    (`OllamaRuntimeProviderAdapter`, `OnnxRuntimeProviderAdapter`,
+    `LlamaCppRuntimeProviderAdapter`, `TorchRuntimeProviderAdapter`,
+    `TrellisCppRuntimeProviderAdapter`); and `PluginLoader` and
+    `PluginConfig`, which keep their shape, `PluginConfig` filled from the
+    registry and `legacy`. The constructors become projections of the
+    registry `pumas-rpc` embeds. Phase 1 deletes
     no public type: it removes only the unused in-process code paths, and
     the types go in phase 5.
   - The release notes announce the migration.
@@ -1651,8 +1660,8 @@ manifest needs three more things.
   - On x86_64, upstream says to add Intel OpenMP (`libiomp5.so`, from the
     `intel-openmp` dependency in the venv) to `LD_PRELOAD`. The variant
     declares it in `preload` (section 1).
-  - Upstream's docs also recommend TCMalloc in `LD_PRELOAD`, in the
-    source-build sections. The Linux release wheels bundle it under
+  - Upstream's docs also recommend TCMalloc in `LD_PRELOAD`, for wheel and
+    source installs. The Linux release wheels bundle it under
     `vllm/libs`, and vLLM adds it to `LD_PRELOAD` itself
     (`vllm/platforms/cpu.py`), so Pumas adds nothing. The manifest pull
     request confirms this from the wheel contents.
@@ -2009,11 +2018,11 @@ Questions 1, 2, 4, 5 and 6 were answered (see above).
     profile serves the model (recommended: refuse, naming the profile), or
     wait until the profile stops?
 14. **Unreviewed upstream versions.** A runtime version newer than the one
-    reviewed for telemetry is listed as "not yet reviewed" and installs only
-    after the user confirms. That is a per-version label of the kind the
-    qualification decision bans, kept here as a telemetry review fact. Is
-    that exception and a confirmation enough, or should such versions stay
-    hidden until a manifest update reviews them?
+    reviewed for telemetry is listed with no label and installs only after
+    the user confirms, with that reason. Is that confirmation enough, or
+    should such versions stay hidden until a manifest update reviews them?
+    A list label ("not yet reviewed") was the alternative, but it is the
+    kind of status label the qualification decision bans.
 15. **Linux aarch64 build.** Pumas ships no Linux aarch64 artifact, so
     vLLM's AArch64 CPU variant cannot reach users yet. Should Pumas ship
     one (GH200, DGX Spark, Ampere hosts), or does the variant wait?

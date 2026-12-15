@@ -312,9 +312,19 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
 /// it would leave the token in plain text elsewhere while reporting it as
 /// moved.
 fn remove_legacy_file(path: &Path, cli_file: Option<&Path>) -> std::io::Result<()> {
-    // The other name being the Hugging Face CLI login is fine: that is not a
-    // Pumas copy, and Pumas never deletes it.
-    let is_cli_login = cli_file.is_some_and(|cli| same_file(path, cli));
+    // The other name being the Hugging Face CLI login is fine (it is not a
+    // Pumas copy), but only when removing this name leaves the login's data
+    // in place; Pumas never deletes the login.
+    let meta = std::fs::symlink_metadata(path).ok();
+    let shares_cli_login = cli_file.is_some_and(|cli| same_file(path, cli));
+    let is_cli_login = shares_cli_login
+        && cli_file.is_some_and(|cli| unlinking_keeps_cli_login(meta.as_ref(), cli));
+    if shares_cli_login && !is_cli_login {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            CLI_LOGIN_SHARED,
+        ));
+    }
     #[cfg(unix)]
     if !is_cli_login {
         use std::os::unix::fs::MetadataExt;
@@ -352,6 +362,32 @@ fn remove_legacy_file(path: &Path, cli_file: Option<&Path>) -> std::io::Result<(
     Ok(())
 }
 
+const CLI_LOGIN_SHARED: &str = "the Hugging Face CLI login is this file";
+
+/// Whether removing the legacy name (`meta`) leaves the CLI login's data in
+/// place: the legacy name is a link to it, or one of exactly two hard links
+/// whose other name is the login itself.
+fn unlinking_keeps_cli_login(meta: Option<&std::fs::Metadata>, cli: &Path) -> bool {
+    let Some(meta) = meta else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.is_file()
+            && meta.nlink() == 2
+            && std::fs::symlink_metadata(cli).is_ok_and(|cli| cli.is_file())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cli;
+        false
+    }
+}
+
 /// Whether both paths name the same file (following links).
 fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
@@ -378,6 +414,9 @@ fn removal_failure(path: &Path, error: &std::io::Error) -> String {
             "it is a link to {}, which holds the token in plain text; delete both",
             target.display()
         ),
+        Err(_) if error.to_string() == CLI_LOGIN_SHARED => {
+            "the Hugging Face CLI login is a link to this file, so deleting it would delete that login; Pumas no longer needs this file once the CLI login holds its own copy".into()
+        }
         Err(_) if error.kind() == std::io::ErrorKind::Unsupported => {
             "another hard link to this file still holds the token in plain text; delete every link to it".into()
         }
@@ -874,6 +913,30 @@ mod tests {
         assert!(resolved.provenance.legacy_token_file.is_none());
         assert!(std::fs::symlink_metadata(&f.legacy).is_err());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_cli");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_login_linking_to_the_legacy_file_is_never_deleted() {
+        let f = fixture();
+        let cli = f.credentials.hf_cli_file.clone().unwrap();
+        std::fs::write(&f.legacy, "hf_legacy").unwrap();
+        std::os::unix::fs::symlink(&f.legacy, &cli).unwrap();
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_legacy"));
+        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_legacy"));
+        assert!(resolved
+            .provenance
+            .legacy_token_file
+            .unwrap()
+            .reason
+            .contains("CLI login is a link to this file"));
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
+        // Nor does signing out delete it.
+        assert!(clear(&f.credentials).is_err());
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
     }
 
     #[cfg(unix)]

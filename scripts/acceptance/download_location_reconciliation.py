@@ -76,6 +76,8 @@ def qualify(binary: Path, parent: Path):
         # caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):
             environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+        if sys.platform == "darwin":  # dirs::config_dir() there ignores XDG_CONFIG_HOME
+            environment["HOME"] = str(root / "home")
         with log.open("wb") as output:
             process = subprocess.Popen([str(binary), "--launcher-root", str(root), "--port", "0"],
                                        cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT)

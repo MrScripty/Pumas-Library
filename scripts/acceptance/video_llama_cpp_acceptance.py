@@ -100,6 +100,8 @@ def run(root, model_dir, versions, version, path_value, label):
     # caller's Secret Service (ADR 0016).
     if sys.platform.startswith("linux"):
         env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+    if sys.platform == "darwin":  # dirs::config_dir() there ignores XDG_CONFIG_HOME
+        env["HOME"] = str(root / "home")
     log_path = root / f"rpc-{label}.log"
     with log_path.open("wb") as log:
         process = subprocess.Popen([str(BINARY), "--launcher-root", str(root), "--port", "0"],

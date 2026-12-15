@@ -91,7 +91,8 @@ start until the file is gone. A failed delete is reported. A file that is a
 symbolic link to a live target, or has other hard links, is not unlinked:
 the token is moved and the other plain-text names are reported for the user
 to delete. A link to the Hugging Face CLI login is removed and the login
-left alone: it is not a Pumas copy. Pumas never writes
+left alone: it is not a Pumas copy. When the CLI login is itself a link to
+the file, the file is kept and reported, so the login is never deleted. Pumas never writes
 the file again: saving a token stores it in the keychain and removes the
 file; signing out removes the file and the keychain entry. Signing out is
 never reported as done while a saved entry may remain: when the keychain

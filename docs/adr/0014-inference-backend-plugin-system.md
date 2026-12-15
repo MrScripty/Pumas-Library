@@ -510,9 +510,10 @@ Field rules:
   - `qualified` means supported: offered for install and launch. Its bar is
     the same for every plugin: recorded evidence of install, protocol and
     adapter tests on the variant's OS and architecture, plus a served
-    request on the variant's accelerator, on a host that meets only the
-    variant's declared minimum `cpuFeatures` when a test host offers one;
-    otherwise the evidence records which features its hosts had. Test
+    request on the variant's accelerator, on a host that lacks the ISA
+    levels the release dispatches to above its declared `cpuFeatures`
+    floor (for vLLM on x86_64, `avx512f` and AMX) when a test host offers
+    one; otherwise the evidence records which features its hosts had. Test
     hosts are GitHub-hosted standard runners and the owner's machines. The
     per-variant evidence harness installs a named variant whatever its
     qualification, through a path only the harness uses; the shipped GUI
@@ -557,7 +558,10 @@ Field rules:
     `qualified`; the change of meaning is announced (section 12). A
     version's evidence, where it has a record, is a new optional
     `evidence` field. Both `qualification` fields, which share that
-    enum, are deprecated in favour of it and kept (section 12).
+    enum, are deprecated in favour of it and kept (section 12). The
+    installer's `"qualification": "not verified by Pumas"` in each
+    install's `runtime.json` (`installer/torch.rs`), which nothing reads
+    back, is dropped in phase 1 too.
   - **macOS means Apple Silicon only, for every plugin** (owner decision,
     2026-12-14). Intel Macs are deprecated and not supported. No manifest
     declares a macOS x86_64 variant. Pumas refuses such a host with that
@@ -1468,7 +1472,7 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host offers one (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1` and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |

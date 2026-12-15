@@ -447,6 +447,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   received, waits to retry, is pausing or has completed. Before the first
   second of bytes, and again for a second after such a pause, no speed is
   shown.
+- Resuming a paused download no longer fails with "A download or another
+  operation is using this model library" while a library scan, companion file
+  backfill or metadata change is running. Pausing a download starts a library
+  scan, so a Resume clicked soon after a pause usually met one. Resume now
+  waits for that work to finish (up to 20 seconds in all), and a library scan
+  or companion file backfill gives way to it between changes (a backfill
+  that then cannot place a model's files while the resumed download runs
+  reports that model as busy, for a later run). The download continues from
+  the bytes it already has, under the same acquisition. When the library is
+  still busy after that wait, the refusal names the work using the library
+  ("Could not resume FLUX.3: a library scan is still using the model
+  library. Try again when it finishes.") or says that another Pumas process
+  holds it. A resume sent while the pause is still settling now waits for
+  the pause. When there is nothing to resume, the answer says why ("still
+  pausing", "already downloading", "already finished", "was cancelled")
+  instead of "Download not found", and carries a `reason_code`. A
+  Library-row resume refused by a busy library says the library is busy.
+  Errors from backend calls in the desktop app now show only the backend's
+  reason, without Electron's "Error invoking remote method 'api:call':
+  Error:" prefix. For Rust consumers: `PumasError` gains the
+  `LibraryRootHeld` variant (RPC code -32011, as `DownloadRootBusy`), and a
+  refused Library-row resume (`resume_partial_download`) no longer reports a
+  `download_id` or `status`, as the RPC contract already required.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

@@ -5405,15 +5405,47 @@ impl ModelLibrary {
     /// Scans every model, re-detects its type from file content, and moves
     /// any misclassified models to the correct directory.
     pub async fn reclassify_all_models(&self) -> Result<ReclassifyResult> {
+        self.reclassify_all_models_yielding(false).await
+    }
+
+    /// [`Self::reclassify_all_models`] for a library scan, which gives way to
+    /// a user action waiting for the library root: the models it has not
+    /// reached are deferred, and the scan's after-release pass reclassifies
+    /// them.
+    pub(crate) async fn reclassify_all_models_for_scan(&self) -> Result<ReclassifyResult> {
+        self.reclassify_all_models_yielding(true).await
+    }
+
+    async fn reclassify_all_models_yielding(&self, yields: bool) -> Result<ReclassifyResult> {
         tracing::info!("Reclassifying all models in library");
 
         let mut result = ReclassifyResult::default();
         // Collect model_dirs first to avoid iterator invalidation during moves
         let model_dirs = collect_model_dirs_async(self.clone()).await?;
         result.total = model_dirs.len();
+        let authority = yields.then(|| self.mutation_authority().ok()).flatten();
+        let yield_to_user = || {
+            authority.as_ref().is_some_and(|authority| {
+                super::library_activity::should_yield_to_user(authority.root())
+            })
+        };
 
         for model_dir in &model_dirs {
             if let Some(model_id) = self.get_model_id(model_dir) {
+                // A user action waiting for the library goes first: the
+                // models left are deferred, as a busy root defers them.
+                if yield_to_user() {
+                    tracing::debug!(
+                        "Deferred reclassifying {}: a user action is waiting for the library root",
+                        model_id
+                    );
+                    result.deferred.push((
+                        model_id,
+                        "A user action is waiting for the library root; reclassified after it"
+                            .to_string(),
+                    ));
+                    continue;
+                }
                 match self.reclassify_model(&model_id).await {
                     Ok(Some(new_id)) => {
                         result.reclassified += 1;

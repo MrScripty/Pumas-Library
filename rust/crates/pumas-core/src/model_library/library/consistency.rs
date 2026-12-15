@@ -224,6 +224,13 @@ impl ModelLibrary {
     /// Index rows without models are reported only; a model-index refresh
     /// reconciles them.
     pub async fn repair_consistency(&self, dry_run: bool) -> Result<LibraryConsistencyReport> {
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::ConsistencyRepair,
+                self,
+            )
+        });
         let mut report = self.check_consistency().await?;
         report.dry_run = dry_run;
         for finding in report.misfiled_models.clone() {

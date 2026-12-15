@@ -53,6 +53,7 @@ mod hf_cache;
 mod identifier;
 mod importer;
 mod library;
+pub(crate) mod library_activity;
 mod link_registry;
 mod mapper;
 pub mod merge;

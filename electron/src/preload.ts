@@ -140,10 +140,33 @@ function requireDecoded<T>(result: DecodeOutcome<T>, method: string): T {
 }
 
 /**
+ * Electron wraps a rejection from main as `Error invoking remote method
+ * '<channel>': Error: <reason>`. Only the reason is the user's to read, so the
+ * wrapper is removed here, once, for every invoke: actions then show the
+ * backend's sentence as it was written.
+ */
+const REMOTE_INVOKE_WRAPPER = /^Error invoking remote method '[^']*': (?:[A-Za-z0-9_$]*Error: )?/;
+
+function remoteReason(error: unknown): unknown {
+  // Duck-typed: the rejection can come from another realm's Error.
+  const message = (error as { message?: unknown } | null)?.message;
+  if (typeof message !== 'string') return error;
+  const reason = message.replace(REMOTE_INVOKE_WRAPPER, '');
+  return reason === message || reason.length === 0 ? error : new Error(reason, { cause: error });
+}
+
+function invokeMain(channel: string, ...args: unknown[]): Promise<unknown> {
+  return ipcRenderer.invoke(channel, ...args).catch((error: unknown) => {
+    throw remoteReason(error);
+  });
+}
+
+/**
  * Call one backend RPC method through main. The request is decoded with the
  * method's declaration before IPC and the reply before the renderer sees it
  * (`rpc-method-registry.ts`); a value that fails either is a
- * `DesktopContractError`, never a fallback.
+ * `DesktopContractError`, never a fallback. A refusal from the backend
+ * rejects with the backend's own reason (see {@link remoteReason}).
  */
 function apiCall<M extends RpcMethodName>(
   method: M,
@@ -152,7 +175,7 @@ function apiCall<M extends RpcMethodName>(
   const contract: RpcMethodContract = rpcMethodContract(method);
   // An invalid request throws here, synchronously, and never reaches IPC.
   const request = requireDecoded(contract.request(withoutUndefinedFields(params)), `${method} request`);
-  return ipcRenderer.invoke('api:call', method, request).then((reply: unknown) =>
+  return invokeMain('api:call', method, request).then((reply: unknown) =>
     requireDecoded(contract.response(reply), method) as RpcResponse<M>);
 }
 
@@ -227,11 +250,11 @@ function subscribeUpdateStream<T>(
   ipcRenderer.on(`${stream}:update`, listener);
   ipcRenderer.on(`${stream}:error`, errorListener);
   const page = streamPage();
-  void ipcRenderer.invoke(`${stream}:subscribe`, page).catch(reportRefusal('subscribe to'));
+  void invokeMain(`${stream}:subscribe`, page).catch(reportRefusal('subscribe to'));
   return () => {
     ipcRenderer.removeListener(`${stream}:update`, listener);
     ipcRenderer.removeListener(`${stream}:error`, errorListener);
-    void ipcRenderer.invoke(`${stream}:unsubscribe`, page).catch(reportRefusal('unsubscribe from'));
+    void invokeMain(`${stream}:unsubscribe`, page).catch(reportRefusal('unsubscribe from'));
   };
 }
 
@@ -611,7 +634,7 @@ const electronAPI = {
   list_generated_artifacts: () => apiCall('list_generated_artifacts', {}),
   delete_generated_artifact: (id: string) => apiCall('delete_generated_artifact', { id }),
   save_generated_artifact: (id: string, name?: string | null) =>
-    ipcRenderer.invoke('artifact:save', id, name ?? null),
+    invokeMain('artifact:save', id, name ?? null),
   // The backend identifies the file by its path; `filename` is not sent.
   lookup_hf_metadata_for_file: (_filename: string, filePath?: string | null) =>
     apiCall('lookup_hf_metadata_for_file', { file_path: filePath }),
@@ -720,7 +743,7 @@ const electronAPI = {
   // Utility - Electron-native implementations
   // ========================================
   open_url: async (url: string) => {
-    await ipcRenderer.invoke('shell:openExternal', url);
+    await invokeMain('shell:openExternal', url);
     return { success: true };
   },
 
@@ -730,7 +753,7 @@ const electronAPI = {
 
   get_launcher_root_state: async () => {
     return decodeLauncherRootStartupState(
-      await ipcRenderer.invoke('launcher:getRootState')
+      await invokeMain('launcher:getRootState')
     );
   },
 
@@ -743,7 +766,7 @@ const electronAPI = {
   notify_launcher_root_presentation_committed: async (
     presentation: LauncherRootCommittedPresentation
   ) => {
-    await ipcRenderer.invoke('launcher-root:presentation-committed', presentation);
+    await invokeMain('launcher-root:presentation-committed', presentation);
   },
 
   onLauncherRootPresentationTimeout: (callback: () => void): (() => void) => {
@@ -761,7 +784,7 @@ const electronAPI = {
       decodeLibraryUpgradeConfirmation(confirmation),
       'Library upgrade requires both confirmations.'
     );
-    return decodeLibraryUpgradeResult(await ipcRenderer.invoke('launcher:upgradeLibrary', confirmed));
+    return decodeLibraryUpgradeResult(await invokeMain('launcher:upgradeLibrary', confirmed));
   },
 
   release_stale_launcher_instance: async (confirmation: StaleInstanceReleaseConfirmation) => {
@@ -769,26 +792,26 @@ const electronAPI = {
       decodeStaleInstanceReleaseConfirmation(confirmation),
       'Releasing the library entry requires confirming that exact entry.'
     );
-    return decodeStaleInstanceReleaseResult(await ipcRenderer.invoke('launcher:releaseStaleInstance', confirmed));
+    return decodeStaleInstanceReleaseResult(await invokeMain('launcher:releaseStaleInstance', confirmed));
   },
 
   select_launcher_root: async () => {
     return decodeLauncherRootSelectionResult(
-      await ipcRenderer.invoke('launcher:chooseLibraryRoot')
+      await invokeMain('launcher:chooseLibraryRoot')
     );
   },
 
   open_active_install: (appId: string) => apiCall('open_active_install', { app_id: appId }),
 
   close_window: async () => {
-    await ipcRenderer.invoke('window:close');
+    await invokeMain('window:close');
     return { success: true };
   },
 
   // Model Import Dialog - uses Electron's native dialog
   open_model_import_dialog: async (): Promise<ModelImportSelection> => {
     try {
-      const result: unknown = await ipcRenderer.invoke('dialog:openFile', {
+      const result: unknown = await invokeMain('dialog:openFile', {
         title: 'Select Model Files or Folders',
         properties: ['openFile', 'openDirectory', 'multiSelections'],
         filters: [
@@ -813,9 +836,9 @@ const electronAPI = {
   // ========================================
   // Window Controls (Electron-specific)
   // ========================================
-  minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
-  maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
-  getTheme: () => ipcRenderer.invoke('theme:get'),
+  minimizeWindow: () => invokeMain('window:minimize'),
+  maximizeWindow: () => invokeMain('window:maximize'),
+  getTheme: () => invokeMain('theme:get'),
   onModelLibraryUpdate: (
     callback: (notification: ModelLibraryUpdateNotification) => void,
     onError: (message: string) => void

@@ -1543,9 +1543,11 @@ impl TaskScope {
         }
     }
 
-    pub(crate) fn snapshot(&self, download_id: &str) -> Option<TaskSnapshot> {
-        let snapshot = self
-            .lock_state()
+    /// The task's current state, without notifying the test snapshot
+    /// observer: for reads that inform a caller's own decisions outside the
+    /// admission checks that observer stages.
+    pub(crate) fn peek(&self, download_id: &str) -> Option<TaskSnapshot> {
+        self.lock_state()
             .tasks
             .get(download_id)
             .map(|entry| TaskSnapshot {
@@ -1553,7 +1555,11 @@ impl TaskScope {
                 finished: entry.finished(),
                 outer_finished: entry.outer.is_finished(),
                 started: TaskStartState::load(&entry.start_state) == TaskStartState::Running,
-            });
+            })
+    }
+
+    pub(crate) fn snapshot(&self, download_id: &str) -> Option<TaskSnapshot> {
+        let snapshot = self.peek(download_id);
         #[cfg(test)]
         let observer = self
             .snapshot_observer

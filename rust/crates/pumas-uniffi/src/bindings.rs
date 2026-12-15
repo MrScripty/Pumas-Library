@@ -165,6 +165,9 @@ impl From<pumas_library::PumasError> for FfiError {
             PumasError::DownloadRootBusy => FfiError::Config {
                 message: "Download library root is busy".to_string(),
             },
+            error @ PumasError::LibraryRootHeld { .. } => FfiError::Config {
+                message: error.to_string(),
+            },
             PumasError::DownloadShutdownFailed { failures } => {
                 FfiError::Other(format!("Download shutdown observed {failures} failure(s)"))
             }

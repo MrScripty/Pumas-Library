@@ -25,6 +25,8 @@ mod network;
 mod process;
 mod reconciliation;
 mod resource_responses;
+#[cfg(test)]
+mod resume_busy_tests;
 mod runtime_profiles;
 mod runtime_tasks;
 #[cfg(feature = "s3")]

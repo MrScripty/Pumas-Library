@@ -239,6 +239,9 @@ pub(crate) struct ReconciliationCoordinator {
     state: StdMutex<ReconciliationState>,
     model_cooldown: Duration,
     all_cooldown: Duration,
+    /// One pass waits for the library root's release at a time; deferrals
+    /// while it waits are covered by the pass it starts.
+    after_release_pending: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     cleanup_observer: StdMutex<Option<CleanupObserver>>,
 }
@@ -249,6 +252,7 @@ impl ReconciliationCoordinator {
             state: StdMutex::new(ReconciliationState::default()),
             model_cooldown,
             all_cooldown,
+            after_release_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             cleanup_observer: StdMutex::new(None),
         }
@@ -608,9 +612,37 @@ async fn execute_reconciliation(
     context: RuntimeTaskContext,
 ) -> Result<Vec<(String, String)>> {
     tracing::debug!("Running owned reconciliation: scope={scope:?} reason={reason}");
+    let _activity = crate::model_library::library_activity::begin_on(
+        crate::model_library::library_activity::LibraryActivity::Scan,
+        &inputs.model_library,
+    );
+    // A background full scan gives way to a user action waiting for the
+    // library root, before it starts and again before its intent phase: it
+    // ends as a busy root ends it, and runs again after the root's release.
+    // A pass that yields before its intent phase is repeated whole once the
+    // root is released (a desired-state retry before then finds the root
+    // busy and defers again), so it costs a rescan, not a race with the
+    // resume.
+    let background_full_scan =
+        run.intent == ReconcileIntent::Opportunistic && matches!(scope, ReconcileScope::AllModels);
+    let yield_to_user = || {
+        background_full_scan
+            && inputs
+                .model_library
+                .mutation_authority()
+                .is_ok_and(|authority| {
+                    crate::model_library::library_activity::should_yield_to_user(authority.root())
+                })
+    };
     // The token stays outside the caught future until registered effects settle.
     let outcome = AssertUnwindSafe(async {
-        let changes = run_scope(&inputs, &context, &scope).await?;
+        if yield_to_user() {
+            return Err(PumasError::DownloadRootBusy);
+        }
+        let changes = run_scope(&inputs, &context, &scope, background_full_scan).await?;
+        if yield_to_user() {
+            return Err(PumasError::DownloadRootBusy);
+        }
         let needs_retry = inputs.intent_service.reconcile(context.clone()).await?;
         Ok((changes, needs_retry))
     })
@@ -719,14 +751,52 @@ fn schedule_dirty_followup(inputs: ReconciliationInputs) {
 /// A holder in another process gives no release signal, so the existing
 /// desired-state retry is armed as well.
 fn schedule_after_root_release(inputs: ReconciliationInputs) {
+    /// Clears the pending mark when the waiting pass ends, however it ends.
+    struct Pending(Arc<ReconciliationCoordinator>);
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0
+                .after_release_pending
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     let Ok(authority) = inputs.model_library.mutation_authority() else {
         return;
     };
     let mut released = authority.root().release_signal();
+    // Every deferral arms the bounded desired-state retry (it coalesces while
+    // one is scheduled): a holder in another process sends no release, so a
+    // waiting pass alone would never run.
     schedule_desired_retry(inputs.clone(), true);
+    // A pass already waiting runs everything deferred so far once it starts,
+    // including what this deferral left: its follow-up begins after it
+    // stops waiting.
+    if inputs
+        .reconciliation
+        .after_release_pending
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let pending = Pending(inputs.reconciliation.clone());
     let runtime_tasks = inputs.runtime_tasks.clone();
     runtime_tasks.spawn(async move {
+        let pending = pending;
         loop {
+            // A user action waiting for the root goes first; the pass would
+            // only defer its models again. The user's wait ends either with
+            // it taking the root, which the resumed download then keeps, or
+            // with it giving up, so this rechecks.
+            if crate::model_library::library_activity::should_yield_to_user(authority.root()) {
+                if let Ok(Err(_)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(250), released.changed())
+                        .await
+                {
+                    return;
+                }
+                continue;
+            }
             // Subscribed above, so a release between the deferral and this
             // check wakes the wait below instead of being missed.
             match authority.root().try_acquire_execution_grant() {
@@ -745,6 +815,9 @@ fn schedule_after_root_release(inputs: ReconciliationInputs) {
                 }
             }
         }
+        // Cleared before the follow-up is scheduled, so a deferral by that
+        // follow-up waits again.
+        drop(pending);
         inputs.reconciliation.lock_state().all.dirty = true;
         schedule_dirty_followup(inputs);
     });
@@ -1801,10 +1874,13 @@ async fn reconcile_model_scope(
     Ok(changes)
 }
 
+/// `yields`: a background scan gives way to a user action waiting for the
+/// library root; a user-requested one does not.
 async fn run_scope(
     primary: &ReconciliationInputs,
     context: &RuntimeTaskContext,
     scope: &ReconcileScope,
+    yields: bool,
 ) -> Result<Vec<(String, String)>> {
     match scope {
         ReconcileScope::AllModels => {
@@ -1816,6 +1892,21 @@ async fn run_scope(
                 );
             }
 
+            // A background scan does not start its cleanup pass, which holds
+            // the root throughout, while a user action waits for the root; it
+            // ends as a busy root ends it and runs again after the release.
+            if yields
+                && primary
+                    .model_library
+                    .mutation_authority()
+                    .is_ok_and(|authority| {
+                        crate::model_library::library_activity::should_yield_to_user(
+                            authority.root(),
+                        )
+                    })
+            {
+                return Err(PumasError::DownloadRootBusy);
+            }
             let pre_cleanup = context
                 .run_blocking("reconcile duplicate cleanup before reclassification", {
                     let library = primary.model_library.clone();
@@ -1856,7 +1947,14 @@ async fn run_scope(
                 );
             }
 
-            let reclassify = primary.model_library.reclassify_all_models().await?;
+            let reclassify = if yields {
+                primary
+                    .model_library
+                    .reclassify_all_models_for_scan()
+                    .await?
+            } else {
+                primary.model_library.reclassify_all_models().await?
+            };
             if !reclassify.errors.is_empty() {
                 tracing::warn!(
                     "Reconcile(all): reclassify had {} errors",
@@ -1871,6 +1969,26 @@ async fn run_scope(
                 schedule_after_root_release(primary.clone());
             }
 
+            // A user action waiting for the library goes first: the cleanup
+            // is left to the after-release pass scheduled above.
+            let yields_to_user = yields
+                && !reclassify.deferred.is_empty()
+                && primary
+                    .model_library
+                    .mutation_authority()
+                    .is_ok_and(|authority| {
+                        crate::model_library::library_activity::should_yield_to_user(
+                            authority.root(),
+                        )
+                    });
+            if yields_to_user {
+                tracing::info!(
+                    "Reconcile(all): duplicate cleanup deferred while a user action waits for the library root"
+                );
+                let _ = primary.model_library.rebuild_index().await?;
+                stage_partial_download_rows(primary, context).await?;
+                return Ok(reclassify.changes);
+            }
             let post_cleanup = context
                 .run_blocking("reconcile duplicate cleanup after reclassification", {
                     let library = primary.model_library.clone();
@@ -2100,6 +2218,103 @@ mod tests {
         );
         drop(state);
         drop(grant);
+    }
+
+    #[tokio::test]
+    async fn one_pass_waits_for_the_roots_release_however_often_work_defers() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let root = crate::model_library::DownloadDestinationRoot::open(
+            api.primary().model_library.library_root(),
+        )
+        .unwrap();
+        let grant = root.try_acquire_execution_grant().unwrap();
+        let inputs = ReconciliationInputs::from(api.primary().as_ref());
+        let pending = || {
+            api.primary()
+                .reconciliation
+                .after_release_pending
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        schedule_after_root_release(inputs.clone());
+        assert!(pending());
+        schedule_after_root_release(inputs.clone());
+        assert!(pending(), "the second deferral joins the waiting pass");
+        assert_eq!(
+            api.primary()
+                .reconciliation
+                .lock_state()
+                .desired_retry
+                .attempts,
+            1,
+            "the bounded retry stays armed for a holder elsewhere"
+        );
+
+        drop(grant);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pending() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the waiting pass runs once the root is released");
+
+        // The follow-up pass that release started may hold the root briefly.
+        let grant = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match root.try_acquire_execution_grant() {
+                    Ok(grant) => return grant,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        schedule_after_root_release(inputs);
+        assert!(pending(), "a later deferral waits again");
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+        assert!(!pending(), "shutdown ends the waiting pass");
+        drop(grant);
+    }
+
+    #[tokio::test]
+    async fn a_background_full_scan_does_not_start_while_a_user_action_waits_for_the_root() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *api.primary()
+            .reconciliation
+            .cleanup_observer
+            .lock()
+            .unwrap() = Some(Arc::new({
+            let entered = entered.clone();
+            move |phase| {
+                if matches!(phase, CleanupPhase::Entered) {
+                    entered.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }));
+        let authority = api.primary().model_library.mutation_authority().unwrap();
+        let waiting = crate::model_library::library_activity::user_action_waiting(authority.root());
+
+        reconcile_on_demand(
+            api.primary().as_ref(),
+            ReconcileScope::AllModels,
+            "test-user-waiting",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !entered.load(std::sync::atomic::Ordering::SeqCst),
+            "the scan gives way before its cleanup"
+        );
+        {
+            let state = api.primary().reconciliation.lock_state();
+            assert!(state.all.dirty, "the yielded scan stays owed");
+            assert!(state.all.active_run.is_none());
+        }
+        drop(waiting);
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 
     #[tokio::test]

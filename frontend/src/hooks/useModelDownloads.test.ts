@@ -892,4 +892,47 @@ describe('useModelDownloads', () => {
       'repo-paused': 'Resume blocked',
     });
   });
+
+  it('keeps the download paused and reports a refused resume in the backend\'s words', async () => {
+    const reason = 'Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes.';
+    listModelDownloadsMock.mockResolvedValueOnce({
+      success: true,
+      downloads: [{ repoId: 'repo-paused', downloadId: 'dl-paused', status: 'paused', progress: 25 }],
+    });
+    // The preload rejects with the backend's reason, without Electron's IPC wrapper.
+    resumeModelDownloadMock.mockRejectedValueOnce(new Error(reason));
+
+    const { result } = renderHook(() => useModelDownloads());
+    await flushMicrotasks();
+    await act(async () => {
+      await result.current.resumeDownload('repo-paused');
+    });
+
+    expect(result.current.downloadStatusByRepo['repo-paused']).toEqual(
+      expect.objectContaining({ downloadId: 'dl-paused', status: 'paused' })
+    );
+    expect(result.current.downloadErrors).toEqual({ 'repo-paused': reason });
+  });
+
+  it('reports why a resume found nothing to resume', async () => {
+    listModelDownloadsMock.mockResolvedValueOnce({
+      success: true,
+      downloads: [{ repoId: 'repo-paused', downloadId: 'dl-paused', status: 'paused', progress: 25 }],
+    });
+    resumeModelDownloadMock.mockResolvedValueOnce({
+      success: false,
+      error: 'FLUX.3 is still pausing. Resume it once it shows as paused.',
+      reason_code: 'download_pausing',
+    });
+
+    const { result } = renderHook(() => useModelDownloads());
+    await flushMicrotasks();
+    await act(async () => {
+      await result.current.resumeDownload('repo-paused');
+    });
+
+    expect(result.current.downloadErrors).toEqual({
+      'repo-paused': 'FLUX.3 is still pausing. Resume it once it shows as paused.',
+    });
+  });
 });

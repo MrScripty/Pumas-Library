@@ -975,6 +975,14 @@ impl PumasApi {
     }
 
     /// Resume a paused or errored HuggingFace download.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`](crate::PumasError::LibraryRootHeld)
+    /// naming the holder. A download that is not known while the library root
+    /// is busy, or whose destination is on another library volume whose root
+    /// is busy, still fails at once with [`PumasError::DownloadRootBusy`](crate::PumasError::DownloadRootBusy).
+    /// `Ok(false)` means there was nothing to resume.
     pub async fn resume_hf_download(&self, download_id: &str) -> Result<bool> {
         self.try_primary()?;
         super::state_hf::resume_hf_download(self.primary(), download_id).await
@@ -1433,13 +1441,15 @@ impl PumasApi {
                                     )),
                                         });
                                     }
+                                    // A failed resume admitted nothing: it is
+                                    // reported as a refusal, not as tracked work.
                                     Err(err) => {
                                         let reason_code =
                                             partial_download_reason_code(&err).to_string();
                                         return Ok(models::PartialDownloadAction {
                                             action: "none".to_string(),
-                                            download_id: Some(download_id),
-                                            status: Some(status),
+                                            download_id: None,
+                                            status: None,
                                             reason_code: Some(reason_code),
                                             message: Some(err.to_string()),
                                         });
@@ -2088,7 +2098,7 @@ pub(crate) fn partial_download_reason_code(err: &PumasError) -> &'static str {
         PumasError::NotFound { .. } => "dest_dir_missing",
         PumasError::ModelNotFound { .. } => "repo_not_found",
         PumasError::RateLimited { .. } => "rate_limited",
-        PumasError::DownloadRootBusy => "download_root_busy",
+        PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. } => "download_root_busy",
         PumasError::AcquisitionCapacityExhausted { .. } => "acquisition_capacity_exhausted",
         PumasError::PermissionDenied(_) => "permission_denied",
         PumasError::Network { message, .. } if message.contains("404 Not Found") => {

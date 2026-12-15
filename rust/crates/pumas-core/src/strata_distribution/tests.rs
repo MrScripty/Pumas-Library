@@ -129,10 +129,15 @@ fn an_older_driver_takes_the_build_it_can_run_or_says_why_not() {
             && refusal.contains("Pumas does not install it"),
         "{refusal}"
     );
-    // A driver that does not say its version is not a refusal; Strata's own
-    // install checks it again.
+    // A driver that does not say its version is not a refusal; it takes the
+    // build that needs the oldest driver, and Strata's own install checks it
+    // again.
     host.nvidia_driver = None;
-    assert!(select(&feed(), &host).is_ok());
+    assert!(select(&feed(), &host)
+        .unwrap()
+        .engines
+        .iter()
+        .all(|package| package.variant == "cuda12"));
 }
 
 #[test]
@@ -392,10 +397,10 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
     let kept = home.model_data_dir(&kept_package);
-    record_model_source(&kept, &kept_package).unwrap();
+    record_model_source(&kept, &kept_package, None).unwrap();
     let gone_package = root.path().join("lib/llm/gone");
     let gone = home.model_data_dir(&gone_package);
-    record_model_source(&gone, &gone_package).unwrap();
+    record_model_source(&gone, &gone_package, None).unwrap();
     let unrecorded = home.root().join("models/unrecorded");
     std::fs::create_dir_all(&unrecorded).unwrap();
     let busy_package = root.path().join("lib/llm/busy");
@@ -428,5 +433,82 @@ fn the_scan_reads_the_folder_of_the_models_first_shard() {
     assert_eq!(
         scan_folder(&declared, Some(primary), package),
         Path::new("/lib/llm/q/other")
+    );
+}
+
+#[test]
+fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("UD-Q4_K_M");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("q-00001-of-00002.gguf"), b"one").unwrap();
+    let version = Path::new("/versions/v0.2.31");
+    let inputs = |device| preparation_inputs(version, device, &folder, &[]).unwrap();
+    let first = inputs(None);
+    assert_eq!(first, inputs(None));
+    assert_ne!(first, inputs(Some("1")), "another GPU is another plan");
+    assert_ne!(
+        first,
+        preparation_inputs(Path::new("/versions/v0.2.32"), None, &folder, &[]).unwrap()
+    );
+    std::fs::write(folder.join("mmproj-BF16.gguf"), b"pictures").unwrap();
+    assert_ne!(first, inputs(None), "a file added to the folder");
+}
+
+#[test]
+fn a_declared_first_shard_of_another_build_needs_its_second_shard_declared() {
+    let chosen = ScanUse {
+        family: "qwen4-35b-a3b".into(),
+        model: "Q8_0".into(),
+        gguf_dir: "/m".into(),
+        files: BTreeMap::from([
+            (
+                "shard1".to_string(),
+                PathBuf::from("/m/q8-00001-of-00002.gguf"),
+            ),
+            (
+                "shard2".to_string(),
+                PathBuf::from("/m/q8-00002-of-00002.gguf"),
+            ),
+        ]),
+    };
+    let component = |slot: &str, path: &str| crate::model_library::components::ResolvedComponent {
+        slot: slot.into(),
+        path: path.into(),
+        bytes: 1,
+    };
+    let q4 = component("shard1", "/m/q4-00001-of-00002.gguf");
+    let refusal = check_declared_build(&chosen, std::slice::from_ref(&q4)).unwrap_err();
+    assert!(refusal.contains("declare the second shard"), "{refusal}");
+    assert!(check_declared_build(
+        &chosen,
+        &[q4, component("shard2", "/m/q4-00002-of-00002.gguf")]
+    )
+    .is_ok());
+    assert!(
+        check_declared_build(&chosen, &[component("shard1", "/m/q8-00001-of-00002.gguf")]).is_ok()
+    );
+    assert!(check_declared_build(&chosen, &[]).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_strata_cannot_take_as_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"/lib/llm/\xff"));
+    let refusal = argument_path(path).unwrap_err().to_string();
+    assert!(refusal.contains("not valid UTF-8"), "{refusal}");
+    assert_eq!(argument_path(Path::new("/lib/a")).unwrap(), "/lib/a");
+}
+
+#[test]
+fn the_stop_reason_reads_only_the_end_of_a_long_log() {
+    let runtime = tempfile::tempdir().unwrap();
+    let mut log = "x".repeat(64 * 1024);
+    log.push_str("\nengine: out of memory\n\n");
+    std::fs::write(runtime.path().join(SERVER_LOG_FILE), log).unwrap();
+    assert_eq!(
+        stop_reason(runtime.path()).as_deref(),
+        Some("engine: out of memory")
     );
 }

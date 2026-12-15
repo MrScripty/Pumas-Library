@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{COMPONENTS_DIR, COMPONENTS_RUNTIME, LAUNCHER};
 
@@ -15,6 +15,9 @@ pub const ENGINE_LOG_FILE: &str = "strata-engine.log";
 /// The server's own output, the managed process's log.
 pub const SERVER_LOG_FILE: &str = "runtime.log";
 pub const PREPARE_LOG_FILE: &str = "strata-prepare.log";
+/// The scan's and setup's output, kept beside the prepared files.
+pub const SCAN_OUTPUT_FILE: &str = "strata-scan.json";
+pub const SETUP_OUTPUT_FILE: &str = "strata-setup.jsonl";
 
 /// The bound on what `strata scan` and setup print to their output.
 pub(super) const MAX_TOOL_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
@@ -43,8 +46,8 @@ impl StrataHome {
     /// own: Strata names prepared files after the build, so two models of
     /// the same build would otherwise overwrite each other's.
     pub fn model_data_dir(&self, package: &Path) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(package.to_string_lossy().as_bytes()));
+        let digest =
+            crate::sha256::Sha256Digest::of(package.to_string_lossy().as_bytes()).to_string();
         self.root.join("models").join(&digest[..32])
     }
 
@@ -336,7 +339,19 @@ pub fn setup_args(
 pub fn stop_reason(runtime_dir: &Path) -> Option<String> {
     [ENGINE_LOG_FILE, SERVER_LOG_FILE]
         .iter()
-        .find_map(|name| last_line(&std::fs::read(runtime_dir.join(name)).ok()?))
+        .find_map(|name| last_line(&log_tail(&runtime_dir.join(name)).ok()?))
+}
+
+/// The end of a log: enough for its last lines, however long it grew.
+fn log_tail(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 16 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)))?;
+    let mut tail = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut tail)?;
+    Ok(tail)
 }
 
 type PrepareLocks =
@@ -361,8 +376,8 @@ pub const MODEL_SOURCE_FILE: &str = "pumas-source.json";
 /// Remove the prepared folders of models whose package is gone, and folders
 /// without a record. A folder a launch is preparing is left alone: each
 /// removal holds that folder's lock, so no launch can start preparing it
-/// meanwhile. Prepared files are tens of GB, so they do not outlive their
-/// model.
+/// meanwhile. Each launch prunes, so prepared files (tens of GB) outlive
+/// their model until the next Strata launch.
 pub fn prune_model_data(home: &StrataHome) -> std::io::Result<Vec<PathBuf>> {
     let models = home.root.join("models");
     let entries = match std::fs::read_dir(&models) {
@@ -400,24 +415,102 @@ pub fn prune_model_data(home: &StrataHome) -> std::io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// What a model's prepared folder records: the package it serves, and once
+/// setup has finished, what it was prepared from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ModelSourceRecord {
+    pub package: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedRecord>,
+}
+
+/// One finished preparation: the inputs it was made from, as a digest, and
+/// what setup produced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PreparedRecord {
+    pub inputs: String,
+    pub shard1: PathBuf,
+    pub run_config: PathBuf,
+}
+
 /// Record in a model's prepared folder which package it serves.
-pub(super) fn record_model_source(data_dir: &Path, package: &Path) -> crate::Result<()> {
+pub(super) fn record_model_source(
+    data_dir: &Path,
+    package: &Path,
+    prepared: Option<PreparedRecord>,
+) -> crate::Result<()> {
     std::fs::create_dir_all(data_dir)
         .map_err(|error| crate::PumasError::io_with_path(error, data_dir))?;
-    let package = package
-        .to_str()
+    let record = data_dir.join(MODEL_SOURCE_FILE);
+    let value = ModelSourceRecord {
+        package: package.to_path_buf(),
+        prepared,
+    };
+    crate::metadata::atomic_write_json(&record, &value, false)
+}
+
+fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
+    serde_json::from_slice(&std::fs::read(data_dir.join(MODEL_SOURCE_FILE)).ok()?).ok()
+}
+
+/// A digest of everything a preparation depends on: the version, the GPU it
+/// was planned for, the files in the scanned folder and the declared files
+/// (each by name, size and modification time). An unchanged digest means
+/// setup would do nothing new, so a launch skips the scan and setup, which
+/// otherwise re-read the whole model to check it.
+pub(super) fn preparation_inputs(
+    version_dir: &Path,
+    device: Option<&str>,
+    folder: &Path,
+    declared: &[crate::model_library::components::ResolvedComponent],
+) -> std::io::Result<String> {
+    let identity = |path: &Path| -> std::io::Result<(u64, i128)> {
+        let metadata = std::fs::metadata(path)?;
+        let modified = metadata
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as i128);
+        Ok((metadata.len(), modified))
+    };
+    let mut listing = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_file() {
+            listing.push((path.clone(), identity(&path)?));
+        }
+    }
+    listing.sort();
+    let declared = declared
+        .iter()
+        .map(|component| {
+            Ok((
+                component.slot.clone(),
+                component.path.clone(),
+                identity(&component.path)?,
+            ))
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let inputs = serde_json::json!({
+        "version": version_dir,
+        "device": device,
+        "folder": folder,
+        "files": listing,
+        "declared": declared,
+    });
+    Ok(crate::sha256::Sha256Digest::of(inputs.to_string().as_bytes()).to_string())
+}
+
+/// A path Strata receives as an argument. Strata takes text, so a path that
+/// is not UTF-8 is refused rather than passed altered.
+pub(super) fn argument_path(path: &Path) -> crate::Result<String> {
+    path.to_str()
+        .map(str::to_owned)
         .ok_or_else(|| crate::PumasError::InvalidParams {
             message: format!(
-                "Strata cannot serve {}: its path is not valid UTF-8",
-                package.display()
+                "Strata cannot read {}: its path is not valid UTF-8",
+                path.display()
             ),
-        })?;
-    let record = data_dir.join(MODEL_SOURCE_FILE);
-    std::fs::write(
-        &record,
-        serde_json::to_vec(&serde_json::json!({ "package": package }))?,
-    )
-    .map_err(|error| crate::PumasError::io_with_path(error, &record))
+        })
 }
 
 /// Run one Strata command of an installed version to completion as an owned
@@ -506,22 +599,45 @@ pub(super) async fn read_bounded(path: &Path, limit: u64) -> crate::Result<Vec<u
         .map_err(|error| crate::PumasError::io_with_path(error, path))
 }
 
-/// Prepare the launch of one model: find its files with `strata scan`, have
-/// setup prepare them, and write the run configuration the server reads.
-/// `primary_file` is the library's primary file of the model, when it has
-/// one. Returns the model's first shard.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_launch(
-    config: &mut crate::process::BinaryLaunchConfig,
-    library_root: &Path,
-    model_id: &str,
-    primary_file: Option<PathBuf>,
-    components: Option<crate::model_library::components::ModelComponents>,
+/// The library's view of a model to serve, read at each launch.
+pub struct ModelSource {
+    pub library_root: PathBuf,
+    pub model_id: String,
+    /// The library's primary file of the model, when it has one.
+    pub primary_file: Option<PathBuf>,
+    pub components: Option<crate::model_library::components::ModelComponents>,
+}
+
+/// A model Strata has prepared: its first shard and setup's run
+/// configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedModel {
+    pub shard1: PathBuf,
+    pub run_config: PathBuf,
+}
+
+/// Prepare one model with an installed version: find its files with
+/// `strata scan`, then have setup prepare them and write its run
+/// configuration. Each model is prepared in its own folder under its lock,
+/// where the scan's and setup's output and log are kept. A preparation whose
+/// inputs are unchanged is reused. `device` is the GPU the server will run
+/// on, as `CUDA_VISIBLE_DEVICES` names it: setup plans memory for that card.
+///
+/// This holds no runtime lease: it can take minutes, and the version it runs
+/// from is checked again when the server starts.
+pub async fn prepare_model(
+    version_dir: &Path,
+    source: ModelSource,
     home: &StrataHome,
-    runtime_dir: &Path,
-    overrides: Option<&crate::runtime_profiles::RuntimeProfileLaunchOverrides>,
-) -> crate::Result<PathBuf> {
+    device: Option<&str>,
+) -> crate::Result<PreparedModel> {
     let invalid = |message: String| crate::PumasError::InvalidParams { message };
+    let ModelSource {
+        library_root,
+        model_id,
+        primary_file,
+        components,
+    } = source;
     let declared = match components {
         Some(components) if components.runtime != COMPONENTS_RUNTIME => {
             return Err(invalid(format!(
@@ -530,8 +646,8 @@ pub(crate) async fn prepare_launch(
             )));
         }
         Some(components) => {
-            let root = library_root.to_path_buf();
-            let own = model_id.to_owned();
+            let root = library_root.clone();
+            let own = model_id.clone();
             tokio::task::spawn_blocking(move || components.resolve(&root, &own))
                 .await
                 .map_err(|error| {
@@ -541,43 +657,14 @@ pub(crate) async fn prepare_launch(
         }
         None => Vec::new(),
     };
-    let package = library_root.join(model_id);
+    let package = library_root.join(&model_id);
     let folder = scan_folder(&declared, primary_file.as_deref(), &package);
-    let version_dir = config.version_dir.clone();
-    let prepare_log = runtime_dir.join(PREPARE_LOG_FILE);
-    let (status, output) = run_strata(
-        &version_dir,
-        home.environment(&version_dir),
-        vec![
-            "scan".into(),
-            folder.to_string_lossy().into_owned(),
-            "--output".into(),
-            "json".into(),
-            "--no-pictures".into(),
-            "--no-draft".into(),
-        ],
-        &runtime_dir.join("strata-scan.json"),
-        &prepare_log,
-    )
-    .await?;
-    let report: ScanReport = serde_json::from_slice(&output).map_err(|error| {
-        invalid(format!(
-            "strata scan ({status}) did not report its result ({error}); its output is in {}",
-            prepare_log.display()
-        ))
-    })?;
-    let chosen = report
-        .chosen
-        .clone()
-        .ok_or_else(|| invalid(report.refusal(&folder)))?;
-    let files = model_files(&chosen.files, &declared);
-    let primary = files.get("shard1").cloned().ok_or_else(|| {
-        invalid(format!(
-            "Strata found no first shard in {}",
-            folder.display()
-        ))
-    })?;
-
+    for path in std::iter::once(&package)
+        .chain(std::iter::once(&folder))
+        .chain(declared.iter().map(|component| &component.path))
+    {
+        argument_path(path)?;
+    }
     let data_dir = home.model_data_dir(&package);
     let pruning = home.clone();
     match tokio::task::spawn_blocking(move || prune_model_data(&pruning)).await {
@@ -591,56 +678,190 @@ pub(crate) async fn prepare_launch(
         Ok(Err(error)) => tracing::warn!(%error, "Could not prune Strata's prepared files"),
         Err(error) => tracing::warn!(%error, "Strata's prepared-files check failed"),
     }
-    let setup_config = {
-        let lock = prepare_lock(&data_dir);
-        let _preparing = lock.lock().await;
-        record_model_source(&data_dir, &package)?;
-        let (status, output) = run_strata(
-            &version_dir,
-            home.preparation_environment(&version_dir),
-            setup_args(&chosen, &files, &data_dir),
-            &runtime_dir.join("strata-setup.jsonl"),
-            &prepare_log,
-        )
-        .await?;
-        setup_outcome(&output).map_err(|reason| {
-            invalid(format!(
-                "Strata could not prepare {model_id} ({status}): {reason}. Its output is in {}",
-                prepare_log.display()
-            ))
-        })?
+
+    let lock = prepare_lock(&data_dir);
+    let _preparing = lock.lock().await;
+    let inputs = {
+        let (version_dir, device, scanned, declared) = (
+            version_dir.to_path_buf(),
+            device.map(str::to_owned),
+            folder.clone(),
+            declared.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            preparation_inputs(&version_dir, device.as_deref(), &scanned, &declared)
+        })
+        .await
+        .map_err(|error| crate::PumasError::Other(format!("Strata's input check failed: {error}")))?
+        .map_err(|error| crate::PumasError::io_with_path(error, &folder))?
     };
-    let setup_bytes = read_bounded(&setup_config, MAX_RUN_CONFIG_BYTES).await?;
+    if let Some(prepared) = read_model_source(&data_dir).and_then(|record| record.prepared) {
+        if prepared.inputs == inputs && prepared.run_config.is_file() && prepared.shard1.is_file() {
+            return Ok(PreparedModel {
+                shard1: prepared.shard1,
+                run_config: prepared.run_config,
+            });
+        }
+    }
+    record_model_source(&data_dir, &package, None)?;
+
+    let prepare_log = data_dir.join(PREPARE_LOG_FILE);
+    // Each preparation's log starts empty: the refusal names its lines.
+    std::fs::File::create(&prepare_log)
+        .map_err(|error| crate::PumasError::io_with_path(error, &prepare_log))?;
+    let with_device = |mut environment: Vec<(String, String)>| {
+        if let Some(device) = device {
+            environment.push(("CUDA_VISIBLE_DEVICES".into(), device.to_owned()));
+        }
+        environment
+    };
+    let (status, output) = run_strata(
+        version_dir,
+        with_device(home.environment(version_dir)),
+        vec![
+            "scan".into(),
+            argument_path(&folder)?,
+            "--output".into(),
+            "json".into(),
+            "--no-pictures".into(),
+            "--no-draft".into(),
+        ],
+        &data_dir.join(SCAN_OUTPUT_FILE),
+        &prepare_log,
+    )
+    .await?;
+    let report: ScanReport = serde_json::from_slice(&output).map_err(|error| {
+        invalid(format!(
+            "strata scan ({status}) did not report its result ({error}); its output is in {}",
+            prepare_log.display()
+        ))
+    })?;
+    let chosen = report
+        .chosen
+        .clone()
+        .ok_or_else(|| invalid(report.refusal(&folder)))?;
+    check_declared_build(&chosen, &declared).map_err(invalid)?;
+    let files = model_files(&chosen.files, &declared);
+    let shard1 = files.get("shard1").cloned().ok_or_else(|| {
+        invalid(format!(
+            "Strata found no first shard in {}",
+            folder.display()
+        ))
+    })?;
+    let (status, output) = run_strata(
+        version_dir,
+        with_device(home.preparation_environment(version_dir)),
+        setup_args(&chosen, &files, &data_dir),
+        &data_dir.join(SETUP_OUTPUT_FILE),
+        &prepare_log,
+    )
+    .await?;
+    let run_config = setup_outcome(&output).map_err(|reason| {
+        invalid(format!(
+            "Strata could not prepare {model_id} ({status}): {reason}. Its output is in {}",
+            prepare_log.display()
+        ))
+    })?;
+    record_model_source(
+        &data_dir,
+        &package,
+        Some(PreparedRecord {
+            inputs,
+            shard1: shard1.clone(),
+            run_config: run_config.clone(),
+        }),
+    )?;
+    Ok(PreparedModel { shard1, run_config })
+}
+
+/// A declared first shard of another build than the one the scan chose in
+/// its folder would be paired with that build's other shard: refused unless
+/// the declaration names the second shard too.
+pub(super) fn check_declared_build(
+    chosen: &ScanUse,
+    declared: &[crate::model_library::components::ResolvedComponent],
+) -> Result<(), String> {
+    let declared_path = |slot: &str| {
+        declared
+            .iter()
+            .find(|component| component.slot == slot)
+            .map(|component| component.path.as_path())
+    };
+    let same = |left: &Path, right: &Path| {
+        left == right
+            || matches!(
+                (left.canonicalize(), right.canonicalize()),
+                (Ok(left), Ok(right)) if left == right
+            )
+    };
+    match (
+        declared_path("shard1"),
+        chosen.files.get("shard1"),
+        chosen.files.get("shard2"),
+    ) {
+        (Some(declared), Some(scanned), Some(_))
+            if declared_path("shard2").is_none() && !same(declared, scanned) =>
+        {
+            Err(format!(
+                "Strata chose {} in {} for {} {}, not the declared {}; declare the \
+                 second shard (slot shard2) of the declared build too",
+                scanned.display(),
+                chosen.gguf_dir.display(),
+                chosen.family,
+                chosen.model,
+                declared.display()
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Prepare the launch of one model: prepare it ([`prepare_model`], reused
+/// when a serve already did) and write the run configuration this server
+/// reads. Returns the model's first shard.
+pub(crate) async fn prepare_launch(
+    config: &mut crate::process::BinaryLaunchConfig,
+    source: ModelSource,
+    home: &StrataHome,
+    runtime_dir: &Path,
+    overrides: Option<&crate::runtime_profiles::RuntimeProfileLaunchOverrides>,
+) -> crate::Result<PathBuf> {
+    let model_id = source.model_id.clone();
+    let device = overrides
+        .and_then(|overrides| overrides.device.as_ref())
+        .and_then(|device| device.device_id.clone());
+    let version_dir = config.version_dir.clone();
+    let prepared = prepare_model(&version_dir, source, home, device.as_deref()).await?;
+    let setup_bytes = read_bounded(&prepared.run_config, MAX_RUN_CONFIG_BYTES).await?;
     let setup_value: serde_json::Value = serde_json::from_slice(&setup_bytes)?;
     let served = serving_config(
         setup_value,
-        model_id,
+        &model_id,
         &runtime_dir.join(ENGINE_LOG_FILE),
         overrides.and_then(|overrides| overrides.context_size),
     )
-    .map_err(invalid)?;
+    .map_err(|message| crate::PumasError::InvalidParams { message })?;
+    tokio::fs::create_dir_all(runtime_dir)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, runtime_dir))?;
     let run_config = runtime_dir.join(RUN_CONFIG_FILE);
     tokio::fs::write(&run_config, serde_json::to_vec_pretty(&served)?)
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, &run_config))?;
     clear_stale_run_files(runtime_dir).await?;
-    let path = |path: &Path| path.to_string_lossy().into_owned();
     config.extra_args.extend([
         "--config".into(),
-        path(&run_config),
+        argument_path(&run_config)?,
         "--ready-file".into(),
-        path(&runtime_dir.join(READY_FILE)),
+        argument_path(&runtime_dir.join(READY_FILE))?,
     ]);
     config.env_vars.extend(home.environment(&version_dir));
-    if let Some(device_id) = overrides
-        .and_then(|overrides| overrides.device.as_ref())
-        .and_then(|device| device.device_id.as_ref())
-    {
+    if let Some(device) = device {
         config
             .env_vars
-            .insert("CUDA_VISIBLE_DEVICES".into(), device_id.clone());
+            .insert("CUDA_VISIBLE_DEVICES".into(), device);
     }
-    Ok(primary)
+    Ok(prepared.shard1)
 }
 
 /// The folder `strata scan` reads: the declared first shard's, else the

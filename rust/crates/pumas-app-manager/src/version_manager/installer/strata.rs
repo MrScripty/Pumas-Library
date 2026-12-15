@@ -22,9 +22,9 @@ use pumas_library::acquisition::{
 };
 use pumas_library::models::GitHubRelease;
 use pumas_library::network::GitHubClient;
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::strata_distribution as strata;
 use pumas_library::{PumasError, Result};
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
 use std::process::Command;
@@ -72,7 +72,7 @@ pub(super) async fn download_set(
     for (component, reasons) in &selection.skipped {
         tracing::info!(%component, ?reasons, "Strata {tag} has no package of this component for this host");
     }
-    let feed_sha256 = format!("{:x}", Sha256::digest(&feed_bytes));
+    let feed_sha256 = Sha256Digest::of(&feed_bytes).to_string();
     let packages = std::iter::once((
         selection.control.url.as_str(),
         selection.control.size,
@@ -208,6 +208,13 @@ fn install_in(
     files: Vec<File>,
     context: &InstallContext<'_>,
 ) -> Result<()> {
+    if files.len() != record.engines.len() + 1 {
+        return Err(refused(format!(
+            "the Strata download set has {} files for {} packages",
+            files.len(),
+            record.engines.len() + 1
+        )));
+    }
     let mut files = files.into_iter();
     let control = files
         .next()
@@ -237,7 +244,7 @@ fn install_in(
     // Strata keeps its own state for the install in the incoming folder: no
     // folder of the user's is read or written.
     let home = strata::StrataHome::new(incoming.join("home"));
-    for (package, mut file) in record.engines.iter().zip(files.by_ref()) {
+    for (package, mut file) in record.engines.iter().zip(files) {
         let name = package
             .url
             .rsplit('/')
@@ -270,11 +277,6 @@ fn install_in(
             context.shutdown,
         )?;
         std::fs::remove_file(&copy).map_err(|error| PumasError::io_with_path(error, &copy))?;
-    }
-    if files.next().is_some() {
-        return Err(refused(
-            "the Strata download set has more files than packages",
-        ));
     }
     let record_path = stage.join(strata::RECORD);
     std::fs::write(

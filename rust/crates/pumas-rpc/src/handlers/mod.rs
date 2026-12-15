@@ -655,39 +655,52 @@ impl From<pumas_library::PumasError> for RpcDispatchError {
     }
 }
 
-/// The component-declaration commands (ADR 0012), kept out of the dispatch
-/// frame.
-async fn dispatch_components_command(
-    state: &AppState,
-    command: RpcCommand,
-) -> pumas_library::Result<RpcOutcome> {
-    match command {
-        RpcCommand::SetModelComponents {
-            model_id,
-            components,
-        } => state
-            .api
-            .set_model_components(&model_id, components)
-            .await
-            .map(|components| crate::contract::ModelComponentsOutcome::new(Some(components)))
-            .map(RpcOutcome::ModelComponents),
-        RpcCommand::ClearModelComponents { model_id } => state
-            .api
-            .clear_model_components(&model_id)
-            .await
-            .map(crate::contract::ClearedModelComponentsOutcome::new)
-            .map(RpcOutcome::ClearedModelComponents),
-        RpcCommand::GetModelComponents { model_id } => state
-            .api
-            .get_model_components(&model_id)
-            .await
-            .map(crate::contract::ModelComponentsOutcome::new)
-            .map(RpcOutcome::ModelComponents),
-        other => Err(pumas_library::PumasError::Other(format!(
-            "{} is not a component command",
-            other.method()
-        ))),
-    }
+/// A request's future, boxed where it is made.
+type BoxedOutcome<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
+>;
+
+/// The component-declaration commands (ADR 0012). A plain function that
+/// returns the boxed future: the future is built in this function's own
+/// frame, so the dispatch frame, which every request uses, holds only the
+/// box. (`Box::pin(async_fn(..))` would build it in the caller's frame first
+/// in an unoptimized build.)
+fn dispatch_components_command(state: &AppState, command: RpcCommand) -> BoxedOutcome<'_> {
+    Box::pin(async move {
+        match command {
+            RpcCommand::SetModelComponents {
+                model_id,
+                components,
+            } => state
+                .api
+                .set_model_components(&model_id, *components)
+                .await
+                .map(|components| {
+                    Box::new(crate::contract::ModelComponentsOutcome::new(Some(
+                        components,
+                    )))
+                })
+                .map(RpcOutcome::ModelComponents),
+            RpcCommand::ClearModelComponents { model_id } => state
+                .api
+                .clear_model_components(&model_id)
+                .await
+                .map(crate::contract::ClearedModelComponentsOutcome::new)
+                .map(RpcOutcome::ClearedModelComponents),
+            RpcCommand::GetModelComponents { model_id } => state
+                .api
+                .get_model_components(&model_id)
+                .await
+                .map(|components| {
+                    Box::new(crate::contract::ModelComponentsOutcome::new(components))
+                })
+                .map(RpcOutcome::ModelComponents),
+            other => Err(pumas_library::PumasError::Other(format!(
+                "{} is not a component command",
+                other.method()
+            ))),
+        }
+    })
 }
 
 async fn dispatch_admitted_command(
@@ -1072,7 +1085,7 @@ async fn dispatch_admitted_command(
         command @ (RpcCommand::SetModelComponents { .. }
         | RpcCommand::ClearModelComponents { .. }
         | RpcCommand::GetModelComponents { .. }) => {
-            Box::pin(dispatch_components_command(state, command)).await
+            dispatch_components_command(state, command).await
         }
         RpcCommand::FinishRetainedImport { model_id } => state
             .api

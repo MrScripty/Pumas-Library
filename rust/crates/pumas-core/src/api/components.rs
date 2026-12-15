@@ -54,7 +54,7 @@ impl PumasApi {
         let record = components.clone();
         library
             .update_metadata(&model_dir, move |metadata| {
-                metadata.components = Some(record);
+                metadata.components = Some(Box::new(record));
             })
             .await?;
         library.index_model_dir(&model_dir).await?;
@@ -97,7 +97,7 @@ impl PumasApi {
         let model_dir = library.library_root().join(model_id);
         Ok(library
             .load_metadata(&model_dir)?
-            .and_then(|metadata| metadata.components))
+            .and_then(|metadata| metadata.components.map(|components| *components)))
     }
 }
 

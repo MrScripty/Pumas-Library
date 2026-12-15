@@ -125,11 +125,11 @@ pub(super) fn derive_managed_profile_launch_specs(
             Some(endpoint_url) => endpoint_url.clone(),
             None => endpoint_url_for_port(port)?,
         };
-        let runtime_dir = launcher_root
-            .join("launcher-data")
-            .join("runtime-profiles")
-            .join(&behavior.managed_runtime_path_segment)
-            .join(profile.profile_id.as_str());
+        let runtime_dir = managed_runtime_dir(
+            launcher_root,
+            &behavior.managed_runtime_path_segment,
+            &profile.profile_id,
+        );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
 
         specs.push(RuntimeProfileLaunchSpec {
@@ -1026,3 +1026,16 @@ mod onnx_host_tests {
 #[cfg(test)]
 #[path = "launch_specs_parallel_tests.rs"]
 mod parallel_request_tests;
+
+/// The directory a managed profile's process runs in, with its logs.
+pub fn managed_runtime_dir(
+    launcher_root: &std::path::Path,
+    provider_segment: &str,
+    profile_id: &crate::models::RuntimeProfileId,
+) -> std::path::PathBuf {
+    launcher_root
+        .join("launcher-data")
+        .join("runtime-profiles")
+        .join(provider_segment)
+        .join(profile_id.as_str())
+}

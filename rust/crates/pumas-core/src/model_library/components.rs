@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 const MAX_TEXT_BYTES: usize = 1024;
 
 /// Which file fills each component slot of a model's runtime. Stored in the
-/// model's metadata, so it reads fields a later version adds; a request that
-/// sets one is read strictly ([`ModelComponents::from_request`]).
+/// model's metadata, so a record with fields a later version adds still
+/// loads (this version drops them when it rewrites the record); a request
+/// that sets one is read strictly ([`ModelComponents::from_request`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelComponents {
@@ -309,21 +310,14 @@ impl ModelComponents {
                         slot.slot
                     ));
                 }
-                let file = package
-                    .join(relative_path("file", &slot.file)?)
-                    .canonicalize()
-                    .map_err(|_| {
+                let file = package_file(&package, &relative_path("file", &slot.file)?).map_err(
+                    |reason| {
                         format!(
-                            "slot {}: {} is missing from library model {owner}",
+                            "slot {}: {} {reason} library model {owner}",
                             slot.slot, slot.file
                         )
-                    })?;
-                if !file.starts_with(&package) {
-                    return Err(format!(
-                        "slot {}: {} resolves outside library model {owner}",
-                        slot.slot, slot.file
-                    ));
-                }
+                    },
+                )?;
                 let metadata = std::fs::metadata(&file)
                     .map_err(|error| format!("slot {}: {}: {error}", slot.slot, slot.file))?;
                 if !metadata.is_file() {
@@ -376,6 +370,37 @@ impl ModelComponents {
         models.dedup();
         models
     }
+}
+
+/// The file at `relative` in the canonical `package`, resolved. A file the
+/// library placed on another volume is a link out of the package by design
+/// (the placed-payload convention of `volumes::placement`), and resolves to
+/// its payload; any other path that leaves the package is refused. The error
+/// completes "<file> ... library model <id>".
+fn package_file(package: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let link = package.join(relative);
+    let folder = link
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or_else(|| "is missing from".to_string())?;
+    if !folder.starts_with(package) {
+        return Err("resolves outside".into());
+    }
+    if let Some(placed) = super::volumes::placement::placed_payload(&link) {
+        return placed.path().canonicalize().map_err(|_| {
+            format!(
+                "is on library volume {}, which is not available, in",
+                placed.volume_root.display()
+            )
+        });
+    }
+    let file = link
+        .canonicalize()
+        .map_err(|_| "is missing from".to_string())?;
+    if !file.starts_with(package) {
+        return Err("resolves outside".into());
+    }
+    Ok(file)
 }
 
 /// The component declaration recorded in a model's index metadata, when it
@@ -458,6 +483,42 @@ mod tests {
             .ends_with("llm/qwen/vision-projector/mmproj-F16.gguf"));
         assert_eq!(resolved[0].bytes, 7);
         assert_eq!(declared().referenced_models(), [PROJECTOR]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_placed_on_another_library_volume_resolves_to_its_payload() {
+        let root = library();
+        let volume = tempfile::tempdir().unwrap();
+        let payload = volume
+            .path()
+            .join(".pumas-volume/payloads/5f0e2b8c-3d5a-4c1e-9f7b-2a6d8e4c1b3a/Q4");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("model-00001-of-00002.gguf"), b"placed").unwrap();
+        let link = root.path().join(BASE).join("Q4/model-00001-of-00002.gguf");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(payload.join("model-00001-of-00002.gguf"), &link).unwrap();
+        let resolved = declared().resolve(root.path(), BASE).unwrap();
+        assert_eq!(resolved[0].bytes, 6);
+        assert!(resolved[0]
+            .path
+            .starts_with(volume.path().canonicalize().unwrap()));
+
+        // The volume is away: the reason names it.
+        std::fs::remove_dir_all(volume.path().join(".pumas-volume")).unwrap();
+        let refusal = declared().resolve(root.path(), BASE).unwrap_err();
+        assert!(refusal.contains("is on library volume"), "{refusal}");
+
+        // Any other link out of the package is refused.
+        let elsewhere = volume.path().join("elsewhere.gguf");
+        std::fs::write(&elsewhere, b"x").unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let refusal = declared().resolve(root.path(), BASE).unwrap_err();
+        assert!(
+            refusal.contains("resolves outside library model"),
+            "{refusal}"
+        );
     }
 
     #[test]

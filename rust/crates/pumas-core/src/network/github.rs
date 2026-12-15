@@ -1798,7 +1798,6 @@ impl GitHubClient {
         asset_name: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>> {
-        use sha2::{Digest, Sha256};
         let failed = |message: String| PumasError::InstallationFailed { message };
         let selection = self
             .resolve_release_asset(repo, tag, asset_name)
@@ -1855,7 +1854,7 @@ impl GitHubClient {
         )
         .await;
         let body = result?;
-        let actual = hex::encode(Sha256::digest(&body));
+        let actual = crate::sha256::Sha256Digest::of(&body).to_string();
         if actual != expected {
             return Err(failed(format!(
                 "{asset_name} of {tag} does not match the SHA-256 GitHub publishes for it \

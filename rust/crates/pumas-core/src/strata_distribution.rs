@@ -252,9 +252,14 @@ impl HostFacts {
     }
 }
 
+/// The NVIDIA driver's version, read once per process like the GPUs
+/// themselves (`HostGpu::probe`): a driver change needs a restart.
 #[cfg(feature = "nvidia-driver")]
 fn nvidia_driver_version() -> Option<String> {
-    crate::platform::nvidia_driver::probe_driver_version()
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(crate::platform::nvidia_driver::probe_driver_version)
+        .clone()
 }
 
 #[cfg(not(feature = "nvidia-driver"))]
@@ -459,7 +464,7 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
     let mut skipped = Vec::new();
     for (component, packages) in groups {
         let mut reasons = Vec::new();
-        let best = packages
+        let fitting: Vec<&EnginePackage> = packages
             .into_iter()
             .filter(|package| {
                 let why = fit_reasons(package, host, &feed.control.version);
@@ -467,16 +472,33 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
                 reasons.extend(why);
                 fits
             })
-            .max_by_key(|package| {
+            .collect();
+        let driver = |package: &EnginePackage| {
+            package
+                .min_driver
+                .get("nvidia")
+                .and_then(|driver| version_key(driver))
+        };
+        // The newest version, then code for every card. With a known driver,
+        // the build made for the newest driver it runs; with an unknown one,
+        // the build that needs the oldest driver, the one most likely to run.
+        let best = if host.nvidia_driver.is_some() {
+            fitting.into_iter().max_by_key(|package| {
                 (
                     version_key(&package.version),
                     every_card(package),
-                    package
-                        .min_driver
-                        .get("nvidia")
-                        .and_then(|driver| version_key(driver)),
+                    driver(package),
                 )
-            });
+            })
+        } else {
+            fitting.into_iter().max_by_key(|package| {
+                (
+                    version_key(&package.version),
+                    every_card(package),
+                    std::cmp::Reverse(driver(package)),
+                )
+            })
+        };
         match best {
             Some(package) => engines.push(package.clone()),
             None => {

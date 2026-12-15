@@ -103,42 +103,9 @@ pub(super) async fn launch_runtime_profile_with_receipt(
             .ok_or_else(|| PumasError::InvalidParams {
                 message: "model_id is required to launch a Strata profile".into(),
             })?;
-        let library = &primary.model_library;
-        if library.get_model(model_id).await?.is_none() {
-            return Err(PumasError::ModelNotFound {
-                model_id: model_id.to_string(),
-            });
-        }
-        // Resolved from the library at every launch: a package may have
-        // moved or been removed since the declaration was recorded.
-        let components = library
-            .load_metadata(&library.library_root().join(model_id))?
-            .and_then(|metadata| metadata.components);
-        // A referenced package must still be a library model, not just a
-        // directory, as when the declaration was recorded.
-        if let Some(components) = &components {
-            super::components::check_referenced_models(library, components).await?;
-        }
-        // Strata's own state for Pumas: its settings and the files it
-        // prepares for each model (derived data, rebuilt when missing).
-        let home = crate::strata_distribution::StrataHome::new(
-            launcher_root
-                .join("launcher-data")
-                .join(crate::config::PathsConfig::CACHE_DIR_NAME)
-                .join("strata"),
-        );
         model_path = Some(
-            crate::strata_distribution::prepare_launch(
-                &mut config,
-                library.library_root(),
-                model_id,
-                library.get_primary_model_file(model_id),
-                components,
-                &home,
-                &spec.runtime_dir,
-                overrides.as_ref(),
-            )
-            .await?,
+            prepare_strata_launch(primary, model_id, &mut config, &spec, overrides.as_ref())
+                .await?,
         );
     }
     primary
@@ -1253,6 +1220,83 @@ pub(super) async fn stop_all_managed_runtime_profiles(
         }
     }
     Ok(summary)
+}
+
+/// Strata's preparation of a launch (`strata_distribution::prepare_launch`),
+/// boxed in this function's own frame: it is a deep future, and built in the
+/// launch's frame it would grow the stack of every runtime's launch.
+fn prepare_strata_launch<'a>(
+    primary: &'a PrimaryState,
+    model_id: &'a str,
+    config: &'a mut BinaryLaunchConfig,
+    spec: &'a RuntimeProfileLaunchSpec,
+    overrides: Option<&'a RuntimeProfileLaunchOverrides>,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = std::result::Result<std::path::PathBuf, PumasError>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(async move {
+        let (source, home) = strata_model_source(primary, model_id).await?;
+        crate::strata_distribution::prepare_launch(
+            config,
+            source,
+            &home,
+            &spec.runtime_dir,
+            overrides,
+        )
+        .await
+    })
+}
+
+/// What a Strata launch of `model_id` reads from the library, resolved at
+/// each launch, and Strata's own state for Pumas: its settings and the files
+/// it prepares for each model (derived data, rebuilt when missing).
+pub(super) async fn strata_model_source(
+    primary: &PrimaryState,
+    model_id: &str,
+) -> std::result::Result<
+    (
+        crate::strata_distribution::ModelSource,
+        crate::strata_distribution::StrataHome,
+    ),
+    PumasError,
+> {
+    let library = &primary.model_library;
+    if library.get_model(model_id).await?.is_none() {
+        return Err(PumasError::ModelNotFound {
+            model_id: model_id.to_string(),
+        });
+    }
+    // A package may have moved or been removed since the declaration was
+    // recorded, so it is resolved again.
+    let components = library
+        .load_metadata(&library.library_root().join(model_id))?
+        .and_then(|metadata| metadata.components.map(|components| *components));
+    // A referenced package must still be a library model, not just a
+    // directory, as when the declaration was recorded.
+    if let Some(components) = &components {
+        super::components::check_referenced_models(library, components).await?;
+    }
+    let home = crate::strata_distribution::StrataHome::new(
+        primary
+            .runtime_profile_service
+            .launcher_root()
+            .join("launcher-data")
+            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
+            .join("strata"),
+    );
+    Ok((
+        crate::strata_distribution::ModelSource {
+            library_root: library.library_root().to_path_buf(),
+            model_id: model_id.to_owned(),
+            primary_file: library.get_primary_model_file(model_id),
+            components,
+        },
+        home,
+    ))
 }
 
 #[cfg(test)]

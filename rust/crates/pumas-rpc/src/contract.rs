@@ -499,7 +499,9 @@ pub(crate) enum RpcCommand {
     },
     SetModelComponents {
         model_id: String,
-        components: pumas_library::model_library::components::ModelComponents,
+        // Boxed, as the other large payloads: the size of this enum is
+        // stack in every request's dispatch frame.
+        components: Box<pumas_library::model_library::components::ModelComponents>,
     },
     ClearModelComponents {
         model_id: String,
@@ -926,7 +928,7 @@ pub(crate) enum RpcOutcome {
     LinksForModel(Box<LinksForModelResponse>),
     DeleteModel(DeleteModelResponse),
     ModelDeclarations(ModelDeclarationsOutcome),
-    ModelComponents(ModelComponentsOutcome),
+    ModelComponents(Box<ModelComponentsOutcome>),
     ClearedModelComponents(ClearedModelComponentsOutcome),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
@@ -8204,7 +8206,7 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                     .map_err(PublicError::invalid_params_because)?;
                 Ok(RpcCommand::SetModelComponents {
                     model_id,
-                    components,
+                    components: Box::new(components),
                 })
             })
         }

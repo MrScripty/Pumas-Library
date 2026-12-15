@@ -66,7 +66,18 @@ async fn read_health(
     serde_json::from_slice(&bytes).ok()
 }
 
-pub(super) async fn serve_strata_model(
+/// [`serve_strata_model`]'s future, boxed in this function's own frame so
+/// that the serve dispatch, which every serve uses, holds only the box.
+pub(super) fn boxed_serve_strata_model<'a>(
+    state: &'a AppState,
+    request: ServeModelRequest,
+    operation: &'a ServingLoadOperation,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = pumas_library::Result<Value>> + Send + 'a>>
+{
+    Box::pin(serve_strata_model(state, request, operation))
+}
+
+async fn serve_strata_model(
     state: &AppState,
     request: ServeModelRequest,
     operation: &ServingLoadOperation,
@@ -83,22 +94,47 @@ pub(super) async fn serve_strata_model(
         )
         .await;
     };
+    let missing_runtime = |reason| {
+        let message = match reason {
+            super::ProfileRuntimeVersionRefusal::NoActiveVersion => {
+                "Install and activate a Strata version first".into()
+            }
+            super::ProfileRuntimeVersionRefusal::NotInstalled(message) => message,
+        };
+        refusal(ModelServeErrorCode::MissingRuntime, message)
+    };
+    // The model is prepared first, without the lifecycle lease: the scan and
+    // setup can take minutes, and other launches and version changes must
+    // not wait on them. The launch below checks the version again under the
+    // lease and reuses the preparation.
+    let (_, version_dir) =
+        match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
+            Ok(version) => version,
+            Err(reason) => {
+                return non_critical_failure_response(state, missing_runtime(reason)).await;
+            }
+        };
+    if let Err(error) = state
+        .api
+        .prepare_strata_model(
+            &version_dir,
+            &request.model_id,
+            request.config.device_id.as_deref(),
+        )
+        .await
+    {
+        return non_critical_failure_response(
+            state,
+            refusal(ModelServeErrorCode::ProviderLoadFailed, error.to_string()),
+        )
+        .await;
+    }
     let lease = manager.lifecycle_lease().await;
     let (tag, version_dir) =
         match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
             Ok(version) => version,
             Err(reason) => {
-                let message = match reason {
-                    super::ProfileRuntimeVersionRefusal::NoActiveVersion => {
-                        "Install and activate a Strata version first".into()
-                    }
-                    super::ProfileRuntimeVersionRefusal::NotInstalled(message) => message,
-                };
-                return non_critical_failure_response(
-                    state,
-                    refusal(ModelServeErrorCode::MissingRuntime, message),
-                )
-                .await;
+                return non_critical_failure_response(state, missing_runtime(reason)).await;
             }
         };
     let launch = state
@@ -201,19 +237,22 @@ pub(super) async fn serve_strata_model(
                 tracing::warn!(%error, "Could not finish cleanup after Strata readiness failure");
             }
             failure?;
-            let runtime_dir = state
-                .api
-                .launcher_root()
-                .join("launcher-data")
-                .join("runtime-profiles")
-                .join(
-                    pumas_library::providers::ProviderBehavior::strata()
-                        .managed_runtime_path_segment,
-                )
-                .join(profile.as_str());
-            let reason = pumas_library::strata_distribution::stop_reason(&runtime_dir)
-                .map(|line| format!(": {line}"))
-                .unwrap_or_default();
+            let runtime_dir = pumas_library::runtime_profiles::managed_runtime_dir(
+                state.api.launcher_root(),
+                &pumas_library::providers::ProviderBehavior::strata().managed_runtime_path_segment,
+                profile,
+            );
+            let reason = {
+                let runtime_dir = runtime_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    pumas_library::strata_distribution::stop_reason(&runtime_dir)
+                })
+                .await
+                .ok()
+                .flatten()
+            }
+            .map(|line| format!(": {line}"))
+            .unwrap_or_default();
             return non_critical_failure_response(
                 state,
                 refusal(

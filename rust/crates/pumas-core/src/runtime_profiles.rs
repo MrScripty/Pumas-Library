@@ -49,7 +49,7 @@ use launch_specs::derive_managed_profile_launch_specs;
 #[cfg(feature = "onnx-runtime")]
 pub(crate) use launch_specs::onnx_host_executable;
 pub use launch_specs::{
-    generated_artifacts_dir, new_generated_artifact_id, onnx_device_mode_arg,
+    generated_artifacts_dir, managed_runtime_dir, new_generated_artifact_id, onnx_device_mode_arg,
     parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
     GENERATED_ARTIFACTS_DIR_NAME, GENERATED_ARTIFACTS_STAGING_DIR_NAME, TORCH_API_TOKEN_HEADER,
     TORCH_OUTPUT_ROOT_ENV,

@@ -526,9 +526,11 @@ pub struct ModelMetadata {
     pub sentence_transformers:
         Option<crate::model_library::declarations::SentenceTransformersDeclarations>,
     /// Which file fills each of the model's runtime component slots, for
-    /// models a runtime loads from several files (ADR 0012).
+    /// models a runtime loads from several files (ADR 0012). Boxed: metadata
+    /// is held in many request frames, and the box keeps it one pointer
+    /// larger, not a whole declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub components: Option<crate::model_library::components::ModelComponents>,
+    pub components: Option<Box<crate::model_library::components::ModelComponents>>,
     // Download provenance
     /// HuggingFace repository ID (e.g. "TheBloke/Llama-2-7B-GGUF").
     #[serde(default)]

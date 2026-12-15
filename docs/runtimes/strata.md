@@ -26,7 +26,7 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
    match the feed's, and the download is verified against them. Strata's own
    `components install-file` then checks each engine's signature and files
    and test-starts it. Nothing is compiled. With v0.2.31 on an RTX 50-series
-   GPU this is about 2.55 GB.
+   GPU this is about 2.46 GB.
 3. Activate the version, or pin it in a profile.
 
 `STRATA.json` in the installed version names the release, the feed, every
@@ -47,10 +47,13 @@ about the size of its first shard and an expert table. Nothing is downloaded
 and the model's own files are not changed. Strata would download a vision
 projector and a draft layer (the draft layer speeds up decoding) itself;
 Pumas leaves both off unless the model declares their files in the `mmproj`
-and `mtp` slots below. Loading reads the experts from
-disk and can take minutes. The profile's runtime directory holds the server
-log, `strata-engine.log` and `strata-prepare.log`, with the scan's and
-setup's output beside them.
+and `mtp` slots below. Later serves reuse the prepared files while the
+model's files, the version and the GPU are unchanged. When a model is
+removed from the library, its prepared files are removed at the next Strata
+launch. The model's prepared folder also holds `strata-prepare.log`, with
+the scan's and setup's output. Loading reads the experts from disk and can
+take minutes. The profile's runtime directory holds the server log and
+`strata-engine.log`.
 
 Chat goes through the gateway (`POST /v1/chat/completions`) with the alias
 returned by `GET /v1/served-models`.

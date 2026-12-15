@@ -326,6 +326,25 @@ impl PumasApi {
     }
 
     /// Launch and return the immutable identity admitted by this exact call.
+    /// Prepare `model_id` for Strata with the installed version at
+    /// `version_dir`, ahead of its launch: the scan and setup can take
+    /// minutes, so they run without the runtime's lifecycle lease, and the
+    /// launch reuses what they prepared. `device_id` is the GPU the server
+    /// will run on.
+    pub async fn prepare_strata_model(
+        &self,
+        version_dir: &Path,
+        model_id: &str,
+        device_id: Option<&str>,
+    ) -> Result<()> {
+        self.try_primary()?;
+        let (source, home) =
+            super::state_runtime_profiles::strata_model_source(self.primary(), model_id).await?;
+        crate::strata_distribution::prepare_model(version_dir, source, &home, device_id)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn launch_runtime_profile_for_model_with_receipt(
         &self,
         profile_id: RuntimeProfileId,

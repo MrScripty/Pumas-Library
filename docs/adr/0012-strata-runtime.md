@@ -74,12 +74,15 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   checked against the SHA-256 GitHub publishes for it. Pumas takes the Control
   package for this host's platform. For each engine component it takes the
   newest package that fits the host, using Strata's own rules: same platform
-  and backend, CUDA code for every NVIDIA device (machine code of the same
-  major version and an equal or older minor version, or PTX of an equal or
-  older generation), the NVIDIA driver at or above the package's minimum,
-  and Control at or above the package's minimum. Among equal versions, a
-  package with code for every device of the host comes first, then the one
-  that needs the newer driver (CUDA 13 beside CUDA 12). A component with no
+  and backend, CUDA code for an NVIDIA device of the host (machine code of
+  the same major version and an equal or older minor version, or PTX of an
+  equal or older generation), the NVIDIA driver at or above the package's
+  minimum, and Control at or above the package's minimum. Among equal
+  versions, a package with code for every device of the host comes first,
+  then the one that needs the newer driver (CUDA 13 beside CUDA 12). When the
+  driver does not report its version, the one that needs the older driver
+  comes first instead: it is the one most likely to run, and Control's
+  install checks it. A component with no
   fitting package is skipped, and the reasons are logged and recorded. A
   release with no fitting engine at all refuses the install with every
   reason.
@@ -88,10 +91,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   when the model is prepared (below), so a version serves every model family
   it supports, with no per-model rule in Pumas. On the reference machine that
   is 2.46 GB of downloads.
-- **Every package is verified twice before it is used.** Each must be a
-  release asset of `Niko1221/Strata`. The SHA-256 and size GitHub publishes
-  for it must equal the feed's, and the acquisition pipeline downloads it,
-  resumably, and checks the bytes against that digest. Then Control installs
+- **Every package is checked against two records before it is used.** Each
+  must be a release asset of `Niko1221/Strata`. The SHA-256 and size GitHub
+  publishes for it must equal the feed's, and the acquisition pipeline
+  downloads it, resumably, and checks the bytes against that digest. Both
+  records come from the same GitHub releases, over TLS: they prove the bytes
+  are the ones published there, not who published them. Then Control installs
   each engine package with `strata components install-file`, which checks the
   manifest's signature against the keys Control ships, every file's hash and
   the package's fit, and test-starts the engine (`--version`, and the shape
@@ -127,7 +132,9 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   slots that load the same option, a missing required slot, a path with `..`
   or a root, a referenced package that is not a library model, or a file
   missing or resolving outside its package (after symlinks) is refused with
-  the reason.
+  the reason. A file the library placed on another library volume is a link
+  out of the package by design, and resolves to its payload there; when
+  that volume is not available, the refusal names it.
 - **Strata's slots are its setup's file roles**: `shard1` (required),
   `shard2`, `mmproj` (the vision projector) and `mtp` (the draft layer). They
   have no launch option of their own: Strata takes them as
@@ -167,7 +174,20 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   desktop app does. Its settings file, profiles, XDG folders and prepared
   files are under `launcher-data/cache/strata/`. Each model is prepared in
   its own folder there, because Strata names prepared files after the build
-  and two models of one build would otherwise share them. Saved tuning from
+  and two models of one build would otherwise share them. The folder also
+  keeps the scan's and setup's output and their log, and a record of the
+  package it serves and what it was prepared from. A launch whose inputs are
+  unchanged (the version, the GPU, and the size and modification time of
+  each file in the scanned folder and each declared file) reuses the
+  preparation, as Strata's own start script does, without the scan and setup
+  re-reading the whole model. A folder whose model is gone is removed at the
+  next Strata launch.
+- **Preparation runs without the runtime's lease.** Starting a process
+  holds the version's lifecycle lease, so that a version cannot be removed
+  under it. Preparation can take minutes, so a serve prepares the model
+  first, without the lease; the launch under the lease checks the version
+  again and reuses the preparation. One lock per model folder keeps two
+  launches of one model from preparing it at once. Saved tuning from
   another Strata install is ignored (`STRATA_NO_PRESET`), and keep-awake is
   off (`prevent_sleep: false` in the run configuration). The server's
   "telemetry" is a local `/metrics` sampler and sends nothing.
@@ -196,16 +216,20 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   be incomplete in ways the version list cannot show. The cost of installing
   every fitting engine is disk: 1.6 GB on the reference machine beyond Control
   and the q4_lite engine.
-- **Reimplement the feed's signature check in Pumas.** Control's
-  `install-file` checks each package's signed manifest with the keys it ships,
-  and the feed itself is checked against GitHub's published digest. A second
-  implementation of the signature format in Pumas would drift from Strata's.
+- **Check the feed's signature in Pumas.** Control's `install-file` checks
+  each engine package's signed manifest, but with keys that Control itself
+  ships, and Control comes from the feed. So the trust root is the
+  `Niko1221/Strata` releases on GitHub: whoever can replace release assets
+  there can replace Control and its keys together. Checking the feed's
+  Ed25519 signature would need Strata's signing key in Pumas, a pinned key
+  that a key rotation upstream would break. That is the owner's decision
+  and is not taken here.
 - **The desktop app.** It is a GUI, and its own updater and process ownership
   would compete with Pumas's.
 
 ## Consequences
 
-- An install downloads Control and every fitting engine package (2.55 GB on
+- An install downloads Control and every fitting engine package (2.46 GB on
   the reference machine) and builds nothing.
 - The first serve of a model prepares Strata's files for it; for a Qwen4
   GGUF build that is a model view about the size of the first shard (23 GB

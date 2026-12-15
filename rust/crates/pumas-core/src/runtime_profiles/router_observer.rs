@@ -511,7 +511,14 @@ impl Observer {
         let unanswered = |error: reqwest::Error| ReadFailure::Unanswered(error.to_string());
         let answered = |message: &str| ReadFailure::Answered(error(message));
         tokio::time::timeout(self.context.liveness.read_budget, async {
-            let response = self.client.get(url).send().await.map_err(unanswered)?;
+            // A refused connection is an answer: nothing listens there.
+            let response = self.client.get(url).send().await.map_err(|e| {
+                if e.is_connect() && !e.is_timeout() {
+                    ReadFailure::Answered(http_error(e))
+                } else {
+                    unanswered(e)
+                }
+            })?;
             let response = response
                 .error_for_status()
                 .map_err(|e| ReadFailure::Answered(http_error(e)))?;

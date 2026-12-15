@@ -215,26 +215,38 @@ async fn live_torch_slot(
                 .ok_or(TorchLiveCheckError::ModelNotReady),
         )
     };
-    let Some(session) = before.as_ref() else {
-        return Err(TorchLiveCheckError::ProcessIdentity);
+    let unanswered = || {
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(
+            "the Torch runtime did not answer its status check in time".into(),
+        ))
     };
-    // The load is part of the question: a model unloaded and loaded again
-    // in the same sidecar is described by its new slot only.
-    let key = super::runtime_probes::ProbeKey::new(
-        &model.profile_id,
-        session,
-        format!("{}:{}@{:?}", model.model_id, work.label(), model.loaded_at),
-    );
-    let (observed, provenance) = state
-        .runtime_probes
-        .torch
-        .answer(key, TORCH_PROBE_BUDGET, probe)
-        .await
-        .ok_or_else(|| {
-            TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(
-                "the Torch runtime did not answer its status check in time".into(),
-            ))
-        })?;
+    let (observed, provenance) = match before.as_ref() {
+        Some(session) => {
+            // The load is part of the question: a model unloaded and loaded
+            // again in the same sidecar is described by its new slot only.
+            let key = super::runtime_probes::ProbeKey::new(
+                &model.profile_id,
+                session,
+                format!("{}:{}@{:?}", model.model_id, work.label(), model.loaded_at),
+            );
+            state
+                .runtime_probes
+                .torch
+                .answer(key, TORCH_PROBE_BUDGET, probe)
+                .await
+                .ok_or_else(unanswered)?
+        }
+        // No owned session to remember answers for (only unit fixtures get
+        // here; see `torch_process_is_current`): ask directly.
+        None => (
+            tokio::time::timeout(TORCH_PROBE_BUDGET.first, probe)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(unanswered)?,
+            super::runtime_probes::Provenance::Answered,
+        ),
+    };
     let slot = observed?;
 
     let after = state
@@ -246,10 +258,12 @@ async fn live_torch_slot(
     }
     // A retained answer stands only while the session still owns its listener.
     if provenance == super::runtime_probes::Provenance::Retained
-        && !state
-            .api
-            .owned_runtime_profile_has_listener(&model.profile_id, session)
-            .unwrap_or(false)
+        && !before.as_ref().is_some_and(|session| {
+            state
+                .api
+                .owned_runtime_profile_has_listener(&model.profile_id, session)
+                .unwrap_or(false)
+        })
     {
         return Err(TorchLiveCheckError::ProcessIdentity);
     }

@@ -127,11 +127,17 @@ store and scratch paths. Guard tests in pumas-core's integration targets
 assert this, the
 OS keychain backend is not compiled into those builds, and their refusals say
 "this is a test build of Pumas". A backend built that way also logs a warning
-at startup. Release qualification scripts that run the product binary point
-the session bus at an unreachable address on Linux.
+at startup. Release qualification scripts, the release smoke test and the GUI
+acceptance harness, which run the product binary, give it a scratch home, none
+of the caller's token variables and, on Linux, a session bus at an unreachable
+address (the macOS and Windows keychains cannot be isolated through the
+environment). The pumas-rpc test harness sets
+`PUMAS_TEST_REQUIRE_ISOLATED_SECRETS` on every backend it starts, and a
+product build refuses to start with it.
 
 Earlier versions staged a save in `.hf_token.*.tmp` next to the file; such
-plain-text leftovers of a killed save are removed at startup.
+plain-text leftovers of a killed save are removed once ten minutes old (a
+newer one may be an older Pumas's save in progress).
 
 ## Consequences
 

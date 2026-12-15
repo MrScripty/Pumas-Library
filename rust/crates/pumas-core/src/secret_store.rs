@@ -233,6 +233,17 @@ impl OsKeychain {
         }
     }
 
+    /// An error from an entry operation, after the store was reached
+    /// (`entry` checks the store first). The Secret Service backend reports
+    /// a refused or failed operation as a platform failure too; that is not
+    /// an unreachable keychain.
+    fn classify_operation(error: &keyring::Error) -> Failure {
+        match Self::classify(error) {
+            Failure::Unreachable => Failure::Other,
+            failure => failure,
+        }
+    }
+
     fn entry(service: &str, account: &str) -> std::result::Result<keyring::Entry, Failure> {
         Self.status()?;
         keyring::Entry::new(service, account).map_err(|error| Self::classify(&error))
@@ -252,7 +263,7 @@ impl Backend for OsKeychain {
         match Self::entry(service, account)?.get_password() {
             Ok(value) => Ok(Some(Secret::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(Self::classify(&error)),
+            Err(error) => Err(Self::classify_operation(&error)),
         }
     }
 
@@ -264,13 +275,13 @@ impl Backend for OsKeychain {
     ) -> std::result::Result<(), Failure> {
         Self::entry(service, account)?
             .set_password(value.expose())
-            .map_err(|error| Self::classify(&error))
+            .map_err(|error| Self::classify_operation(&error))
     }
 
     fn delete(&self, service: &str, account: &str) -> std::result::Result<(), Failure> {
         match Self::entry(service, account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(Self::classify(&error)),
+            Err(error) => Err(Self::classify_operation(&error)),
         }
     }
 }

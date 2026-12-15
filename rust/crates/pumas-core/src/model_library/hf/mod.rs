@@ -231,6 +231,7 @@ impl AuthHandles {
                 source: Some(auth::HfTokenSource::PumasKeychain),
                 legacy_token_file,
                 token_store: Some(SecretStoreStatus::Available),
+                saved_entry_may_remain: false,
             },
         )
         .await;
@@ -257,8 +258,8 @@ impl AuthHandles {
                         )
                     ) {
                         // The keychain refused, so an entry may remain: the
-                        // status says so and resolves again, keeping sign-out
-                        // on offer.
+                        // status says so (keeping sign-out on offer) and
+                        // resolves again.
                         let reason = match &failure.error {
                             auth::HfTokenChangeError::Keychain(reason)
                             | auth::HfTokenChangeError::LegacyFile(reason) => reason.clone(),
@@ -267,6 +268,7 @@ impl AuthHandles {
                             without_file.token,
                             auth::HfTokenProvenance {
                                 token_store: Some(SecretStoreStatus::Unavailable { reason }),
+                                saved_entry_may_remain: true,
                                 ..without_file.provenance
                             },
                         )
@@ -1165,6 +1167,7 @@ mod tests {
             client.auth_provenance.read().await.token_store,
             Some(SecretStoreStatus::Unavailable { .. })
         ));
+        assert!(client.auth_provenance.read().await.pumas_token_saved());
     }
 
     #[tokio::test]

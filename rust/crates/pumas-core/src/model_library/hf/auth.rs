@@ -109,19 +109,24 @@ pub(crate) struct HfTokenProvenance {
     /// Whether a token can be saved here, as last found by reading the
     /// keychain; `None` until the saved token has been resolved.
     pub(crate) token_store: Option<SecretStoreStatus>,
+    /// A sign-out removed the plain-text file but the keychain refused the
+    /// delete, so a saved entry may remain until a resolution reads it.
+    pub(crate) saved_entry_may_remain: bool,
 }
 
 impl HfTokenProvenance {
-    /// Whether the token in use is one Pumas keeps and signing out removes.
+    /// Whether the token in use is one Pumas keeps and signing out removes,
+    /// or a saved entry may remain after a refused sign-out.
     pub(crate) fn pumas_token_saved(&self) -> bool {
-        matches!(
-            self.source,
-            Some(
-                HfTokenSource::PumasKeychain
-                    | HfTokenSource::PumasLegacyFile
-                    | HfTokenSource::PumasLegacyFileUnverified
+        self.saved_entry_may_remain
+            || matches!(
+                self.source,
+                Some(
+                    HfTokenSource::PumasKeychain
+                        | HfTokenSource::PumasLegacyFile
+                        | HfTokenSource::PumasLegacyFileUnverified
+                )
             )
-        )
     }
 }
 
@@ -533,6 +538,7 @@ fn resolved(
             source,
             legacy_token_file,
             token_store: None,
+            saved_entry_may_remain: false,
         },
     }
 }
@@ -584,6 +590,9 @@ pub(crate) fn resolve_without_keychain(c: &HfCredentials) -> ResolvedHfToken {
 /// Earlier versions staged the token in `.hf_token.*.tmp` next to the file
 /// before renaming it into place; a save that was killed left that
 /// plain-text copy behind. Delete such leftovers (best effort).
+/// How old a staging file of an earlier Pumas must be to count as abandoned.
+const STAGING_ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 fn remove_legacy_staging(path: &Path) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return;
@@ -596,7 +605,16 @@ fn remove_legacy_staging(path: &Path) {
         let file_name = entry.file_name();
         let file_name = file_name.to_string_lossy();
         let is_staging = file_name.starts_with(&prefix) && file_name.ends_with(".tmp");
-        if is_staging && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        // A recent one may be an older Pumas's save in progress (it takes no
+        // lock); leave it to a later resolution.
+        let abandoned = entry
+            .metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= STAGING_ABANDONED_AFTER);
+        if is_staging && abandoned {
             match std::fs::remove_file(entry.path()) {
                 Ok(()) => info!("Removed a plain-text Hugging Face token staging file of an earlier Pumas"),
                 Err(error) => warn!(
@@ -727,6 +745,7 @@ mod tests {
                 source: Some(HfTokenSource::PumasKeychain),
                 legacy_token_file: None,
                 token_store: Some(SecretStoreStatus::Available),
+                saved_entry_may_remain: false,
             }
         );
         assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_legacy"));
@@ -744,13 +763,25 @@ mod tests {
         let f = fixture();
         let dir = f.legacy.parent().unwrap();
         let staged = dir.join(".hf_token.a1B2c3.tmp");
+        let in_progress = dir.join(".hf_token.d4E5f6.tmp");
         let unrelated = dir.join(".other.a1B2c3.tmp");
-        std::fs::write(&staged, "hf_staged").unwrap();
-        std::fs::write(&unrelated, "keep").unwrap();
+        let old = std::time::SystemTime::now() - 2 * STAGING_ABANDONED_AFTER;
+        for (path, modified) in [(&staged, old), (&unrelated, old)] {
+            std::fs::write(path, "hf_staged").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        // An earlier Pumas may be about to rename this one into place.
+        std::fs::write(&in_progress, "hf_staged").unwrap();
 
         resolve(&f.credentials);
 
         assert!(!staged.exists());
+        assert!(in_progress.exists());
         assert!(unrelated.exists());
     }
 

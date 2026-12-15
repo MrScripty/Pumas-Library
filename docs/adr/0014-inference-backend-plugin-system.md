@@ -313,10 +313,19 @@ Field rules:
   one argv element. `{name}` substitutes one typed value from a closed set:
   `host`, `port`, `model_path`, `model_dir`, `alias`, `context_size`,
   `device_mode`, `runtime_dir`, `scratch_dir`, `api_key_file`,
-  `socket_path`, `program_entry`, `file`, `value`.
+  `socket_path`, `address`, `shared_models_dir`, `program_entry`,
+  `file`, `value`. `{address}` is `host:port` as one value, for engines
+  that take their address only from the environment (Ollama's
+  `OLLAMA_HOST`). `{shared_models_dir}` is Pumas's shared model directory
+  (today `<launcher_root>/shared-resources/models`, llama.cpp router's
+  `--models-dir`). Variables substitute into `launch.args` elements and
+  `launch.env` values alike, always as one whole value.
   - The executable is the release's `entry` for the OS (Torch's venv
     `python`), or a `pumasProgram` artifact's own entry when the artifact
-    is the executable (the ONNX host). `{program_entry}` is the entry path
+    is the executable (the ONNX host from phase 4). Until phase 4 the ONNX
+    host's `pumasProgram` names the running Pumas executable
+    (`"artifact": "pumas-host"`, the binary `register_onnx_host_executable`
+    records), launched with `--onnx-host`. `{program_entry}` is the entry path
     of the `pumasProgram` artifact version this instance starts, for a
     program the runtime's interpreter runs: Torch's launch is
     `["-B", "{program_entry}", ...]`, with several worker versions
@@ -643,9 +652,9 @@ Field rules:
     `decision`. `/v1/models` needs no key or task: it is
     implied whenever a plugin declares any OpenAI endpoint, as today
     (trellis.cpp declares none, so it has none). Each control other than
-    `device_mode` and `device_id` has arguments, and a control's `modes`
-    are declared. Each component alternative names declared slots, and
-    each `source` a variant names is declared. Each variant's
+    `device_mode` and `device_id` has arguments, and the modes a control
+    names are declared modes. Each component alternative names declared
+    slots, and each `source` a variant names is declared. Each variant's
     `deviceModes` are a subset of `placement.deviceModes`, and each
     control's `accelerators`
     are declared by some variant. A control computed from free memory
@@ -662,9 +671,10 @@ Field rules:
     A manifest whose `transport` is not `loopback_http` and that allows
     direct access or a container declares `listen.loopback_http`. A
     transport's address variables (`{socket_path}` for `private_socket`;
-    `{host}` and `{port}` for `loopback_http`) appear exactly once across
-    `launch.args` and that transport's `listen` entry, and `launch.args`
-    never names a variable `listen` supplies, so an engine can never fall
+    `{host}` and `{port}`, or `{address}` for both, for `loopback_http`)
+    appear exactly once across `launch.args`, `launch.env` and that
+    transport's `listen` entry, and neither `launch.args` nor `launch.env`
+    names a variable `listen` supplies, so an engine can never fall
     back to its own default address. Ids are unique.
   - CI fails on any violation.
   - Registry order is the embedding order in `pumas-rpc`, which matches
@@ -1261,11 +1271,17 @@ host-owned. They are detected and explained, never installed.
     Until then, a CPU variant's only check is its fraction from the free
     memory of the NUMA node Pumas binds it to, refused like a GPU's when it
     is too small.
-- **Multi-GPU.** `deviceSelection` says how a device set reaches the
-  runtime: an environment variable such as `CUDA_VISIBLE_DEVICES` or
-  `HIP_VISIBLE_DEVICES`, or an argument. `tensor_parallel` and
-  `tensor_split` are controls a plugin may declare. A request for an
-  undeclared control is refused with `unsupported_placement`, as today.
+- **Multi-GPU.** The process owner keeps today's shared device-visibility
+  environment for every plugin (`apply_device_visibility_env`): for a
+  device id it sets `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` and
+  `ROCR_VISIBLE_DEVICES` with `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so an id
+  names the GPU Pumas measured, and for the `cpu` device mode it sets all
+  three empty. `deviceSelection` adds to that how a device set reaches a
+  runtime that needs more: another environment variable (vLLM's
+  `CPU_VISIBLE_MEMORY_NODES` for NUMA nodes), or an argument.
+  `tensor_parallel` and `tensor_split` are controls a plugin may declare.
+  A request for an undeclared control is refused with
+  `unsupported_placement`, as today.
 - **Launch preparation** is a declared `worker.prepare` step, in one of two
   forms:
   - a derived per-model cache, such as Strata's pack in #236. It has a
@@ -1852,8 +1868,9 @@ manifest needs three more things.
   - The installer checks the variant tag of the installed `vllm` wheel.
     Upstream warns that other Python versions can silently fall back to the
     PyPI CUDA wheel, and this check catches that.
-  - The ROCm pull request adds a variant-level `deviceSelection`
-    (`HIP_VISIBLE_DEVICES`).
+  - The ROCm variant gets `HIP_VISIBLE_DEVICES` and
+    `ROCR_VISIBLE_DEVICES` from the shared device-visibility environment
+    (section 8); its pull request confirms vLLM honours them.
 
 SGLang comes second. Its manifest pull request designs its platform variants
 the same way, from SGLang's docs at that time.
@@ -2242,7 +2259,8 @@ result as the plugin's evidence.
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
-     "requires": {"hostTools": [{"name": "gcc", "envOverride": "CC",
+     "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5",
+                  "hostTools": [{"name": "gcc", "envOverride": "CC",
                                  "packages": {"debian": "gcc", "fedora": "gcc"},
                                  "probe": ["--version"]}]},
      "compatibleVersions": ">=0.22.0,<0.35.0",
@@ -2377,8 +2395,8 @@ Notes:
   launch template does not repeat the flag.
 - The modality names are illustrative. The manifest uses Pumas's closed
   `Modality` values.
-- The ROCm variant needs `HIP_VISIBLE_DEVICES`. The pull request that
-  qualifies ROCm adds a variant-level `deviceSelection` for it. The ROCm
+- The ROCm variant needs `HIP_VISIBLE_DEVICES`, which the shared
+  device-visibility environment already sets (section 8). The ROCm
   source's `preferIndexFor` list is illustrative; that pull request derives
   it from the index.
 - The CPU asset patterns are illustrative; the manifest pull request takes
@@ -2480,7 +2498,7 @@ The ONNX manifest's distinctive choices:
 | Section | Value |
 | --- | --- |
 | Identity | `id` `onnx-runtime`, `providerId` `onnx_runtime`, "ONNX Runtime", description "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings", `icon` `cpu`, `maintainer` `pumas`, MIT (`https://github.com/microsoft/onnxruntime`), `presentation` priority 22, enabled by default, `engineImage` `onnx-runtime-icon.svg` |
-| `release.sources` | `host`: `github_release` on `MrScripty/Pumas-Library`, `tagPrefix` `worker-onnx-host-v`, installer `pumas_release`, for the `pumas-onnx-host` program. `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `native_archive` from `microsoft/onnxruntime`, a whole-listing fallback used only when the indexes cannot list, with an asset key for every platform and build today's `platform_names` covers except Intel Macs, in its order: `linux-x86_64+cpu` → `onnxruntime-linux-x64-[0-9]*`; `linux-aarch64+cpu` → `onnxruntime-linux-aarch64-*`; `linux-x86_64+cuda12` → [`onnxruntime-linux-x64-gpu_cuda12-*`, `onnxruntime-linux-x64-gpu-[0-9]*`]; `linux-x86_64+cuda13` → `onnxruntime-linux-x64-gpu_cuda13-*`; `windows-x86_64+cpu` → `onnxruntime-win-x64-[0-9]*`; `windows-aarch64+cpu` → `onnxruntime-win-arm64-*`; `windows-x86_64+cuda12` → [`onnxruntime-win-x64-gpu_cuda12-*`, `onnxruntime-win-x64-gpu-[0-9]*`]; `windows-x86_64+cuda13` → `onnxruntime-win-x64-gpu_cuda13-*`; and `macos-aarch64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged. The ordered-glob form carries the CUDA 12 rename. |
+| `release.sources` | `host`: `github_release` on `MrScripty/Pumas-Library`, `tagPrefix` `worker-onnx-host-v`, installer `pumas_release`, for the `pumas-onnx-host` program. `ort`: `python_index` for `onnxruntime` from `https://pypi.org/simple`, no venv. `ort-gpu`: `python_index` for `onnxruntime-gpu` from PyPI plus `https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple` and the matching `onnxruntime-cuda-13` feed, no venv. `gh`: `github_release` on `microsoft/onnxruntime` with installer `native_archive`, a whole-listing fallback used only when the indexes cannot list, with an asset key for every platform and build today's `platform_names` covers except Intel Macs, in its order: `linux-x86_64+cpu` → `onnxruntime-linux-x64-[0-9]*`; `linux-aarch64+cpu` → `onnxruntime-linux-aarch64-*`; `linux-x86_64+cuda12` → [`onnxruntime-linux-x64-gpu_cuda12-*`, `onnxruntime-linux-x64-gpu-[0-9]*`]; `linux-x86_64+cuda13` → `onnxruntime-linux-x64-gpu_cuda13-*`; `windows-x86_64+cpu` → `onnxruntime-win-x64-[0-9]*`; `windows-aarch64+cpu` → `onnxruntime-win-arm64-*`; `windows-x86_64+cuda12` → [`onnxruntime-win-x64-gpu_cuda12-*`, `onnxruntime-win-x64-gpu-[0-9]*`]; `windows-x86_64+cuda13` → `onnxruntime-win-x64-gpu_cuda13-*`; and `macos-aarch64+cpu` → [`onnxruntime-osx-arm64-*.tgz`, `onnxruntime-osx-universal2-*.tgz`], the CPU build, which also carries the CoreML provider, so installed `+cpu` tags load unchanged. The ordered-glob form carries the CUDA 12 rename. |
 | `release` | `acquisitionConsumer` `runtime.onnx-runtime`, `compatibleVersions` at ADR 0009's C API floor, `versionTag` `v{upstream_tag}+{variant}`, `cudaLibraries` from the `onnxruntime-gpu` extras |
 | `variants` | `cpu` (any OS); `cuda12` and `cuda13` (`arch` `x86_64` with no `os`, so one id covers the Linux and Windows builds and installed `+cuda12` and `+cuda13` tags load unchanged on both; asset matching keeps them off macOS; accelerator `cuda`, requiring `cudaDriverMajor` 12 and 13). None names a `source`: the `variant_selection` part chooses between `ort` or `ort-gpu` and the `gh` fallback (Notes). All are `qualified`, each citing the legacy evidence record (section 1). `cpu` declares no `deviceModes`, so it keeps `auto`, `cpu` and `gpu` (CoreML on macOS; refused at launch elsewhere, as today). The real list carries every build ADR 0009 lists, with its reasons: Windows and the arm64 builds, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` from source `host`, speaking protocol 4. Mode `onnx_serve`, not process-per-model and not launched on serve (`launchOnServe` false, as today). `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |

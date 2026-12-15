@@ -117,12 +117,14 @@ impl<T> Default for SlotState<T> {
 
 type Slot<T> = Arc<SlotState<T>>;
 
-/// The serving settings an answer describes. A reload of the same model with
-/// other settings is asked again; one with the same settings is described by
-/// the same answer.
+/// The load state and serving settings an answer describes. An answer given
+/// while the model was loading never describes it once loaded, and a reload
+/// with other settings is asked again; one with the same settings is
+/// described by the same answer.
 pub(crate) fn served_settings(served: &pumas_library::models::ServedModelStatus) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        served.load_state,
         served.context_size,
         served.gpu_layers,
         served.device_mode,
@@ -451,5 +453,34 @@ mod tests {
             Some(Provenance::Recent)
         );
         assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_answer_about_a_loading_model_does_not_describe_it_once_loaded() {
+        use pumas_library::models::{
+            RuntimeDeviceMode, RuntimeProfileId, RuntimeProviderId, ServedModelLoadState,
+            ServedModelStatus,
+        };
+        let served = |load_state| ServedModelStatus {
+            model_id: "model".into(),
+            model_alias: None,
+            provider: RuntimeProviderId::Torch,
+            profile_id: RuntimeProfileId::parse("torch").unwrap(),
+            load_state,
+            device_mode: RuntimeDeviceMode::Auto,
+            device_id: None,
+            gpu_layers: None,
+            tensor_split: None,
+            context_size: None,
+            keep_loaded: true,
+            endpoint_url: None,
+            memory_bytes: None,
+            loaded_at: None,
+            last_error: None,
+        };
+        assert_ne!(
+            served_settings(&served(ServedModelLoadState::Loading)),
+            served_settings(&served(ServedModelLoadState::Loaded))
+        );
     }
 }

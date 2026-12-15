@@ -35,9 +35,10 @@ reason.
 
 ## Serve a model
 
-1. Download a model Strata supports into the library, for example a GGUF
-   build of Qwen4-35B-A3B. Strata recognizes a build by its files' size and
-   header, so a model's own folder needs no further setup.
+1. Download a model Strata supports into the library as GGUF files, for
+   example a GGUF build of Qwen4-35B-A3B. Strata recognizes a build by its
+   files' size and header, so a model's own folder needs no further setup.
+   Strata's own `.strata` builds are not served through Pumas.
 2. In **Runtime Profiles**, add a managed `strata_serve` profile.
 3. Serve the model with that profile.
 
@@ -75,7 +76,9 @@ When a file Strata loads is in another library model's package, such as a
 vision projector, record it with `set_model_components`. The slots are
 Strata's file roles: `shard1` (required in a declaration), `shard2`,
 `mmproj` and `mtp`. A declared slot replaces the file Strata's scan chose for
-that role.
+that role. Strata takes files by role only for Qwen4's split GGUF builds;
+other builds may declare only their first shard, and any other declared
+slot is refused with the reason.
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {

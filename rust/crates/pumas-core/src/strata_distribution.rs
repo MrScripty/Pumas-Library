@@ -416,7 +416,10 @@ pub struct Selection {
 /// each engine component the newest package that fits. Among equal versions
 /// a package with code for every NVIDIA device of the host comes first, then
 /// the one that needs the newer driver (CUDA 13 beside CUDA 12), as Strata's
-/// own updater chooses.
+/// own updater chooses when the driver is known. With an unknown driver the
+/// build needing the oldest driver comes first instead, and Pumas does not
+/// apply the updater's last tie-break (native code for the card's
+/// architecture).
 pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
     if let Some(reason) = host_refusal(host) {
         return Err(reason);

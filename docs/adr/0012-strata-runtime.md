@@ -89,7 +89,9 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Every engine package that fits is installed**, not only the one a
   particular model needs. Strata picks the engine from the model's geometry
   when the model is prepared (below), so a version serves every model family
-  it supports, with no per-model rule in Pumas. On the reference machine that
+  it supports in GGUF files, with no per-model rule in Pumas. (Strata's own
+  `.strata` format is not a library artifact format, so Pumas does not serve
+  `.strata` builds.) On the reference machine that
   is 2.46 GB of downloads.
 - **Every package is checked against two records before it is used.** Each
   must be a release asset of `Niko1221/Strata`. The SHA-256 and size GitHub
@@ -144,9 +146,17 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   used only when declared (`mmproj`, `mtp`): a file the scan finds for them
   in the package is not passed on, because Strata would otherwise fetch them
   when they are missing; a declaration also names files kept elsewhere, such
-  as a vision projector another library model holds. Builds other than
-  Qwen4's split GGUF builds name their model file `model` in the scan; it
-  is their first shard, and setup finds it in the folder.
+  as a vision projector another library model holds. Setup takes files by
+  role only for Qwen4's split GGUF builds. Every other build names its model
+  files `model` in the scan, and setup finds them in their folder: its first
+  shard is the build file whose header says it is shard 1 (the scan's
+  `use.files` keeps one file per role, so it names only one of them). Such a
+  build may declare only its first shard; any other declared slot is refused,
+  because setup would not use it. A model that declares slots for another
+  runtime is served by Strata from its package, as if it declared none. A
+  build Strata has no pin for (a fine-tune) is installed as a custom build
+  of the model (`--custom-label`, with the library's model id), as Strata's
+  own runner installs it.
 
 ### Serving
 
@@ -221,7 +231,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   files it was derived from, the plan (version and context) and the files
   setup prepared.
 - **Reuse.** A launch whose model files (the size and modification time of
-  each GGUF or `.strata` file in the scanned folder and its subfolders, and
+  each GGUF or `.strata` file in the scanned folder and every folder below
+  it, and
   of each declared file; the library's own metadata does not count) and plan
   are unchanged reuses the preparation while every prepared file is still
   there at its size, without the scan and setup re-reading the whole model.
@@ -235,10 +246,11 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   again. A folder whose model is gone from the library is removed at the
   next Strata serve; while the library's database is not there (an
   unmounted drive), nothing is removed, and a folder of a model in another
-  library is kept. Two profiles serving one model on one GPU share its folder: when
-  the model's files or the version change, the next launch prepares again
-  there, under the files the other server reads, which then needs a
-  restart as it would with Strata's own start script.
+  library is kept. Two profiles serving one model on one GPU share its
+  folder: when the model's files, the version or the context asked for
+  change, the next launch prepares again there, under the files the other
+  server reads, which then needs a restart as it would with Strata's own
+  start script.
 - **Preparation runs without the runtime's lease.** Starting a process
   holds the version's lifecycle lease, so that a version cannot be removed
   under it. Preparation can take minutes, so a serve prepares the model
@@ -249,8 +261,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   preparation and every Strata step of it have ended. The launch under the
   lease checks the version again and only reuses the preparation: one that
   is missing or out of date (a version changed meanwhile) is refused with
-  the reason, never prepared under the lease. While another serve holds the
-  model's lock, the launch waits for it. A Strata launch therefore
+  the reason, never prepared under the lease. A serve keeps the model's
+  lock from its preparation until its launch and load have returned, so no
+  other serve prepares the folder again in between, and its launch reads
+  the folder under that hold without waiting; a launch that finds the lock
+  held otherwise is refused with the reason, never left waiting under the
+  lease. A Strata launch therefore
   goes through a serve, which prepares first. A profile that
   still runs a process is refused before preparing. One lock per model
   folder keeps two launches of one model from preparing it at once, and is

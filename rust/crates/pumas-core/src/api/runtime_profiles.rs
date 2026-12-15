@@ -332,7 +332,10 @@ impl PumasApi {
     /// serve request names; without one, the profile's own device is used,
     /// as the launch does. `context_size` is the context the request asks
     /// for, which setup plans memory for. `record` keeps the version from
-    /// being removed meanwhile: take it under the lifecycle lease.
+    /// being removed meanwhile: take it under the lifecycle lease. Keep the
+    /// returned hold until the launch has returned: no other serve prepares
+    /// the model's folder again in between, and the launch reuses it without
+    /// waiting.
     pub async fn prepare_strata_model(
         &self,
         version_dir: &Path,
@@ -341,7 +344,7 @@ impl PumasApi {
         model_id: &str,
         device_id: Option<&str>,
         context_size: Option<u32>,
-    ) -> Result<()> {
+    ) -> Result<Option<crate::strata_distribution::PreparedReservation>> {
         self.try_primary()?;
         let primary = self.primary();
         // A profile that still runs a process would refuse the launch after
@@ -369,7 +372,7 @@ impl PumasApi {
             crate::strata_distribution::Preparation::Prepare(record),
         )
         .await
-        .map(|_| ())
+        .map(|prepared| prepared.reservation)
     }
 
     /// Launch and return the immutable identity admitted by this exact call.

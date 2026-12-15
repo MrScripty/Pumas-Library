@@ -15,7 +15,7 @@ Runs a debug `pumas-rpc` on an isolated launcher root. Phases:
 
   strata_acceptance.py ROOT install
   strata_acceptance.py ROOT link MODEL_DIR MODEL_ID
-  strata_acceptance.py ROOT serve MODEL_ID [DEVICE_ID]   (DEVICE_ID: nvidia-smi GPU number)
+  strata_acceptance.py ROOT serve MODEL_ID [DEVICE_ID]   (DEVICE_ID: the profile's GPU, nvidia-smi's number)
 
 VRAM is the served process tree's own (nvidia-smi compute apps), so other
 programs sharing the GPU are not counted; the GPU's free memory before each
@@ -281,12 +281,10 @@ def serve(root, model_id, device_id=None):
         profile = rpc(base, "upsert_runtime_profile", {"profile": {
             "profile_id": PROFILE_ID, "provider": "strata", "provider_mode": "strata_serve",
             "management_mode": "managed", "name": "Strata acceptance", "enabled": True,
-            "device": {"mode": "gpu"}}})
+            "device": {"mode": "gpu", **({"device_id": device_id} if device_id else {})}}})
         require(profile.get("success") is True, "profile", profile)
         config = {"provider": "strata", "profile_id": PROFILE_ID, "device_mode": "gpu",
                   "keep_loaded": True}
-        if device_id is not None:
-            config["device_id"] = device_id
         free_before = gpu_free_mib()
         started = time.monotonic()
         served = rpc(base, "serve_model", {"request": {"model_id": model_id, "config": config}},

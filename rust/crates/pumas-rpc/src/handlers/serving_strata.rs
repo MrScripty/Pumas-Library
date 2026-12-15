@@ -140,13 +140,17 @@ async fn serve_strata_model(
             request.config.context_size,
         )
         .await;
-    if let Err(error) = prepared {
-        return non_critical_failure_response(
-            state,
-            refusal(ModelServeErrorCode::ProviderLoadFailed, error.to_string()),
-        )
-        .await;
-    }
+    // Kept until the launch below has returned.
+    let _reservation = match prepared {
+        Ok(reservation) => reservation,
+        Err(error) => {
+            return non_critical_failure_response(
+                state,
+                refusal(ModelServeErrorCode::ProviderLoadFailed, error.to_string()),
+            )
+            .await;
+        }
+    };
     let prepared_with = version_dir;
     let lease = manager.lifecycle_lease().await;
     let (tag, version_dir) =

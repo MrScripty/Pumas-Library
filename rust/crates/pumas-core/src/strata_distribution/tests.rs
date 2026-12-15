@@ -330,7 +330,14 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         files: scanned,
     };
     let cards = gpu_args(Some("1")).unwrap();
-    let args = setup_args(&chosen, &files, Path::new("/data"), Some(65536), &cards);
+    let args = setup_args(
+        &chosen,
+        &files,
+        Path::new("/data"),
+        Some(65536),
+        &cards,
+        None,
+    );
     assert_eq!(&args[..2], ["--family", "qwen4-35b-a3b"]);
     assert!(args.windows(2).any(|pair| pair == ["--gpu", "1"]));
     assert!(args
@@ -345,32 +352,72 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
 
 #[test]
 fn every_build_the_scan_names_has_a_first_model_file_and_setup_gets_its_own_roles() {
-    // Builds other than Qwen4's split GGUF name their model file `model`.
-    let scanned = BTreeMap::from([
-        ("model".to_string(), PathBuf::from("/m/hy4.strata")),
-        ("vision".to_string(), PathBuf::from("/m/vision.strata")),
-        ("mmproj".to_string(), PathBuf::from("/m/mmproj.gguf")),
-        ("mtp".to_string(), PathBuf::from("/m/mtp.gguf")),
-    ]);
-    let files = model_files(&scanned, &[]);
-    assert_eq!(first_shard(&files), Some(&PathBuf::from("/m/hy4.strata")));
+    // A split build of another family: every shard has the role `model`,
+    // so `use.files` keeps only the last; the build's list and the files'
+    // headers say which comes first.
+    let report: ScanReport = serde_json::from_value(serde_json::json!({
+        "use": {"family": "hy4", "model": "Q4_K_M_MTP_Q8_0", "gguf_dir": "/m",
+                "files": {"model": "/m/hy4-00002-of-00002.gguf", "vision": "/m/vision.gguf",
+                          "mmproj": "/m/mmproj.gguf", "mtp": "/m/mtp.gguf"}},
+        "builds": [
+            {"family": "hy4", "model": "Q8_0", "can_start": false,
+             "files": [{"role": "model", "path": "/m/other.gguf"}]},
+            {"family": "hy4", "model": "Q4_K_M_MTP_Q8_0", "can_start": true, "custom": true,
+             "files": [{"role": "model", "path": "/m/hy4-00002-of-00002.gguf"},
+                       {"role": "model", "path": "/m/hy4-00001-of-00002.gguf"},
+                       {"role": "vision", "path": "/m/vision.gguf"}]}
+        ],
+        "files": [
+            {"path": "/m/hy4-00001-of-00002.gguf", "split": {"no": 0, "count": 2}},
+            {"path": "/m/hy4-00002-of-00002.gguf", "split": {"no": 1, "count": 2}}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        report.first_shard(),
+        Some(PathBuf::from("/m/hy4-00001-of-00002.gguf"))
+    );
+    assert!(report.chosen_build().unwrap().custom);
+    let chosen = report.chosen.clone().unwrap();
+    assert!(!takes_files_by_role(&chosen));
+    let files = model_files(&chosen.files, &[]);
     // The vision projector and the draft layer only when declared.
     assert!(!files.contains_key("mmproj") && !files.contains_key("mtp"));
-    let chosen = ScanUse {
-        family: "hy4".into(),
-        model: "Q4".into(),
-        gguf_dir: "/m".into(),
-        files: scanned,
-    };
-    let args = setup_args(&chosen, &files, Path::new("/data"), None, &[]);
-    // Setup finds these in the folder; it takes only its own roles by name.
+    let args = setup_args(
+        &chosen,
+        &files,
+        Path::new("/data"),
+        None,
+        &[],
+        Some("llm/hy4"),
+    );
+    // Setup finds these in the folder; it takes files by role only for
+    // Qwen4's GGUF builds.
     assert!(!args.contains(&"--gguf-file".to_string()), "{args:?}");
     assert!(args.windows(2).any(|pair| pair == ["--gguf-dir", "/m"]));
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--custom-label", "llm/hy4"]));
     assert!(args.windows(2).any(|pair| pair == ["--vision", "no"]));
     assert!(!args.iter().any(|arg| arg.starts_with("--gpu")));
-    let split = BTreeMap::from([("shard1".to_string(), PathBuf::from("/m/a-1.gguf"))]);
-    assert_eq!(first_shard(&split), Some(&PathBuf::from("/m/a-1.gguf")));
-    assert_eq!(first_shard(&BTreeMap::new()), None);
+    // A declared file such a build would not use is refused with the reason.
+    let mmproj = crate::model_library::components::ResolvedComponent {
+        slot: "mmproj".into(),
+        path: "/p/mmproj.gguf".into(),
+        bytes: 1,
+    };
+    let refusal =
+        check_declared_build(&chosen, report.first_shard().as_deref(), &[mmproj]).unwrap_err();
+    assert!(refusal.contains("would not be used"), "{refusal}");
+
+    // Without the build's list (an older report), `use.files` is read.
+    let bare: ScanReport = serde_json::from_value(serde_json::json!({
+        "use": {"family": "f", "model": "Q4", "gguf_dir": "/m",
+                "files": {"shard1": "/m/a-1.gguf", "shard2": "/m/a-2.gguf"}}
+    }))
+    .unwrap();
+    assert_eq!(bare.first_shard(), Some(PathBuf::from("/m/a-1.gguf")));
+    assert!(bare.chosen_build().is_none());
 }
 
 #[test]
@@ -638,9 +685,10 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
         path: path.into(),
         bytes: 1,
     };
+    let first = Some(Path::new("/m/Q8_0.gguf"));
     // A single-file build of another quantization in the same folder.
     let refusal =
-        check_declared_build(&chosen, &[component("shard1", "/m/Q4_K_M.gguf")]).unwrap_err();
+        check_declared_build(&chosen, first, &[component("shard1", "/m/Q4_K_M.gguf")]).unwrap_err();
     assert!(
         refusal.contains("prepares the build its scan chooses"),
         "{refusal}"
@@ -648,15 +696,16 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     // Declaring its second shard too does not change the build setup names.
     assert!(check_declared_build(
         &chosen,
+        first,
         &[
             component("shard1", "/m/Q4_K_M.gguf"),
             component("shard2", "/m/Q4_K_M-2.gguf")
         ]
     )
     .is_err());
-    assert!(check_declared_build(&chosen, &[component("shard1", "/m/Q8_0.gguf")]).is_ok());
-    assert!(check_declared_build(&chosen, &[component("mmproj", "/p/mmproj.gguf")]).is_ok());
-    assert!(check_declared_build(&chosen, &[]).is_ok());
+    assert!(check_declared_build(&chosen, first, &[component("shard1", "/m/Q8_0.gguf")]).is_ok());
+    assert!(check_declared_build(&chosen, first, &[component("mmproj", "/p/mmproj.gguf")]).is_ok());
+    assert!(check_declared_build(&chosen, first, &[]).is_ok());
 }
 
 /// A stand-in for an installed Strata. Its launcher's `scan` reports the
@@ -792,6 +841,12 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
         ]
     );
     assert!(record.path().is_file());
+    // The serve keeps the model's lock for its launch, which reuses the
+    // folder without waiting for it.
+    assert!(prepared.reservation.is_some());
+    let launch = prepare(gpu1, Preparation::ReuseOnly).await.unwrap();
+    assert!(launch.reservation.is_none());
+    drop(prepared);
     assert!(data.join(INSTALL_DIR).join("strata-f-q4.json").is_file());
     assert!(Path::new(&lines("settings")[0]).starts_with(&data));
 
@@ -803,17 +858,19 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     std::fs::write(package.join("metadata.json"), b"{}").unwrap();
     prepare(gpu1, preparing()).await.unwrap();
     assert_eq!(calls().len(), 2);
-    // A launch under the lease waits while another serve holds the lock.
+    // A launch under the lease never waits: while the lock is held by
+    // anything but a serve's hold for its launch, it is refused.
     let data_lock = prepare_lock(&data);
     let held = data_lock.clone().lock_owned().await;
-    let waiting = tokio::spawn({
-        let (version, home, source) = (version.clone(), home.clone(), source());
-        async move { prepare_model(&version, source, &home, gpu1, Preparation::ReuseOnly).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!waiting.is_finished());
+    let refusal = prepare(gpu1, Preparation::ReuseOnly)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("another serve is preparing it now"),
+        "{refusal}"
+    );
     drop(held);
-    waiting.await.unwrap().unwrap();
 
     // Another context: setup plans again in place, keeping its pack.
     let longer = plan(Some("1"), Some(32768));

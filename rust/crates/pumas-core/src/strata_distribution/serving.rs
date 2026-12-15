@@ -83,6 +83,18 @@ impl StrataHome {
         environment
     }
 
+    /// [`Self::environment`] for a step of the model prepared in `data_dir`
+    /// (the scan and the server): with that model's install folder, as
+    /// setup has it, rather than one Strata would look for elsewhere.
+    pub fn model_environment(&self, version_dir: &Path, data_dir: &Path) -> Vec<(String, String)> {
+        let mut environment = self.environment(version_dir);
+        environment.push((
+            "STRATA_INSTALL_DIR".into(),
+            data_dir.join(INSTALL_DIR).to_string_lossy().into_owned(),
+        ));
+        environment
+    }
+
     /// The environment of Strata's setup, which prepares a model's files.
     /// Setup runs its bundled preparation tools as install steps, which
     /// `STRATA_NO_ACQUIRE` refuses, so it is not set here. Pumas owns every
@@ -249,8 +261,36 @@ pub struct ScanReport {
     pub chosen: Option<ScanUse>,
     #[serde(default)]
     pub builds: Vec<ScanBuild>,
+    /// Every model file the scan read, with its place in a split set.
+    #[serde(default)]
+    pub files: Vec<ScanFile>,
     #[serde(default)]
     pub problems: Vec<serde_json::Value>,
+    /// Folders below the scanned one that hold model files, when the scan
+    /// could not tell which to use.
+    #[serde(default)]
+    pub choices: Vec<serde_json::Value>,
+}
+
+/// One model file the scan read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ScanFile {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub split: Option<ScanSplit>,
+}
+
+/// A file's place in a split set, from its own header (`no` counts from 0).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ScanSplit {
+    pub no: u64,
+}
+
+/// One file of a build, with the role the scan gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ScanBuildFile {
+    pub role: String,
+    pub path: PathBuf,
 }
 
 /// The build `strata scan` would install from the scanned folder.
@@ -263,23 +303,79 @@ pub struct ScanUse {
     pub files: BTreeMap<String, PathBuf>,
 }
 
-/// A build's first model file: `shard1` of a split GGUF build, `model` of
-/// every other build, as Strata's scan names them.
-pub fn first_shard(files: &BTreeMap<String, PathBuf>) -> Option<&PathBuf> {
-    files.get("shard1").or_else(|| files.get("model"))
+/// Whether setup takes the chosen build's files by role (`--gguf-file`):
+/// only Qwen4's split GGUF builds, whose scan roles are `shard1` and
+/// `shard2`. Setup finds every other build's files in its folder.
+pub fn takes_files_by_role(chosen: &ScanUse) -> bool {
+    chosen.files.contains_key("shard1")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScanBuild {
     #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub can_start: bool,
+    /// A build Strata has no pin for (a fine-tune), which setup installs as
+    /// a custom build of the named model.
+    #[serde(default)]
+    pub custom: bool,
+    #[serde(default)]
+    pub files: Vec<ScanBuildFile>,
     #[serde(default)]
     pub missing: Vec<serde_json::Value>,
 }
 
 impl ScanReport {
+    /// The build `use` names, picked as Strata picks it: the first that can
+    /// start.
+    pub fn chosen_build(&self) -> Option<&ScanBuild> {
+        let chosen = self.chosen.as_ref()?;
+        self.builds.iter().find(|build| {
+            build.can_start
+                && build.family.as_deref() == Some(chosen.family.as_str())
+                && build.model.as_deref() == Some(chosen.model.as_str())
+        })
+    }
+
+    /// The chosen build's first model file. `use.files` keeps one file per
+    /// role, so a build whose shards all have the role `model` names only one
+    /// of them there; the build's own list names them all, and each file's
+    /// header says which shard it is.
+    pub fn first_shard(&self) -> Option<PathBuf> {
+        let chosen = self.chosen.as_ref()?;
+        let split_no = |path: &Path| {
+            self.files
+                .iter()
+                .find(|file| file.path == path)
+                .and_then(|file| file.split.as_ref())
+                .map_or(u64::MAX, |split| split.no)
+        };
+        self.chosen_build()
+            .and_then(|build| {
+                build
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, file)| file.role == "shard1" || file.role == "model")
+                    .min_by_key(|(index, file)| {
+                        (file.role != "shard1", split_no(&file.path), *index)
+                    })
+                    .map(|(_, file)| file.path.clone())
+            })
+            .or_else(|| {
+                chosen
+                    .files
+                    .get("shard1")
+                    .or_else(|| chosen.files.get("model"))
+                    .cloned()
+            })
+    }
+
     /// Why Strata found nothing it can start in the scanned folder.
     pub fn refusal(&self, folder: &Path) -> String {
         let describe = |value: &serde_json::Value| match value {
@@ -291,6 +387,16 @@ impl ScanReport {
                 .map_or_else(|| other.to_string(), str::to_owned),
         };
         let mut reasons: Vec<String> = self.problems.iter().map(describe).collect();
+        if !self.choices.is_empty() {
+            reasons.push(format!(
+                "model files are in several folders ({}); declare the first shard to pick one",
+                self.choices
+                    .iter()
+                    .map(describe)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         for build in &self.builds {
             if !build.missing.is_empty() {
                 reasons.push(format!(
@@ -420,6 +526,7 @@ pub fn setup_args(
     data_dir: &Path,
     context: Option<u32>,
     cards: &[String],
+    custom_label: Option<&str>,
 ) -> Vec<String> {
     let path = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = vec![
@@ -430,14 +537,21 @@ pub fn setup_args(
         "--gguf-dir".into(),
         path(&chosen.gguf_dir),
     ];
+    let by_role = takes_files_by_role(chosen);
     let named = files.iter().filter(|(role, _)| {
-        super::COMPONENT_SLOTS
-            .iter()
-            .any(|slot| slot.id == role.as_str())
+        by_role
+            && super::COMPONENT_SLOTS
+                .iter()
+                .any(|slot| slot.id == role.as_str())
     });
     for (role, file) in named {
         args.push("--gguf-file".into());
         args.push(format!("{role}={}", path(file)));
+    }
+    // A build Strata has no pin for is installed as a custom build of the
+    // model, as Strata's own runner installs it.
+    if let Some(label) = custom_label {
+        args.extend(["--custom-label".into(), label.to_owned()]);
     }
     args.extend(cards.iter().cloned());
     if let Some(context) = context {
@@ -674,8 +788,8 @@ fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
 }
 
 /// A digest of the model files a preparation is derived from: the model
-/// files (GGUF and `.strata`) in the scanned folder and in its subfolders
-/// (where the scan also looks), and the declared files, each by path, size
+/// files (GGUF and `.strata`) in the scanned folder and every folder below
+/// it (where the scan also looks), and the declared files, each by path, size
 /// and modification time. Other files, such as the library's own metadata,
 /// do not count. When it changes, what was prepared from the old files is
 /// removed and the model is prepared again.
@@ -686,7 +800,7 @@ pub(super) fn source_inputs(
     let mut identity = Identity::default();
     identity.field(folder.as_os_str().as_encoded_bytes());
     let mut listing = Vec::new();
-    for entry in walkdir::WalkDir::new(folder).min_depth(1).max_depth(2) {
+    for entry in walkdir::WalkDir::new(folder).min_depth(1) {
         let path = entry.map_err(std::io::Error::other)?.into_path();
         let model_file = path.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("strata")
@@ -871,12 +985,60 @@ pub struct ModelSource {
 }
 
 /// A model Strata has prepared: its first shard, setup's run configuration
-/// (read under the preparation's lock), and its prepared folder.
-#[derive(Debug, Clone, PartialEq)]
+/// (read under the preparation's lock), its prepared folder, and, from a
+/// serve's preparation, the model's lock, kept for its launch.
+#[derive(Debug)]
 pub struct PreparedModel {
     pub shard1: PathBuf,
     pub run_config: serde_json::Value,
     pub data_dir: PathBuf,
+    pub reservation: Option<PreparedReservation>,
+}
+
+/// Model folders whose lock a serve keeps from its preparation through its
+/// launch.
+static RESERVED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn reserved(data_dir: &Path) -> bool {
+    RESERVED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(data_dir)
+}
+
+/// A serve's hold on its prepared model folder, from its preparation through
+/// its launch: no other serve prepares that folder again in between, and the
+/// launch under the lease reuses it without waiting for the lock. Keep it
+/// until the launch has returned.
+#[derive(Debug)]
+pub struct PreparedReservation {
+    data_dir: PathBuf,
+    _guard: PreparationGuard,
+}
+
+impl PreparedReservation {
+    fn new(data_dir: PathBuf, guard: PreparationGuard) -> Self {
+        RESERVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(data_dir.clone());
+        Self {
+            data_dir,
+            _guard: guard,
+        }
+    }
+}
+
+impl Drop for PreparedReservation {
+    // The folder leaves the set before its lock is released (the guard is
+    // dropped after this body).
+    fn drop(&mut self) {
+        RESERVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.data_dir);
+    }
 }
 
 /// What one preparation is for: the GPU the server will run on, as
@@ -994,12 +1156,9 @@ pub async fn prepare_model(
         payload_roots,
     } = source;
     let declared = match components {
-        Some(components) if components.runtime != COMPONENTS_RUNTIME => {
-            return Err(invalid(format!(
-                "{model_id} declares components for {}, not Strata",
-                components.runtime
-            )));
-        }
+        // Another runtime's slots say nothing about Strata's files, and
+        // Strata needs no declaration: its scan finds them.
+        Some(components) if components.runtime != COMPONENTS_RUNTIME => Vec::new(),
         Some(components) => {
             let root = library_root.clone();
             let own = model_id.clone();
@@ -1050,10 +1209,19 @@ pub async fn prepare_model(
              prepare it"
         ))
     };
-    // A launch under the lease waits too: another serve of this model holds
-    // the lock for a moment to reuse it, or longer to prepare what this
-    // launch would otherwise be refused.
-    let guard: PreparationGuard = std::sync::Arc::new(prepare_lock(&data_dir).lock_owned().await);
+    // A serve keeps the lock from its preparation through its launch
+    // ([`PreparedReservation`]), so its launch under the lease reads the
+    // folder under that hold and never waits there. Any other holder may be
+    // rewriting the folder.
+    let lock = prepare_lock(&data_dir);
+    let guard: Option<PreparationGuard> = match &mode {
+        Preparation::Prepare(_) => Some(std::sync::Arc::new(lock.lock_owned().await)),
+        Preparation::ReuseOnly if reserved(&data_dir) => None,
+        Preparation::ReuseOnly => Some(std::sync::Arc::new(
+            lock.try_lock_owned()
+                .map_err(|_| not_prepared("another serve is preparing it now"))?,
+        )),
+    };
     let prepared_config = data_dir.join(PREPARED_CONFIG_FILE);
     let (source_digest, plan_digest, found) = {
         let (scanned, declared, data) = (folder.clone(), declared.clone(), data_dir.clone());
@@ -1083,14 +1251,18 @@ pub async fn prepare_model(
         .filter(|prepared| same_source && intact && prepared.plan == plan_digest);
     if let Some(prepared) = reusable {
         if let Ok(run_config) = read_run_config(&prepared_config).await {
+            let reservation = guard
+                .filter(|_| record.is_some())
+                .map(|guard| PreparedReservation::new(data_dir.clone(), guard));
             return Ok(PreparedModel {
                 shard1: prepared.shard1,
                 run_config,
                 data_dir,
+                reservation,
             });
         }
     }
-    let Some(record) = record else {
+    let (Some(record), Some(guard)) = (record, guard) else {
         return Err(not_prepared(if !same_source {
             "its model files changed since it was prepared"
         } else if !intact {
@@ -1121,11 +1293,12 @@ pub async fn prepare_model(
         .map_err(|error| crate::PumasError::io_with_path(error, &install_dir))?;
     let model_home = StrataHome::for_model(&data_dir);
     let hold = (guard.clone(), record);
+    let install_dir_text = argument_path(&install_dir)?;
     let scan_output = data_dir.join(SCAN_OUTPUT_FILE);
     let status = run_strata(
         version_dir,
         &version_dir.join(LAUNCHER),
-        model_home.environment(version_dir),
+        model_home.model_environment(version_dir, &data_dir),
         vec![
             "scan".into(),
             argument_path(&folder)?,
@@ -1152,9 +1325,14 @@ pub async fn prepare_model(
         .chosen
         .clone()
         .ok_or_else(|| invalid(report.refusal(&folder)))?;
-    check_declared_build(&chosen, &declared).map_err(invalid)?;
+    let first = report.first_shard();
+    check_declared_build(&chosen, first.as_deref(), &declared).map_err(invalid)?;
     let files = model_files(&chosen.files, &declared);
-    let shard1 = first_shard(&files).cloned().ok_or_else(|| {
+    let declared_first = declared
+        .iter()
+        .find(|component| component.slot == "shard1")
+        .map(|component| component.path.clone());
+    let shard1 = declared_first.or(first).ok_or_else(|| {
         invalid(format!(
             "Strata's scan named no model file of {} {} in {}",
             chosen.family,
@@ -1174,10 +1352,7 @@ pub async fn prepare_model(
     let mut setup_environment = model_home.preparation_environment(version_dir);
     setup_environment.extend([
         ("STRATA_CONTROL_INSTALL".to_string(), "1".to_string()),
-        (
-            "STRATA_INSTALL_DIR".to_string(),
-            argument_path(&install_dir)?,
-        ),
+        ("STRATA_INSTALL_DIR".to_string(), install_dir_text),
         // A missing engine stops setup rather than a warning before it
         // prepares tens of GB for a server that cannot load.
         ("STRATA_NEED_ENGINE".to_string(), "1".to_string()),
@@ -1190,7 +1365,18 @@ pub async fn prepare_model(
         argument_path(&version_dir.join(SETUP_ENTRY))?,
         "--setup".into(),
     ];
-    setup.extend(setup_args(&chosen, &files, &data_dir, plan.context, &cards));
+    let custom_label = report
+        .chosen_build()
+        .is_some_and(|build| build.custom)
+        .then_some(model_id.as_str());
+    setup.extend(setup_args(
+        &chosen,
+        &files,
+        &data_dir,
+        plan.context,
+        &cards,
+        custom_label,
+    ));
     let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
     let status = run_strata(
         version_dir,
@@ -1233,21 +1419,37 @@ pub async fn prepare_model(
             files: prepared_files,
         }),
     )?;
-    drop(guard);
+    let reservation = Some(PreparedReservation::new(data_dir.clone(), guard));
     Ok(PreparedModel {
         shard1,
         run_config,
         data_dir,
+        reservation,
     })
 }
 
-/// A declared first shard must be the one the scan chose in its folder:
-/// setup prepares the build the scan names (`--model`), so a declared shard
-/// of another build there would be prepared with that build's geometry.
+/// A declared first shard must be the one the scan chose in its folder
+/// (`first`): setup prepares the build the scan names (`--model`), so a
+/// declared shard of another build there would be prepared with that build's
+/// geometry. Other declared files are refused for builds setup does not
+/// take files for by role: it would not use them.
 pub(super) fn check_declared_build(
     chosen: &ScanUse,
+    first: Option<&Path>,
     declared: &[crate::model_library::components::ResolvedComponent],
 ) -> Result<(), String> {
+    if !takes_files_by_role(chosen) {
+        if let Some(component) = declared.iter().find(|component| component.slot != "shard1") {
+            return Err(format!(
+                "Strata's setup finds the files of {} {} in their folder and takes no {} file \
+                 by role, so the declared {} would not be used",
+                chosen.family,
+                chosen.model,
+                component.slot,
+                component.path.display()
+            ));
+        }
+    }
     let same = |left: &Path, right: &Path| {
         left == right
             || matches!(
@@ -1259,7 +1461,7 @@ pub(super) fn check_declared_build(
         .iter()
         .find(|component| component.slot == "shard1")
         .map(|component| component.path.as_path());
-    match (declared, first_shard(&chosen.files)) {
+    match (declared, first) {
         (Some(declared), Some(scanned)) if !same(declared, scanned) => Err(format!(
             "Strata chose {} in {} for {} {}, not the declared {}; Strata prepares the build \
              its scan chooses, so keep the declared build in a folder without other builds",
@@ -1321,6 +1523,7 @@ pub(crate) async fn prepare_launch(
     };
     let version_dir = config.version_dir.clone();
     let prepared = prepare_model(&version_dir, source, home, plan, Preparation::ReuseOnly).await?;
+    let data_dir = prepared.data_dir.clone();
     let served = serving_config(
         prepared.run_config,
         &model_id,
@@ -1343,7 +1546,7 @@ pub(crate) async fn prepare_launch(
     ]);
     config
         .env_vars
-        .extend(StrataHome::for_model(&prepared.data_dir).environment(&version_dir));
+        .extend(StrataHome::for_model(&data_dir).model_environment(&version_dir, &data_dir));
     config
         .env_vars
         .extend(device_environment(device.as_deref()));

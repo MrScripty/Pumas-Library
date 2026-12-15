@@ -224,7 +224,7 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                   {authState?.pumasTokenSaved && (
                     <div className="flex items-center justify-between gap-3">
                       <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
-                        Pumas keeps a token that HuggingFace did not accept.
+                        Pumas keeps a saved token that is not in use or was not accepted. Remove it to sign out.
                       </p>
                       <button
                         onClick={() => void handleClearToken()}

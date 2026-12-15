@@ -150,7 +150,7 @@ describe('HuggingFaceAuthDialog', () => {
       pumas_token_saved: true,
     });
     render(<HuggingFaceAuthDialog isOpen onClose={() => undefined} />);
-    expect(await screen.findByText('Pumas keeps a token that HuggingFace did not accept.'))
+    expect(await screen.findByText('Pumas keeps a saved token that is not in use or was not accepted. Remove it to sign out.'))
       .toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove saved token' })).toBeInTheDocument();
   });

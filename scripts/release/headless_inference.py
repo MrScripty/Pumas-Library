@@ -681,6 +681,9 @@ def smoke(destination, manifest, expected_contract, timeout=45):
         # the caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):
             environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+        # On macOS the config directory follows HOME, not XDG_CONFIG_HOME.
+        if sys.platform == "darwin":
+            environment["HOME"] = str(root / "home")
         log_path = root / "rpc.log"
         with log_path.open("wb") as log:
             process = subprocess.Popen(

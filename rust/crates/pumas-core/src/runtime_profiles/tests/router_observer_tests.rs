@@ -26,9 +26,13 @@ fn http_fixture_entry() {
                 loop {
                     let current = std::fs::read(root.join("snapshot.json")).unwrap_or_default();
                     if current != previous {
-                        if stream
-                            .write_all(b"data: {\"model\":\"model/a\",\"event\":\"status\"}\n\n")
-                            .is_err()
+                        // `mute_events`: a change the router does not announce.
+                        if !root.join("mute_events").exists()
+                            && stream
+                                .write_all(
+                                    b"data: {\"model\":\"model/a\",\"event\":\"status\"}\n\n",
+                                )
+                                .is_err()
                         {
                             return;
                         }
@@ -420,6 +424,32 @@ async fn silent_sse_of_an_answering_router_keeps_the_observation_current() {
     let seen = states_during(&serving, TEST_LIVENESS.lost_after * 3).await;
     assert_eq!(seen, ["Current".to_string()].into());
     assert_eq!(serving.status().await.snapshot.endpoint.model_count, 1);
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_the_router_does_not_announce_is_observed_after_the_quiet_interval() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|m| m.load_state == ServedModelLoadState::Loaded)
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    // Let the samples that start-up events ask for settle first.
+    tokio::time::sleep(TEST_LIVENESS.probe_after * 5).await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("mute_events"), b"").unwrap();
+    publish(root, response("unloaded"));
+    // No SSE event announces it; the sample taken after `probe_after` of
+    // silence does.
+    let corrected = wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+    assert_eq!(
+        corrected.router_profiles[0].observation_state,
+        RouterObservationState::Current
+    );
     fixture.owner.stop(&id).await.unwrap();
 }
 

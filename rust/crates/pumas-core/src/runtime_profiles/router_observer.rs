@@ -26,14 +26,12 @@ enum Sample {
     /// The router did not answer the read; nothing was published.
     Unanswered(String),
 }
-/// Outcome of one model read while the observation is current.
+/// Outcome of one sample while the observation is current.
 enum Refresh {
     /// A full sample was published.
     Sampled,
-    /// A liveness probe was answered.
-    Answered,
-    /// The router did not answer in time; `sample` is still owed.
-    Unanswered { sample: bool },
+    /// The router did not answer in time; a sample is still owed.
+    Unanswered,
 }
 
 /// The earliest a lost router observation can be current again: the observer
@@ -291,26 +289,29 @@ impl Observer {
         let mut buffer = Vec::new();
         // When the router last answered: stream bytes, a sample or a probe.
         let mut heard = tokio::time::Instant::now();
-        // A model-list change the router has not yet answered for.
+        // A sample the router has not yet answered.
         let mut sample_due = false;
-        // Without a change to read, an unanswered read is retried no sooner
-        // than `probe_after` later, and the last retry lands on the lease end,
-        // which decides loss. A change announced meanwhile is read at once.
+        // After `probe_after` without stream bytes the router is sampled in
+        // full, which both proves it alive and corrects any change it did not
+        // announce. Without a change to read, an unanswered sample is retried
+        // no sooner than `probe_after` later, and the last retry lands on the
+        // lease end, which decides loss. A change announced meanwhile is read
+        // at once.
         let mut next_probe = heard + liveness.probe_after;
         loop {
             let answered = tokio::select! {
                 _event = library_events.recv() => {
                     self.catalog_dirty = true;
-                    self.refresh(true, heard, liveness.lost_after).await?
+                    self.refresh(heard, liveness.lost_after).await?
                 },
                 event = serving_events.recv() => {
                     if event.is_err() {
                         self.catalog_dirty = true;
                     }
-                    self.refresh(true, heard, liveness.lost_after).await?
+                    self.refresh(heard, liveness.lost_after).await?
                 },
                 _ = tokio::time::sleep_until(next_probe) => {
-                    self.refresh(sample_due, heard, liveness.lost_after).await?
+                    self.refresh(heard, liveness.lost_after).await?
                 },
                 chunk = stream.next() => {
                     let chunk=chunk.ok_or_else(||error("Router SSE disconnected"))?.map_err(http_error)?;
@@ -330,7 +331,7 @@ impl Observer {
                     if !changed && !sample_due {
                         continue;
                     }
-                    self.refresh(true, heard, liveness.lost_after).await?
+                    self.refresh(heard, liveness.lost_after).await?
                 }
             };
             let now = tokio::time::Instant::now();
@@ -339,17 +340,15 @@ impl Observer {
                     sample_due = false;
                     heard = now;
                 }
-                Refresh::Answered => heard = now,
-                Refresh::Unanswered { sample } => sample_due |= sample,
+                Refresh::Unanswered => sample_due = true,
             }
             next_probe = (now + liveness.probe_after)
                 .min(heard + liveness.lost_after)
                 .max(now);
         }
     }
-    /// Read the router's models: a full sample when the model list may have
-    /// changed (`sample`), otherwise a bare liveness probe that leaves the
-    /// published observation as it is.
+    /// Sample the router's models and publish them (an unchanged sample
+    /// publishes no event).
     ///
     /// A busy router may answer late or not at all. That keeps the
     /// observation while the owned process and its listener are current and
@@ -358,22 +357,12 @@ impl Observer {
     /// been heard for `lost_after`, or its answer cannot be trusted.
     async fn refresh(
         &mut self,
-        sample: bool,
         heard: tokio::time::Instant,
         lost_after: Duration,
     ) -> Result<Refresh> {
-        let failure = if sample {
-            match self.sample().await? {
-                Sample::Published => return Ok(Refresh::Sampled),
-                Sample::Unanswered(failure) => failure,
-            }
-        } else {
-            self.current()?;
-            match self.read_model_list(false).await {
-                Ok(_) => return Ok(Refresh::Answered),
-                Err(ReadFailure::Unanswered(failure)) => failure,
-                Err(ReadFailure::Answered(error)) => return Err(error),
-            }
+        let failure = match self.sample().await? {
+            Sample::Published => return Ok(Refresh::Sampled),
+            Sample::Unanswered(failure) => failure,
         };
         if heard.elapsed() >= lost_after {
             return Err(error(&format!(
@@ -387,7 +376,7 @@ impl Observer {
             "busy llama.cpp router did not answer a model read; keeping its observation"
         );
         self.current()?;
-        Ok(Refresh::Unanswered { sample })
+        Ok(Refresh::Unanswered)
     }
     async fn sample(&mut self) -> Result<Sample> {
         // A concurrent serving receipt settlement invalidates the complete sample.

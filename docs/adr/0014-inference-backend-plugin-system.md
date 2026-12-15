@@ -278,7 +278,7 @@ The manifest's sections are listed below. Appendix A has a complete
 | `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo`, an optional `tagPrefix` (a tag namespace such as `worker-torch-v`) and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant) with `ceilingReason` when it has an upper bound, `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `buildTools` (`name`, `minVersion`: tools a `source_build` needs). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
 | `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe`, `packages` and an optional `envOverride`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor, or a range), `ceilingReason` (required when that range has an upper bound), `transport` (overrides `worker.transport` for that variant, as Torch's Windows variants keep `loopback_http` while the named-pipe risk is open), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
-| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `launch` (`args`; `env`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
+| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `launch` (`args`; `env`; `passEnv`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `modelCatalog`; `defaultProfileFallback`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `tasks` (closed `ServingTask` values, including those with no endpoint of their own: `image_to_text`, `mesh_generation`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
 | `models` | `formats`; `layout` (`package_directory`, `primary_file`); `paths` (`resolved_files`, `resolved_directory_view`); `components` (`recipe` `none`, `optional` or `required`; `slots[]` of `id`, `required`, `role` such as `weights`, and `arg`; `alternatives[]` such as `{"requiredAny": ["tae", "vae"]}`) | Sections 8 and 11 |
@@ -314,12 +314,24 @@ Field rules:
   `host`, `port`, `model_path`, `model_dir`, `alias`, `context_size`,
   `device_mode`, `runtime_dir`, `scratch_dir`, `api_key_file`,
   `socket_path`, `address`, `shared_models_dir`, `program_entry`,
-  `file`, `value`. `{address}` is `host:port` as one value, for engines
-  that take their address only from the environment (Ollama's
-  `OLLAMA_HOST`). `{shared_models_dir}` is Pumas's shared model directory
-  (today `<launcher_root>/shared-resources/models`, llama.cpp router's
-  `--models-dir`). Variables substitute into `launch.args` elements and
-  `launch.env` values alike, always as one whole value.
+  `runtime_version`, `file`, `value`. `{runtime_dir}` is the installed
+  runtime version's directory (the ONNX host's ORT version directory),
+  `{scratch_dir}` the instance's own writable directory, and
+  `{runtime_version}` the installed version tag (the ONNX host's
+  `PUMAS_ONNX_HOST_RUNTIME_VERSION`). `{address}` is `host:port` as one
+  value, for engines that take their address only from the environment
+  (Ollama's `OLLAMA_HOST`). `{shared_models_dir}` is Pumas's shared model
+  directory (today `<launcher_root>/shared-resources/models`, llama.cpp
+  router's `--models-dir`). Variables substitute into `launch.args`
+  elements and `launch.env` values alike, always as one whole value.
+  - The process owner builds the library search path (`LD_LIBRARY_PATH`,
+    `DYLD_LIBRARY_PATH`, `PATH` on Windows) from the declared install
+    directories, the entry's directory then the `cudaLibraries`
+    directory, with the inherited value last, as llama.cpp's and the ONNX
+    host's launch code do today. No template writes a path list.
+  - `launch.passEnv` lists user environment variables that review allows
+    through to the worker on top of the child-environment allowlist, such
+    as the ONNX host's `ORT_DYLIB_PATH`.
   - The executable is the release's `entry` for the OS (Torch's venv
     `python`), or a `pumasProgram` artifact's own entry when the artifact
     is the executable (the ONNX host from phase 4). Until phase 4 the ONNX
@@ -351,8 +363,11 @@ Field rules:
   against the manifest and refuses an undeclared option with its reason.
 - **Secrets never go on argv.** `auth.kind` is one of three values:
   - `env`;
-  - `file`, a mode-0600 file in the profile's scratch directory, like
-    sd.cpp's `--api-key-file` in #235;
+  - `file`, a mode-0600 file in the instance's scratch directory, like
+    sd.cpp's `--api-key-file` in #235. It holds only the per-launch key,
+    lives only while the worker runs and is deleted when it stops. A
+    persistent direct-access key (section 3) is read from the secret store
+    and written there only for the launch;
   - `loopback_only`, for a runtime with no key channel. Any local program can
     then use the port, which manifest review must accept explicitly.
 
@@ -925,10 +940,12 @@ default).**
     profile has a key with no `auth.guards` (section 1). vLLM's key is
     partial, so its LAN binding is refused with the `auth.unguarded`
     routes as the reason; loopback direct access and the gateway remain.
-  - The key is generated by Pumas, persisted in the profile's settings with
-    owner-only permissions, shown to the user, and rotatable. It replaces the
-    per-launch key for that profile only, and Pumas uses it for its own
-    requests too.
+  - The key is generated by Pumas, kept in Pumas's unified secret store
+    (the OS keyring, owner decision 2026-12-14), shown to the user, and
+    rotatable. It is never written to plain text; with no keychain
+    available, direct access with a key is refused with that reason. It
+    replaces the per-launch key for that profile only, and Pumas uses it
+    for its own requests too.
 - Pumas shows the URL and key, and states what direct calls skip: saved
   inference settings and Thinking Level, usage counting, Pumas admission and
   the priority of Pumas's own requests, refusals with codes and reasons, and
@@ -1123,6 +1140,11 @@ handler implements one per provider.
    - Settings stay per model. Their schema follows the model's type and
      format, so a model served by two plugins keeps one set of saved values.
      The per-format tables in `inference_defaults.rs` stay the schema source.
+     Phase 2 adds `context_length`, `max_tokens` and `reasoning_effort`
+     (Thinking Level) to the safetensors LLM schema, which today has them
+     only for GGUF or Basalt, so vLLM, SGLang and MLX models can save them.
+     A plugin maps a schema key to its own field name, as vLLM maps
+     `repeat_penalty` to `repetition_penalty`.
    - `pipeline.settings` says which keys the plugin can apply, and whether
      each goes to a request field or a launch control. For example,
      `context_length` becomes the `context_size` control at the next launch.
@@ -1684,7 +1706,7 @@ v0.35.0, the latest release (2026-12-08).
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13, compute capability 7.5, and the host C compiler (`gcc`, `envOverride` `CC`) that Triton's launcher build uses at launch (`triton/runtime/build.py`). |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement, and the host C compiler Triton's launcher build needs (`gcc`, `envOverride` `CC`, as the CUDA variants do), before the variant can be `qualified`. |
 | `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu`, C++ compiler and C compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
-| `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
+| `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. Same requirements as the x86_64 CUDA variant, including the host C compiler (`gcc`, `envOverride` `CC`). |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1`, `lscpu` and C++ compiler, and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |
 | `macos` | `out_of_scope`; "vLLM's macOS support is experimental and CPU-only. On Apple Silicon, use the MLX plugin" |
@@ -2162,6 +2184,7 @@ former number is in brackets.
 | vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (x86_64 once its evidence includes a run on a host without `avx512f`; AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default, and a host with no fitting qualified variant is refused with the variants' reasons. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
+| Secrets (new) | Every secret Pumas keeps, including a direct-access key, goes through the unified secret store (the OS keyring); nothing is written to plain text, and with no keychain the feature is refused with that reason. Per-launch keys exist only for the worker's lifetime. | Section 3; section 1 (`auth`) |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
 | Order of #235 and #236 [5] | As recommended: #235 (sd.cpp) merges first, then #236 (Strata), and both migrate in phase 3. #235 stays on hold until downloads resume, because the owner has paused bandwidth. | [The open pull requests](#the-open-pull-requests) |
 | Branch integration [6] | As recommended: the plugin branch merges to `main` at each phase exit. | [Phases](#phases) |
@@ -2369,6 +2392,7 @@ result as the plugin's evidence.
                  {"key": "top_p", "target": "request", "field": "top_p"},
                  {"key": "top_k", "target": "request", "field": "top_k"},
                  {"key": "max_tokens", "target": "request", "field": "max_tokens"},
+                 {"key": "repeat_penalty", "target": "request", "field": "repetition_penalty"},
                  {"key": "context_length", "target": "control", "control": "context_size"}],
     "thinking": {"none": {"chat_template_kwargs": {"enable_thinking": false}},
                  "medium": {"chat_template_kwargs": {"enable_thinking": true}},

@@ -953,7 +953,7 @@ async fn fetch_and_record(
         PumasError::DownloadRootBusy => (
             CompanionBackfillReason::ModelBusy,
             format!(
-                "Another library change still held the library after waiting {:.1} s; the verified files stay staged and the next run places them",
+                "The library was still in use by another change or a waiting resume after {:.1} s; the verified files stay staged and the next run places them",
                 waited.unwrap_or_default().as_secs_f64()
             ),
         ),

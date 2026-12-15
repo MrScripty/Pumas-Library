@@ -7164,22 +7164,35 @@ impl HuggingFaceClient {
         if resume(deadline).await? {
             return Ok(true);
         }
-        // The first try found the download running, finished or cancelled:
-        // a pause sent since does not make this request resume it.
+        // The first try found no pause settling (the download was running,
+        // finished, cancelled, gone, or paused with no task left): its
+        // refusal stands, and a pause sent since is not undone.
         if stands.stands() {
             return Ok(false);
         }
         // A resume sent while the pause was still settling follows it: once
-        // the download settles resumable, it is tried once more.
+        // the download settles resumable, it is tried once more. Background
+        // work leaves the root the settled pause releases to that retry.
+        let awaiting = self.awaiting_library_root();
         let retry = self
             .resume_retry(download_id, deadline, worker_before)
             .await;
         let retry_deadline = match retry {
             super::user_resume::ResumeRetry::No => return Ok(false),
             super::user_resume::ResumeRetry::Retry => deadline,
-            super::user_resume::ResumeRetry::RetryIfFree => std::time::Instant::now(),
+            super::user_resume::ResumeRetry::RetryIfFree => {
+                drop(awaiting);
+                return self
+                    .retried_resume_answer(
+                        download_id,
+                        &retry,
+                        resume(std::time::Instant::now()).await,
+                    )
+                    .await;
+            }
         };
         let answer = resume(retry_deadline).await;
+        drop(awaiting);
         self.retried_resume_answer(download_id, &retry, answer)
             .await
     }
@@ -7313,16 +7326,17 @@ impl HuggingFaceClient {
             }
         };
         self.observe_finished_download_tasks().await;
-        if let Some((_, stands)) = user_deadline {
-            // Read once the root is held, as the checks below read it.
-            self.note_if_refusal_stands(download_id, stands).await;
-        }
         if self
             .download_tasks
             .snapshot(download_id)
             .is_some_and(|task| task.role == TaskRole::RecoveryTransition)
         {
             return Ok(false);
+        }
+        if let Some((_, stands)) = user_deadline {
+            // Read once the root is held and its custody checked, as the
+            // checks below read it.
+            self.note_if_refusal_stands(download_id, stands).await;
         }
 
         let destination = self

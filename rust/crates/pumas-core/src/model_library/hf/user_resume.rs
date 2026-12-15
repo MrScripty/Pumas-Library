@@ -39,9 +39,10 @@ pub(super) enum ResumeProtection {
     NotResumable,
 }
 
-/// Noted by a user's resume try that found the download running, finished,
-/// cancelled or gone: a retry would not change that answer, and a pause sent
-/// since must not be undone by this request.
+/// Noted by a user's resume try that found no pause settling: the download
+/// was running, finished, cancelled, gone, or paused with no task left. A
+/// retry would not change that answer, and a pause sent since must not be
+/// undone by this request.
 #[derive(Clone, Default)]
 pub(super) struct RefusalStands(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
@@ -166,13 +167,17 @@ impl HuggingFaceClient {
         }
     }
 
-    /// Note when the download, read once a user's resume holds the root, is
-    /// neither paused, failed nor pausing.
+    /// Note when the download, read once a user's resume holds the root, has
+    /// no pause settling: it is neither paused, failed nor pausing, or it is
+    /// paused or failed with no task left in custody. A refusal by this try
+    /// then has a cause a retry would meet again.
     pub(super) async fn note_if_refusal_stands(&self, download_id: &str, stands: &RefusalStands) {
-        if matches!(
-            self.resumability(download_id).await,
-            Resumability::NotResumable | Resumability::Absent
-        ) {
+        let settled = match self.resumability(download_id).await {
+            Resumability::NotResumable | Resumability::Absent => true,
+            Resumability::Resumable => self.download_tasks.peek(download_id).is_none(),
+            Resumability::Pausing => false,
+        };
+        if settled {
             stands.note();
         }
     }
@@ -181,16 +186,14 @@ impl HuggingFaceClient {
     /// custody. Reads custody only, not download state, so it keeps the
     /// resume's lock order.
     pub(super) fn has_worker(&self, download_id: &str) -> bool {
-        self.download_tasks
-            .snapshot(download_id)
-            .is_some_and(|task| {
-                matches!(task.role, TaskRole::Worker | TaskRole::TerminalProjection)
-            })
+        self.download_tasks.peek(download_id).is_some_and(|task| {
+            matches!(task.role, TaskRole::Worker | TaskRole::TerminalProjection)
+        })
     }
 
     /// Where the download's own task stands after a refused resume.
     fn worker_state(&self, download_id: &str) -> WorkerState {
-        match self.download_tasks.snapshot(download_id) {
+        match self.download_tasks.peek(download_id) {
             None => WorkerState::Gone,
             // A paused worker that exited is settled by a terminal
             // projection, which the next resume observes.
@@ -215,6 +218,15 @@ impl HuggingFaceClient {
     /// first looked at may have settled just after the first try looked, so
     /// it is tried again only while the root is free. One owned by a
     /// recovery, cancel or admission transition is not retried.
+    /// Marks the library root as awaited by a user's resume while it waits
+    /// for a pause to settle and retries, so background work does not take
+    /// the root the settled pause releases.
+    pub(super) fn awaiting_library_root(
+        &self,
+    ) -> Option<crate::model_library::library_activity::UserActionWaiting> {
+        self.destination_root.as_ref().map(user_action_waiting)
+    }
+
     pub(super) async fn resume_retry(
         &self,
         download_id: &str,

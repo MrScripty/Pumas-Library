@@ -1,0 +1,73 @@
+# Managed Strata
+
+Pumas installs [Strata](https://github.com/Niko1221/Strata) from its official
+releases and serves one Strata server per model. Strata runs large
+mixture-of-experts models on one consumer GPU by keeping the busiest experts
+in VRAM, the rest in RAM, and reading what does not fit from the model files
+on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
+
+## Host requirements
+
+- Linux (x86-64 or ARM64) with an NVIDIA GPU, and an NVIDIA driver at least
+  as new as the engine packages need (driver 580.65 for the CUDA 13 builds,
+  575.51 for the CUDA 12 builds of current releases). The driver belongs to
+  the operating system; Pumas does not install it.
+- Strata also publishes Windows, macOS, AMD (ROCm) and Intel (SYCL) packages.
+  Pumas does not launch those yet; the versions list says why.
+
+## Install a version
+
+1. Open **Strata** in the sidebar. The versions list shows Strata's GitHub
+   releases (`v0.2.31`, ...).
+2. Install one. Pumas reads the release's update feed and downloads the
+   headless Control package (Strata's terminal: its CLI, setup, server and a
+   private Python) and every engine package that fits this computer's GPU
+   and driver. For each package, GitHub's published SHA-256 and size must
+   match the feed's, and the download is verified against them. Strata's own
+   `components install-file` then checks each engine's signature and files
+   and test-starts it. Nothing is compiled. With v0.2.31 on an RTX 50-series
+   GPU this is about 2.55 GB.
+3. Activate the version, or pin it in a profile.
+
+`STRATA.json` in the installed version names the release, the feed, every
+package installed and every engine skipped for this computer with the
+reason.
+
+## Serve a model
+
+1. Download a model Strata supports into the library, for example a GGUF
+   build of Qwen4-35B-A3B. Strata recognizes a build by its files' size and
+   header, so a model's own folder needs no further setup.
+2. In **Runtime Profiles**, add a managed `strata_serve` profile.
+3. Serve the model with that profile.
+
+The first serve of a model prepares Strata's files for it in
+`launcher-data/cache/strata/models/`: for a Qwen4 GGUF build, a model view
+about the size of its first shard and an expert table. Nothing is downloaded
+and the model's own files are not changed. Strata would download a vision
+projector and a draft layer (the draft layer speeds up decoding) itself;
+Pumas leaves both off unless the model declares their files in the `mmproj`
+and `mtp` slots below. Loading reads the experts from
+disk and can take minutes. The profile's runtime directory holds the server
+log, `strata-engine.log` and `strata-prepare.log`, with the scan's and
+setup's output beside them.
+
+Chat goes through the gateway (`POST /v1/chat/completions`) with the alias
+returned by `GET /v1/served-models`.
+
+## Files kept in another package
+
+When a file Strata loads is in another library model's package, such as a
+vision projector, record it with `set_model_components`. The slots are
+Strata's file roles: `shard1` (required in a declaration), `shard2`,
+`mmproj` and `mtp`. A declared slot replaces the file Strata's scan chose for
+that role.
+
+```json
+{"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {
+  "model_id": "llm/qwen4/...",
+  "components": {"runtime": "strata", "slots": [
+    {"slot": "shard1", "file": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"},
+    {"slot": "mmproj", "model_id": "vlm/qwen4/...", "file": "mmproj-BF16.gguf"}
+  ]}}}
+```

@@ -1333,6 +1333,28 @@ impl GitHubClient {
                 trellis::HostGpu::probe().recommended_build(),
             );
         }
+        if app_id == AppId::Strata {
+            // A release is installed from its update feed. Whether the host
+            // can run Strata at all is known before the feed is read.
+            let host = crate::strata_distribution::HostFacts::probe();
+            let refusal = crate::strata_distribution::host_refusal(&host);
+            for release in &mut releases {
+                let feed = host
+                    .platform
+                    .map_or(crate::strata_distribution::FEED_ASSET, |platform| {
+                        crate::strata_distribution::feed_asset(platform)
+                    });
+                release.unavailable_reason = refusal.clone().or_else(|| {
+                    (!release.assets.iter().any(|asset| asset.name == feed)).then(|| {
+                        format!(
+                            "this release publishes no {feed}, the update feed that names its \
+                             packages"
+                        )
+                    })
+                });
+            }
+            return releases;
+        }
         if app_id == AppId::OnnxRuntime {
             return Self::onnx_runtime_installable_releases(
                 releases,
@@ -1763,6 +1785,84 @@ impl GitHubClient {
                 digest: asset.digest,
             },
         )?)
+    }
+
+    /// Download one small release asset and check it against the SHA-256
+    /// GitHub publishes for it, for an asset an install reads before it
+    /// chooses what to download (an update feed). An asset larger than
+    /// `max_bytes` is refused before and while it is read.
+    pub async fn fetch_verified_release_asset(
+        &self,
+        repo: &str,
+        tag: &str,
+        asset_name: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        let failed = |message: String| PumasError::InstallationFailed { message };
+        let selection = self
+            .resolve_release_asset(repo, tag, asset_name)
+            .await
+            .map_err(|error| failed(format!("Could not verify {asset_name} of {tag}: {error}")))?;
+        let file = selection
+            .manifest()
+            .files()
+            .first()
+            .ok_or_else(|| failed(format!("{asset_name} of {tag} has no file")))?;
+        let expected = file
+            .expected_sha256()
+            .ok_or_else(|| failed(format!("GitHub publishes no SHA-256 for {asset_name}")))?
+            .value()
+            .to_ascii_lowercase();
+        if file.expected_size().is_some_and(|size| size > max_bytes) {
+            return Err(failed(format!(
+                "{asset_name} of {tag} is larger than the {max_bytes} bytes such a file has"
+            )));
+        }
+        let url = selection.download_url().to_owned();
+        let (result, _) = retry_async(
+            &self.api_retry,
+            || async {
+                let mut response = self.http.get_with_headers(&url, &[]).await?;
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(PumasError::Network {
+                        message: format!("GitHub returned {status} for {asset_name} of {tag}"),
+                        cause: None,
+                    });
+                }
+                let mut body = Vec::new();
+                while let Some(chunk) =
+                    response
+                        .chunk()
+                        .await
+                        .map_err(|error| PumasError::Network {
+                            message: format!("Reading {asset_name} of {tag} failed: {error}"),
+                            cause: Some(error_chain(&error)),
+                        })?
+                {
+                    body.extend_from_slice(&chunk);
+                    if body.len() as u64 > max_bytes {
+                        return Err(failed(format!(
+                            "{asset_name} of {tag} is larger than the {max_bytes} bytes such a \
+                             file has"
+                        )));
+                    }
+                }
+                Ok(body)
+            },
+            |error| error.is_retryable(),
+        )
+        .await;
+        let body = result?;
+        let actual = hex::encode(Sha256::digest(&body));
+        if actual != expected {
+            return Err(failed(format!(
+                "{asset_name} of {tag} does not match the SHA-256 GitHub publishes for it \
+                 ({actual}, expected {expected})"
+            )));
+        }
+        Ok(body)
     }
 
     /// Get cache status for a repository.

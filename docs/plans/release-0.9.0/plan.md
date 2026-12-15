@@ -48,7 +48,7 @@ Status values: `pending` (work not merged), `in review` (open PR),
 | R-SDCPP | stable-diffusion.cpp managed runtime: FLUX.3 Image Klein Q8, LTX-2.5 video, and MiniMax-H3-Image (Q8, int8 and fp8, with reference images and a selectable sampler and scheduler), each with a live proof | #235 (ADR 0011 in that PR), #256 (sampler and scheduler options; MiniMax-H3-Image by declaration) | Yes | `in review` (#235 and #256 open). Owner decision 2026-12-09: LTX-2.5 stays in 0.9.0, with no split. The live proofs wait until the owner's bandwidth pause ends. |
 | R-LLAMA-XPLAT | llama.cpp runs as a managed runtime on Windows and macOS | Agent work in progress, stacked on #240 | Yes | `pending`. Today the process owner refuses llama.cpp profiles on Windows and macOS (`platform_launch_refusal`). |
 | R-QWEN4 | Qwen4-35B-A3B GGUF serves on the latest llama.cpp (v1.x tags) with MoE expert offload | #240 (CUDA builds bring their own CUDA libraries; versioned release listing), #252 (offload MoE expert weights instead of whole layers) | Yes | `in review` (#240 and #252 open). The live run waits on the owner's Hugging Face login and on the bandwidth pause ending. |
-| R-STRATA | Strata as a supported plugin (managed source build) | #236 (ADR 0012 in that PR) | Yes | `in review` (#236 open). Looped Qwen3.8-Flash-Next is dropped from scope. Live serving has not been measured (see limitations). |
+| R-STRATA | Strata as a supported plugin (official release packages) | #236 (ADR 0012 in that PR) | Yes | `in review` (#236 open). Looped Qwen3.8-Flash-Next is dropped from scope. Live serving of Qwen4-35B-A3B UD-Q4_K_M on the RTX 5090 is measured in #236. |
 | R-GUI | The new "calm" GUI | [Calm GUI](../calm-gui/plan.md). Mockups in [docs/mockups/calm-gui](../../mockups/calm-gui/README.md) | Yes | `verifying`. #187 (shell, run panel, engine pages), #227 (try served models, Torch build plan, S3 sources, source lookup, generated files) and #230 are merged. The plan is still `Active` at M6 (Find models result rows) and needs the owner's review on the real library. |
 | R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `in review`. Merged: SF-01 (#255, with #249), SF-02 (#244), SF-03 (#245), SF-04 (#243), SF-05 (#246) and SF-07 copy (#247). Open: SF-08 (#250). Per-row state is in the SF table. |
 | R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18, and the SF-07 `usage`/`finish_reason` part | No | — |
@@ -69,7 +69,7 @@ Looped Qwen3.8-Flash-Next.
   and Linux live generation pass (#229; video-and-3d S5b). No Windows GPU
   machine is available.
 - **trellis.cpp on macOS:** not supported; Pumas refuses it there.
-- **Strata:** live serving has not been measured (#236).
+- **Strata:** serves on Linux with an NVIDIA GPU only (#236).
 - **Ollama and Basalt on Windows and macOS:** not managed there; Pumas
   refuses their profiles. Basalt publishes Windows builds, but Pumas has not
   qualified them.

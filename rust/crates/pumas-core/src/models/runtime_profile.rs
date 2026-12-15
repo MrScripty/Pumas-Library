@@ -118,6 +118,9 @@ pub enum RuntimeProviderId {
     // trellis.cpp's `trellis-server`, one process per image-to-3D model. A
     // plain comment keeps the contract schema a single enum.
     TrellisCpp,
+    // Strata from its official releases; one API server and engine per
+    // model (ADR 0012).
+    Strata,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,6 +135,8 @@ pub enum RuntimeProviderMode {
     BasaltServe,
     // One managed `trellis-server` process serving one model's weights.
     TrellisServe,
+    // One managed Strata API server and engine serving one model.
+    StrataServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

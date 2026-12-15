@@ -117,6 +117,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   whose bytes on disk were not its start being fetched whole. A notice is
   never a failure (that is `error`), it is kept with the saved download
   across pause, resume and restart, and the library row shows it.
+- Strata from its official releases (ADR 0012): the versions list shows
+  `Niko1221/Strata`'s releases, and an install reads the release's update
+  feed, downloads its headless Control package and every engine package that
+  fits this computer's GPU and driver (each checked against GitHub's
+  published SHA-256 and the feed's), and has Strata's own
+  `components install-file` check each engine's signature and files. Nothing
+  is compiled. One Strata server per model serves chat through the gateway,
+  streaming the experts that do not fit in VRAM or RAM from the model files;
+  Strata identifies the model from its files and prepares it at the first
+  serve, offline.
+- Multi-component models: a model records which file fills each of its
+  runtime's component slots (`set_model_components`, `get_model_components`,
+  `clear_model_components`), from its own package or from another library
+  model, so a shared component is stored once. A runtime plugin registers its
+  slot vocabulary; the record is checked when it is set and resolved again at
+  every launch, and a missing package or file is named.
+- Basalt's install steps that run a child process (its server Python setup)
+  no longer have fixed 60 s / 600 s deadlines: their length depends on the
+  host and the network, and cancel and shutdown still stop them.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and

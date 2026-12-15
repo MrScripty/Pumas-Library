@@ -58,7 +58,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         .runtime_profile_service
         .process_owner
         .ensure_inactive(&profile_id)?;
-    let (spec, model_path) = prepare_runtime_profile_launch_spec(
+    let (spec, mut model_path) = prepare_runtime_profile_launch_spec(
         primary,
         spec,
         model_id.as_deref(),
@@ -93,6 +93,53 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::BasaltServe)
     ) {
         crate::basalt_distribution::prepare_launch(&mut config).await?;
+    }
+    if matches!(
+        spec.launch_strategy,
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::StrataServe)
+    ) {
+        let model_id = model_id
+            .as_deref()
+            .ok_or_else(|| PumasError::InvalidParams {
+                message: "model_id is required to launch a Strata profile".into(),
+            })?;
+        let library = &primary.model_library;
+        if library.get_model(model_id).await?.is_none() {
+            return Err(PumasError::ModelNotFound {
+                model_id: model_id.to_string(),
+            });
+        }
+        // Resolved from the library at every launch: a package may have
+        // moved or been removed since the declaration was recorded.
+        let components = library
+            .load_metadata(&library.library_root().join(model_id))?
+            .and_then(|metadata| metadata.components);
+        // A referenced package must still be a library model, not just a
+        // directory, as when the declaration was recorded.
+        if let Some(components) = &components {
+            super::components::check_referenced_models(library, components).await?;
+        }
+        // Strata's own state for Pumas: its settings and the files it
+        // prepares for each model (derived data, rebuilt when missing).
+        let home = crate::strata_distribution::StrataHome::new(
+            launcher_root
+                .join("launcher-data")
+                .join(crate::config::PathsConfig::CACHE_DIR_NAME)
+                .join("strata"),
+        );
+        model_path = Some(
+            crate::strata_distribution::prepare_launch(
+                &mut config,
+                library.library_root(),
+                model_id,
+                library.get_primary_model_file(model_id),
+                components,
+                &home,
+                &spec.runtime_dir,
+                overrides.as_ref(),
+            )
+            .await?,
+        );
     }
     primary
         .runtime_profile_service
@@ -226,6 +273,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::TrellisServe,
         ) => BinaryLaunchConfig::trellis_server(tag, version_dir),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => BinaryLaunchConfig::strata_server(tag, version_dir),
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => {
             return Err(PumasError::InvalidParams {
                 message: "in-process runtime profiles are not launched as binary processes"
@@ -429,6 +479,11 @@ async fn prepare_runtime_profile_launch_spec(
             }
             selected_model_path = Some(models_dir);
         }
+        // Strata prepares its launch from the installed version once the
+        // launch configuration exists (`strata_distribution::prepare_launch`).
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {}
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => {

@@ -497,6 +497,16 @@ pub(crate) enum RpcCommand {
         model_id: String,
         repo_id: Option<String>,
     },
+    SetModelComponents {
+        model_id: String,
+        components: pumas_library::model_library::components::ModelComponents,
+    },
+    ClearModelComponents {
+        model_id: String,
+    },
+    GetModelComponents {
+        model_id: String,
+    },
     FinishRetainedImport {
         model_id: String,
     },
@@ -751,6 +761,9 @@ impl RpcCommand {
             Self::GetLinksForModel { .. } => "get_links_for_model",
             Self::DeleteModelWithCascade { .. } => "delete_model_with_cascade",
             Self::ResolveModelDeclarations { .. } => "resolve_model_declarations",
+            Self::SetModelComponents { .. } => "set_model_components",
+            Self::ClearModelComponents { .. } => "clear_model_components",
+            Self::GetModelComponents { .. } => "get_model_components",
             Self::FinishRetainedImport { .. } => "finish_retained_import",
             Self::GetFileLinkCount { .. } => "get_file_link_count",
             Self::CheckFilesWritable { .. } => "check_files_writable",
@@ -913,6 +926,8 @@ pub(crate) enum RpcOutcome {
     LinksForModel(Box<LinksForModelResponse>),
     DeleteModel(DeleteModelResponse),
     ModelDeclarations(ModelDeclarationsOutcome),
+    ModelComponents(ModelComponentsOutcome),
+    ClearedModelComponents(ClearedModelComponentsOutcome),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
     FilesWritable(Box<FilesWritableOutcome>),
@@ -1057,6 +1072,8 @@ impl RpcOutcome {
             Self::LinksForModel(value) => serde_json::to_value(value),
             Self::DeleteModel(value) => serde_json::to_value(value),
             Self::ModelDeclarations(value) => serde_json::to_value(value),
+            Self::ModelComponents(value) => serde_json::to_value(value),
+            Self::ClearedModelComponents(value) => serde_json::to_value(value),
             Self::FinishRetainedImport(value) => serde_json::to_value(value),
             Self::FileLinkCount(value) => serde_json::to_value(value),
             Self::FilesWritable(value) => serde_json::to_value(value),
@@ -1519,6 +1536,40 @@ impl ModelDeclarationsOutcome {
         Self {
             success: true,
             resolution,
+        }
+    }
+}
+
+/// A model's component declaration (ADR 0012), absent when it has none.
+#[derive(Serialize)]
+pub(crate) struct ModelComponentsOutcome {
+    success: bool,
+    components: Option<pumas_library::model_library::components::ModelComponents>,
+}
+
+impl ModelComponentsOutcome {
+    pub(crate) fn new(
+        components: Option<pumas_library::model_library::components::ModelComponents>,
+    ) -> Self {
+        Self {
+            success: true,
+            components,
+        }
+    }
+}
+
+/// Whether clearing removed a component declaration.
+#[derive(Serialize)]
+pub(crate) struct ClearedModelComponentsOutcome {
+    success: bool,
+    cleared: bool,
+}
+
+impl ClearedModelComponentsOutcome {
+    pub(crate) fn new(cleared: bool) -> Self {
+        Self {
+            success: true,
+            cleared,
         }
     }
 }
@@ -7598,6 +7649,15 @@ struct ModelRunOptionsParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetModelComponentsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    /// Read strictly by `ModelComponents::from_request`.
+    components: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResolveModelDeclarationsParams {
     #[serde(alias = "modelId")]
     model_id: String,
@@ -8129,6 +8189,32 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "get_links_for_model" => parse_params::<ModelIdParams>(params).and_then(|params| {
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::GetLinksForModel { model_id })
+        }),
+        "set_model_components" => {
+            parse_params::<SetModelComponentsParams>(params).and_then(|params| {
+                let model_id =
+                    validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
+                let components =
+                    pumas_library::model_library::components::ModelComponents::from_request(
+                        params.components,
+                    )
+                    .map_err(PublicError::invalid_params_because)?;
+                components
+                    .validate()
+                    .map_err(PublicError::invalid_params_because)?;
+                Ok(RpcCommand::SetModelComponents {
+                    model_id,
+                    components,
+                })
+            })
+        }
+        "clear_model_components" => parse_params::<ModelIdParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::ClearModelComponents { model_id })
+        }),
+        "get_model_components" => parse_params::<ModelIdParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::GetModelComponents { model_id })
         }),
         "resolve_model_declarations" => parse_params::<ResolveModelDeclarationsParams>(params)
             .and_then(|params| {

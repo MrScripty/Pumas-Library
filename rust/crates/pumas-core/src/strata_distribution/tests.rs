@@ -1,0 +1,432 @@
+use super::serving::*;
+use super::*;
+use std::path::{Path, PathBuf};
+
+fn engine(
+    version: &str,
+    variant: &str,
+    archs: &[&str],
+    driver: &str,
+    shape: Option<&str>,
+) -> serde_json::Value {
+    let name = match shape {
+        Some(shape) => format!("strata-{}", shape.replace('_', "-")),
+        None => "strata-engine".into(),
+    };
+    let mut package = serde_json::json!({
+        "version": version, "platform": "linux-x86_64", "backend": "cuda", "variant": variant,
+        "archs": archs, "min_driver": {"nvidia": driver}, "min_runtime": null,
+        "build_id": "x", "format": "tar.gz",
+        "url": format!("https://github.com/Niko1221/Strata/releases/download/v0.2.25/{name}-{version}-linux-x86_64-cuda-{variant}.tar.gz"),
+        "size": 10, "sha256": "a".repeat(64), "manifest_sha256": "b".repeat(64),
+        "installed_bytes": 20, "notes": ""
+    });
+    if let Some(shape) = shape {
+        package["shape"] = shape.into();
+    }
+    package
+}
+
+/// A feed of the shape v0.2.31 publishes, trimmed.
+fn feed() -> Feed {
+    let blackwell = ["sm_75", "sm_86", "sm_89", "sm_120", "compute_120"];
+    let older = [
+        "sm_60",
+        "sm_61",
+        "sm_70",
+        "sm_75",
+        "sm_80",
+        "sm_86",
+        "sm_89",
+        "compute_89",
+    ];
+    Feed::parse(
+        serde_json::json!({
+            "schema_version": 1, "feed": "strata", "channel": "stable", "sequence": 156,
+            "generated_at": "2026-12-14T00:00:00Z", "expires_at": null, "app": {},
+            "control": {"version": "0.1.80", "packages": [
+                {"platform": "linux-x86_64", "format": "tar.gz", "url": "strata-control-0.1.80-linux-x86_64.tar.gz",
+                 "size": 96744110, "sha256": "c".repeat(64), "installed_bytes": 340847507, "entry": "strata.py"},
+                {"platform": "windows-x86_64", "format": "zip", "url": "strata-control-0.1.80-windows-x86_64.zip",
+                 "size": 1, "sha256": "d".repeat(64), "installed_bytes": 1, "entry": "strata.py"}
+            ]},
+            "engine": {"packages": [
+                engine("0.1.73", "cuda12", &older, "575.51", None),
+                engine("0.1.73", "cuda13", &blackwell, "580.65", None),
+                engine("0.1.72", "cuda13", &blackwell, "580.65", None),
+                {"version": "0.1.73", "platform": "linux-x86_64", "backend": "hip", "variant": "",
+                 "archs": ["gfx1100"], "format": "tar.gz", "url": "strata-engine-hip.tar.gz",
+                 "size": 1, "sha256": "e".repeat(64)}
+            ]},
+            "shape_engines": {"packages": [
+                engine("0.1.79", "cuda13", &blackwell, "580.65", Some("q4_lite")),
+                engine("0.1.79", "cuda12", &blackwell, "575.51", Some("q4_lite")),
+                engine("0.1.67", "cuda13", &["sm_90"], "580.65", Some("hy4"))
+            ]},
+            "drafters": {}, "dsv41": {}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn rtx_5090() -> HostFacts {
+    HostFacts {
+        platform: Some("linux-x86_64"),
+        cuda_archs: vec!["sm_120".into()],
+        nvidia_driver: Some("595.84".into()),
+    }
+}
+
+#[test]
+fn the_newest_fitting_package_of_each_component_is_chosen() {
+    let selection = select(&feed(), &rtx_5090()).unwrap();
+    assert_eq!(selection.control_version, "0.1.80");
+    assert_eq!(selection.control.platform, "linux-x86_64");
+    let chosen: Vec<_> = selection
+        .engines
+        .iter()
+        .map(|package| {
+            (
+                package.component(),
+                package.version.as_str(),
+                package.variant.as_str(),
+            )
+        })
+        .collect();
+    // CUDA 13 beside CUDA 12 at one version; the older engine 0.1.72 loses.
+    assert_eq!(
+        chosen,
+        [
+            ("Strata engine".to_string(), "0.1.73", "cuda13"),
+            ("q4_lite engine".to_string(), "0.1.79", "cuda13"),
+        ]
+    );
+    // The hy4 engine has code for sm_90 only: skipped, with its reason.
+    assert_eq!(selection.skipped.len(), 1);
+    assert_eq!(selection.skipped[0].0, "hy4 engine");
+    assert!(
+        selection.skipped[0].1[0].contains("has code for sm_90"),
+        "{:?}",
+        selection.skipped
+    );
+}
+
+#[test]
+fn an_older_driver_takes_the_build_it_can_run_or_says_why_not() {
+    let mut host = rtx_5090();
+    host.nvidia_driver = Some("576.10".into());
+    let selection = select(&feed(), &host).unwrap();
+    assert!(selection
+        .engines
+        .iter()
+        .all(|package| package.variant == "cuda12"));
+    host.nvidia_driver = Some("560.00".into());
+    let refusal = select(&feed(), &host).unwrap_err();
+    assert!(
+        refusal.contains("needs NVIDIA driver 575.51 or newer; this host has 560.00")
+            && refusal.contains("Pumas does not install it"),
+        "{refusal}"
+    );
+    // A driver that does not say its version is not a refusal; Strata's own
+    // install checks it again.
+    host.nvidia_driver = None;
+    assert!(select(&feed(), &host).is_ok());
+}
+
+#[test]
+fn hosts_strata_cannot_run_here_are_refused_with_the_reason() {
+    let mut host = rtx_5090();
+    host.cuda_archs.clear();
+    let refusal = select(&feed(), &host).unwrap_err();
+    assert!(
+        refusal.contains("NVIDIA driver reports no device"),
+        "{refusal}"
+    );
+    let host = HostFacts {
+        platform: Some("windows-x86_64"),
+        ..rtx_5090()
+    };
+    assert!(host_refusal(&host)
+        .unwrap()
+        .contains("launches Strata only on Linux"));
+    let host = HostFacts {
+        platform: None,
+        ..rtx_5090()
+    };
+    assert!(host_refusal(&host)
+        .unwrap()
+        .contains("publishes packages for"));
+    let mut feed = feed();
+    feed.control
+        .packages
+        .retain(|package| package.platform != "linux-x86_64");
+    let refusal = select(&feed, &rtx_5090()).unwrap_err();
+    assert!(
+        refusal.contains("no Control package for linux-x86_64 (it has windows-x86_64)"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_card_no_engine_has_code_for_is_refused_with_every_reason() {
+    let host = HostFacts {
+        cuda_archs: vec!["sm_50".into()],
+        ..rtx_5090()
+    };
+    let refusal = select(&feed(), &host).unwrap_err();
+    assert!(refusal.starts_with("this Strata release has no engine for this host"));
+    assert!(refusal.contains("this host's GPU is sm_50"), "{refusal}");
+}
+
+#[test]
+fn a_package_for_a_newer_control_than_the_release_is_skipped() {
+    let mut feed = feed();
+    for package in &mut feed.shape_engines.packages {
+        package.min_runtime = Some("0.1.81".into());
+    }
+    let selection = select(&feed, &rtx_5090()).unwrap();
+    assert_eq!(selection.engines.len(), 1);
+    assert!(selection.skipped.iter().any(|(component, reasons)| {
+        component == "q4_lite engine" && reasons[0].contains("needs Strata Control 0.1.81")
+    }));
+}
+
+#[test]
+fn cuda_code_runs_on_its_major_version_and_ptx_on_newer_cards() {
+    let archs = |list: &[&str]| {
+        list.iter()
+            .map(|arch| (*arch).to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(arch_covers(&archs(&["sm_86"]), &archs(&["sm_89"])));
+    assert!(!arch_covers(&archs(&["sm_86"]), &archs(&["sm_80"])));
+    assert!(!arch_covers(&archs(&["sm_86"]), &archs(&["sm_90"])));
+    assert!(arch_covers(&archs(&["sm_120"]), &archs(&["sm_121"])));
+    assert!(arch_covers(&archs(&["compute_89"]), &archs(&["sm_120"])));
+    assert!(!arch_covers(&archs(&["compute_120"]), &archs(&["sm_89"])));
+    assert!(arch_covers(&archs(&["sm_86"]), &[]));
+}
+
+#[test]
+fn feed_addresses_must_name_this_projects_release_assets() {
+    assert_eq!(
+        release_asset("strata-control-0.1.80-linux-x86_64.tar.gz", "v0.2.31"),
+        Some((
+            "v0.2.31".into(),
+            "strata-control-0.1.80-linux-x86_64.tar.gz".into()
+        ))
+    );
+    assert_eq!(
+        release_asset(
+            "https://github.com/Niko1221/Strata/releases/download/v0.2.25/strata-engine-0.1.73.tar.gz",
+            "v0.2.31"
+        ),
+        Some(("v0.2.25".into(), "strata-engine-0.1.73.tar.gz".into()))
+    );
+    for refused in [
+        "https://github.com/someone/Strata/releases/download/v1/x.tar.gz",
+        "https://example.com/x.tar.gz",
+        "../x.tar.gz",
+        "https://github.com/Niko1221/Strata/releases/download/v1/a/b.tar.gz",
+        "https://github.com/Niko1221/Strata/releases/download/../x.tar.gz",
+    ] {
+        assert_eq!(release_asset(refused, "v0.2.31"), None, "{refused}");
+    }
+}
+
+#[test]
+fn a_feed_of_another_schema_is_refused() {
+    let refusal = Feed::parse(br#"{"schema_version": 2, "sequence": 1, "control": {"version": "1", "packages": []}, "engine": {"packages": []}}"#)
+        .unwrap_err();
+    assert!(refusal.contains("schema version 2"), "{refusal}");
+    assert!(Feed::parse(b"not json").is_err());
+}
+
+#[test]
+fn setup_output_names_the_run_config_or_why_it_stopped() {
+    let done = br#"{"schema_version": 1, "event": "step", "n": 1, "title": "checking your PC"}
+{"schema_version": 1, "event": "done", "exit_code": 0, "run_config": "/d/configs/qwen.json"}
+"#;
+    assert_eq!(
+        setup_outcome(done),
+        Ok(PathBuf::from("/d/configs/qwen.json"))
+    );
+    let failed = br#"{"schema_version": 1, "event": "error", "message": "the engine could not be installed", "hint": "Run strata update", "exit_code": 1}
+{"schema_version": 1, "event": "done", "exit_code": 1, "run_config": null}
+"#;
+    assert_eq!(
+        setup_outcome(failed),
+        Err("the engine could not be installed. Run strata update".into())
+    );
+    assert!(setup_outcome(b"Traceback")
+        .unwrap_err()
+        .contains("without reporting"));
+}
+
+#[test]
+fn the_served_config_names_the_model_and_never_blocks_sleep() {
+    let written = serde_json::json!({
+        "exe": "component:strata-q4-lite", "args": ["--max-context", "32768", "--native", "/m/a.gguf"],
+        "model_name": "qwen4-35b-a3b", "prevent_sleep": true, "log": "/strata/engine.log"
+    });
+    let served = serving_config(
+        written.clone(),
+        "llm/qwen/qwen4",
+        Path::new("/run/strata-engine.log"),
+        Some(16384),
+    )
+    .unwrap();
+    assert_eq!(served["model_name"], "llm/qwen/qwen4");
+    assert_eq!(served["prevent_sleep"], false);
+    assert_eq!(served["log"], "/run/strata-engine.log");
+    assert_eq!(served["exe"], "component:strata-q4-lite");
+    assert_eq!(
+        served["args"],
+        serde_json::json!(["--max-context", "16384", "--native", "/m/a.gguf"])
+    );
+    let unchanged = serving_config(written, "m", Path::new("/l"), None).unwrap();
+    assert_eq!(unchanged["args"][1], "32768");
+    let mut args = vec![serde_json::Value::from("--native")];
+    set_engine_option(&mut args, "--max-context", "8192");
+    assert_eq!(args, ["--native", "--max-context", "8192"]);
+    assert!(serving_config(serde_json::json!([]), "m", Path::new("/l"), None).is_err());
+}
+
+#[test]
+fn declared_files_take_their_roles_over_the_scans_choice() {
+    let scanned = BTreeMap::from([
+        ("shard1".to_string(), PathBuf::from("/m/a-1.gguf")),
+        ("shard2".to_string(), PathBuf::from("/m/a-2.gguf")),
+    ]);
+    let declared = [crate::model_library::components::ResolvedComponent {
+        slot: "mmproj".into(),
+        path: "/p/mmproj.gguf".into(),
+        bytes: 1,
+    }];
+    let files = model_files(&scanned, &declared);
+    assert_eq!(files.len(), 3);
+    let chosen = ScanUse {
+        family: "qwen4-35b-a3b".into(),
+        model: "UD-Q4_K_M".into(),
+        gguf_dir: "/m".into(),
+        files: scanned,
+    };
+    let args = setup_args(&chosen, &files, Path::new("/data"));
+    assert_eq!(&args[..2], ["install", "--"]);
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
+    assert!(args.windows(2).any(|pair| pair == ["--vision", "yes"]));
+    assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
+    assert!(args.windows(2).any(|pair| pair == ["--data-dir", "/data"]));
+    assert!(args.contains(&"--no-start".to_string()));
+}
+
+#[test]
+fn a_scan_that_finds_nothing_says_what_strata_reported() {
+    let report: ScanReport = serde_json::from_value(serde_json::json!({
+        "schema_version": 1, "ok": true, "builds": [
+            {"title": "Qwen4-35B-A3B UD-Q4_K_M", "can_start": false,
+             "missing": [{"name": "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", "role": "shard2"}]}
+        ],
+        "problems": ["two first shards of different builds"], "use": null
+    }))
+    .unwrap();
+    assert_eq!(report.chosen, None);
+    let refusal = report.refusal(Path::new("/m"));
+    assert!(refusal.contains("two first shards"), "{refusal}");
+    assert!(
+        refusal.contains("UD-Q4_K_M is missing Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn each_model_prepares_in_its_own_folder_with_strata_kept_private() {
+    let home = StrataHome::new("/cache/strata");
+    let a = home.model_data_dir(Path::new("/lib/llm/a"));
+    assert_ne!(a, home.model_data_dir(Path::new("/lib/llm/b")));
+    assert!(a.starts_with("/cache/strata/models"));
+    let environment: BTreeMap<_, _> = home
+        .environment(Path::new("/versions/v0.2.31"))
+        .into_iter()
+        .collect();
+    assert_eq!(environment["STRATA_NO_ACQUIRE"], "1");
+    assert_eq!(
+        environment["STRATA_COMPONENTS_DIR"],
+        "/versions/v0.2.31/components"
+    );
+    assert_eq!(
+        environment["STRATA_SETTINGS_FILE"],
+        "/cache/strata/settings.json"
+    );
+    assert!(environment["XDG_CONFIG_HOME"].starts_with("/cache/strata/"));
+    let preparing: BTreeMap<_, _> = home
+        .preparation_environment(Path::new("/versions/v0.2.31"))
+        .into_iter()
+        .collect();
+    assert!(!preparing.contains_key("STRATA_NO_ACQUIRE"));
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ALL_PROXY"] {
+        assert_eq!(preparing[name], OFFLINE_PROXY);
+    }
+    assert_eq!(preparing["NO_PROXY"], "");
+    assert_eq!(
+        preparing["STRATA_SETTINGS_FILE"],
+        environment["STRATA_SETTINGS_FILE"]
+    );
+}
+
+#[test]
+fn strata_declares_its_setup_roles_as_slots() {
+    let slots: Vec<_> = COMPONENT_SLOTS.iter().map(|slot| slot.id).collect();
+    assert_eq!(slots, ["shard1", "shard2", "mmproj", "mtp"]);
+    assert!(COMPONENT_SLOTS.iter().all(|slot| slot.option.is_none()));
+}
+
+#[test]
+fn prepared_folders_of_models_that_are_gone_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let home = StrataHome::new(root.path().join("strata"));
+    let kept_package = root.path().join("lib/llm/kept");
+    std::fs::create_dir_all(&kept_package).unwrap();
+    let kept = home.model_data_dir(&kept_package);
+    record_model_source(&kept, &kept_package).unwrap();
+    let gone_package = root.path().join("lib/llm/gone");
+    let gone = home.model_data_dir(&gone_package);
+    record_model_source(&gone, &gone_package).unwrap();
+    let unrecorded = home.root().join("models/unrecorded");
+    std::fs::create_dir_all(&unrecorded).unwrap();
+    let busy_package = root.path().join("lib/llm/busy");
+    let busy = home.model_data_dir(&busy_package);
+    std::fs::create_dir_all(&busy).unwrap();
+    let lock = prepare_lock(&busy);
+    let _held = lock.try_lock().unwrap();
+    let mut removed = prune_model_data(&home).unwrap();
+    removed.sort();
+    let mut expected = vec![gone.clone(), unrecorded.clone()];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert!(kept.is_dir() && busy.is_dir());
+}
+
+#[test]
+fn the_scan_reads_the_folder_of_the_models_first_shard() {
+    let package = Path::new("/lib/llm/q");
+    let primary = Path::new("/lib/llm/q/UD-Q4_K_M/q-00001-of-00002.gguf");
+    assert_eq!(
+        scan_folder(&[], Some(primary), package),
+        Path::new("/lib/llm/q/UD-Q4_K_M")
+    );
+    assert_eq!(scan_folder(&[], None, package), package);
+    let declared = [crate::model_library::components::ResolvedComponent {
+        slot: "shard1".into(),
+        path: "/lib/llm/q/other/a.gguf".into(),
+        bytes: 1,
+    }];
+    assert_eq!(
+        scan_folder(&declared, Some(primary), package),
+        Path::new("/lib/llm/q/other")
+    );
+}

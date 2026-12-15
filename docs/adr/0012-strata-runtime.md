@@ -1,0 +1,218 @@
+# ADR 0012: Strata from its official releases, with component declarations
+
+Status: Proposed (2026-12-15).
+
+The first draft of this ADR (2026-12-03) built the looped-adapter fork
+`alesha-pro/Strata` (`feat/looped-qwen4exp`) from source. At that time
+official Strata could not run loop adapters, and the owner had chosen the
+fork for that reason. On 2026-12-15 the owner decided: "We should be using
+official strata instead of the fork." Official Strata (`Niko1221/Strata`,
+MIT) publishes signed binary packages with every release, so nothing needs
+to be built on the user's machine. This version of the ADR installs those
+packages. It drops the fork's loop features (`loop_passes`, the adapter slot
+role and the catalog's adapter marking) before they were ever released.
+Official Strata has merged loop-adapter support since then (`--loop on|off`
+in its setup, `docs/LOOPED_ADAPTER.md`); whether Pumas offers it again is a
+separate, additive decision.
+
+Builds on [ADR 0007](0007-model-declarations.md) (models declare how to use
+them). It introduces component declarations, the record of which files a
+multi-component model's runtime loads; other runtimes that load several files
+per model register their own vocabularies in the same record.
+
+Affected boundaries: the `strata` app and its installer
+(`pumas-core/src/strata_distribution.rs`,
+`pumas-app-manager/src/version_manager/installer/strata.rs`), the version
+listing (`network/github.rs`), the `strata` provider and `strata_serve` mode
+(`providers/mod.rs`, `runtime_profiles`), the component vocabularies
+(`model_library/components.rs`) and the serving adapter
+(`pumas-rpc/src/handlers/serving_strata.rs`).
+
+## Context
+
+Strata runs large mixture-of-experts models on one consumer GPU by keeping
+the busiest experts in VRAM, the rest in RAM, and reading what does not fit
+from the model files on the SSD.
+
+Each release (`v0.2.x`) of `Niko1221/Strata` publishes:
+
+- the desktop app installers (AppImage, dmg, Windows setup). Pumas does not
+  use them;
+- **Control** (`strata-control-<version>-<platform>.tar.gz|zip`), the headless
+  terminal distribution: a private CPython, the `strata` CLI, setup, the
+  OpenAI-compatible API server and its tools. It installs nothing and
+  downloads nothing on its own;
+- **engine packages**: the Strata engine (`strata-engine`) and one engine per
+  Qwen4 model shape (`strata-q4-lite`, `strata-hy4`, ...). Each is built per
+  platform, GPU backend (CUDA, HIP, SYCL, Metal), architecture set and
+  minimum driver, with a manifest that lists every file's SHA-256 and is
+  signed with Ed25519;
+- **the update feed** (`strata-feed.json` and its signature;
+  `strata-feed-linux-aarch64.json` for Linux ARM64). It names, for each
+  platform, the Control package and every engine package with its address,
+  size, SHA-256 and requirements. A release uploads only the packages that
+  changed; the feed names the others by their address in the earlier release
+  that published them.
+
+On the reference machine (RTX 5090 Laptop GPU, compute capability 12.0,
+driver 595.84, Linux x86-64), release v0.2.31 offers Control 0.1.80
+(96,744,110 bytes) and the CUDA 13 builds of the Strata engine 0.1.73 and the
+shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
+2,457,857,288 bytes together.
+
+## Decision
+
+### The runtime is a release's headless packages
+
+- **A version is a GitHub release of `Niko1221/Strata`**, listed as GitHub
+  lists it. Nothing is pinned. A release without an update feed for this
+  host is listed with that reason.
+- **The headless Control package is the runtime**, never the desktop app.
+  Control is what Pumas launches (`bin/strata`), and it holds the server,
+  setup and the tools.
+- **The feed chooses the packages.** It is a release asset, downloaded and
+  checked against the SHA-256 GitHub publishes for it. Pumas takes the Control
+  package for this host's platform. For each engine component it takes the
+  newest package that fits the host, using Strata's own rules: same platform
+  and backend, CUDA code for every NVIDIA device (machine code of the same
+  major version and an equal or older minor version, or PTX of an equal or
+  older generation), the NVIDIA driver at or above the package's minimum,
+  and Control at or above the package's minimum. Among equal versions, a
+  package with code for every device of the host comes first, then the one
+  that needs the newer driver (CUDA 13 beside CUDA 12). A component with no
+  fitting package is skipped, and the reasons are logged and recorded. A
+  release with no fitting engine at all refuses the install with every
+  reason.
+- **Every engine package that fits is installed**, not only the one a
+  particular model needs. Strata picks the engine from the model's geometry
+  when the model is prepared (below), so a version serves every model family
+  it supports, with no per-model rule in Pumas. On the reference machine that
+  is 2.46 GB of downloads.
+- **Every package is verified twice before it is used.** Each must be a
+  release asset of `Niko1221/Strata`. The SHA-256 and size GitHub publishes
+  for it must equal the feed's, and the acquisition pipeline downloads it,
+  resumably, and checks the bytes against that digest. Then Control installs
+  each engine package with `strata components install-file`, which checks the
+  manifest's signature against the keys Control ships, every file's hash and
+  the package's fit, and test-starts the engine (`--version`, and the shape
+  for a shape engine) before it is kept. Control checks the files again at
+  every start.
+- **The installed version** is Control, unpacked; `components/`, the engine
+  packages as Control lays them out; and `STRATA.json`, which records the
+  release, the feed's sequence and SHA-256, and every package chosen and
+  skipped. The verified downloads are not kept.
+- **Linux only for now.** Pumas launches managed runtimes on Windows and
+  macOS only where they are qualified there, and Strata is not yet. A host
+  without an NVIDIA GPU is refused at listing time. Strata publishes AMD
+  (ROCm) and Intel (SYCL) engines, but Pumas does not detect those GPUs for
+  Strata yet. The NVIDIA driver belongs to the operating system; a driver
+  older than a package needs is named in the refusal with the download page.
+
+### Models declare their files: component declarations
+
+- **A model records which file fills each of its runtime's component slots**
+  (`components` in its metadata: `runtime`, an optional `recipe`, and one
+  `{slot, model_id?, file}` per filled slot). A slot's file is in the model's
+  own package, or in another library model's package (`model_id`), so a shared
+  file is stored once. `set_model_components`, `get_model_components` and
+  `clear_model_components` record, read and remove it.
+- **The vocabulary is the runtime's.** Each runtime plugin that loads several
+  files per model registers its slots (`model_library/components.rs`): each
+  slot's id, whether it is required and the launch option that loads it,
+  plus whether declarations name a recipe and any further rule of the
+  runtime. Pumas holds no per-model rule about which files a model needs.
+- **A record is checked when it is set and resolved again at every launch.**
+  A stored record reads fields a later version adds; a request that sets one
+  is read strictly. An unknown runtime or slot, a slot filled twice, two
+  slots that load the same option, a missing required slot, a path with `..`
+  or a root, a referenced package that is not a library model, or a file
+  missing or resolving outside its package (after symlinks) is refused with
+  the reason.
+- **Strata's slots are its setup's file roles**: `shard1` (required),
+  `shard2`, `mmproj` (the vision projector) and `mtp` (the draft layer). They
+  have no launch option of their own: Strata takes them as
+  `--gguf-file ROLE=PATH`. A Strata model needs no declaration when its
+  package holds its files. A declaration is for files kept elsewhere, such as
+  a vision projector another library model holds.
+
+### Serving
+
+- **Three steps, all run by the installed Control**, as owned child
+  processes. None of them downloads anything: Pumas owns every download.
+  The scan and the server run with acquiring forbidden
+  (`STRATA_NO_ACQUIRE`). Setup cannot: Strata counts its own bundled
+  preparation tools as install steps, which that switch refuses. So setup
+  runs with its proxy set to a host that never resolves (an RFC 6761
+  `.invalid` name). Strata reaches the network only through Python's urllib,
+  which honors the proxy, so every fetch fails at once and setup carries on
+  as offline, as it does for its offline users.
+  1. `strata scan <folder> --output json` identifies the model by content:
+     its family, its build and the file of each role. The folder is the
+     model's package, or the folder of its declared `shard1`. A folder with
+     nothing Strata can start is refused with what the scan reported.
+  2. `strata install -- --family F --model M --gguf-dir D --gguf-file ROLE=PATH
+     ... --data-dir <folder> --yes --no-start --output jsonl` prepares the
+     files the engine reads (for a Qwen4 GGUF build, a model view and an
+     expert table) and writes a run configuration. Declared slots replace
+     the scan's file for their role. Strata fetches two optional pieces
+     itself, which Pumas turns off unless the model declares them: the
+     vision projector (`--vision no` without an `mmproj` file) and the
+     draft layer (`--mtp off` without an `mtp` file; it speeds up decoding).
+     Setup refuses, with its reason, a model whose engine is not installed.
+     The model's own files are not written.
+  3. `strata serve --config <run config> --ready-file <file> --offline
+     --host 127.0.0.1 --port P` runs the API server and engine in the
+     foreground as the profile's managed process.
+- **Strata's state is Pumas's.** Strata runs as an embedded host, as its
+  desktop app does. Its settings file, profiles, XDG folders and prepared
+  files are under `launcher-data/cache/strata/`. Each model is prepared in
+  its own folder there, because Strata names prepared files after the build
+  and two models of one build would otherwise share them. Saved tuning from
+  another Strata install is ignored (`STRATA_NO_PRESET`), and keep-awake is
+  off (`prevent_sleep: false` in the run configuration). The server's
+  "telemetry" is a local `/metrics` sampler and sends nothing.
+- **Memory follows Strata's own plan.** The run configuration is setup's. Pumas
+  changes only the served name, the engine log, keep-awake, and the context
+  when the request names one (`--max-context`). The served model reports the
+  engine's context.
+- **Readiness** is the owned process listening and `/health` reporting this
+  model loaded. Loading streams the model from disk, so readiness is waited
+  for while the owned process runs, with no fixed deadline. A process that
+  stops ends the wait with the last line of the engine's (or else the
+  server's) log and where the logs are. Each launch first clears the previous
+  run's engine log and ready file, so the reason is this launch's.
+
+## Alternatives considered
+
+- **Keep the fork as a source build.** The owner chose official Strata.
+  Official Strata also has binaries, signed packages and loop-adapter
+  support now, so a build on the user's machine has no remaining reason.
+- **Let Strata download its own engines** (`strata update`). Strata's updater
+  verifies the same signatures, but its downloads would bypass Pumas's
+  acquisition: no shared resume, progress, custody or cancellation. Pumas
+  downloads, and Control installs and verifies what Pumas downloaded.
+- **Install only the engine a model needs**, when it is first served. Serving
+  would then download, which no runtime does in Pumas. A version would also
+  be incomplete in ways the version list cannot show. The cost of installing
+  every fitting engine is disk: 1.6 GB on the reference machine beyond Control
+  and the q4_lite engine.
+- **Reimplement the feed's signature check in Pumas.** Control's
+  `install-file` checks each package's signed manifest with the keys it ships,
+  and the feed itself is checked against GitHub's published digest. A second
+  implementation of the signature format in Pumas would drift from Strata's.
+- **The desktop app.** It is a GUI, and its own updater and process ownership
+  would compete with Pumas's.
+
+## Consequences
+
+- An install downloads Control and every fitting engine package (2.55 GB on
+  the reference machine) and builds nothing.
+- The first serve of a model prepares Strata's files for it; for a Qwen4
+  GGUF build that is a model view about the size of the first shard (23 GB
+  for a 35B-A3B UD-Q4_K_M).
+- Strata decides which models it can run. A model Strata does not recognize
+  is refused with its scan's reason, not guessed at by Pumas.
+- Loop adapters are not offered. Official Strata supports them through
+  setup's `--loop on` with an adapter file it downloads itself. Offering them
+  again needs a decision on where that file comes from and how a serve asks
+  for it. It would be an additive option.

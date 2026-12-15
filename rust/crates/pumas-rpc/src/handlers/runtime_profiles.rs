@@ -491,6 +491,7 @@ mod tests {
             ("onnx_runtime", "onnx-runtime"),
             ("torch", "torch"),
             ("trellis_cpp", "trellis-cpp"),
+            ("strata", "strata"),
         ];
         if pumas_library::basalt_distribution::available() {
             expected.push(("basalt", "basalt"));

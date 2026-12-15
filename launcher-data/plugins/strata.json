@@ -1,0 +1,30 @@
+{
+  "id": "strata",
+  "displayName": "Strata",
+  "description": "Strata from its official releases: one server per GGUF chat model, streaming the experts that do not fit in VRAM or RAM from disk",
+  "icon": "layers",
+  "githubRepo": "Niko1221/Strata",
+  "installationType": "binary",
+
+  "capabilities": {
+    "hasVersionManagement": true,
+    "supportsShortcuts": false,
+    "hasDependencies": false,
+    "hasConnectionUrl": false,
+    "hasModelLibrary": true,
+    "hasStats": false
+  },
+
+  "modelCompatibility": {
+    "supportedFormats": ["gguf"]
+  },
+
+  "panelLayout": [
+    {"type": "version_manager"},
+    {"type": "runtime_profiles", "config": {"provider": "strata"}},
+    {"type": "model_library", "config": {"filter": "gguf"}}
+  ],
+
+  "sidebarPriority": 25,
+  "enabledByDefault": true
+}

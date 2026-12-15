@@ -24,6 +24,7 @@
 pub(crate) mod artifact_identity;
 mod artifact_load_target;
 pub(crate) mod companion_files;
+pub mod components;
 pub mod declarations;
 mod dependencies;
 pub(crate) mod dependency_pins;

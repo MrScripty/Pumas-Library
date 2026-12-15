@@ -122,6 +122,7 @@ impl RuntimeProviderAdapters {
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
             Arc::new(TrellisCppRuntimeProviderAdapter),
+            Arc::new(StrataRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
             adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
@@ -493,6 +494,40 @@ impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
         {
             return Err(PumasError::InvalidParams {
                 message: "trellis.cpp requires a managed trellis_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+pub struct StrataRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for StrataRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::Strata
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::strata())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::Strata
+            || profile.provider_mode != RuntimeProviderMode::StrataServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "Strata requires a managed strata_serve profile".to_string(),
+            });
+        }
+        // Strata's engines run on a GPU; Auto means its default GPU.
+        let modes = ProviderBehavior::strata().device_modes;
+        let mode = profile.device.mode;
+        if mode != RuntimeDeviceMode::Auto && !modes.contains(&mode) {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "Strata's engines run on a GPU, so a profile cannot use device mode {mode:?}; \
+                     use one of {modes:?}"
+                ),
             });
         }
         Ok(())
@@ -1660,6 +1695,33 @@ mod tests {
             .await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn strata_profiles_refuse_device_modes_its_engine_cannot_run() {
+        let mut profile = managed_llama_cpp_profile("strata-gpu");
+        profile.provider = RuntimeProviderId::Strata;
+        profile.provider_mode = RuntimeProviderMode::StrataServe;
+        for mode in [
+            RuntimeDeviceMode::Auto,
+            RuntimeDeviceMode::Gpu,
+            RuntimeDeviceMode::SpecificDevice,
+        ] {
+            profile.device.mode = mode;
+            assert!(StrataRuntimeProviderAdapter
+                .validate_profile(&profile)
+                .await
+                .is_ok());
+        }
+        for mode in [RuntimeDeviceMode::Cpu, RuntimeDeviceMode::Hybrid] {
+            profile.device.mode = mode;
+            let error = StrataRuntimeProviderAdapter
+                .validate_profile(&profile)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("run on a GPU"), "{error}");
+        }
     }
 
     fn managed_llama_cpp_profile(profile_id: &str) -> RuntimeProfileConfig {

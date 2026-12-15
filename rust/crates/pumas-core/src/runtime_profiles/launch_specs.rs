@@ -277,7 +277,8 @@ fn profile_runtime_env_vars(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
-            | RuntimeProfileBinaryLaunchKind::TrellisServe,
+            | RuntimeProfileBinaryLaunchKind::TrellisServe
+            | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -367,6 +368,17 @@ fn profile_runtime_extra_args(
             // serving mode: the server refuses to fall back to it.
             let mut args = runtime_listener_args(endpoint_url, port)?;
             args.push("--require-gpu".to_string());
+            Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {
+            // `strata serve` runs Strata's API server and engine in the
+            // foreground. The run configuration and the ready file are added
+            // per model at launch; `--offline` keeps the server from fetching
+            // remote images or starting tool processes.
+            let mut args = vec!["serve".to_string(), "--offline".to_string()];
+            args.extend(runtime_listener_args(endpoint_url, port)?);
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),

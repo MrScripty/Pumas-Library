@@ -189,6 +189,10 @@ Python sidecar. The sidecar code ships inside Pumas and runs against the
 interpreter and packages of an installed Torch runtime, so every runtime runs
 the sidecar of the running Pumas
 ([layout](../torch-server/README.md#sidecar-and-runtime-layout)).
+Runtimes come from publisher release archives or package-index wheels.
+Strata's packages are chosen from its release's update feed, downloaded by
+Pumas and installed by Strata's own Control, which checks their signatures
+([ADR 0012](adr/0012-strata-runtime.md)).
 
 Pumas owns each managed runtime's process tree and keeps it from outliving a
 crashed Pumas. On Linux, the leader of the tree's process group dies with its

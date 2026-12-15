@@ -122,6 +122,62 @@ pub fn probe_compute_capabilities() -> Option<Vec<(i32, i32)>> {
     }
 }
 
+/// The NVIDIA Management Library, which reports the driver's own version.
+#[cfg(windows)]
+const MANAGEMENT_LIBRARY: &str = "nvml.dll";
+/// The NVIDIA Management Library, which reports the driver's own version.
+#[cfg(not(windows))]
+const MANAGEMENT_LIBRARY: &str = "libnvidia-ml.so.1";
+
+/// The installed driver's version as it names itself (`595.84`), or `None`
+/// when the management library cannot be loaded or does not say.
+///
+/// Runtimes whose packages name a minimum driver release, rather than a CUDA
+/// version, compare against this.
+pub fn probe_driver_version() -> Option<String> {
+    // `NVML_SYSTEM_DRIVER_VERSION_V2_BUFFER_SIZE` from nvml.h.
+    const BUFFER: usize = 80;
+    // SAFETY: This loads the system's NVIDIA management library by its fixed
+    // name, installed with the driver; it is never a request-supplied path.
+    let library = unsafe { libloading::Library::new(MANAGEMENT_LIBRARY) }.ok()?;
+    type Init = unsafe extern "C" fn() -> i32;
+    type Version = unsafe extern "C" fn(*mut std::ffi::c_char, u32) -> i32;
+    type Shutdown = unsafe extern "C" fn() -> i32;
+    // SAFETY: These are NVML's C ABI entry points `nvmlInit_v2(void)`,
+    // `nvmlSystemGetDriverVersion(char*, unsigned)` and `nvmlShutdown(void)`;
+    // each symbol borrows `library`, which outlives every call below.
+    let (init, version, shutdown) = unsafe {
+        (
+            library.get::<Init>(b"nvmlInit_v2\0").ok()?,
+            library
+                .get::<Version>(b"nvmlSystemGetDriverVersion\0")
+                .ok()?,
+            library.get::<Shutdown>(b"nvmlShutdown\0").ok()?,
+        )
+    };
+    let mut buffer = [0 as std::ffi::c_char; BUFFER];
+    // SAFETY: NVML writes at most `BUFFER` bytes, NUL-terminated, into the
+    // buffer it is given; init and shutdown are paired.
+    let named = unsafe {
+        if init() != 0 {
+            return None;
+        }
+        let result = version(buffer.as_mut_ptr(), BUFFER as u32);
+        shutdown();
+        result == 0
+    };
+    if !named {
+        return None;
+    }
+    let bytes: Vec<u8> = buffer.iter().map(|byte| *byte as u8).collect();
+    let text = std::ffi::CStr::from_bytes_until_nul(&bytes)
+        .ok()?
+        .to_string_lossy()
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

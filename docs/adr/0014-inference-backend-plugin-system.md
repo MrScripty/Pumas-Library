@@ -110,8 +110,8 @@ Affected boundaries:
 
 | Area | Paths |
 | --- | --- |
-| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `runtime_profiles/torch_sidecar.rs` (the embedded Torch worker files); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
-| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `api_proxy.rs` (`PluginApiProxy`, which takes the worker address from the process owner or the default profile instead of `defaultPort`); `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
+| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `runtime_profiles/torch_sidecar.rs` (the embedded Torch worker files); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup, and `child_environment.rs` for `envOverride` pass-through); `launcher/` (the updater, limited to launcher tags); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
+| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `version_manager/managed_python.rs` (a linux-aarch64-gnu managed CPython); `api_proxy.rs` (`PluginApiProxy`, which takes the worker address from the process owner or the default profile instead of `defaultPort`); `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
 | `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`, `get_plugin`, `get_plugins`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
 | Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view; `VersionListItemInfo.tsx`, `TorchInstallPreview.tsx` and `types/torch-install.ts` (the Torch labels) |
 | Contracts | [torch-provider-protocol.md](../contracts/torch-provider-protocol.md) (generalized); [generation-lifetime.md](../contracts/generation-lifetime.md); [model-operations-v1.md](../contracts/model-operations-v1.md) (public shape unchanged) |
@@ -507,8 +507,10 @@ Field rules:
     `get_runtime_providers` reports a plugin's device modes as the union
     of its installed variants' modes once any is installed, which is what
     today's Torch-only narrowing (`handlers/runtime_profiles.rs`) does;
-    Torch's `variant_selection` part maps each installed build to its
-    variant.
+    Torch's `variant_selection` part maps each install to its modes from
+    its recipe and its install probe, as `torch_device_modes` does today
+    (a `cpu` build whose probe passed `mps_tensor` also offers `gpu`, and
+    a build with no recorded build field counts as accelerated).
     ONNX Runtime's one `cpu` variant omits them, as today: on macOS its
     `gpu` mode uses the bundled CoreML provider, and elsewhere `gpu` on a
     CPU build is refused at launch with today's reason. A control that
@@ -737,7 +739,10 @@ gateway, which ADR 0002 warned against.
   plugin's default profile when that profile saves one (Ollama's
   `127.0.0.1:11434`, as today). Otherwise `call_plugin_endpoint` refuses
   and `check_plugin_health` reports not healthy, each with the reason that
-  no worker is running and no address is saved.
+  no worker is running and no address is saved. Both send through the
+  shared provider client that the gateway and native passthrough use, not
+  `PluginApiProxy`'s plain TCP client, so they reach a `private_socket`
+  worker and send the per-launch key where the worker requires one.
 
 **Transport is a manifest field** (`worker.transport`). The protocol messages
 do not change with it.
@@ -1408,7 +1413,9 @@ The frontend renders backend descriptors only.
   - `PROVIDER_IDS` (`useServingStatus.ts`);
   - `SHIPPED_ICONS` (`calm/engines.ts`), replaced by the manifest's
     `presentation.engineImage` (Ollama's `ollama-icon.png` and the Torch,
-    llama.cpp and ONNX Runtime SVGs, as today). Identity `icon` keeps
+    llama.cpp, ONNX Runtime and Basalt SVGs, as today's map and
+    `./{appId}-icon.svg` convention resolve them; trellis.cpp keeps its
+    monogram). Identity `icon` keeps
     today's generic icon names (`cpu`, `circuit-board`, `box`, `flame`)
     for `get_plugins`, so neither output changes;
   - the `appId === 'torch'` branches in `InstallDialog.tsx` and the
@@ -1582,8 +1589,13 @@ v0.35.0, the latest release (2026-12-08).
 - **Linux** is the documented platform ("OS: Linux").
   - Python 3.11 to 3.14 is supported, on GPU and on CPU.
   - NVIDIA GPUs need compute capability 7.5 or higher. Release binaries are
-    built for CUDA 13.0, and 0.32.0 was the last release with CUDA 12.9
-    binaries.
+    built for CUDA 13.0 from 0.20.0 and for CUDA 13.2.1 from 0.35.0 (its
+    release notes; the install page still says 13.0), and 0.32.0 was the
+    last release with CUDA 12.9 binaries. The CUDA source's PyTorch index
+    therefore follows each release's CUDA build (`cu130` below is the
+    0.20.0 to 0.34.x value): the CUDA variant's pull request derives it
+    per release, as the ROCm source does, and confirms the minimum
+    driver. The `preferIndexFor` rule itself is unchanged.
   - AMD support needs ROCm 6.3 or later. The default pre-built ROCm index
     needs Python 3.14.
   - CPU on x86_64 recommends `avx512f`; `avx2` works with limited features.
@@ -1662,8 +1674,11 @@ offered the CPU variant, with the CUDA variant listed as planned.
   processes already use. ADR 0015 may revise that size through a manifest
   change. CPU tensor parallelism across NUMA nodes also belongs to ADR
   0015.
-  `--kv-cache-memory-bytes`, which replaces `VLLM_CPU_KVCACHE_SPACE`, is
-  not used.
+  `--kv-cache-memory-bytes` is not used. Upstream still honours the legacy
+  `VLLM_CPU_KVCACHE_SPACE` (`vllm/platforms/cpu.py`), which would override
+  the fraction Pumas passes; it is not on the child-environment allowlist,
+  and review keeps it out of the worker's environment, as with
+  `VLLM_SERVER_DEV_MODE`.
 
 **WSL2 notes.** These are notes, not refusals.
 - The GPU belongs to the Windows NVIDIA driver, which is host-owned. Pumas
@@ -1758,9 +1773,9 @@ manifest needs three more things.
     host's C++ compiler during warm-up. Upstream's CPU image installs
     `g++` for that reason (`docker/Dockerfile.cpu`). Both CPU variants
     declare `g++` in `requires.hostTools`, and the x86_64 one also `gcc`,
-    which `triton-cpu`'s launcher build uses (`requirements/cpu.txt`
-    installs `triton-cpu` only on x86_64, and only in newer releases; the
-    manifest pull request records from which). A desktop or WSL install
+    which the Triton CPU launcher build uses (`requirements/cpu.txt`
+    installs `triton` from `triton-lang/triton-cpu` releases by direct URL,
+    only on x86_64, from 0.31.0). A desktop or WSL install
     without a compiler is therefore refused before download with the
     package to install. `envOverride` (`CXX`, `CC`) lets a user name
     another compiler: Pumas probes it and passes the variable to the

@@ -1747,7 +1747,9 @@ v0.35.0, the latest release (2026-12-08).
     confirms each build's minimum driver. The `preferIndexFor` rule itself
     is unchanged.
   - AMD support needs ROCm 6.3 or later. The default pre-built ROCm index
-    needs Python 3.14.
+    (`https://wheels.vllm.ai/rocm/`) targets ROCm 10.1 and glibc 2.35 or
+    later, and needs Python 3.14, so the ROCm pull request takes its
+    floors from the index, not from the 6.3 source-build minimum.
   - CPU on x86_64 recommends `avx512f`; `avx2` works with limited features.
     CPU on AArch64 requires NEON. Release `+cpu` wheels are GitHub release
     assets, installed with Torch from the PyTorch CPU index.
@@ -1760,7 +1762,7 @@ v0.35.0, the latest release (2026-12-08).
 
 | Variant | Qualification, source and requirements |
 | --- | --- |
-| `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13, compute capability 7.5, and the host C compiler (`gcc`, `envOverride` `CC`) that Triton's launcher build uses at launch (`triton/runtime/build.py`). |
+| `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13, compute capability 7.5, and the host C compiler (`gcc`, `envOverride` `CC`) that Triton's launcher build uses at launch (`triton/runtime/build.py`). Triton also finds `libcuda.so.1` through `ldconfig -p`, `LD_LIBRARY_PATH` or `TRITON_LIBCUDA_PATH`; the CUDA variant's pull request confirms that lookup natively and under WSL2 (`/usr/lib/wsl/lib`). |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement, and the host C compiler Triton's launcher build needs (`gcc`, `envOverride` `CC`, as the CUDA variants do), before the variant can be `qualified`. |
 | `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu`, C++ compiler and C compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. Same requirements as the x86_64 CUDA variant, including the host C compiler (`gcc`, `envOverride` `CC`). |
@@ -2244,7 +2246,7 @@ former number is in brackets.
 | vLLM and SGLang scope [4] | vLLM is the first new plugin and is supported on Linux, including WSL2, on GPU and CPU: CUDA first (available after live acceptance, which waits for downloads), ROCm later, CPU on x86_64 and AArch64 (x86_64 once its evidence includes a run on a host without `avx512f`; AArch64 once Pumas ships a Linux aarch64 build, open question 15). By default a host gets a qualified GPU variant when its GPU is observed and meets the driver requirements, otherwise the qualified CPU variant for its architecture when one fits; otherwise there is no default, and a host with no fitting qualified variant is refused with the variants' reasons. WSL caveats are notes, not refusals. Native Windows and macOS are refused with a reason. The `source` and `preferIndexFor` index rule stands as proposed. SGLang comes second. | [vLLM platform support](#vllm-platform-support), phase 3 |
 | MLX (new) | MLX is a supported plugin for Apple Silicon: a Tier 1 manifest over `mlx_lm.server`, installed from PyPI wheels, with MLX-quantized safetensors packages as a runnable format that only MLX serves. It is built in phase 3 as an early proof alongside vLLM. CI on Apple Silicon runners qualifies install, protocol and adapter, without a served request, because those runners have no usable GPU. Real-hardware evidence is added when a Mac is available. ADR 0015 covers memory and fit. | [MLX on Apple Silicon](#mlx-on-apple-silicon), phase 3 |
 | macOS hardware (new) | For every plugin, macOS means Apple Silicon only. Intel Macs are deprecated and not supported. | Section 1, variants |
-| Secrets (new) | Every secret Pumas keeps, including a direct-access key, goes through the unified secret store (the OS keyring); nothing is written to plain text, and with no keychain the feature is refused with that reason. Per-launch keys exist only for the worker's lifetime. | Section 3; section 1 (`auth`); section 8 (containers); open question 16 |
+| Secrets (new) | Every secret Pumas keeps, including a direct-access key, goes through the unified secret store (the OS keyring); nothing persistent is written to plain text, and with no keychain the feature is refused with that reason. Per-launch keys exist only for the worker's lifetime. | Section 3; section 1 (`auth`); section 8 (containers); open question 16 |
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
 | Order of #235 and #236 [5] | As recommended: #235 (sd.cpp) merges first, then #236 (Strata), and both migrate in phase 3. #235 stays on hold until downloads resume, because the owner has paused bandwidth. | [The open pull requests](#the-open-pull-requests) |
 | Branch integration [6] | As recommended: the plugin branch merges to `main` at each phase exit. | [Phases](#phases) |
@@ -2438,7 +2440,8 @@ result as the plugin's evidence.
     "modalities": {
       "byModelType": {"llm": {"input": ["text"], "output": ["text"]},
                       "vlm": {"input": ["text", "image"], "output": ["text"]},
-                      "embedding": {"input": ["text"], "output": ["embedding"]}}
+                      "embedding": {"input": ["text"], "output": ["embedding"]},
+                      "reranker": {"input": ["text"], "output": ["score"]}}
     }
   },
   "models": {"formats": ["safetensors"], "layout": "package_directory",

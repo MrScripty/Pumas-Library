@@ -313,6 +313,26 @@ describe('useModelLibraryActions', () => {
     expect(result.current.recoveringPartialModelIds.size).toBe(0);
   });
 
+  it('says the library is busy when other library work refuses a partial resume', async () => {
+    resumePartialDownloadMock.mockResolvedValueOnce({
+      success: false,
+      action: 'none',
+      download_id: null,
+      status: null,
+      reason_code: 'download_root_busy',
+      error: 'The partial download could not be resumed.',
+    });
+    const { result } = renderLibraryActions({});
+
+    await act(async () => {
+      await result.current.handleRecoverPartialDownload(partialModel());
+    });
+
+    expect(result.current.downloadErrors).toEqual({
+      'llm/org-model': 'Other library work is still using the model library. Try again when it finishes.',
+    });
+  });
+
   it('lists the models again when a ticket is refused, stale or gone', async () => {
     for (const reasonCode of ['recovery_unavailable', 'recovery_context_stale', 'model_not_found']) {
       resumePartialDownloadMock.mockResolvedValueOnce({

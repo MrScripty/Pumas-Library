@@ -118,11 +118,11 @@ impl HuggingFaceClient {
             .to_string()
     }
 
-    /// The start of a resume wait that is already spent: a try made with it
-    /// takes a free root but does not wait for a held one.
-    pub(super) fn spent_resume_wait(&self) -> Instant {
-        let now = Instant::now();
-        now.checked_sub(self.user_resume_root_wait()).unwrap_or(now)
+    /// When a user's resume request starting now stops waiting for the
+    /// library root. A try with a deadline already reached takes a free root
+    /// but does not wait for a held one.
+    pub(super) fn user_resume_deadline(&self) -> Instant {
+        Instant::now() + self.user_resume_root_wait()
     }
 
     /// The answer of a user's resume retried after its download settled. A
@@ -171,14 +171,13 @@ impl HuggingFaceClient {
 
     /// After a user's resume found nothing to resume: whether to try once
     /// more. A resume sent while a pause was settling (still pausing, or
-    /// paused with its worker not yet exited) waits, within the resume's wait
-    /// from `started`, for the download to settle paused or failed with its
+    /// paused with its worker not yet exited) waits, until the resume's
+    /// `deadline`, for the download to settle paused or failed with its
     /// worker gone, and is tried again. A download already settled when
     /// first looked at may have settled just after the first try looked, so
     /// it is tried again only while the root is free. One owned by a
     /// recovery, cancel or admission transition is not retried.
-    pub(super) async fn resume_retry(&self, download_id: &str, started: Instant) -> ResumeRetry {
-        let wait = self.user_resume_root_wait();
+    pub(super) async fn resume_retry(&self, download_id: &str, deadline: Instant) -> ResumeRetry {
         let mut settling = false;
         loop {
             // Subscribed before the check, so a change in between wakes the wait.
@@ -193,7 +192,7 @@ impl HuggingFaceClient {
                 },
                 Resumability::Absent | Resumability::NotResumable => return ResumeRetry::No,
             }
-            let remaining = wait.saturating_sub(started.elapsed());
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || self.download_tasks.is_closed() {
                 return ResumeRetry::No;
             }
@@ -209,11 +208,11 @@ impl HuggingFaceClient {
         &self,
         context: &DownloadInvocationContext,
         download_id: &str,
-        user_started: Option<Instant>,
+        user_deadline: Option<Instant>,
     ) -> Result<ResumeProtection> {
-        if let Some(started) = user_started {
+        if let Some(deadline) = user_deadline {
             return self
-                .protect_user_resume(context, download_id, started)
+                .protect_user_resume(context, download_id, deadline)
                 .await;
         }
         // The download's own transfer, import or completion settlement can
@@ -235,7 +234,7 @@ impl HuggingFaceClient {
     }
 
     /// Take the library root for a user's resume of `download_id`, waiting
-    /// while other work holds it, within the request's wait from `started`.
+    /// while other work holds it, until the request's `deadline`.
     ///
     /// The uncontended path reads no download state, so it keeps the resume's
     /// lock order. Nothing is held while waiting. While waiting, background
@@ -247,9 +246,8 @@ impl HuggingFaceClient {
         &self,
         context: &DownloadInvocationContext,
         download_id: &str,
-        started: Instant,
+        deadline: Instant,
     ) -> Result<ResumeProtection> {
-        let wait = self.user_resume_root_wait();
         // Marks the library root as awaited by this resume once it is refused,
         // so background work on it gives way; dropped on return, once the
         // resume holds the root or gives up.
@@ -282,10 +280,11 @@ impl HuggingFaceClient {
                 Resumability::NotResumable => return Ok(ResumeProtection::NotResumable),
                 Resumability::Pausing | Resumability::Resumable => {}
             }
-            if waiting_mark.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // Only a resume that will wait asks background work to give way.
+            if waiting_mark.is_none() && !remaining.is_zero() {
                 waiting_mark = Some(user_action_waiting(&busy_root));
             }
-            let remaining = wait.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 // Named right after the refused grant, while its holder most
                 // likely still has it. A holder here marks the root just after

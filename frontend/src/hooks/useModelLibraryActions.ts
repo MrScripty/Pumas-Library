@@ -35,6 +35,8 @@ function formatPartialResumeError(reasonCode?: string | null, fallback?: string 
       return 'Download is already completed.';
     case 'already_cancelled':
       return 'Download was cancelled; start a new download.';
+    case 'download_root_busy':
+      return 'Other library work is still using the model library. Try again when it finishes.';
     default:
       return fallback || 'Failed to resume partial download.';
   }

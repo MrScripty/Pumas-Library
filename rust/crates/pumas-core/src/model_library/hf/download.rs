@@ -7138,33 +7138,33 @@ impl HuggingFaceClient {
     /// While other library work holds the library root, this waits up to
     /// about 20 seconds for it, then fails with
     /// [`PumasError::LibraryRootHeld`] naming the holder. A download that is
-    /// not known, or whose destination is on another library volume whose
-    /// root is busy, still fails at once with
+    /// not known while the library root is busy, or whose destination is on
+    /// another library volume whose root is busy, still fails at once with
     /// [`PumasError::DownloadRootBusy`].
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
         // One wait budget for the whole request, retry included.
-        let started = std::time::Instant::now();
-        let resume = |started: std::time::Instant| {
+        let deadline = self.user_resume_deadline();
+        let resume = |deadline: std::time::Instant| {
             let client = self.clone_for_invocation();
             let download_id = download_id.to_string();
             self.run_download_invocation(move |context| async move {
                 client
-                    .resume_download_admitted(&context, &download_id, None, Some(started))
+                    .resume_download_admitted(&context, &download_id, None, Some(deadline))
                     .await
             })
         };
-        if resume(started).await? {
+        if resume(deadline).await? {
             return Ok(true);
         }
         // A resume sent while the pause was still settling follows it: once
         // the download settles resumable, it is tried once more.
-        let retry = self.resume_retry(download_id, started).await;
-        let retry_started = match retry {
+        let retry = self.resume_retry(download_id, deadline).await;
+        let retry_deadline = match retry {
             super::user_resume::ResumeRetry::No => return Ok(false),
-            super::user_resume::ResumeRetry::Retry => started,
-            super::user_resume::ResumeRetry::RetryIfFree => self.spent_resume_wait(),
+            super::user_resume::ResumeRetry::Retry => deadline,
+            super::user_resume::ResumeRetry::RetryIfFree => std::time::Instant::now(),
         };
-        let answer = resume(retry_started).await;
+        let answer = resume(retry_deadline).await;
         self.retried_resume_answer(download_id, &retry, answer)
             .await
     }
@@ -7272,8 +7272,8 @@ impl HuggingFaceClient {
         context: &TaskContext,
         download_id: &str,
         interrupted_ref: Option<&crate::models::PumasModelRef>,
-        // When a user asked, the start of the wait budget for a busy root.
-        user_started: Option<std::time::Instant>,
+        // When a user asked, when the wait for a busy root ends.
+        user_deadline: Option<std::time::Instant>,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
@@ -7281,7 +7281,7 @@ impl HuggingFaceClient {
         // for any other state a busy root answers "not resumable", the same
         // answer the unprotected path gives, instead of failing as busy.
         let mut protected_context = match self
-            .protect_resume(context, download_id, user_started)
+            .protect_resume(context, download_id, user_deadline)
             .await?
         {
             super::user_resume::ResumeProtection::Protected(protected) => protected,

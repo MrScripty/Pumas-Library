@@ -979,9 +979,9 @@ impl PumasApi {
     /// While other library work holds the library root, this waits up to
     /// about 20 seconds for it, then fails with
     /// [`PumasError::LibraryRootHeld`](crate::PumasError::LibraryRootHeld)
-    /// naming the holder. A download that is not known, or whose destination
-    /// is on another library volume whose root is busy, still fails at once
-    /// with [`PumasError::DownloadRootBusy`](crate::PumasError::DownloadRootBusy).
+    /// naming the holder. A download that is not known while the library root
+    /// is busy, or whose destination is on another library volume whose root
+    /// is busy, still fails at once with [`PumasError::DownloadRootBusy`](crate::PumasError::DownloadRootBusy).
     /// `Ok(false)` means there was nothing to resume.
     pub async fn resume_hf_download(&self, download_id: &str) -> Result<bool> {
         self.try_primary()?;

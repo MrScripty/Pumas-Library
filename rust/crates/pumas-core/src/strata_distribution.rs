@@ -42,22 +42,28 @@ pub const MAX_FEED_BYTES: u64 = 16 * 1024 * 1024;
 /// Paths inside an installed version.
 pub const LAUNCHER: &str = "bin/strata";
 pub const CONTROL_ENTRY: &str = "strata.py";
+/// Control's installer, which prepares a model, and the private Python it
+/// runs with. Pumas runs it as Strata's own app runner does (see
+/// `serving::prepare_model`).
+pub const SETUP_ENTRY: &str = "setup.py";
+pub const PYTHON: &str = "python/bin/python3";
 pub const COMPONENTS_DIR: &str = "components";
 /// What the install chose and why, written by the installer.
 pub const RECORD: &str = "STRATA.json";
 
 /// Files an installed version needs before it can serve. A version missing
 /// one is reported as incomplete instead of failing at launch.
-pub const REQUIRED_FILES: [&str; 3] = [LAUNCHER, CONTROL_ENTRY, RECORD];
+pub const REQUIRED_FILES: [&str; 5] = [LAUNCHER, CONTROL_ENTRY, SETUP_ENTRY, PYTHON, RECORD];
 
 /// The `runtime` value of a Strata component declaration.
 pub const COMPONENTS_RUNTIME: &str = "strata";
 
 /// Strata's component slots: the roles its setup accepts
-/// (`--gguf-file ROLE=PATH`). `strata scan` finds them by content in the
-/// model's package. A declaration is needed only when a file is elsewhere,
-/// such as a vision projector another library model holds, or to choose
-/// among several candidates.
+/// (`--gguf-file ROLE=PATH`). `strata scan` finds the shards by content in
+/// the model's package. The vision projector and the draft layer are used
+/// only when declared, even in the package, since Strata would otherwise
+/// fetch them; a declaration also names files kept elsewhere, such as a
+/// vision projector another library model holds.
 pub const COMPONENT_SLOTS: &[crate::model_library::components::SlotSpec] = {
     use crate::model_library::components::SlotSpec;
     const fn role(id: &'static str, required: bool) -> SlotSpec {

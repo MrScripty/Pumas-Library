@@ -53,8 +53,9 @@ another GPU is prepared again in a folder of its own, so it takes the disk
 space twice. Later serves reuse the prepared files while the model's GGUF
 files, the version and the GPU are unchanged. When a model is
 removed from the library, its prepared files are removed at the next Strata
-launch. The model's prepared folder also holds `strata-prepare.log`, with
-the scan's and setup's output. Loading reads the experts from disk and can
+launch. The model's prepared folder also holds Strata's install folder,
+the scan's and setup's output (`strata-scan.json`, `strata-setup.jsonl`)
+and `strata-prepare.log`, with their diagnostics. Loading reads the experts from disk and can
 take minutes. The profile's runtime directory holds the server log and
 `strata-engine.log`.
 

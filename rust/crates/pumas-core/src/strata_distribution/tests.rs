@@ -338,7 +338,7 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         files: scanned,
     };
     let args = setup_args(&chosen, &files, Path::new("/data"));
-    assert_eq!(&args[..2], ["install", "--"]);
+    assert_eq!(&args[..2], ["--family", "qwen4-35b-a3b"]);
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
@@ -545,43 +545,175 @@ fn a_preparation_is_reused_only_while_its_prepared_files_are_there() {
     assert!(!prepared_files_intact(data, &files), "a damaged file");
     std::fs::remove_file(data.join("packs/q/dense.bin")).unwrap();
     assert!(!prepared_files_intact(data, &files), "a missing file");
-    assert!(!prepared_files_intact(data, &[]), "nothing recorded");
+    assert!(
+        prepared_files_intact(data, &[]),
+        "a build whose setup prepares no files"
+    );
 }
 
 #[test]
-fn a_declared_first_shard_of_another_build_needs_its_second_shard_declared() {
+fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     let chosen = ScanUse {
         family: "qwen4-35b-a3b".into(),
         model: "Q8_0".into(),
         gguf_dir: "/m".into(),
-        files: BTreeMap::from([
-            (
-                "shard1".to_string(),
-                PathBuf::from("/m/q8-00001-of-00002.gguf"),
-            ),
-            (
-                "shard2".to_string(),
-                PathBuf::from("/m/q8-00002-of-00002.gguf"),
-            ),
-        ]),
+        files: BTreeMap::from([("shard1".to_string(), PathBuf::from("/m/Q8_0.gguf"))]),
     };
     let component = |slot: &str, path: &str| crate::model_library::components::ResolvedComponent {
         slot: slot.into(),
         path: path.into(),
         bytes: 1,
     };
-    let q4 = component("shard1", "/m/q4-00001-of-00002.gguf");
-    let refusal = check_declared_build(&chosen, std::slice::from_ref(&q4)).unwrap_err();
-    assert!(refusal.contains("declare the second shard"), "{refusal}");
+    // A single-file build of another quantization in the same folder.
+    let refusal =
+        check_declared_build(&chosen, &[component("shard1", "/m/Q4_K_M.gguf")]).unwrap_err();
+    assert!(
+        refusal.contains("prepares the build its scan chooses"),
+        "{refusal}"
+    );
+    // Declaring its second shard too does not change the build setup names.
     assert!(check_declared_build(
         &chosen,
-        &[q4, component("shard2", "/m/q4-00002-of-00002.gguf")]
+        &[
+            component("shard1", "/m/Q4_K_M.gguf"),
+            component("shard2", "/m/Q4_K_M-2.gguf")
+        ]
     )
-    .is_ok());
-    assert!(
-        check_declared_build(&chosen, &[component("shard1", "/m/q8-00001-of-00002.gguf")]).is_ok()
-    );
+    .is_err());
+    assert!(check_declared_build(&chosen, &[component("shard1", "/m/Q8_0.gguf")]).is_ok());
+    assert!(check_declared_build(&chosen, &[component("mmproj", "/p/mmproj.gguf")]).is_ok());
     assert!(check_declared_build(&chosen, &[]).is_ok());
+}
+
+/// A stand-in for an installed Strata: its launcher's `scan` reports the
+/// folder's `m.gguf`, and its Python running `setup.py --setup` prepares one
+/// file and writes the run configuration where Strata would, in
+/// `STRATA_INSTALL_DIR`. Each step is counted in `calls`.
+#[cfg(unix)]
+fn fake_strata(version: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/bin/sh
+case "$0" in
+  */bin/strata) here="${0%/bin/strata}" ;;
+  *) here="${0%/python/bin/python3}" ;;
+esac
+if [ "$1" = "scan" ]; then
+  echo "scan ${CUDA_VISIBLE_DEVICES:-none}" >> "$here/calls"
+  printf '{"use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}}' "$2" "$2"
+  exit 0
+fi
+echo "install ${CUDA_VISIBLE_DEVICES:-none}" >> "$here/calls"
+if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_INSTALL" != "1" ]; then
+  echo "not run as Control's installer: $*" >&2; exit 2
+fi
+if [ -f "$here/fail" ]; then echo "starting setup" >&2; echo "boom: no engine for this model" >&2; exit 3; fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--data-dir" ]; then data="$2"; fi
+  shift
+done
+mkdir -p "$data/packs/f"
+printf 'dense' > "$data/packs/f/dense.bin"
+printf '{"args": ["--model", "%s/packs/f"]}' "$data" > "$STRATA_INSTALL_DIR/strata-f-q4.json"
+printf '{"event": "step", "n": 1}\n{"event": "done", "exit_code": 0, "run_config": "%s/strata-f-q4.json"}\n' "$STRATA_INSTALL_DIR"
+"#;
+    for program in [LAUNCHER, PYTHON] {
+        let path = version.join(program);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(version.join(SETUP_ENTRY), b"").unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_change() {
+    let root = tempfile::tempdir().unwrap();
+    let version = root.path().join("versions/v0.2.31");
+    fake_strata(&version);
+    let library = root.path().join("lib");
+    let package = library.join("llm/m");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("m.gguf"), b"weights").unwrap();
+    let home = StrataHome::new(root.path().join("cache/strata"));
+    let source = || ModelSource {
+        library_root: library.clone(),
+        model_id: "llm/m".into(),
+        primary_file: Some(package.join("m.gguf")),
+        components: None,
+        payload_roots: Vec::new(),
+    };
+    let calls = || {
+        std::fs::read_to_string(version.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let prepared = prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(prepared.shard1, package.join("m.gguf"));
+    let data = home.model_data_dir(&package, Some("1"));
+    assert_eq!(
+        prepared.run_config["args"][1],
+        data.join("packs/f").to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        calls(),
+        ["scan 1", "install 1"],
+        "every step on the chosen GPU"
+    );
+    // Nothing of the preparation is written into the version's folder.
+    let mut written: Vec<_> = std::fs::read_dir(&version)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    written.sort();
+    assert_eq!(written, ["bin", "calls", "python", "setup.py"]);
+    assert!(data.join(INSTALL_DIR).join("strata-f-q4.json").is_file());
+
+    // Unchanged: reused, without running Strata.
+    prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(calls().len(), 2);
+    // A file of the library's own does not count.
+    std::fs::write(package.join("metadata.json"), b"{}").unwrap();
+    prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(calls().len(), 2);
+    // A prepared file gone: prepared again.
+    std::fs::remove_file(data.join("packs/f/dense.bin")).unwrap();
+    prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(calls().len(), 4);
+    // Another GPU has a folder and a plan of its own.
+    prepare_model(&version, source(), &home, None)
+        .await
+        .unwrap();
+    assert_eq!(calls()[4..], ["scan none", "install none"]);
+
+    // A failed setup is refused with the last line Strata logged, and its
+    // folder is not reused afterwards.
+    std::fs::write(package.join("m-extra.gguf"), b"more").unwrap();
+    std::fs::write(version.join("fail"), b"").unwrap();
+    let refusal = prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("boom: no engine for this model"),
+        "{refusal}"
+    );
+    std::fs::remove_file(version.join("fail")).unwrap();
+    prepare_model(&version, source(), &home, Some("1"))
+        .await
+        .unwrap();
+    assert_eq!(calls().len(), 10);
 }
 
 #[cfg(unix)]

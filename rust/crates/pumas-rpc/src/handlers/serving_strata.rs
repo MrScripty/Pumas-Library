@@ -130,6 +130,7 @@ async fn serve_strata_model(
         )
         .await;
     }
+    let prepared_with = version_dir;
     let lease = manager.lifecycle_lease().await;
     let (tag, version_dir) =
         match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
@@ -138,6 +139,23 @@ async fn serve_strata_model(
                 return non_critical_failure_response(state, missing_runtime(reason)).await;
             }
         };
+    // Preparing again under the lease would hold every Strata lifecycle
+    // operation for minutes.
+    if version_dir != prepared_with {
+        drop(lease);
+        return non_critical_failure_response(
+            state,
+            refusal(
+                ModelServeErrorCode::ProviderLoadFailed,
+                format!(
+                    "The Strata version changed to {tag} while {} was being prepared; serve it \
+                     again to prepare it for {tag}",
+                    request.model_id
+                ),
+            ),
+        )
+        .await;
+    }
     let launch = state
         .api
         .launch_runtime_profile_for_model_with_receipt(

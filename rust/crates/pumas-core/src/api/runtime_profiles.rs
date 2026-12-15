@@ -340,6 +340,12 @@ impl PumasApi {
     ) -> Result<()> {
         self.try_primary()?;
         let primary = self.primary();
+        // A profile that still runs a process would refuse the launch after
+        // the preparation, which could rewrite files its server reads.
+        primary
+            .runtime_profile_service
+            .process_owner
+            .ensure_inactive(&profile_id)?;
         let spec = primary
             .runtime_profile_service
             .managed_profile_launch_spec(profile_id)

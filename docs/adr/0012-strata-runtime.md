@@ -140,8 +140,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   `shard2`, `mmproj` (the vision projector) and `mtp` (the draft layer). They
   have no launch option of their own: Strata takes them as
   `--gguf-file ROLE=PATH`. A Strata model needs no declaration when its
-  package holds its files. A declaration is for files kept elsewhere, such as
-  a vision projector another library model holds.
+  package holds its shards. The vision projector and the draft layer are
+  used only when declared (`mmproj`, `mtp`), even in the package, because
+  Strata would otherwise fetch them; a declaration also names files kept
+  elsewhere, such as a vision projector another library model holds.
 
 ### Serving
 
@@ -154,7 +156,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   `.invalid` name). Strata reaches the network only through Python's urllib,
   which honors the proxy, so every fetch fails at once and setup carries on
   as offline, as it does for its offline users.
-  1. `strata scan <folder> --output json` identifies the model by content:
+  1. `strata scan <folder> --output json --no-pictures --no-draft`
+     identifies the model by content:
      its family, its build and the file of each role. The folder is that of
      the declared `shard1`, else of the library's primary file of the model,
      else the model's package. A folder with nothing Strata can start is
@@ -163,10 +166,13 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      ... --data-dir <folder> --yes --no-start --output jsonl` prepares the
      files the engine reads (for a Qwen4 GGUF build, a model view and an
      expert table) and writes a run configuration. Setup writes that file in
-     the version's folder under the build's name, which another model of the
-     build would overwrite, so one setup of a version runs at a time and
-     Pumas keeps its own copy beside the prepared files. Its output is read a
-     line at a time, however long it grows. Declared slots replace
+     Strata's install folder under the build's name. Pumas points that folder
+     (`STRATA_INSTALL_DIR`) into the model's prepared folder, so preparation
+     writes nothing into the version's folder, and keeps its own copy of the
+     run configuration, which the server may rewrite. Its output is read a
+     line at a time, however long it grows. A refusal quotes the last line of
+     the preparation's log. A declared `shard1` must be the file the scan
+     chose, because setup prepares the build the scan names. Declared slots replace
      the scan's file for their role. Strata fetches two optional pieces
      itself, which Pumas turns off unless the model declares them: the
      vision projector (`--vision no` without an `mmproj` file) and the
@@ -202,9 +208,13 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Preparation runs without the runtime's lease.** Starting a process
   holds the version's lifecycle lease, so that a version cannot be removed
   under it. Preparation can take minutes, so a serve prepares the model
-  first, without the lease; the launch under the lease checks the version
-  again and reuses the preparation. One lock per model folder keeps two
-  launches of one model from preparing it at once. Saved tuning from
+  first, without the lease; preparation writes only in the model's own
+  folder, never the version's. The launch under the lease checks the version
+  again and reuses the preparation; a version changed meanwhile is refused
+  with the reason, rather than prepared under the lease. A profile that
+  still runs a process is refused before preparing. One lock per model
+  folder keeps two launches of one model from preparing it at once, and is
+  held until a cancelled step's process has stopped. Saved tuning from
   another Strata install is ignored (`STRATA_NO_PRESET`), and keep-awake is
   off (`prevent_sleep: false` in the run configuration). The server's
   "telemetry" is a local `/metrics` sampler and sends nothing.

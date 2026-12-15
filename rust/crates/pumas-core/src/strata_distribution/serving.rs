@@ -134,15 +134,14 @@ impl StrataHome {
                 "STRATA_SETTINGS_FILE".into(),
                 path(self.root.join("settings.json")),
             ),
+            // Strata keeps its profiles here and its saved tuning (presets)
+            // beside them, so tuning saved by another Strata install never
+            // changes a launch.
             ("STRATA_PROFILE_DIR".into(), home("profiles")),
-            ("STRATA_HOME".into(), home("strata")),
-            ("STRATA_STATE_DIR".into(), home("state")),
             ("XDG_CONFIG_HOME".into(), home("config")),
             ("XDG_DATA_HOME".into(), home("data")),
             ("XDG_STATE_HOME".into(), home("state")),
             ("XDG_CACHE_HOME".into(), home("cache")),
-            // Tuning saved by another Strata install must not change a launch.
-            ("STRATA_NO_PRESET".into(), "1".into()),
         ]
     }
 }
@@ -175,8 +174,8 @@ pub fn launch_device(
 /// tools and Pumas's GPU readings number them. Pumas's memory check of the
 /// launch reads it; Strata's server sets its engine's own from the run
 /// configuration, which [`planned_gpu`] has checked names the same card.
-/// The scan and setup run without it, as Strata's own runner runs them:
-/// setup counts the cards with nvidia-smi, which does not follow it.
+/// Pumas does not add it to the scan and setup, as Strata's own runner does
+/// not: setup counts the cards with nvidia-smi, which does not follow it.
 pub fn device_environment(device: Option<&str>) -> Vec<(String, String)> {
     device.map_or_else(Vec::new, |device| {
         vec![
@@ -331,6 +330,55 @@ pub struct ScanBuild {
 }
 
 impl ScanReport {
+    /// The report with `use` naming a build that the declared slots
+    /// complete, when the scanned folder alone has none Strata can start: a
+    /// build whose every required missing file has a role the model
+    /// declares (a shared second shard kept in another package). The first
+    /// such build is taken, as Strata takes the first that can start.
+    pub fn completed_by(mut self, declared: &[&str], folder: &Path) -> Self {
+        if self.chosen.is_some() {
+            return self;
+        }
+        let completed = self.builds.iter().position(|build| {
+            !build.can_start
+                && !build.missing.is_empty()
+                && build.family.is_some()
+                && build.model.is_some()
+                && build.missing.iter().all(|missing| {
+                    missing.get("optional").and_then(serde_json::Value::as_bool) == Some(true)
+                        || missing
+                            .get("role")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|role| declared.contains(&role))
+                })
+        });
+        if let Some(index) = completed {
+            let build = &mut self.builds[index];
+            build.can_start = true;
+            build.missing.clear();
+            self.chosen = Some(ScanUse {
+                family: build.family.clone().unwrap_or_default(),
+                model: build.model.clone().unwrap_or_default(),
+                gguf_dir: folder.to_path_buf(),
+                files: build
+                    .files
+                    .iter()
+                    .map(|file| (file.role.clone(), file.path.clone()))
+                    .collect(),
+            });
+        }
+        self
+    }
+
+    /// The vision projector the chosen build has in its folder, if any.
+    pub fn chosen_reader(&self) -> Option<&Path> {
+        self.chosen_build()?
+            .files
+            .iter()
+            .find(|file| file.role == "vision" || file.role == "mmproj")
+            .map(|file| file.path.as_path())
+    }
+
     /// The build `use` names, picked as Strata picks it: the first that can
     /// start.
     pub fn chosen_build(&self) -> Option<&ScanBuild> {
@@ -398,7 +446,13 @@ impl ScanReport {
             ));
         }
         for build in &self.builds {
-            if !build.missing.is_empty() {
+            if !build.can_start && build.missing.is_empty() {
+                reasons.push(format!(
+                    "{} is a set of files Strata recognizes but its setup cannot start as they \
+                     are (Strata's app offers it as a custom build)",
+                    build.title.as_deref().unwrap_or("a build")
+                ));
+            } else if !build.missing.is_empty() {
                 reasons.push(format!(
                     "{} is missing {}",
                     build.title.as_deref().unwrap_or("a build"),
@@ -520,13 +574,21 @@ pub fn model_files(
 /// files in `--gguf-dir`; the roles it also takes by name (`--gguf-file`,
 /// Strata's component slots) are passed as well, so files the scan found by
 /// content under other names are used.
+/// A build Strata has no pin for, installed as a custom build: the name
+/// setup shows for it and the first shard of its file set.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomBuild<'a> {
+    pub label: &'a str,
+    pub first_shard: &'a Path,
+}
+
 pub fn setup_args(
     chosen: &ScanUse,
     files: &BTreeMap<String, PathBuf>,
     data_dir: &Path,
     context: Option<u32>,
     cards: &[String],
-    custom_label: Option<&str>,
+    custom: Option<CustomBuild<'_>>,
 ) -> Vec<String> {
     let path = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = vec![
@@ -535,7 +597,7 @@ pub fn setup_args(
         "--model".into(),
         chosen.model.clone(),
         "--gguf-dir".into(),
-        path(&chosen.gguf_dir),
+        path(custom.map_or(chosen.gguf_dir.as_path(), |custom| custom.first_shard)),
     ];
     let by_role = takes_files_by_role(chosen);
     let named = files.iter().filter(|(role, _)| {
@@ -550,8 +612,8 @@ pub fn setup_args(
     }
     // A build Strata has no pin for is installed as a custom build of the
     // model, as Strata's own runner installs it.
-    if let Some(label) = custom_label {
-        args.extend(["--custom-label".into(), label.to_owned()]);
+    if let Some(custom) = custom {
+        args.extend(["--custom-label".into(), custom.label.to_owned()]);
     }
     args.extend(cards.iter().cloned());
     if let Some(context) = context {
@@ -1079,6 +1141,7 @@ pub struct PreparationRecord {
 const PREPARATION_RECORD_PREFIX: &str = "pumas-preparation-";
 
 impl PreparationRecord {
+    /// Blocking: it reads and writes small files in the version's folder.
     pub fn hold(version_dir: &Path) -> crate::Result<Self> {
         use crate::platform::process_identity as identity;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1090,12 +1153,13 @@ impl PreparationRecord {
                 let ours = entry.file_name().to_str().is_some_and(|name| {
                     name.starts_with(PREPARATION_RECORD_PREFIX) && name.ends_with(".pid")
                 });
-                let gone = matches!(
-                    identity::read_record(&path),
-                    Ok(Some(identity::PidRecord::Verified(recorded)))
-                        if matches!(identity::verify(&recorded), identity::IdentityCheck::Gone { .. })
-                );
-                if ours && gone {
+                let gone = ours
+                    && matches!(
+                        identity::read_record(&path),
+                        Ok(Some(identity::PidRecord::Verified(recorded)))
+                            if matches!(identity::verify(&recorded), identity::IdentityCheck::Gone { .. })
+                    );
+                if gone {
                     let _ = identity::remove_record(&path);
                 }
             }
@@ -1249,6 +1313,7 @@ pub async fn prepare_model(
     let reusable = found
         .and_then(|(record, _)| record.prepared)
         .filter(|prepared| same_source && intact && prepared.plan == plan_digest);
+    let reusable_record = reusable.is_some();
     if let Some(prepared) = reusable {
         if let Ok(run_config) = read_run_config(&prepared_config).await {
             let reservation = guard
@@ -1263,7 +1328,9 @@ pub async fn prepare_model(
         }
     }
     let (Some(record), Some(guard)) = (record, guard) else {
-        return Err(not_prepared(if !same_source {
+        return Err(not_prepared(if reusable_record && same_source && intact {
+            "its run configuration is missing or unreadable"
+        } else if !same_source {
             "its model files changed since it was prepared"
         } else if !intact {
             "files of its preparation are missing or damaged"
@@ -1321,12 +1388,18 @@ pub async fn prepare_model(
                 prepare_log.display()
             ))
         })?;
+    let slots: Vec<&str> = declared
+        .iter()
+        .map(|component| component.slot.as_str())
+        .collect();
+    let report = report.completed_by(&slots, &folder);
     let chosen = report
         .chosen
         .clone()
         .ok_or_else(|| invalid(report.refusal(&folder)))?;
     let first = report.first_shard();
-    check_declared_build(&chosen, first.as_deref(), &declared).map_err(invalid)?;
+    check_declared_build(&chosen, first.as_deref(), report.chosen_reader(), &declared)
+        .map_err(invalid)?;
     let files = model_files(&chosen.files, &declared);
     let declared_first = declared
         .iter()
@@ -1365,17 +1438,22 @@ pub async fn prepare_model(
         argument_path(&version_dir.join(SETUP_ENTRY))?,
         "--setup".into(),
     ];
-    let custom_label = report
+    // A custom build is named by its first shard, as Strata's runner names
+    // it: setup then takes exactly that file set.
+    let custom = report
         .chosen_build()
         .is_some_and(|build| build.custom)
-        .then_some(model_id.as_str());
+        .then_some(CustomBuild {
+            label: model_id.as_str(),
+            first_shard: shard1.as_path(),
+        });
     setup.extend(setup_args(
         &chosen,
         &files,
         &data_dir,
         plan.context,
         &cards,
-        custom_label,
+        custom,
     ));
     let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
     let status = run_strata(
@@ -1432,14 +1510,31 @@ pub async fn prepare_model(
 /// (`first`): setup prepares the build the scan names (`--model`), so a
 /// declared shard of another build there would be prepared with that build's
 /// geometry. Other declared files are refused for builds setup does not
-/// take files for by role: it would not use them.
+/// take files for by role, since it would not use them, except the build's
+/// own vision projector in its folder (`reader`), which turns its pictures
+/// on.
 pub(super) fn check_declared_build(
     chosen: &ScanUse,
     first: Option<&Path>,
+    reader: Option<&Path>,
     declared: &[crate::model_library::components::ResolvedComponent],
 ) -> Result<(), String> {
+    let same = |left: &Path, right: &Path| {
+        left == right
+            || matches!(
+                (left.canonicalize(), right.canonicalize()),
+                (Ok(left), Ok(right)) if left == right
+            )
+    };
     if !takes_files_by_role(chosen) {
-        if let Some(component) = declared.iter().find(|component| component.slot != "shard1") {
+        let unused = declared
+            .iter()
+            .find(|component| match component.slot.as_str() {
+                "shard1" => false,
+                "mmproj" => !reader.is_some_and(|reader| same(&component.path, reader)),
+                _ => true,
+            });
+        if let Some(component) = unused {
             return Err(format!(
                 "Strata's setup finds the files of {} {} in their folder and takes no {} file \
                  by role, so the declared {} would not be used",
@@ -1450,13 +1545,6 @@ pub(super) fn check_declared_build(
             ));
         }
     }
-    let same = |left: &Path, right: &Path| {
-        left == right
-            || matches!(
-                (left.canonicalize(), right.canonicalize()),
-                (Ok(left), Ok(right)) if left == right
-            )
-    };
     let declared = declared
         .iter()
         .find(|component| component.slot == "shard1")
@@ -1500,8 +1588,8 @@ async fn read_run_config(path: &Path) -> crate::Result<serde_json::Value> {
 /// ([`prepare_model`], which a serve runs first, without the lease) and
 /// write the run configuration this server reads. This runs under the
 /// runtime's lease, so it only reuses: a model not prepared for this version,
-/// GPU and context is refused with the reason. It waits while another serve
-/// holds the model's preparation lock. The server runs on
+/// GPU and context is refused with the reason, as is one whose lock is held
+/// by anything but this serve's own hold. The server runs on
 /// [`launch_device`] with the model's own Strata state. Returns the model's
 /// first shard.
 pub(crate) async fn prepare_launch(

@@ -383,18 +383,19 @@ fn every_build_the_scan_names_has_a_first_model_file_and_setup_gets_its_own_role
     let files = model_files(&chosen.files, &[]);
     // The vision projector and the draft layer only when declared.
     assert!(!files.contains_key("mmproj") && !files.contains_key("mtp"));
-    let args = setup_args(
-        &chosen,
-        &files,
-        Path::new("/data"),
-        None,
-        &[],
-        Some("llm/hy4"),
-    );
+    let first = report.first_shard().unwrap();
+    let custom = CustomBuild {
+        label: "llm/hy4",
+        first_shard: &first,
+    };
+    let args = setup_args(&chosen, &files, Path::new("/data"), None, &[], Some(custom));
     // Setup finds these in the folder; it takes files by role only for
     // Qwen4's GGUF builds.
     assert!(!args.contains(&"--gguf-file".to_string()), "{args:?}");
-    assert!(args.windows(2).any(|pair| pair == ["--gguf-dir", "/m"]));
+    // A custom build is named by its first shard, as Strata's runner does.
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--gguf-dir", "/m/hy4-00001-of-00002.gguf"]));
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--custom-label", "llm/hy4"]));
@@ -406,9 +407,23 @@ fn every_build_the_scan_names_has_a_first_model_file_and_setup_gets_its_own_role
         path: "/p/mmproj.gguf".into(),
         bytes: 1,
     };
-    let refusal =
-        check_declared_build(&chosen, report.first_shard().as_deref(), &[mmproj]).unwrap_err();
+    let reader = report.chosen_reader();
+    assert_eq!(reader, Some(Path::new("/m/vision.gguf")));
+    let refusal = check_declared_build(&chosen, Some(&first), reader, &[mmproj]).unwrap_err();
     assert!(refusal.contains("would not be used"), "{refusal}");
+    // Its own projector in its folder turns its pictures on.
+    let own = crate::model_library::components::ResolvedComponent {
+        slot: "mmproj".into(),
+        path: "/m/vision.gguf".into(),
+        bytes: 1,
+    };
+    assert!(
+        check_declared_build(&chosen, Some(&first), reader, std::slice::from_ref(&own)).is_ok()
+    );
+    let with_reader = model_files(&chosen.files, &[own]);
+    let args = setup_args(&chosen, &with_reader, Path::new("/data"), None, &[], None);
+    assert!(args.windows(2).any(|pair| pair == ["--vision", "yes"]));
+    assert!(!args.contains(&"--gguf-file".to_string()));
 
     // Without the build's list (an older report), `use.files` is read.
     let bare: ScanReport = serde_json::from_value(serde_json::json!({
@@ -687,8 +702,13 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     };
     let first = Some(Path::new("/m/Q8_0.gguf"));
     // A single-file build of another quantization in the same folder.
-    let refusal =
-        check_declared_build(&chosen, first, &[component("shard1", "/m/Q4_K_M.gguf")]).unwrap_err();
+    let refusal = check_declared_build(
+        &chosen,
+        first,
+        None,
+        &[component("shard1", "/m/Q4_K_M.gguf")],
+    )
+    .unwrap_err();
     assert!(
         refusal.contains("prepares the build its scan chooses"),
         "{refusal}"
@@ -697,15 +717,84 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     assert!(check_declared_build(
         &chosen,
         first,
+        None,
         &[
             component("shard1", "/m/Q4_K_M.gguf"),
             component("shard2", "/m/Q4_K_M-2.gguf")
         ]
     )
     .is_err());
-    assert!(check_declared_build(&chosen, first, &[component("shard1", "/m/Q8_0.gguf")]).is_ok());
-    assert!(check_declared_build(&chosen, first, &[component("mmproj", "/p/mmproj.gguf")]).is_ok());
-    assert!(check_declared_build(&chosen, first, &[]).is_ok());
+    assert!(
+        check_declared_build(&chosen, first, None, &[component("shard1", "/m/Q8_0.gguf")]).is_ok()
+    );
+    assert!(check_declared_build(
+        &chosen,
+        first,
+        None,
+        &[component("mmproj", "/p/mmproj.gguf")]
+    )
+    .is_ok());
+    assert!(check_declared_build(&chosen, first, None, &[]).is_ok());
+}
+
+#[test]
+fn a_build_missing_a_declared_file_is_completed_by_the_declaration() {
+    // Strata's report for a Qwen4 GGUF build whose second shard is kept in
+    // another package: the build cannot start from the folder alone.
+    let report: ScanReport = serde_json::from_value(serde_json::json!({
+        "use": null,
+        "builds": [{
+            "family": "qwen4-35b-a3b", "model": "UD-Q4_K_M", "title": "Qwen4-35B-A3B UD-Q4_K_M",
+            "can_start": false,
+            "files": [{"role": "shard1", "path": "/m/q-00001-of-00002.gguf"}],
+            "missing": [
+                {"name": "q-00002-of-00002.gguf", "role": "shard2", "optional": false},
+                {"name": "mmproj.gguf", "role": "mmproj", "optional": true}
+            ]
+        }]
+    }))
+    .unwrap();
+    let refusal = report
+        .clone()
+        .completed_by(&[], Path::new("/m"))
+        .refusal(Path::new("/m"));
+    assert!(
+        refusal.contains("is missing q-00002-of-00002.gguf"),
+        "{refusal}"
+    );
+    let completed = report.completed_by(&["shard2"], Path::new("/m"));
+    let chosen = completed.chosen.clone().unwrap();
+    assert_eq!(chosen.model, "UD-Q4_K_M");
+    assert_eq!(chosen.gguf_dir, Path::new("/m"));
+    assert_eq!(
+        completed.first_shard(),
+        Some(PathBuf::from("/m/q-00001-of-00002.gguf"))
+    );
+    let declared = [crate::model_library::components::ResolvedComponent {
+        slot: "shard2".into(),
+        path: "/shared/q-00002-of-00002.gguf".into(),
+        bytes: 1,
+    }];
+    let files = model_files(&chosen.files, &declared);
+    let args = setup_args(&chosen, &files, Path::new("/data"), None, &[], None);
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--gguf-file", "shard2=/shared/q-00002-of-00002.gguf"]));
+}
+
+#[test]
+fn a_set_strata_recognizes_but_cannot_start_is_named_in_the_refusal() {
+    let report: ScanReport = serde_json::from_value(serde_json::json!({
+        "use": null,
+        "builds": [{"family": "", "model": "q", "title": "q-00001-of-00002", "can_start": false,
+                    "custom": true, "files": [], "missing": []}]
+    }))
+    .unwrap();
+    let refusal = report.refusal(Path::new("/m"));
+    assert!(
+        refusal.contains("q-00001-of-00002 is a set of files"),
+        "{refusal}"
+    );
 }
 
 /// A stand-in for an installed Strata. Its launcher's `scan` reports the
@@ -728,7 +817,7 @@ case "$0" in
 esac
 if [ "$1" = "scan" ]; then
   echo "scan seen=${CUDA_VISIBLE_DEVICES:-all}" >> "$here/calls"
-  printf '{"use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}}' "$2" "$2"
+  printf '{"schema_version": 1, "ok": true, "use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}, "builds": [{"family": "f", "model": "Q4", "title": "f Q4", "can_start": true, "files": [{"role": "shard1", "name": "m.gguf", "path": "%s/m.gguf"}], "missing": []}], "files": [{"name": "m.gguf", "path": "%s/m.gguf", "role": "model", "split": null}], "problems": [], "choices": []}' "$2" "$2" "$2" "$2"
   exit 0
 fi
 if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_INSTALL" != "1" ] \
@@ -748,7 +837,12 @@ while [ "$#" -gt 0 ]; do
 done
 echo "install gpu=$gpu seen=${CUDA_VISIBLE_DEVICES:-all} $ctx" >> "$here/calls"
 echo "$STRATA_SETTINGS_FILE" >> "$here/settings"
-if [ -f "$here/fail" ]; then echo "starting setup" >&2; echo "boom: no engine for this model" >&2; exit 3; fi
+if [ -f "$here/fail" ]; then
+  echo "starting setup" >&2; echo "boom: no engine for this model" >&2
+  printf '{"schema_version": 1, "event": "error", "message": "no engine for this model", "hint": null, "exit_code": 1}\n'
+  exit 1
+fi
+if [ -f "$here/slow" ]; then echo $$ > "$here/setup.pid"; sleep 30; fi
 mkdir -p "$data/packs/f" "$here/marks"
 if [ ! -f "$data/packs/f/native_experts.txt" ]; then
   cp "$gguf/m.gguf" "$data/packs/f/dense.bin"
@@ -928,6 +1022,60 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     assert!(prepare(longer, Preparation::ReuseOnly).await.is_err());
     prepare(longer, preparing()).await.unwrap();
     assert_eq!(calls().len(), 14);
+
+    // Two serves of one model at once: one prepares, the other then reuses.
+    std::fs::write(package.join("m.gguf"), b"newer weights").unwrap();
+    let serve = || async {
+        prepare(longer, preparing())
+            .await
+            .map(|prepared| prepared.reservation.is_some())
+    };
+    let (first, second) = tokio::join!(serve(), serve());
+    assert!(first.unwrap() && second.unwrap());
+    assert_eq!(calls().len(), 16, "prepared once");
+
+    // A cancelled preparation stops setup before the model's lock is free.
+    std::fs::write(package.join("m.gguf"), b"slow weights").unwrap();
+    std::fs::write(version.join("slow"), b"").unwrap();
+    let task = tokio::spawn({
+        let (version, home, source, record) =
+            (version.clone(), home.clone(), source(), record.clone());
+        async move {
+            prepare_model(
+                &version,
+                source,
+                &home,
+                longer,
+                Preparation::Prepare(record),
+            )
+            .await
+            .map(|_| ())
+        }
+    });
+    let setup_pid = version.join("setup.pid");
+    for _ in 0..600 {
+        if setup_pid.is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let pid: u32 = std::fs::read_to_string(&setup_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let lock = prepare_lock(&data);
+    let held = tokio::time::timeout(std::time::Duration::from_secs(30), lock.lock_owned())
+        .await
+        .expect("the lock is released once setup has stopped");
+    assert!(
+        !crate::platform::is_process_alive(pid),
+        "setup outlived its launch"
+    );
+    drop(held);
+    std::fs::remove_file(version.join("slow")).unwrap();
 
     // A plan for another card than the one asked for is refused.
     std::fs::write(version.join(RECORD), br#"{"engines": ["changed"]}"#).unwrap();

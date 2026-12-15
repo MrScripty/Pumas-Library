@@ -118,7 +118,16 @@ async fn serve_strata_model(
                     return non_critical_failure_response(state, missing_runtime(reason)).await;
                 }
             };
-        match pumas_library::strata_distribution::PreparationRecord::hold(&version_dir) {
+        let dir = version_dir.clone();
+        let held = tokio::task::spawn_blocking(move || {
+            pumas_library::strata_distribution::PreparationRecord::hold(&dir)
+        })
+        .await
+        .map_err(|error| {
+            pumas_library::PumasError::Other(format!("Strata's preparation record failed: {error}"))
+        })
+        .and_then(|held| held);
+        match held {
             Ok(record) => (version_dir, std::sync::Arc::new(record)),
             Err(error) => {
                 return non_critical_failure_response(

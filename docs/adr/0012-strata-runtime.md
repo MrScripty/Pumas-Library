@@ -114,6 +114,9 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   (ROCm) and Intel (SYCL) engines, but Pumas does not detect those GPUs for
   Strata yet. The NVIDIA driver belongs to the operating system; a driver
   older than a package needs is named in the refusal with the download page.
+  Before Windows is qualified, Strata's per-user folders there
+  (`LOCALAPPDATA`, `APPDATA`) need the same redirection as the XDG folders
+  on Linux, and the launcher and Python paths need their Windows layout.
 
 ### Models declare their files: component declarations
 
@@ -148,15 +151,20 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   when they are missing; a declaration also names files kept elsewhere, such
   as a vision projector another library model holds. Setup takes files by
   role only for Qwen4's split GGUF builds. Every other build names its model
-  files `model` in the scan, and setup finds them in their folder: its first
-  shard is the build file whose header says it is shard 1 (the scan's
-  `use.files` keeps one file per role, so it names only one of them). Such a
-  build may declare only its first shard; any other declared slot is refused,
-  because setup would not use it. A model that declares slots for another
-  runtime is served by Strata from its package, as if it declared none. A
-  build Strata has no pin for (a fine-tune) is installed as a custom build
-  of the model (`--custom-label`, with the library's model id), as Strata's
-  own runner installs it.
+  files `model` in the scan, and setup finds them in their folder by name.
+  Pumas records as their first shard the build file whose header says it is
+  shard 1 (the scan's `use.files` keeps one file per role, so it names only
+  one of them). Such a build may declare its first shard and its own vision
+  projector in its folder (which turns its pictures on); any other declared
+  slot is refused, because setup would not use it. When the scanned folder
+  has no build Strata can start, a build whose only missing required files
+  have declared roles is taken (a shared second shard kept in another
+  package), with the declared files in their place. A model that declares
+  slots for another runtime is served by Strata from its package, as if it
+  declared none. A build Strata has no pin for (a fine-tune) is installed
+  as a custom build of the model, named by its first shard (`--gguf-dir
+  <first shard> --custom-label <model id>`), as Strata's own runner
+  installs it.
 
 ### Serving
 
@@ -215,8 +223,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   memory. The server runs its engine on the card the run configuration
   names, so Pumas refuses a plan that names another card than the one asked
   for. A device Strata cannot name by number (a UUID) is refused with the
-  reason. The server's own environment names the card too, for Pumas's
-  memory check of the launch.
+  reason. Pumas adds no visibility variable to the scan and setup (they
+  inherit Pumas's own environment, as under Strata's runner). The server's
+  own environment names the card too, for Pumas's memory check of the
+  launch.
 - **Strata's state is Pumas's, and each model's is its own.** Strata runs as
   an embedded host, as its desktop app does, under
   `launcher-data/cache/strata/`. Each model is prepared in its own folder
@@ -271,7 +281,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   still runs a process is refused before preparing. One lock per model
   folder keeps two launches of one model from preparing it at once, and is
   held until a cancelled step's process has stopped. Saved tuning from
-  another Strata install is ignored (`STRATA_NO_PRESET`), and keep-awake is
+  another Strata install is not read: Strata keeps its presets beside its
+  profiles, in the model's own state (`STRATA_PROFILE_DIR`). Keep-awake is
   off (`prevent_sleep: false` in the run configuration). The server's
   "telemetry" is a local `/metrics` sampler and sends nothing.
 - **Memory follows Strata's own plan.** The run configuration is setup's. A

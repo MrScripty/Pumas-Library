@@ -272,7 +272,15 @@ fn version_process_blockers(
             if path.extension().is_some_and(|extension| extension == "pid") {
                 if let Some(reason) = runtime_process_blocker(&path) {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    blockers.push(format!("the process recorded in {name} ({reason})"));
+                    // Strata's serves record a model preparation that runs
+                    // from the version this way.
+                    if name.starts_with("pumas-preparation-") {
+                        blockers.push(format!(
+                            "a model being prepared with this version ({name}: {reason})"
+                        ));
+                    } else {
+                        blockers.push(format!("the process recorded in {name} ({reason})"));
+                    }
                 }
             }
         }

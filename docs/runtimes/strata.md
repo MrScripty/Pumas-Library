@@ -48,7 +48,9 @@ about the size of its first shard and an expert table. Nothing is downloaded
 and the model's own files are not changed. Strata would download a vision
 projector and a draft layer (the draft layer speeds up decoding) itself;
 Pumas leaves both off unless the model declares their files in the `mmproj`
-and `mtp` slots below, even when the files are in its package. The
+and `mtp` slots below, even when the files are in its package. (For builds
+other than Qwen4's split GGUF builds, only a vision projector in the model's
+own folder can be declared.) The
 prepared files are planned for one GPU: the one the serve request names,
 else the profile's own device, given as nvidia-smi's number (`0`, `1`, or
 `0,1` for several); a device named any other way is refused. A model
@@ -76,8 +78,10 @@ When a file Strata loads is in another library model's package, such as a
 vision projector, record it with `set_model_components`. The slots are
 Strata's file roles: `shard1` (required in a declaration), `shard2`,
 `mmproj` and `mtp`. A declared slot replaces the file Strata's scan chose for
-that role. Strata takes files by role only for Qwen4's split GGUF builds;
-other builds may declare only their first shard, and any other declared
+that role; a Qwen4 GGUF build's second shard can be kept once in another
+package and declared as `shard2`. Strata takes files by role only for
+Qwen4's split GGUF builds; other builds may declare only their first shard
+and their own vision projector in their folder, and any other declared
 slot is refused with the reason.
 
 ```json

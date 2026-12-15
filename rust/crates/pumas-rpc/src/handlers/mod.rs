@@ -55,8 +55,8 @@ mod torch;
 mod versions;
 
 use crate::contract::{
-    AdmittedRpcRequest, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand, RpcOutcome,
-    ShutdownOutcome, SuccessOutcome,
+    AdmittedRpcRequest, GitHubTokenOutcome, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand,
+    RpcOutcome, ShutdownOutcome, SuccessOutcome,
 };
 use crate::server::AppState;
 use crate::wrapper::wrap_response;
@@ -987,6 +987,18 @@ async fn dispatch_admitted_command(
             state.api.clear_hf_token().await?;
             Ok(RpcOutcome::HfTokenMutation(SuccessOutcome::new()))
         }
+        RpcCommand::SetGitHubToken { token } => {
+            state.api.set_github_token(token.expose()).await?;
+            Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
+        }
+        RpcCommand::ClearGitHubToken => {
+            state.api.clear_github_token().await?;
+            Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
+        }
+        RpcCommand::GetGitHubTokenStatus => {
+            let status = state.api.get_github_token_status().await?;
+            Ok(RpcOutcome::GitHubToken(GitHubTokenOutcome::from(status)))
+        }
         RpcCommand::GetHfAuthStatus => {
             let status = state.api.get_hf_auth_status().await?;
             Ok(RpcOutcome::HfAuth(Box::new(HfAuthOutcome::from(status))))
@@ -1612,6 +1624,7 @@ fn diagnostic_method(method: &str) -> &'static str {
         "health_check" => "health_check",
         "shutdown" => "shutdown",
         "set_hf_token" => "set_hf_token",
+        "set_github_token" => "set_github_token",
         "open_path" => "open_path",
         "open_url" => "open_url",
         _ => "other_or_unsupported",

@@ -764,7 +764,10 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
             pumas_library::model_library::HfAuthStatus {
                 authenticated: true,
                 username: Some("example-user".into()),
-                token_source: Some("pumas_config".into()),
+                token_source: Some("pumas_keychain".into()),
+                token_store: Some(pumas_library::secret_store::SecretStoreStatus::Available),
+                legacy_token_file: None,
+                pumas_token_saved: true,
             },
         ))?,
     );
@@ -775,6 +778,38 @@ pub(crate) fn model_import_fixtures() -> anyhow::Result<Value> {
                 authenticated: false,
                 username: None,
                 token_source: None,
+                token_store: Some(
+                    pumas_library::secret_store::SecretStoreStatus::Unavailable {
+                        reason: "no OS keychain is available on this host".into(),
+                    },
+                ),
+                legacy_token_file: Some(pumas_library::model_library::HfLegacyTokenFile {
+                    path: "/home/example/.config/pumas/hf_token".into(),
+                    reason: "this plain-text token could not be moved into the OS keychain".into(),
+                }),
+                pumas_token_saved: false,
+            },
+        ))?,
+    );
+    put(
+        "github_token_status",
+        serde_json::to_value(super::GitHubTokenOutcome::from(
+            pumas_library::GitHubTokenStatus {
+                token_source: Some("pumas_keychain".into()),
+                saved_token: true,
+                token_store: pumas_library::secret_store::SecretStoreStatus::Available,
+            },
+        ))?,
+    );
+    put(
+        "github_token_anonymous",
+        serde_json::to_value(super::GitHubTokenOutcome::from(
+            pumas_library::GitHubTokenStatus {
+                token_source: None,
+                saved_token: false,
+                token_store: pumas_library::secret_store::SecretStoreStatus::Unavailable {
+                    reason: "no OS keychain is available on this host".into(),
+                },
             },
         ))?,
     );

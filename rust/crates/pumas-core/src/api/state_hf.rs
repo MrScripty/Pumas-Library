@@ -521,6 +521,9 @@ pub(super) async fn get_hf_auth_status(
             authenticated: false,
             username: None,
             token_source: None,
+            token_store: None,
+            pumas_token_saved: false,
+            legacy_token_file: None,
         })
     }
 }

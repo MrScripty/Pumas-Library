@@ -475,6 +475,11 @@ pub(crate) enum RpcCommand {
     },
     ClearHfToken,
     GetHfAuthStatus,
+    SetGitHubToken {
+        token: SecretToken,
+    },
+    ClearGitHubToken,
+    GetGitHubTokenStatus,
     GetLinkHealth {
         version_tag: Option<String>,
     },
@@ -737,6 +742,9 @@ impl RpcCommand {
             Self::SetHfToken { .. } => "set_hf_token",
             Self::ClearHfToken => "clear_hf_token",
             Self::GetHfAuthStatus => "get_hf_auth_status",
+            Self::SetGitHubToken { .. } => "set_github_token",
+            Self::ClearGitHubToken => "clear_github_token",
+            Self::GetGitHubTokenStatus => "get_github_token_status",
             Self::GetLinkHealth { .. } => "get_link_health",
             Self::CleanBrokenLinks => "clean_broken_links",
             Self::RemoveOrphanedLinks { .. } => "remove_orphaned_links",
@@ -897,6 +905,8 @@ pub(crate) enum RpcOutcome {
     InstallVersionDependencies(InstallVersionDependenciesOutcome),
     HfTokenMutation(SuccessOutcome),
     HfAuth(Box<HfAuthOutcome>),
+    GitHubTokenMutation(SuccessOutcome),
+    GitHubToken(GitHubTokenOutcome),
     LinkHealth(Box<LinkHealthOutcome>),
     CleanBrokenLinks(CleanBrokenLinksResponse),
     RemoveOrphanedLinks(RemoveOrphanedLinksOutcome),
@@ -1039,6 +1049,8 @@ impl RpcOutcome {
             Self::InstallVersionDependencies(value) => serde_json::to_value(value),
             Self::HfTokenMutation(value) => serde_json::to_value(value),
             Self::HfAuth(value) => serde_json::to_value(value),
+            Self::GitHubTokenMutation(value) => serde_json::to_value(value),
+            Self::GitHubToken(value) => serde_json::to_value(value),
             Self::LinkHealth(value) => serde_json::to_value(value),
             Self::CleanBrokenLinks(value) => serde_json::to_value(value),
             Self::RemoveOrphanedLinks(value) => serde_json::to_value(value),
@@ -1296,7 +1308,16 @@ pub(crate) struct HfAuthOutcome {
     success: bool,
     authenticated: bool,
     username: Option<String>,
+    /// `pumas_keychain`, `env_var`, `hf_cache`, or `pumas_config` (a
+    /// plain-text file of an earlier Pumas that could not be migrated).
     token_source: Option<String>,
+    /// Whether a token can be saved on this host; null without an HF client.
+    token_store: Option<SecretStoreStatusWire>,
+    /// A plain-text token file of an earlier Pumas still on disk, and why.
+    legacy_token_file: Option<LegacyTokenFileWire>,
+    /// Whether Pumas keeps a token that signing out removes, whether or not
+    /// Hugging Face accepts it.
+    pumas_token_saved: bool,
 }
 
 impl From<HfAuthStatus> for HfAuthOutcome {
@@ -1306,6 +1327,63 @@ impl From<HfAuthStatus> for HfAuthOutcome {
             authenticated: status.authenticated,
             username: status.username,
             token_source: status.token_source,
+            token_store: status.token_store.map(SecretStoreStatusWire::from),
+            legacy_token_file: status.legacy_token_file.map(|file| LegacyTokenFileWire {
+                path: file.path,
+                reason: file.reason,
+            }),
+            pumas_token_saved: status.pumas_token_saved,
+        }
+    }
+}
+
+/// Whether secrets can be saved in the OS keychain, with the reason when not.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum SecretStoreStatusWire {
+    Available,
+    Unavailable { reason: String },
+}
+
+impl From<pumas_library::secret_store::SecretStoreStatus> for SecretStoreStatusWire {
+    fn from(status: pumas_library::secret_store::SecretStoreStatus) -> Self {
+        match status {
+            pumas_library::secret_store::SecretStoreStatus::Available => Self::Available,
+            pumas_library::secret_store::SecretStoreStatus::Unavailable { reason } => {
+                Self::Unavailable { reason }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LegacyTokenFileWire {
+    path: String,
+    reason: String,
+}
+
+/// Where the GitHub API token comes from, and whether one can be saved.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct GitHubTokenOutcome {
+    #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
+    success: bool,
+    /// `env_var` (`PUMAS_GITHUB_TOKEN`), `env_var_unusable` (set but not a
+    /// usable token: requests are anonymous), `pumas_keychain`, or none.
+    token_source: Option<String>,
+    saved_token: bool,
+    token_store: SecretStoreStatusWire,
+}
+
+impl From<pumas_library::GitHubTokenStatus> for GitHubTokenOutcome {
+    fn from(status: pumas_library::GitHubTokenStatus) -> Self {
+        Self {
+            success: true,
+            token_source: status.token_source,
+            saved_token: status.saved_token,
+            token_store: status.token_store.into(),
         }
     }
 }
@@ -7468,6 +7546,13 @@ struct SetHfTokenParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct SetGitHubTokenParams {
+    token: String,
+}
+
+#[derive(Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct GetLinkHealthParams {
@@ -8022,6 +8107,13 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }),
         "clear_hf_token" => empty().map(|()| RpcCommand::ClearHfToken),
         "get_hf_auth_status" => empty().map(|()| RpcCommand::GetHfAuthStatus),
+        "set_github_token" => parse_params::<SetGitHubTokenParams>(params).and_then(|params| {
+            validate_bounded_non_empty("token", params.token, MAX_CREDENTIAL_BYTES)
+                .map(SecretToken)
+                .map(|token| RpcCommand::SetGitHubToken { token })
+        }),
+        "clear_github_token" => empty().map(|()| RpcCommand::ClearGitHubToken),
+        "get_github_token_status" => empty().map(|()| RpcCommand::GetGitHubTokenStatus),
         "get_link_health" => parse_params::<GetLinkHealthParams>(params).and_then(|params| {
             params
                 .version_tag
@@ -9216,6 +9308,16 @@ mod tests {
             authenticated: false,
             username: None,
             token_source: None,
+            token_store: Some(
+                pumas_library::secret_store::SecretStoreStatus::Unavailable {
+                    reason: "no OS keychain".into(),
+                },
+            ),
+            legacy_token_file: Some(pumas_library::model_library::HfLegacyTokenFile {
+                path: "/home/user/.config/pumas/hf_token".into(),
+                reason: "kept".into(),
+            }),
+            pumas_token_saved: true,
         })));
         assert_eq!(
             auth.into_value().unwrap(),
@@ -9224,6 +9326,28 @@ mod tests {
                 "authenticated": false,
                 "username": null,
                 "token_source": null,
+                "token_store": {"status": "unavailable", "reason": "no OS keychain"},
+                "legacy_token_file": {
+                    "path": "/home/user/.config/pumas/hf_token",
+                    "reason": "kept",
+                },
+                "pumas_token_saved": true,
+            })
+        );
+
+        let github =
+            RpcOutcome::GitHubToken(GitHubTokenOutcome::from(pumas_library::GitHubTokenStatus {
+                token_source: Some("pumas_keychain".into()),
+                saved_token: true,
+                token_store: pumas_library::secret_store::SecretStoreStatus::Available,
+            }));
+        assert_eq!(
+            github.into_value().unwrap(),
+            json!({
+                "success": true,
+                "token_source": "pumas_keychain",
+                "saved_token": true,
+                "token_store": {"status": "available"},
             })
         );
 

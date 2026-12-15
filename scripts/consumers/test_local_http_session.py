@@ -196,7 +196,18 @@ class NativeConsumerTests(unittest.IsolatedAsyncioTestCase):
         self.sentinel = self.root / "existing-library-sentinel"
         self.sentinel.write_bytes(b"existing selected library")
         self.environment = {**os.environ, "XDG_CONFIG_HOME": str(self.fixture / "config"),
+                            "HOME": str(self.fixture / "home"),
+                            "XDG_CACHE_HOME": str(self.fixture / "cache"),
+                            # The Hugging Face CLI login is looked up through these first.
+                            "HF_HOME": str(self.fixture / "hf"),
+                            "HF_TOKEN_PATH": str(self.fixture / "hf" / "token"),
                             "PUMAS_REGISTRY_DB_PATH": str(self.fixture / "registry.db")}
+        # The backend reads saved tokens from the OS keychain at startup: never
+        # the caller's tokens or Secret Service (ADR 0016).
+        for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "PUMAS_GITHUB_TOKEN"):
+            self.environment.pop(name, None)
+        if sys.platform.startswith("linux"):
+            self.environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
         self.external = []
         self.sessions = []
         self.records = []

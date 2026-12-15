@@ -105,8 +105,17 @@ function isolatedEnvironment(directory, extra) {
       delete env[key];
     }
   }
+  // The backend reads saved tokens from the OS keychain: never the
+  // caller's tokens, and on Linux no Secret Service (an unlock prompt would
+  // follow the session bus to the real display, not the Xvfb one).
+  for (const key of ['HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HUGGINGFACE_HUB_TOKEN']) {
+    delete env[key];
+  }
   const home = path.join(directory, 'home');
   fs.mkdirSync(home, { recursive: true });
+  // The Hugging Face CLI login is looked up through these first.
+  env.HF_HOME = path.join(home, 'huggingface');
+  env.HF_TOKEN_PATH = path.join(home, 'huggingface', 'token');
   if (process.platform === 'win32') {
     env.APPDATA = path.join(home, 'AppData', 'Roaming');
     env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
@@ -123,6 +132,7 @@ function isolatedEnvironment(directory, extra) {
     // display it was given.
     env.XDG_SESSION_TYPE = 'x11';
     delete env.WAYLAND_DISPLAY;
+    env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/nonexistent/pumas-gui-acceptance-bus';
   }
   return { ...env, ...extra };
 }

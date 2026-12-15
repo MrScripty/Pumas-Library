@@ -418,28 +418,16 @@ async fn start_rpc_server(launcher_root: &std::path::Path) -> Result<RpcServerHa
 }
 
 fn rpc_binary_path() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("CARGO_BIN_EXE_pumas-rpc") {
-        return Ok(PathBuf::from(path));
-    }
+    Ok(crate::rpc_binary())
+}
 
-    let current_exe = std::env::current_exe()
-        .map_err(|error| format!("failed to resolve current_exe for fallback: {error}"))?;
-    let target_debug_dir = current_exe
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or_else(|| "failed to resolve target/debug directory for fallback".to_string())?;
-    let mut fallback = target_debug_dir.join("pumas-rpc");
-    if cfg!(target_os = "windows") {
-        fallback.set_extension("exe");
-    }
-    if fallback.exists() {
-        Ok(fallback)
-    } else {
-        Err(format!(
-            "CARGO_BIN_EXE_pumas-rpc not set and fallback binary not found at {}",
-            fallback.display()
-        ))
-    }
+fn isolated_rpc_command(
+    binary: &std::path::Path,
+    scratch: &std::path::Path,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
+    crate::isolate_secrets(&mut command, scratch);
+    command
 }
 
 async fn append_bounded(capture: &Arc<Mutex<String>>, line: &str) {
@@ -487,6 +475,7 @@ async fn start_rpc_server_with_debug(
         .arg(launcher_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::isolate_secrets(&mut command, launcher_root);
     if debug {
         command.arg("--debug");
     }
@@ -2060,7 +2049,7 @@ mod tests {
 
         let remote = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(&binary)
+            isolated_rpc_command(&binary, env.path())
                 .args(["--host", "0.0.0.0", "--port", "0", "--launcher-root"])
                 .arg(env.path())
                 .output(),
@@ -2076,7 +2065,7 @@ mod tests {
 
         let removed_flag = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(binary)
+            isolated_rpc_command(&binary, env.path())
                 .args([
                     "--host",
                     "127.0.0.1",
@@ -2249,7 +2238,14 @@ mod tests {
             Ok(response) => response,
             Err(_) => panic!("credential request did not return a JSON-RPC response"),
         };
-        assert!(token_response.get("error").is_none());
+        // Test builds never use the OS keychain (never the developer's), so saving is
+        // refused with the reason, and nothing is written to disk.
+        let token_error = token_response
+            .get("error")
+            .expect("saving without a keychain must be refused")
+            .to_string();
+        assert!(token_error.contains("test build"), "{token_error}");
+        assert!(!token_error.contains(SENTINEL_TOKEN), "{token_error}");
 
         let private_path = env.path().join(SENTINEL_PATH_FRAGMENT);
         let path_response = match rpc_call_raw(

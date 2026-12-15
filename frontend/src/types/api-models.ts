@@ -1,4 +1,4 @@
-import type { HfAuthOutcome } from '@pumas/desktop-contract';
+import type { GitHubTokenOutcome, HfAuthOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type {
   DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfDownloadDetailsOutcome, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
@@ -85,6 +85,7 @@ export interface HuggingFaceModel {
 }
 
 export type HfAuthStatusResponse = HfAuthOutcome;
+export type GitHubTokenStatusResponse = GitHubTokenOutcome;
 
 // ============================================================================
 // Inference Settings Types

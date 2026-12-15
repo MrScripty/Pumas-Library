@@ -3442,6 +3442,7 @@ dependencies = [
  "nix 0.32.0",
  "notify",
  "ort",
+ "pumas-library",
  "rand 0.10.4",
  "regex",
  "reqwest",
@@ -3470,6 +3471,7 @@ dependencies = [
  "walkdir",
  "windows-sys 0.61.2",
  "yaml-rust2",
+ "zeroize",
  "zip",
  "zstd 0.13.4",
 ]

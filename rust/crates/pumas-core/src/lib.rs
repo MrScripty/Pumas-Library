@@ -58,6 +58,7 @@ pub mod process;
 pub mod providers;
 pub mod registry;
 pub mod runtime_profiles;
+pub mod secret_store;
 pub mod serving;
 pub mod system;
 pub mod trellis_cpp_distribution;
@@ -119,7 +120,7 @@ pub use system::{
 pub use api::derived_s3_retry_policy;
 pub use api::{
     CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse, DeclarationResolution,
-    InstanceProfile, PumasApiBuilder,
+    GitHubTokenStatus, InstanceProfile, PumasApiBuilder,
 };
 #[cfg(feature = "s3")]
 pub use api::{
@@ -215,6 +216,14 @@ impl PumasApi {
     /// Use only for methods that are guaranteed primary-only.
     fn primary(&self) -> &Arc<PrimaryState> {
         self.try_primary().expect("operation requires the full instance profile; inspect instance_profile/capabilities before using infallible full-only accessors")
+    }
+
+    /// The store of secrets this instance keeps between sessions (ADR 0016).
+    pub(crate) fn secret_store(&self) -> secret_store::SecretStore {
+        match &self.inner {
+            ApiInner::Primary(state) => state.secret_store.clone(),
+            ApiInner::Catalog(_) => secret_store::SecretStore::platform_default(),
+        }
     }
 
     /// Returns true for an owning instance in either profile. Use

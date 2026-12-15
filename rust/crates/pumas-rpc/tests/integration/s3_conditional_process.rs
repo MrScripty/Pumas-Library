@@ -11,7 +11,9 @@ fn conditional_single_object_uses_existing_rpc_owners() {
     let output = std::process::Command::new("python3")
         .arg(script)
         .arg("--rpc")
-        .arg(env!("CARGO_BIN_EXE_pumas-rpc"))
+        .arg(crate::rpc_binary())
+        // Passed on to the backend: a product build refuses to start.
+        .env(crate::REQUIRE_TEST_BUILD, "1")
         .output()
         .expect("owned process qualification must launch");
     assert!(

@@ -95,7 +95,12 @@ def check(s3=False):
                 name = identity.split()[0]
                 names.add(name)
                 enabled = set(features.removesuffix(" (*)").split(","))
-                if not fixture and name.startswith("pumas-") and "test-support" in enabled:
+                if (
+                    not fixture
+                    and name.startswith("pumas-")
+                    and enabled & {"test-support", "isolated-secrets"}
+                ):
+                    # isolated-secrets drops the OS keychain (ADR 0016).
                     raise RuntimeError(f"{target} {package}: product graph enabled {name} fixtures")
                 required = TARGET_REQUIRED_FEATURES.get(target, {}).get(name, set())
                 excess = enabled & (FORBIDDEN_FEATURES.get(name, set()) - required)

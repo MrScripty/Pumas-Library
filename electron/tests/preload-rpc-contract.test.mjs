@@ -1390,6 +1390,8 @@ test('preload decodes credential, import and delete requests before IPC', async 
   harness.respondWith({ success: true });
   await harness.api.set_hf_token('hf_synthetic');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_hf_token', { token: 'hf_synthetic' }]);
+  await harness.api.set_github_token('ghp_synthetic');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_github_token', { token: 'ghp_synthetic' }]);
   harness.respondWith({ success: true, imported: 0, failed: 0, results: [] });
   await harness.api.import_batch([{ path: '/m/a.gguf', family: 'llama', official_name: 'A', repo_id: undefined }]);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
@@ -1400,6 +1402,7 @@ test('preload decodes credential, import and delete requests before IPC', async 
 
   const before = harness.invocations.length;
   assert.throws(() => harness.api.set_hf_token(42), { name: 'DesktopContractError' });
+  assert.throws(() => harness.api.set_github_token(42), { name: 'DesktopContractError' });
   assert.throws(() => harness.api.import_batch([{ path: '/m/a.gguf' }]), { name: 'DesktopContractError' });
   assert.throws(() => harness.api.delete_model_with_cascade(['llm/a']), { name: 'DesktopContractError' });
   assert.equal(harness.invocations.length, before, 'invalid requests never reach IPC');

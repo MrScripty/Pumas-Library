@@ -1,8 +1,8 @@
 //! Saved S3 sources. Non-secret configuration (location, region, addressing,
 //! credential mode, profile name) lives in `launcher-data/metadata/s3-sources.json`;
-//! a source's access key, secret and session token live only in the OS keychain
-//! (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux).
-//! Secrets never appear in the file, logs, results or errors.
+//! a source's access key, secret and session token live only in the shared
+//! secret store, the OS keychain (`crate::secret_store`, ADR 0016). Secrets
+//! never appear in the file, logs, results or errors.
 use crate::{
     acquisition::{S3Credentials, S3Uri},
     PumasApi, PumasError, Result,
@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const SOURCES_FILE: &str = "s3-sources.json";
-const KEYCHAIN_SERVICE: &str = "pumas-library.s3-source";
 const MAX_SOURCES: usize = 256;
 
 /// Endpoint addressing for a saved source.
@@ -82,13 +81,9 @@ pub enum S3SecretUpdate {
     Replace(S3SourceSecret),
 }
 
-/// Whether secrets can be stored on this host, with the reason when not.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum S3KeychainStatus {
-    Available,
-    Unavailable { reason: String },
-}
+/// Whether secrets can be stored on this host, with the reason when not: the
+/// shared secret store's status for S3 sources.
+pub type S3KeychainStatus = crate::secret_store::SecretStoreStatus;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -193,75 +188,63 @@ fn validate_secret(secret: &S3SourceSecret) -> Result<()> {
     .map_err(|_| invalid("credentials must be visible ASCII; the access key may not contain / , ="))
 }
 
-/// Keychain access is blocking (D-Bus, Security.framework, Win32); callers run
-/// it on a blocking thread. Errors carry fixed reasons, never store messages.
+/// The shared secret store holds each `keychain` source's secret under the
+/// `pumas-library.s3-source` service, the source ID as the account, as JSON.
+/// Store access blocks; callers run it on a blocking thread. Errors carry the
+/// store's fixed reasons, never store messages.
 mod keychain {
     use super::*;
+    use crate::secret_store::{Secret, SecretKind, SecretStore};
 
-    fn reason(error: &keyring::Error) -> String {
-        match error {
-            keyring::Error::NoDefaultStore | keyring::Error::PlatformFailure(_) => {
-                "no OS keychain is available on this host (on Linux, a Secret Service such as GNOME Keyring or KWallet must be running); use an AWS profile, the default credential chain or credentials for one import instead".into()
-            }
-            keyring::Error::NoStorageAccess(_) => {
-                "the OS keychain refused access (it may be locked)".into()
-            }
-            _ => "the OS keychain could not complete the request".into(),
-        }
+    const KIND: SecretKind = SecretKind::S3Source;
+
+    pub(super) fn status(store: &SecretStore) -> S3KeychainStatus {
+        store.status(KIND)
     }
 
-    fn entry(id: &str) -> std::result::Result<keyring::Entry, String> {
-        if let Err(error) = keyring::Entry::store_status() {
-            return Err(reason(error));
-        }
-        keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|error| reason(&error))
+    pub(super) fn store(
+        store: &SecretStore,
+        id: &str,
+        secret: &S3SourceSecret,
+    ) -> std::result::Result<(), String> {
+        let value = Secret::new(
+            serde_json::json!({
+                "access_key_id": secret.access_key_id,
+                "secret_access_key": secret.secret_access_key,
+                "session_token": secret.session_token,
+            })
+            .to_string(),
+        );
+        store
+            .store(KIND, id, &value)
+            .map_err(|refusal| refusal.into_reason())
     }
 
-    pub(super) fn status() -> S3KeychainStatus {
-        match keyring::Entry::store_status() {
-            Ok(()) => S3KeychainStatus::Available,
-            Err(error) => S3KeychainStatus::Unavailable {
-                reason: reason(error),
-            },
-        }
+    pub(super) fn load(
+        store: &SecretStore,
+        id: &str,
+    ) -> std::result::Result<Option<S3SourceSecret>, String> {
+        let Some(value) = store
+            .load(KIND, id)
+            .map_err(|refusal| refusal.into_reason())?
+        else {
+            return Ok(None);
+        };
+        let value: serde_json::Value = serde_json::from_str(value.expose())
+            .map_err(|_| "the stored secret is unreadable".to_string())?;
+        let text = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+        Ok(Some(S3SourceSecret {
+            access_key_id: text("access_key_id").ok_or("the stored secret is incomplete")?,
+            secret_access_key: text("secret_access_key")
+                .ok_or("the stored secret is incomplete")?,
+            session_token: text("session_token"),
+        }))
     }
 
-    pub(super) fn store(id: &str, secret: &S3SourceSecret) -> std::result::Result<(), String> {
-        let value = serde_json::json!({
-            "access_key_id": secret.access_key_id,
-            "secret_access_key": secret.secret_access_key,
-            "session_token": secret.session_token,
-        })
-        .to_string();
-        entry(id)?
-            .set_password(&value)
-            .map_err(|error| reason(&error))
-    }
-
-    pub(super) fn load(id: &str) -> std::result::Result<Option<S3SourceSecret>, String> {
-        match entry(id)?.get_password() {
-            Ok(value) => {
-                let value: serde_json::Value = serde_json::from_str(&value)
-                    .map_err(|_| "the stored secret is unreadable".to_string())?;
-                let text = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_owned);
-                Ok(Some(S3SourceSecret {
-                    access_key_id: text("access_key_id")
-                        .ok_or("the stored secret is incomplete")?,
-                    secret_access_key: text("secret_access_key")
-                        .ok_or("the stored secret is incomplete")?,
-                    session_token: text("session_token"),
-                }))
-            }
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(reason(&error)),
-        }
-    }
-
-    pub(super) fn delete(id: &str) -> std::result::Result<(), String> {
-        match entry(id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(reason(&error)),
-        }
+    pub(super) fn delete(store: &SecretStore, id: &str) -> std::result::Result<(), String> {
+        store
+            .delete(KIND, id)
+            .map_err(|refusal| refusal.into_reason())
     }
 }
 
@@ -273,9 +256,9 @@ static SOURCES_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Remove a secret its source no longer uses. The configuration change is
 /// already committed, so a keychain failure leaves an unreferenced entry; it
 /// is reported without its content.
-async fn forget_secret(id: &str) {
+async fn forget_secret(secrets: crate::secret_store::SecretStore, id: &str) {
     let key = id.to_owned();
-    match blocking(move || keychain::delete(&key)).await {
+    match blocking(move || keychain::delete(&secrets, &key)).await {
         Ok(Ok(())) => {}
         Ok(Err(reason)) => tracing::warn!("Could not remove an unused S3 source secret: {reason}"),
         Err(_) => tracing::warn!("Could not remove an unused S3 source secret"),
@@ -290,7 +273,7 @@ fn keychain_refused(reason: String) -> PumasError {
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    crate::secret_store::off_runtime(work)
         .await
         .map_err(|_| PumasError::Other("S3 source keychain task failed".into()))
 }
@@ -328,7 +311,8 @@ impl PumasApi {
 
     /// Whether this host can store S3 secrets in its OS keychain.
     pub async fn s3_keychain_status(&self) -> Result<S3KeychainStatus> {
-        blocking(keychain::status).await
+        let secrets = self.secret_store();
+        blocking(move || keychain::status(&secrets)).await
     }
 
     /// All saved sources, without secrets.
@@ -339,7 +323,11 @@ impl PumasApi {
             let has_stored_secret = if source.config.credentials == S3SourceCredentialMode::Keychain
             {
                 let id = source.id.clone();
-                matches!(blocking(move || keychain::load(&id)).await?, Ok(Some(_)))
+                let secrets = self.secret_store();
+                matches!(
+                    blocking(move || keychain::load(&secrets, &id)).await?,
+                    Ok(Some(_))
+                )
             } else {
                 false
             };
@@ -376,7 +364,8 @@ impl PumasApi {
         let id = uuid::Uuid::new_v4().to_string();
         if let Some(secret) = secret {
             let key = id.clone();
-            blocking(move || keychain::store(&key, &secret))
+            let secrets = self.secret_store();
+            blocking(move || keychain::store(&secrets, &key, &secret))
                 .await?
                 .map_err(keychain_refused)?;
         }
@@ -386,7 +375,8 @@ impl PumasApi {
         });
         if let Err(error) = self.write_s3_sources(document).await {
             let key = id.clone();
-            let _ = blocking(move || keychain::delete(&key)).await;
+            let secrets = self.secret_store();
+            let _ = blocking(move || keychain::delete(&secrets, &key)).await;
             return Err(error);
         }
         Ok(S3SavedSource {
@@ -423,13 +413,18 @@ impl PumasApi {
                     return Err(invalid("only a keychain source stores credentials"));
                 }
                 validate_secret(&secret)?;
-                blocking(move || keychain::store(&key, &secret))
+                let secrets = self.secret_store();
+                blocking(move || keychain::store(&secrets, &key, &secret))
                     .await?
                     .map_err(keychain_refused)?;
                 stored_new_secret = !was_keychain;
             }
             S3SecretUpdate::Keep if keychain => {
-                if !matches!(blocking(move || keychain::load(&key)).await?, Ok(Some(_))) {
+                let secrets = self.secret_store();
+                if !matches!(
+                    blocking(move || keychain::load(&secrets, &key)).await?,
+                    Ok(Some(_))
+                ) {
                     return Err(invalid("a keychain source needs its credentials"));
                 }
             }
@@ -440,14 +435,15 @@ impl PumasApi {
             // The old configuration is still current; drop a secret it never had.
             if stored_new_secret {
                 let key = id.to_owned();
-                let _ = blocking(move || keychain::delete(&key)).await;
+                let secrets = self.secret_store();
+                let _ = blocking(move || keychain::delete(&secrets, &key)).await;
             }
             return Err(error);
         }
         // Only after the new configuration is committed does a secret it no
         // longer uses go away; a failure leaves the configuration correct.
         if was_keychain && !keychain {
-            forget_secret(id).await;
+            forget_secret(self.secret_store(), id).await;
         }
         Ok(S3SavedSource {
             id: id.to_owned(),
@@ -467,7 +463,7 @@ impl PumasApi {
         let removed = document.sources.remove(index);
         self.write_s3_sources(document).await?;
         if removed.config.credentials == S3SourceCredentialMode::Keychain {
-            forget_secret(id).await;
+            forget_secret(self.secret_store(), id).await;
         }
         Ok(true)
     }
@@ -488,7 +484,8 @@ impl PumasApi {
             return Ok((source.config, None));
         }
         let key = id.to_owned();
-        let secret = blocking(move || keychain::load(&key))
+        let secrets = self.secret_store();
+        let secret = blocking(move || keychain::load(&secrets, &key))
             .await?
             .map_err(keychain_refused)?
             .ok_or_else(|| invalid("the keychain holds no credentials for this source"))?;
@@ -549,5 +546,72 @@ mod tests {
             session_token: None,
         };
         assert!(!format!("{secret:?}").contains("very-secret"));
+    }
+
+    #[test]
+    fn secrets_saved_before_the_shared_store_still_load() {
+        use crate::secret_store::{SecretKind, SecretStore};
+        let (store, memory) = SecretStore::in_memory();
+        // Exactly what the pre-ADR-0016 S3 module wrote: this service, the
+        // source ID as the account, the triple as JSON.
+        memory.put(
+            SecretKind::S3Source,
+            "source-1",
+            r#"{"access_key_id":"AKIAEXAMPLE","secret_access_key":"very-secret","session_token":null}"#,
+        );
+        assert_eq!(SecretKind::S3Source.service(), "pumas-library.s3-source");
+        let loaded = keychain::load(&store, "source-1").unwrap().unwrap();
+        assert_eq!(loaded.access_key_id, "AKIAEXAMPLE");
+        assert_eq!(loaded.secret_access_key, "very-secret");
+        assert_eq!(loaded.session_token, None);
+
+        // A new save is the same shape, so an older Pumas reads it too.
+        keychain::store(
+            &store,
+            "source-2",
+            &S3SourceSecret {
+                access_key_id: "AKIAOTHER".into(),
+                secret_access_key: "other-secret".into(),
+                session_token: Some("session".into()),
+            },
+        )
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&memory.get(SecretKind::S3Source, "source-2").unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({
+                "access_key_id": "AKIAOTHER",
+                "secret_access_key": "other-secret",
+                "session_token": "session",
+            })
+        );
+        keychain::delete(&store, "source-2").unwrap();
+        assert!(keychain::load(&store, "source-2").unwrap().is_none());
+    }
+
+    #[test]
+    fn without_a_keychain_s3_secrets_are_refused_with_the_existing_reason() {
+        use crate::secret_store::SecretStore;
+        let (store, memory) = SecretStore::in_memory();
+        memory.set_available(false);
+        let reason = keychain::store(
+            &store,
+            "source-1",
+            &S3SourceSecret {
+                access_key_id: "AKIAEXAMPLE".into(),
+                secret_access_key: "very-secret".into(),
+                session_token: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            reason,
+            "no OS keychain is available on this host (on Linux, a Secret Service such as GNOME Keyring or KWallet must be running); use an AWS profile, the default credential chain or credentials for one import instead"
+        );
+        assert!(matches!(
+            keychain::status(&store),
+            S3KeychainStatus::Unavailable { .. }
+        ));
     }
 }

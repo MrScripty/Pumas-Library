@@ -161,6 +161,15 @@ struct Args {
 }
 
 fn main() -> Result<()> {
+    // Set by the test harnesses: a product build here would read the real OS
+    // keychain and token files, so it refuses before doing anything.
+    if std::env::var_os("PUMAS_TEST_REQUIRE_ISOLATED_SECRETS").is_some()
+        && !pumas_library::secret_store::SecretStore::IS_TEST_BUILD
+    {
+        anyhow::bail!(
+            "PUMAS_TEST_REQUIRE_ISOLATED_SECRETS is set, but this pumas-rpc is a product build that uses the real OS keychain; run it through `cargo test`"
+        );
+    }
     // Before any thread or child process can observe the environment.
     launch::take_from_env()?;
     let args = Args::parse();

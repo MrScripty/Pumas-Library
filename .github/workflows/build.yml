@@ -593,6 +593,13 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        if: runner.os != 'Linux' && matrix.shard == 'default-features'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       # One cargo invocation per configuration; every filter must match a
       # runnable test on this host, and every exit status is checked.
       - name: Test native Rust behavior (${{ matrix.shard }})
@@ -747,6 +754,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       - name: Build release backend
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
       - name: Verify backend startup from isolated staging
@@ -1076,6 +1089,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       - name: Build Windows backend
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
       - run: python scripts/release/stage-rpc.py

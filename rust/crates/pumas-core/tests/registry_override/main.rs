@@ -9,5 +9,16 @@
 mod support;
 
 mod api_tests;
+
+/// These tests build primary instances with the Hugging Face client: they
+/// must never reach the developer's keychain or token files (ADR 0016).
+#[test]
+fn registry_override_tests_never_default_to_the_os_keychain() {
+    use pumas_library::secret_store::{SecretKind, SecretStore, SecretStoreStatus};
+    assert!(matches!(
+        SecretStore::platform_default().status(SecretKind::HuggingFaceToken),
+        SecretStoreStatus::Unavailable { .. }
+    ));
+}
 mod intent_api_tests;
 mod intent_desired_state_tests;

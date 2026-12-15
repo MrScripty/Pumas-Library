@@ -70,6 +70,7 @@ import {
   decodeGetRelatedModelsParams,
   decodeGetTorchRuntimeProbeParams,
   decodeGithubCacheStatusOutcome,
+  decodeGitHubTokenOutcome,
   decodeHfAuthOutcome,
   decodeHfDownloadDetailsOutcome,
   decodeHfMetadataLookupOutcome,
@@ -162,6 +163,7 @@ import {
   decodeServingStatusResponse,
   decodeSetDefaultVersionOutcome,
   decodeSetDefaultVersionParams,
+  decodeSetGitHubTokenParams,
   decodeSetHfTokenParams,
   decodeSetModelCategoryParams,
   decodeSetModelLinkExclusionParams,
@@ -391,6 +393,9 @@ export const RPC_METHOD_CONTRACTS = {
   set_hf_token: contract(nonBlank(decodeSetHfTokenParams, 'token'), decodeSuccessOutcome),
   clear_hf_token: contract(decodeEmptyParams, decodeSuccessOutcome),
   get_hf_auth_status: contract(decodeEmptyParams, decodeHfAuthOutcome),
+  set_github_token: contract(nonBlank(decodeSetGitHubTokenParams, 'token'), decodeSuccessOutcome),
+  clear_github_token: contract(decodeEmptyParams, decodeSuccessOutcome),
+  get_github_token_status: contract(decodeEmptyParams, decodeGitHubTokenOutcome),
 
   // Downloads
   start_model_download_from_hf: contract(decodeDownloadModelFromHfParams, decodeDownloadStartedOutcome),

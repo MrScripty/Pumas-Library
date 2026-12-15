@@ -34,6 +34,7 @@ import { LibraryFilterMenu, type LibraryFilterGroup } from './LibraryFilterMenu'
 import { LibraryImportMenu } from './LibraryImportMenu';
 import { Tooltip } from './ui';
 import { HuggingFaceAuthDialog } from './HuggingFaceAuthDialog';
+import { GitHubTokenDialog } from './GitHubTokenDialog';
 import { NetworkStatusBanner } from './NetworkStatusBanner';
 import {
   buildDownloadingModels,
@@ -135,6 +136,7 @@ export function ModelManager({
   runtimeInstallsError = null,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
+  const [isGitHubTokenOpen, setIsGitHubTokenOpen] = useState(false);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
   const [remoteQuery, setRemoteQuery] = useState('');
   const [selectedKind, setSelectedKind] = useState('all');
@@ -478,6 +480,10 @@ export function ModelManager({
             <KeyRound className="i sm" aria-hidden="true" />
             Hugging Face sign-in
           </button>
+          <button type="button" className="btn quiet" onClick={() => setIsGitHubTokenOpen(true)}>
+            <KeyRound className="i sm" aria-hidden="true" />
+            GitHub token
+          </button>
         </div>
       </div>
       <NetworkStatusBanner
@@ -572,6 +578,7 @@ export function ModelManager({
         <ModelImportDialog importPaths={importPaths} onClose={closeImportDialog} onImportComplete={completeImport} />
       )}
       <HuggingFaceAuthDialog isOpen={isHfAuthOpen} onClose={closeHfAuth} />
+      <GitHubTokenDialog isOpen={isGitHubTokenOpen} onClose={() => setIsGitHubTokenOpen(false)} />
       <div
         ref={libraryRegionRef}
         className="view"

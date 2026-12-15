@@ -160,24 +160,7 @@ impl Drop for RpcProcess {
 }
 
 fn rpc_binary() -> PathBuf {
-    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_pumas-rpc") {
-        return PathBuf::from(path);
-    }
-    let executable = std::env::current_exe().unwrap();
-    let mut candidate = executable
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("pumas-rpc");
-    if cfg!(windows) {
-        candidate.set_extension("exe");
-    }
-    assert!(
-        candidate.is_file(),
-        "RPC binary missing at {}",
-        candidate.display()
-    );
-    candidate
+    crate::rpc_binary()
 }
 
 async fn start_rpc(root: &Path, proxy: Option<std::net::SocketAddr>) -> RpcProcess {
@@ -196,6 +179,7 @@ async fn start_rpc(root: &Path, proxy: Option<std::net::SocketAddr>) -> RpcProce
         .env_remove("all_proxy")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::isolate_secrets(&mut command, root);
     command.kill_on_drop(true);
     if let Some(proxy) = proxy {
         let value = format!("http://{proxy}");

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
+  sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
+  version listings; the additive RPC methods are `set_github_token`,
+  `clear_github_token` and `get_github_token_status` (`token_source`
+  `env_var`, `env_var_unusable`, `pumas_keychain` or none; `saved_token`;
+  `token_store`). `PUMAS_GITHUB_TOKEN` still wins when set, even when its
+  value is unusable (requests are then anonymous). The token is sent only to the
+  GitHub API. Without a keychain, saving is refused with the reason.
+
 - Parallel requests: Pumas now sets how many requests a runtime serves at once
   for a model, its slots, and reports them, so agent clients such as OpenCode
   can send several requests at once
@@ -301,6 +310,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- One secret store for all of Pumas (ADR 0016): the Hugging Face token, a
+  saved GitHub token and S3 source credentials are kept only in the OS
+  keychain (`pumas-library.<kind>`), never in a plain-text file. The Hugging
+  Face token is resolved from the Pumas keychain entry, then `HF_TOKEN`, then
+  the Hugging Face CLI login (now found where `huggingface_hub` keeps it,
+  honouring `HF_TOKEN_PATH`, `HF_HOME` and `XDG_CACHE_HOME`); `token_source` gains `pumas_keychain` for a
+  token Pumas saved, and `pumas_config` now means only the plain-text file of
+  an earlier Pumas that could not be moved into the keychain yet.
+  `get_hf_auth_status` gains the additive fields `token_store` (whether a
+  token can be saved here, with the reason when not), `legacy_token_file`
+  and `pumas_token_saved` (whether signing out removes a token Pumas keeps,
+  even one Hugging Face rejects).
+  Without a keychain, `set_hf_token` is refused with the reason and the
+  alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
+  saved sources keep their keychain entries unchanged. On macOS and Windows a
+  keychain error (for example a cancelled prompt), and on Linux an operation
+  the reachable Secret Service fails or refuses, is now refused as "the OS
+  keychain could not complete the request" instead of "no OS keychain is
+  available", and a platform without keychain support is refused as having
+  no OS keychain.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on
@@ -930,6 +959,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The plain-text Hugging Face token of earlier versions
+  (`~/.config/pumas/hf_token`) is moved into the OS keychain at startup, in
+  the background so that a keychain unlock prompt never holds up the backend:
+  stored, read back and verified, then the file is deleted. A run killed part
+  way finishes the move at the next start. When the keychain is unavailable
+  the file is kept, still used, and reported in the auth status and the
+  Hugging Face dialog with the reason; Pumas never writes it again.
 - `install_version` refuses a version tag that is not one directory name
   (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
   with a `tag` validation error before it looks up the release or writes

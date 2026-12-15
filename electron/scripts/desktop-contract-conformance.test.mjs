@@ -1031,6 +1031,8 @@ test('model-import and Hugging Face auth replies decode every producer variant',
     ['hf_auth_authenticated', contract.decodeHfAuthOutcome],
     ['hf_auth_anonymous', contract.decodeHfAuthOutcome],
     ['hf_token_mutation', contract.decodeSuccessOutcome],
+    ['github_token_status', contract.decodeGitHubTokenOutcome],
+    ['github_token_anonymous', contract.decodeGitHubTokenOutcome],
   ]) {
     const value = fixtures[key];
     assert.ok(value !== undefined, key);
@@ -1057,9 +1059,18 @@ test('model-import and Hugging Face auth replies decode every producer variant',
   }
   // The auth status names the account, never the token.
   for (const key of ['hf_auth_authenticated', 'hf_auth_anonymous']) {
-    assert.deepEqual(Object.keys(fixtures[key]).sort(), ['authenticated', 'success', 'token_source', 'username']);
+    assert.deepEqual(Object.keys(fixtures[key]).sort(),
+      ['authenticated', 'legacy_token_file', 'pumas_token_saved', 'success', 'token_source', 'token_store', 'username']);
   }
   assert.equal(contract.decodeHfAuthOutcome({...fixtures.hf_auth_authenticated, token: 'hf_x'}).status, 'invalid');
+  // The GitHub token status says where the token comes from, never the token.
+  for (const key of ['github_token_status', 'github_token_anonymous']) {
+    assert.deepEqual(Object.keys(fixtures[key]).sort(), ['saved_token', 'success', 'token_source', 'token_store']);
+  }
+  assert.equal(contract.decodeGitHubTokenOutcome({...fixtures.github_token_status, token: 'ghp_x'}).status, 'invalid');
+  // A store that is unavailable always says why.
+  assert.equal(contract.decodeGitHubTokenOutcome({...fixtures.github_token_anonymous,
+    token_store: {status: 'unavailable'}}).status, 'invalid');
 });
 
 test('model-import, search, download-start and conversion requests match the Rust request types', () => {

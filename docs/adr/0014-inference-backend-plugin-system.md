@@ -339,7 +339,8 @@ Field rules:
   A key that guards only some routes lists their path prefixes in
   `auth.guards`. Without it, review confirms that the key guards every
   route that runs or controls the engine. Review records each route
-  outside `guards` that runs or controls the engine in `auth.unguarded`,
+  outside `guards` that runs or controls the engine in `auth.unguarded`
+  (read-only routes such as metrics, version or load are not listed),
   citing the engine's docs and source. The review covers every release
   from the variant floors, not only the newest. Such a route is as open
   as a `loopback_only` port. Routes that exist only behind flags or
@@ -740,11 +741,18 @@ loopback HTTP otherwise, still as private workers.**
 - An engine that can serve HTTP on a Unix socket runs managed on
   `private_socket`, with the same directory, custody (`SO_PEERCRED`) and
   client rules as Tier 2. vLLM does, through `--uds` (present before all
-  of its variant floors), so its managed form has no TCP port: programs of
-  other users, and Windows programs under WSL2, cannot reach it. The
-  per-launch key stays as defense in depth. The manifest's `listen` maps
-  each transport to its arguments, so direct access (section 3) and the
-  containerized form (section 8) use `loopback_http` instead.
+  of its variant floors), so its managed HTTP API has no TCP port:
+  programs of other users, and Windows programs under WSL2, cannot reach
+  it. The per-launch key stays as defense in depth. vLLM also opens
+  internal listeners: a torch.distributed rendezvous on TCP (through
+  0.27.x, and later for ROCm with AITER) and gloo groups. The manifest
+  pins them to loopback through `launch.env` (`VLLM_HOST_IP=127.0.0.1`,
+  `GLOO_SOCKET_IFNAME=lo`); review records the internal listeners for
+  every release from the floors, and the manifest pull request confirms
+  with a listener scan that none binds beyond loopback. The manifest's
+  `listen` maps each transport to its arguments, so direct access
+  (section 3) and the containerized form (section 8) use `loopback_http`
+  instead.
 - Engines on `loopback_http` bind `127.0.0.1` on a port that Pumas picks
   at random for each launch, never a fixed well-known port.
 - Where the engine supports one, they get a per-launch API key that Pumas
@@ -2033,12 +2041,12 @@ result as the plugin's evidence.
                "loopback_http": ["--host", "{host}", "--port", "{port}"]},
     "launch": {
       "args": ["serve", "{model_dir}", "--served-model-name", "{alias}"],
+      "env": {"VLLM_HOST_IP": "127.0.0.1", "GLOO_SOCKET_IFNAME": "lo"},
       "auth": {"kind": "env", "var": "VLLM_API_KEY",
                "guards": ["/v1", "/v2", "/inference", "/cohere"],
                "unguarded": ["/invocations", "/generative_scoring", "/pooling",
                              "/classify", "/score", "/rerank", "/scale_elastic_ep",
-                             "/tokenize", "/detokenize", "/metrics", "/load",
-                             "/health_generate"]}
+                             "/tokenize", "/detokenize", "/health_generate"]}
     },
     "readiness": {"health": {"path": "/health", "expect": {"status": 200}},
                   "modelListed": {"path": "/v1/models", "field": "$.data[*].id"}},
@@ -2206,7 +2214,7 @@ The ONNX manifest's distinctive choices:
 | `variants` | `cpu` (any OS); `cuda12` and `cuda13` (`arch` `x86_64` with no `os`, so one id covers the Linux and Windows builds and installed `+cuda12` and `+cuda13` tags load unchanged on both; asset matching keeps them off macOS; accelerator `cuda`, requiring `cudaDriverMajor` 12 and 13). None names a `source`: the `variant_selection` part chooses between `ort` or `ort-gpu` and the `gh` fallback (Notes). All are `qualified`, each citing the legacy evidence record (section 1). `cpu` declares no `deviceModes`, so it keeps `auto`, `cpu` and `gpu` (CoreML on macOS; refused at launch elsewhere, as today). The real list carries every build ADR 0009 lists, with its reasons: Windows and the arm64 builds, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model. `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |
 | `access` | Managed only: no external profiles, no native API |
-| `adapter` | `pumas_protocol`, `library_model_id`. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
+| `adapter` | `pumas_protocol`, `library_model_id`, with `custom` `{"id": "onnx-runtime", "parts": ["variant_selection"]}`; requests stay on Tier 2. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
 | `models`, `placement` | `onnx`, `package_directory`; device modes `auto`, `cpu`, `gpu`; no controls |
 
 Notes:

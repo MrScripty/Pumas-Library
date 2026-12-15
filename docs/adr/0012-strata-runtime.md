@@ -151,7 +151,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   package is not passed on, because Strata would otherwise fetch one when it
   is missing; a declaration also names files kept elsewhere, such as a vision
   projector another library model holds. The draft layer (MTP) has no slot:
-  setup never reads it from a file of its own; it builds it (below). Setup takes files by
+  setup never reads it from a file of its own; it builds it, and Pumas
+  turns it off (below). Setup takes files by
   role only for Qwen4's split GGUF builds. Every other build names its model
   files `model` in the scan, and setup finds them in their folder by name.
   Pumas records as their first shard the build file whose header says it is
@@ -210,12 +211,11 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      the scan's file for their role. Strata would fetch the vision
      projector itself, which Pumas turns off unless the model declares one
      (`--vision no` without an `mmproj` file). The draft layer (MTP, which
-     speeds up decoding) is `--mtp auto` for Qwen4's GGUF builds: setup
-     builds it offline from the first shard when the build has it in that
-     file, and leaves out one it would fetch from Hugging Face (with the
-     model's files present it defers that fetch; `--mtp on` would make it).
-     Other builds get `--mtp off`, since their setup paths are not known to
-     stay offline with it. Setup refuses, with its reason, a model whose
+     speeds up decoding) is off (`--mtp off`): setup builds it from tensors
+     it fetches from Hugging Face for most builds, and with `--mtp auto` it
+     tried that fetch on the reference machine even with the model's files
+     present. (A build whose draft layer is inside its first shard needs no
+     fetch; offering it is an owner decision.) Setup refuses, with its reason, a model whose
      engine is not installed. Pumas never changes the model's files; setup
      writes its prepared files into the model's prepared folder, except that
      it reuses in place a model view an earlier Strata install already wrote

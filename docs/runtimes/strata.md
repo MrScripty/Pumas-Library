@@ -52,9 +52,8 @@ vision projector itself; Pumas leaves it off unless the model declares one
 in the `mmproj` slot below, even when one is in its package. (For builds
 other than Qwen4's split GGUF builds, only a vision projector in the model's
 own folder can be declared.) The draft layer (MTP, which speeds up
-decoding) is left to Strata for Qwen4's GGUF builds: it is built offline
-when the build has it in its first shard, and otherwise left out rather
-than downloaded. The prepared files are planned for the profile's GPU,
+decoding) is off: Strata's setup would fetch its tensors from Hugging Face.
+The prepared files are planned for the profile's GPU,
 given as nvidia-smi's number (`0`, `1`, or `0,1` for several); a device
 named any other way is refused. A model served on another GPU is prepared
 again in a folder of its own, so it takes the disk space twice. Later

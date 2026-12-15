@@ -548,8 +548,8 @@ pub fn serving_config(
 
 /// Roles of the scan's choice that are not passed on by themselves: the
 /// vision projector is used only when the model declares it (Strata would
-/// otherwise fetch one), and setup builds the draft layer itself
-/// (`--mtp auto`), so a draft file the scan found is not named.
+/// otherwise fetch one), and setup builds the draft layer itself (off,
+/// [`setup_args`]), so a draft file the scan found is not named.
 const DECLARED_ONLY_ROLES: [&str; 2] = ["mmproj", "mtp"];
 
 /// The roles and files of a launch: what the scan chose, without the
@@ -631,13 +631,12 @@ pub fn setup_args(
             "no"
         }
         .into(),
-        // The draft layer. For Qwen4's GGUF builds, `auto` builds one that is
-        // inside the first shard offline and leaves out one Strata would
-        // download (it defers that fetch while the model's files are there);
-        // `on` would fetch it. Other builds' setup paths are not known to
-        // stay offline with it, so it is off for them.
+        // The draft layer: setup builds it, from tensors it fetches from
+        // Hugging Face for most builds, and with `auto` it tries that fetch
+        // even when the model's files are there. Pumas owns model downloads,
+        // so it is off.
         "--mtp".into(),
-        if by_role { "auto" } else { "off" }.into(),
+        "off".into(),
         "--yes".into(),
         "--no-start".into(),
         "--output".into(),

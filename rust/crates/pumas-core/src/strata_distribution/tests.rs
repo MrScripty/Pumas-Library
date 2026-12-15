@@ -355,9 +355,8 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
     assert!(args.windows(2).any(|pair| pair == ["--vision", "yes"]));
     assert!(args.windows(2).any(|pair| pair == ["--context", "65536"]));
-    // Qwen4's GGUF builds make their draft layer offline when it is in the
-    // first shard and leave out one Strata would download.
-    assert!(args.windows(2).any(|pair| pair == ["--mtp", "auto"]));
+    // Setup would fetch the draft layer's tensors itself.
+    assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
     assert!(args.windows(2).any(|pair| pair == ["--data-dir", "/data"]));
     assert!(args.contains(&"--no-start".to_string()));
 }
